@@ -18,6 +18,8 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/http/http_transport_manager.hpp"
+#include "duckdb/main/http/http_util.hpp"
 
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -35,6 +37,7 @@
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <limits>
@@ -981,6 +984,165 @@ static void OpenDataTablesScan(ClientContext &context, TableFunctionInput &data_
 	}
 }
 
+//===--------------------------------------------------------------------===//
+// GET-only bounded API wrappers
+//===--------------------------------------------------------------------===//
+
+struct NasaPowerDailyPointRow {
+	string parameter;
+	string observation_date;
+	double value;
+	double latitude = 0;
+	double longitude = 0;
+};
+
+struct NasaPowerDailyPointBindData : public TableFunctionData {
+	vector<NasaPowerDailyPointRow> rows;
+};
+
+struct NasaPowerDailyPointGlobalState : public GlobalTableFunctionState {
+	idx_t offset = 0;
+
+	idx_t MaxThreads() const override {
+		return 1;
+	}
+};
+
+static void ValidateNasaPowerDailyPointUrl(const string &url) {
+	const string prefix = "https://power.larc.nasa.gov/api/temporal/daily/point?";
+	if (!StringUtil::StartsWith(StringUtil::Lower(url), prefix)) {
+		throw InvalidInputException(
+		    "open_data_duck: open_data_nasa_power_daily_point_get() only accepts bounded NASA POWER daily point HTTPS URLs");
+	}
+	if (!StringUtil::Contains(url, "format=JSON") && !StringUtil::Contains(url, "format=json")) {
+		throw InvalidInputException(
+		    "open_data_duck: NASA POWER daily point wrapper requires format=JSON so the response shape is stable");
+	}
+}
+
+static string HttpGetBody(ClientContext &context, const string &url) {
+	auto &transport_manager = DBConfig::GetConfig(context).GetHTTPTransportManager();
+	auto session = transport_manager.CreateSession(context, url);
+	HTTPHeaders headers;
+	headers.Insert("Accept", "application/json");
+	headers.Insert("User-Agent", "open-data-duck/dev");
+	GetRequestInfo request(url, headers, session.Parameters(), nullptr, nullptr);
+	auto response = session.Request(request);
+	if (!response || !response->Success()) {
+		const auto error = response ? response->GetError() : string("no response");
+		throw IOException("open_data_duck: GET request failed for NASA POWER URL '%s': %s", url, error);
+	}
+	return response->body;
+}
+
+static double RequiredJsonNumber(const JSONValue &value, const string &label) {
+	if (!value.IsValid() || !value.IsNumber()) {
+		throw InvalidInputException("open_data_duck: NASA POWER response missing numeric %s", label);
+	}
+	return value.GetNumber();
+}
+
+static vector<NasaPowerDailyPointRow> ParseNasaPowerDailyPointResponse(const string &body) {
+	auto document = JSONDocument::Parse(body.c_str(), body.size());
+	auto root = document->GetRoot();
+	auto coordinates = root.GetMember("geometry").GetMember("coordinates");
+	if (!coordinates.IsArray()) {
+		throw InvalidInputException("open_data_duck: NASA POWER response missing geometry.coordinates array");
+	}
+	double longitude = 0;
+	double latitude = 0;
+	idx_t coordinate_index = 0;
+	coordinates.IterateArray([&](JSONValue item) {
+		if (coordinate_index == 0) {
+			longitude = RequiredJsonNumber(item, "longitude");
+		} else if (coordinate_index == 1) {
+			latitude = RequiredJsonNumber(item, "latitude");
+		}
+		coordinate_index++;
+	});
+	if (coordinate_index < 2) {
+		throw InvalidInputException("open_data_duck: NASA POWER response coordinates must include longitude and latitude");
+	}
+
+	auto parameters = root.GetMember("properties").GetMember("parameter");
+	if (!parameters.IsObject()) {
+		throw InvalidInputException("open_data_duck: NASA POWER response missing properties.parameter object");
+	}
+	vector<NasaPowerDailyPointRow> rows;
+	parameters.IterateObject([&](const string &parameter, JSONValue observations) {
+		if (!observations.IsObject()) {
+			throw InvalidInputException("open_data_duck: NASA POWER parameter '%s' observations must be a JSON object",
+			                            parameter);
+		}
+		observations.IterateObject([&](const string &date, JSONValue value) {
+			if (!value.IsNumber()) {
+				return;
+			}
+			NasaPowerDailyPointRow row;
+			row.parameter = parameter;
+			row.observation_date = date;
+			row.value = value.GetNumber();
+			row.latitude = latitude;
+			row.longitude = longitude;
+			rows.push_back(std::move(row));
+		});
+	});
+	std::sort(rows.begin(), rows.end(), [](const NasaPowerDailyPointRow &left, const NasaPowerDailyPointRow &right) {
+		if (left.parameter == right.parameter) {
+			return left.observation_date < right.observation_date;
+		}
+		return left.parameter < right.parameter;
+	});
+	return rows;
+}
+
+static unique_ptr<FunctionData> NasaPowerDailyPointBind(ClientContext &context, TableFunctionBindInput &input,
+                                                        vector<LogicalType> &return_types, vector<Identifier> &names) {
+	if (input.inputs.empty() || input.inputs[0].IsNull()) {
+		throw BinderException("open_data_nasa_power_daily_point_get(url) requires a non-NULL URL");
+	}
+	auto url = StringValue::Get(input.inputs[0]);
+	ValidateNasaPowerDailyPointUrl(url);
+
+	const char *varchar_columns[] = {"parameter", "observation_date"};
+	for (auto column : varchar_columns) {
+		names.emplace_back(column);
+		return_types.emplace_back(LogicalType::VARCHAR);
+	}
+	names.emplace_back("value");
+	return_types.emplace_back(LogicalType::DOUBLE);
+	names.emplace_back("latitude");
+	return_types.emplace_back(LogicalType::DOUBLE);
+	names.emplace_back("longitude");
+	return_types.emplace_back(LogicalType::DOUBLE);
+
+	auto result = make_uniq<NasaPowerDailyPointBindData>();
+	result->rows = ParseNasaPowerDailyPointResponse(HttpGetBody(context, url));
+	return std::move(result);
+}
+
+static unique_ptr<GlobalTableFunctionState> NasaPowerDailyPointInit(ClientContext &context,
+                                                                    TableFunctionInitInput &input) {
+	return make_uniq<NasaPowerDailyPointGlobalState>();
+}
+
+static void NasaPowerDailyPointScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &bind_data = data_p.bind_data->Cast<NasaPowerDailyPointBindData>();
+	auto &state = data_p.global_state->Cast<NasaPowerDailyPointGlobalState>();
+
+	idx_t count = 0;
+	while (state.offset < bind_data.rows.size() && count < STANDARD_VECTOR_SIZE) {
+		auto &row = bind_data.rows[state.offset++];
+		idx_t col = 0;
+		output.data[col++].Append(Value(row.parameter));
+		output.data[col++].Append(Value(row.observation_date));
+		output.data[col++].Append(Value::DOUBLE(row.value));
+		output.data[col++].Append(Value::DOUBLE(row.latitude));
+		output.data[col++].Append(Value::DOUBLE(row.longitude));
+		count++;
+	}
+}
+
 static unique_ptr<TableFunctionRef> TableFunctionReplacement(const string &function_name, const string &alias) {
 	auto table_function = make_uniq<TableFunctionRef>();
 	vector<unique_ptr<ParsedExpression>> children;
@@ -1308,6 +1470,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	TableFunction auth("open_data_auth", {}, OpenDataAuthScan, OpenDataAuthBind, OpenDataAuthInit);
 	loader.RegisterFunction(auth);
+
+	TableFunction nasa_power_daily_point("open_data_nasa_power_daily_point_get", {LogicalType::VARCHAR},
+	                                     NasaPowerDailyPointScan, NasaPowerDailyPointBind,
+	                                     NasaPowerDailyPointInit);
+	loader.RegisterFunction(nasa_power_daily_point);
 
 	StorageExtension::Register(DBConfig::GetConfig(loader.GetDatabaseInstance()), "open_data_duck",
 	                           make_shared_ptr<OpenDataDuckStorageExtension>());
