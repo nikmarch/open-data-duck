@@ -61,6 +61,33 @@ def test_project_overture_source_does_not_depend_on_missing_community_extension(
     assert "load overture" not in rendered_sql
 
 
+def test_census_acs_array_of_arrays_fixture_flattens_to_named_columns(tmp_path: Path) -> None:
+    fixture = tmp_path / "acs_profile_state.json"
+    fixture.write_text(
+        '[["NAME","DP05_0001E","state"],["Alabama","5028092","01"],["Alaska","733583","02"]]',
+        encoding="utf-8",
+    )
+    connection = duckdb.connect(":memory:")
+    try:
+        rows = connection.execute(
+            """
+            SELECT row[1] AS NAME,
+                   TRY_CAST(row[2] AS BIGINT) AS DP05_0001E,
+                   row[3] AS state
+            FROM read_json(?) AS t(row)
+            WHERE row[1] <> 'NAME'
+            ORDER BY state;
+            """,
+            [str(fixture)],
+        ).fetchall()
+        columns = [column[0] for column in connection.description]
+    finally:
+        connection.close()
+
+    assert columns == ["NAME", "DP05_0001E", "state"]
+    assert rows == [("Alabama", 5028092, "01"), ("Alaska", 733583, "02")]
+
+
 def test_duckdb_dependency_is_available() -> None:
     connection = duckdb.connect(":memory:")
     try:
