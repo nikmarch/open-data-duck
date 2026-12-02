@@ -1,0 +1,76 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: census.acs-api
+name: U.S. Census ACS data API
+status: candidate
+source_type: other
+authority: U.S. Census Bureau
+license_url: https://www.census.gov/about/policies/privacy/data.html
+attribution: Cite the U.S. Census Bureau, ACS dataset/year/table/variables, geography, and access date.
+requirements:
+  duckdb_extensions:
+  - httpfs
+auth:
+  type: api_key
+  required: true
+  duckdb_setting: odd_census_api_key
+  env_var: CENSUS_API_KEY
+  placeholder: "{api_key}"
+  query_parameter: key
+  url: https://api.census.gov/data/key_signup.html
+  custom_user_agent: open-data-duck/dev
+release:
+  latest:
+    method: static-acs-api-sample
+    url: https://api.census.gov/data/2022/acs/acs5/profile
+    source_release: "2022"
+discovery:
+  namespace: odd.census_acs.x2022
+  discover_sql: |
+    SELECT 'acs5_profile_state' AS name,
+           'sql' AS reader,
+           'SELECT row[1] AS NAME,
+                   TRY_CAST(row[2] AS BIGINT) AS DP05_0001E,
+                   row[3] AS state
+            FROM read_json(''https://api.census.gov/data/2022/acs/acs5/profile?get=NAME,DP05_0001E&for=state:*&key={api_key}'') AS t(row)
+            WHERE row[1] <> ''NAME''
+            ORDER BY state' AS path;
+tables:
+- id: acs5_profile_state
+  ref: odd.census_acs.x2022.acs5_profile_state
+  description: ACS 2022 five-year profile state-level fixed smoke sample. One row per U.S. state or state-equivalent geography with selected ACS profile variables.
+  columns_hint:
+    NAME: Census geography display name.
+    DP05_0001E: ACS profile total population estimate for the geography.
+    state: Two-digit Census state FIPS code.
+  ask_for:
+  - ACS year
+  - ACS dataset such as acs5, acs1, profile, subject, or detail
+  - Census variables
+  - geography predicate such as state, county, tract, or block group
+  - optional filters or ordering
+  warnings:
+  - Requires a user Census API key via SET odd_census_api_key or CENSUS_API_KEY in this environment.
+  - The Census API returns a JSON array-of-arrays; the ODD facade flattens the header row into named columns for this fixed validation sample.
+  - "Validation facade is a small fixed smoke sample: 2022 ACS 5-year profile, variables NAME and DP05_0001E, geography state:*; it is not yet a general parameterized ACS API table."
+  - Keep real ACS requests bounded and preserve ACS year, dataset, variables, geography, and access date in downstream attribution.
+  validations:
+  - id: odd.census_acs.x2022.acs5_profile_state
+    description: Compare the Census ACS state profile sample facade with the direct bounded JSON API flattening recipe.
+    release: x2022
+    compare: exact
+    direct_sql: |
+      LOAD httpfs;
+      SELECT row[1] AS NAME,
+             TRY_CAST(row[2] AS BIGINT) AS DP05_0001E,
+             row[3] AS state
+      FROM read_json('https://api.census.gov/data/2022/acs/acs5/profile?get=NAME,DP05_0001E&for=state:*&key=<your Census API key>') AS t(row)
+      WHERE row[1] <> 'NAME'
+      ORDER BY state;
+    odd_sql: |
+      LOAD open_data_duck;
+      SET odd_census_api_key = '<your Census API key>';
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT NAME, DP05_0001E, state
+      FROM odd.census_acs.x2022.acs5_profile_state
+      ORDER BY state;

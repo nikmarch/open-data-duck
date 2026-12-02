@@ -28,6 +28,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/parser/tableref.hpp"
+#include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/storage_extension.hpp"
@@ -575,6 +576,20 @@ static string ResolveAuthenticatedPath(ClientContext &context, const OpenDataSou
 	return StringUtil::Replace(path, source.auth_placeholder, auth_value);
 }
 
+static string ResolveAuthenticatedSql(ClientContext &context, const OpenDataSource &source, const string &sql) {
+	if (source.auth_placeholder.empty() || !StringUtil::Contains(sql, source.auth_placeholder)) {
+		return sql;
+	}
+	auto auth_value = ResolveSourceAuthValue(context, source);
+	if (auth_value.empty()) {
+		return sql;
+	}
+	// Auth placeholders in source-controlled SQL normally live inside quoted URL
+	// literals. Escape single quotes before reparsing so the secret remains data,
+	// not SQL syntax.
+	return StringUtil::Replace(sql, source.auth_placeholder, StringUtil::Replace(auth_value, "'", "''"));
+}
+
 //! Rows of discovery.discover_sql for the source's current release. Runs once per
 //! process and source@release on its own connection, then serves from cache. Pinning a
 //! different release (SET VARIABLE ...) gets its own cache entry.
@@ -974,6 +989,16 @@ static unique_ptr<TableFunctionRef> TableFunctionReplacement(const string &funct
 	return table_function;
 }
 
+static unique_ptr<TableRef> SqlQueryReplacement(ClientContext &context, const OpenDataSource &source,
+                                               const OpenDataTable &table) {
+	ValidateSourceControlledSql(source.id, "table SQL", table.path);
+	EnsureSourceExtensions(context, source);
+	auto parser = Parser(context);
+	auto statement = make_uniq<SelectStatement>();
+	statement->node = parser.ParseSelectNode(ResolveAuthenticatedSql(context, source, table.path));
+	return make_uniq<SubqueryRef>(std::move(statement), Identifier(table.name));
+}
+
 static bool IsCsvReader(const string &reader) {
 	auto lower_reader = StringUtil::Lower(reader);
 	return lower_reader == "read_csv" || lower_reader == "read_csv_auto";
@@ -1134,6 +1159,9 @@ static unique_ptr<TableRef> OpenDataDuckReplacementScan(ClientContext &context, 
 		for (auto &table : discovered.tables) {
 			if (StringUtil::Lower(table.name) != wanted) {
 				continue;
+			}
+			if (StringUtil::Lower(table.reader) == "sql") {
+				return SqlQueryReplacement(context, source, table);
 			}
 			EnsureSourceExtensions(context, source);
 			auto table_function = make_uniq<TableFunctionRef>();

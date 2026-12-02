@@ -484,6 +484,41 @@ def test_project_registry_meets_seed_source_targets() -> None:
     assert sum(source_id.startswith("aws.") for source_id in source_ids) >= 3
 
 
+def test_census_acs_api_source_exposes_keyed_flattened_facade_validation() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "census.acs-api")
+
+    assert source["source_type"] == "other"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert source["auth"] == {
+        "type": "api_key",
+        "required": True,
+        "duckdb_setting": "odd_census_api_key",
+        "env_var": "CENSUS_API_KEY",
+        "placeholder": "{api_key}",
+        "query_parameter": "key",
+        "url": "https://api.census.gov/data/key_signup.html",
+        "custom_user_agent": "open-data-duck/dev",
+    }
+    assert source["release"]["latest"]["source_release"] == "2022"
+    assert source["discovery"]["namespace"] == "odd.census_acs.x2022"
+    assert "'sql' AS reader" in source["discovery"]["discover_sql"]
+    assert "key={api_key}" in source["discovery"]["discover_sql"]
+    assert "TRY_CAST(row[2] AS BIGINT) AS DP05_0001E" in source["discovery"]["discover_sql"]
+
+    table = source["tables"][0]
+    assert table["id"] == "acs5_profile_state"
+    assert table["ref"] == "odd.census_acs.x2022.acs5_profile_state"
+    assert "ACS year" in table["ask_for"]
+    assert any("array-of-arrays" in warning for warning in table["warnings"])
+    assert table["columns_hint"]["DP05_0001E"].startswith("ACS profile total population")
+    validation = table["validations"][0]
+    assert validation["id"] == table["ref"]
+    assert "read_json('https://api.census.gov/data/2022/acs/acs5/profile" in validation["direct_sql"]
+    assert "FROM odd.census_acs.x2022.acs5_profile_state" in validation["odd_sql"]
+    assert "TRY_CAST(row[2] AS BIGINT)" in validation["direct_sql"]
+
+
 def test_cdc_nchs_leading_causes_source_exposes_bounded_socrata_facade_validation() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "socrata.cdc.nchs-leading-causes-of-death")
