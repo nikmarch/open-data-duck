@@ -1065,6 +1065,64 @@ def test_project_epa_aqs_airdata_uses_zipfs_behind_facades() -> None:
     assert "epa disclaimer" in rendered_metadata
 
 
+def test_project_gdelt_events_uses_zipfs_behind_facade() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "gdelt.events")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "GDELT Project"
+    assert source["license_url"] == "https://www.gdeltproject.org/about.html#termsofuse"
+    assert source["requirements"] == {"duckdb_extensions": [{"name": "zipfs", "repository": "community"}]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert source["release"]["latest"] == {
+        "method": "static-zip-member",
+        "url": "http://data.gdeltproject.org/gdeltv2/20240101000000.export.CSV.zip",
+    }
+    assert source["discovery"]["namespace"] == "odd.gdelt.latest"
+    assert table["id"] == "events"
+    assert table["ref"] == "odd.gdelt.latest.events"
+    assert validation["id"] == table["ref"]
+    assert "read_csv_auto('zip://http://data.gdeltproject.org/gdeltv2/20240101000000.export.csv.zip" in validation[
+        "direct_sql"
+    ].casefold()
+    assert "FROM odd.gdelt.latest.events" in validation["odd_sql"]
+    assert "GLOBALEVENTID = 1149157552" in validation["odd_sql"]
+    assert "read_csv_auto" in source["discovery"]["discover_sql"]
+    assert "zip://http://data.gdeltproject.org/gdeltv2/20240101000000." in source["discovery"]["discover_sql"]
+    assert "'exp' || 'ort.CSV.zip/20240101000000.'" in source["discovery"]["discover_sql"]
+    assert '"delim":"\\t"' in source["discovery"]["discover_sql"]
+    assert '"null_padding":true' in source["discovery"]["discover_sql"]
+    assert '"GLOBALEVENTID":"BIGINT"' in source["discovery"]["discover_sql"]
+    assert "coded global event" in table["description"].casefold()
+    assert "CAMEO event code" in table["columns_hint"]["EventCode"]
+    assert "Source article URL" in table["columns_hint"]["SOURCEURL"]
+    assert any("UTC 15-minute export timestamp" in item for item in table["ask_for"])
+    assert "zip archives containing tab-delimited csv files" in rendered_metadata
+    assert "community zipfs behind the facade" in rendered_metadata
+    assert "unlimited academic, commercial, and governmental use" in rendered_metadata
+    assert "cite the gdelt project" in rendered_metadata
+
+
 def test_project_bls_laus_series_observations_exposes_fixed_api_smoke_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "bls.laus-series-observations")
