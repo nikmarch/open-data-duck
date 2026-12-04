@@ -739,6 +739,18 @@ def test_known_table_validation_queries_preserve_direct_readers_and_facades() ->
     assert "geo=de" in eurostat_sql
     assert "from odd.eurostat.latest.demo_pjan" in eurostat_sql
 
+    fathomnet_sql = all_validation_sql(by_id["fathomnet.metadata"])
+    assert "read_parquet" in fathomnet_sql
+    assert "fathomnet-pds.s3.us-west-2.amazonaws.com/metadata/collections" in fathomnet_sql
+    assert "from odd.fathomnet.latest.collections" in fathomnet_sql
+    assert "record-level" in "\n".join(by_id["fathomnet.metadata"]["tables"][0]["warnings"]).casefold()
+
+    gharchive_sql = all_validation_sql(by_id["gharchive.events"])
+    assert "read_json_auto" in gharchive_sql
+    assert "data.gharchive.org/2024-01-01-0.json.gz" in gharchive_sql
+    assert "from odd.gharchive.latest.events_hourly" in gharchive_sql
+    assert "actor.login" in gharchive_sql
+
     cdc_sql = all_validation_sql(by_id["socrata.cdc.nchs-leading-causes-of-death"])
     assert "read_csv_auto" in cdc_sql
     assert "from odd.cdc.latest.leading_causes_of_death" in cdc_sql
