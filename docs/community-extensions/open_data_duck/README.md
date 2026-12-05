@@ -12,7 +12,8 @@ Before opening or refreshing the upstream PR:
 
 1. Make sure the Open Data Duck commit to submit is pushed and green.
 2. Refresh `repo.ref` in `description.yml` to the full commit SHA being submitted.
-3. Re-run the descriptor tests:
+3. Recheck DuckDB community-extensions' current `build.yml` target. It is `v2.0.1` at the time this draft was prepared, while the pre-community custom repository is still `v2.0.0`.
+4. Re-run the descriptor tests:
 
 ```text
 uv run --extra dev pytest tests/test_community_extension_submission.py

@@ -33,7 +33,12 @@ The descriptor fills the community-extensions fields used by existing descriptor
 - `docs.hello_world`: real `open_data_duck` functions and attached-catalog surfaces only
 - `docs.extended_description`: scope, API, and pre-community bridge context
 
-## Platform scope
+## Community build target and platform scope
+
+The DuckDB community-extensions repository currently defaults to DuckDB `v2.0.1`
+for `build.yml`. Open Data Duck's pre-community custom repository is still proved
+against DuckDB `v2.0.0`, so the upstream community PR is the required `v2.0.1`
+build proof before the install docs can move out of future tense.
 
 The first community descriptor keeps the same proven platform scope as the current
 pre-community release workflow: Linux x64 and macOS arm64. Other platforms stay

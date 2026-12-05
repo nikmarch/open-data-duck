@@ -86,4 +86,6 @@ def test_community_extension_submission_readme_points_at_upstream_target() -> No
     assert "Refresh `repo.ref`" in readme
     assert "full commit SHA" in readme
     assert "GitHub Pages custom extension repository" in readme
+    assert "v2.0.1" in readme
+    assert "v2.0.0" in readme
     assert "FORCE INSTALL open_data_duck FROM 'https://nikmarch.github.io/open-data-duck/extensions';" in readme
