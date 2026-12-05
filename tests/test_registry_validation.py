@@ -751,6 +751,18 @@ def test_known_table_validation_queries_preserve_direct_readers_and_facades() ->
     assert "from odd.gharchive.latest.events_hourly" in gharchive_sql
     assert "actor.login" in gharchive_sql
 
+    openaq_sql = all_validation_sql(by_id["openaq.measurements"])
+    assert "read_csv_auto" in openaq_sql
+    assert "openaq-data-archive.s3.amazonaws.com/records/csv.gz/locationid=2178" in openaq_sql
+    assert "from odd.openaq.latest.measurements_daily_archive" in openaq_sql
+    assert "provider" in "\n".join(by_id["openaq.measurements"]["tables"][0]["warnings"]).casefold()
+
+    who_sql = all_validation_sql(by_id["who.gho-api"])
+    assert "read_json_auto" in who_sql
+    assert "ghoapi.azureedge.net/api/whosis_000001" in who_sql
+    assert "from odd.who_gho.latest.indicator_observations" in who_sql
+    assert "unnest(value)" in who_sql
+
     cdc_sql = all_validation_sql(by_id["socrata.cdc.nchs-leading-causes-of-death"])
     assert "read_csv_auto" in cdc_sql
     assert "from odd.cdc.latest.leading_causes_of_death" in cdc_sql
