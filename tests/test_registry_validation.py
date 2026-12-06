@@ -819,6 +819,11 @@ def test_known_table_validation_queries_preserve_direct_readers_and_facades() ->
     assert "read_csv_auto" in cms_sql
     assert "from odd.cms.latest.medicare_monthly_enrollment" in cms_sql
 
+    cms_physician_sql = all_validation_sql(by_id["cms.medicare-physician-provider-service"])
+    assert "read_json('https://data.cms.gov/data.json'" in cms_physician_sql
+    assert "read_csv_auto" in cms_physician_sql
+    assert "from odd.cms.latest.medicare_physician_provider_service" in cms_physician_sql
+
 
 def test_project_cms_medicare_monthly_enrollment_uses_dcat_latest_csv_facade_metadata() -> None:
     registry = load_project_registry()
@@ -885,6 +890,73 @@ def test_project_cms_medicare_monthly_enrollment_uses_dcat_latest_csv_facade_met
     assert "month values are names" in rendered_metadata
     assert "try_cast" in rendered_metadata
     assert "row_count=7" in rendered_metadata
+
+
+def test_project_cms_medicare_physician_provider_service_uses_dcat_latest_csv_facade_metadata() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "cms.medicare-physician-provider-service")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "dcat"
+    assert source["license_url"] == "https://www.usa.gov/government-works"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert table["id"] == "medicare_physician_provider_service"
+    assert table["ref"] == "odd.cms.latest.medicare_physician_provider_service"
+    assert validation["id"] == table["ref"]
+    assert "read_json('https://data.cms.gov/data.json'" in validation["direct_sql"]
+    assert "read_csv_auto(getvariable('cms_medicare_physician_provider_service_csv_url'), sample_size = 20480)" in validation["direct_sql"]
+    assert "FROM odd.cms.latest.medicare_physician_provider_service" in validation["odd_sql"]
+    assert source["release"]["latest"] == {
+        "method": "dcat-latest-csv",
+        "url": "https://data.cms.gov/data.json",
+    }
+    assert source["discovery"] == {
+        "namespace": "odd.cms.latest",
+        "discover_sql": (
+            "WITH datasets AS (\n"
+            "  SELECT unnest(dataset) AS d\n"
+            "  FROM read_json('https://data.cms.gov/data.json', maximum_object_size = 50000000)\n"
+            "), distributions AS (\n"
+            "  SELECT d.title AS title, d.modified AS modified, unnest(d.distribution) AS dist\n"
+            "  FROM datasets\n"
+            "  WHERE d.title LIKE 'Medicare Physician & Other Practitioners - by Provider and Service : %'\n"
+            ")\n"
+            "SELECT 'medicare_physician_provider_service' AS name,\n"
+            "       'read_csv_auto' AS reader,\n"
+            "       dist.downloadURL AS path\n"
+            "FROM distributions\n"
+            "WHERE dist.format = 'CSV'\n"
+            "  AND dist.downloadURL IS NOT NULL\n"
+            "ORDER BY modified DESC, title DESC\n"
+            "LIMIT 1;\n"
+        ),
+    }
+    assert "hcpcs code" in rendered_metadata
+    assert "provider geography" in rendered_metadata
+    assert "provider npi" in rendered_metadata
+    assert "fee-for-service part b" in rendered_metadata
+    assert "sample_rows=1379" in rendered_metadata
+    assert "bene_sum=114740" in rendered_metadata
 
 
 def test_project_nps_visitor_use_statistics_exposes_bounded_csv_facade_validations() -> None:
