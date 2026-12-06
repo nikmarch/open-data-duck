@@ -663,11 +663,17 @@ def test_project_registry_has_no_redundant_source_attributes_or_duckdb_junk_draw
             assert table["description"].strip(), f"{source['id']}:{table.get('id')}"
 
 
-def test_non_commercial_biodiversity_sources_stay_metadata_only_until_license_review() -> None:
+def test_non_commercial_sources_stay_metadata_only_until_license_review() -> None:
     registry = load_project_registry()
     sources = {source["id"]: source for source in registry["sources"]}
 
-    for source_id in ["gbif.occurrence", "obis.occurrence"]:
+    source_expectations = {
+        "gbif.occurrence": ["cc-by-nc", "license-policy review", "metadata-only"],
+        "obis.occurrence": ["cc-by-nc", "license-policy review", "metadata-only"],
+        "ookla.performance-tiles": ["cc by-nc-sa", "non-commercial", "share-alike", "metadata-only"],
+    }
+
+    for source_id, expected_warning_fragments in source_expectations.items():
         source = sources[source_id]
         table = source["tables"][0]
         warnings = "\n".join(table.get("warnings", [])).casefold()
@@ -678,9 +684,8 @@ def test_non_commercial_biodiversity_sources_stay_metadata_only_until_license_re
         assert "release" not in source
         assert "ref" not in table
         assert "validations" not in table
-        assert "cc-by-nc" in warnings
-        assert "license-policy review" in warnings
-        assert "metadata-only" in warnings
+        for fragment in expected_warning_fragments:
+            assert fragment in warnings
 
 
 def test_seed_validation_pairs_use_odd_ids_and_direct_sql_contract() -> None:
