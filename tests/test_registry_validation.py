@@ -824,6 +824,76 @@ def test_known_table_validation_queries_preserve_direct_readers_and_facades() ->
     assert "read_csv_auto" in cms_physician_sql
     assert "from odd.cms.latest.medicare_physician_provider_service" in cms_physician_sql
 
+    census_cbp_sql = all_validation_sql(by_id["census.cbp"])
+    assert "read_csv_auto" in census_cbp_sql
+    assert "www2.census.gov/programs-surveys/cbp/datasets/2023/cbp23co.zip" in census_cbp_sql
+    assert "from odd.census_cbp.latest.county_business_patterns_county" in census_cbp_sql
+    assert "fipscty = '170'" in census_cbp_sql
+
+
+def test_project_census_cbp_uses_zipfs_county_csv_facade_metadata() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "census.cbp")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "U.S. Census Bureau County Business Patterns"
+    assert source["license_url"] == "https://www.census.gov/about/policies/copyright.html"
+    assert source["requirements"] == {"duckdb_extensions": [{"name": "zipfs", "repository": "community"}]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert source["release"]["latest"] == {
+        "method": "static-zip-member",
+        "url": "https://www2.census.gov/programs-surveys/cbp/datasets/2023/cbp23co.zip",
+    }
+    assert source["discovery"] == {
+        "namespace": "odd.census_cbp.latest",
+        "discover_sql": (
+            "SELECT 'county_business_patterns_county' AS name,\n"
+            "       'read_csv_auto' AS reader,\n"
+            "       'zip://https://www2.census.gov/programs-surveys/cbp/datasets/2023/cbp23co.zip/cbp23co.txt' AS path,\n"
+            "       NULL AS layer,\n"
+            '       \'{"header":true,"sample_size":20000}\' AS reader_options;\n'
+        ),
+    }
+    assert table["id"] == "county_business_patterns_county"
+    assert table["ref"] == "odd.census_cbp.latest.county_business_patterns_county"
+    assert validation["id"] == table["ref"]
+    assert "read_csv_auto(" in validation["direct_sql"]
+    assert "cbp23co.zip/cbp23co.txt" in validation["direct_sql"]
+    assert "FROM odd.census_cbp.latest.county_business_patterns_county" in validation["odd_sql"]
+    assert "fipstate = '02'" in validation["odd_sql"]
+    assert "fipscty = '170'" in validation["odd_sql"]
+    assert "naics = '------'" in validation["odd_sql"]
+    assert table["columns_hint"]["naics"].startswith("NAICS industry code")
+    assert table["columns_hint"]["emp"] == "Employment during the week of March 12."
+    assert table["columns_hint"]["qp1"] == "First-quarter payroll in thousands of dollars."
+    assert any("reference year" in item for item in table["ask_for"])
+    assert any("geography level/file" in item for item in table["ask_for"])
+    assert "community zipfs behind the facade" in rendered_metadata
+    assert "2023 county csv as the latest smoke path" in rendered_metadata
+    assert "payroll fields qp1 and ap are published in thousands" in rendered_metadata
+    assert "noise/suppression flag columns" in rendered_metadata
+    assert "matanuska" not in rendered_metadata
+
 
 def test_project_cms_medicare_monthly_enrollment_uses_dcat_latest_csv_facade_metadata() -> None:
     registry = load_project_registry()
