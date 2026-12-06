@@ -1,0 +1,116 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cms.medicare-physician-provider-service
+name: CMS Medicare Physician Provider-Service
+status: candidate
+source_type: dcat
+authority: Centers for Medicare & Medicaid Services Office of Enterprise Data and
+  Analytics
+license_url: https://www.usa.gov/government-works
+attribution: Centers for Medicare & Medicaid Services Office of Enterprise Data and
+  Analytics; cite the selected data year/release and do not imply CMS endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: medicare_physician_provider_service
+  ref: odd.cms.latest.medicare_physician_provider_service
+  description: CMS Medicare Physician & Other Practitioners provider-service Public
+    Use File rows. One row per rendering provider NPI, HCPCS service, place of
+    service, and selected Medicare fee-for-service Part B utilization/payment
+    aggregates for the selected data year.
+  columns_hint:
+    Rndrng_NPI: Rendering provider National Provider Identifier.
+    Rndrng_Prvdr_State_Abrvtn: Rendering provider state or territory abbreviation.
+    HCPCS_Cd: HCPCS service code.
+    HCPCS_Desc: HCPCS service description.
+    Place_Of_Srvc: Place-of-service grouping such as Facility or Non-Facility.
+    Tot_Srvcs: Total services; TRY_CAST before arithmetic.
+    Tot_Benes: Total beneficiaries; TRY_CAST before arithmetic and watch CMS privacy
+      suppression/redaction rules.
+    Avg_Sbmtd_Chrg: Average submitted charge; TRY_CAST before arithmetic.
+    Avg_Mdcr_Alowd_Amt: Average Medicare allowed amount; TRY_CAST before arithmetic.
+    Avg_Mdcr_Pymt_Amt: Average Medicare payment amount; TRY_CAST before arithmetic.
+  ask_for:
+  - data year or latest
+  - provider NPI or provider geography
+  - HCPCS code or service category
+  - place-of-service grouping
+  - whether suppressed or blank CMS values should be retained or cast
+  - utilization and payment measures to aggregate
+  warnings:
+  - CMS publishes release-specific CSV URLs in data.json; the facade discovers the
+    latest provider-service CSV distribution from the DCAT catalog.
+  - The CSV is large; keep validation and example queries selective by geography,
+    HCPCS code, or provider NPI.
+  - CMS suppresses or redacts low-count values to protect beneficiary privacy; do
+    not treat blanks as zero without checking the data dictionary.
+  - Data covers Original Medicare fee-for-service Part B only, not all health-care
+    utilization.
+  - Validation facade is the latest CMS DCAT CSV distribution; smoke sample covers
+    Alaska HCPCS 99213 rows and expected sample_rows=1379 and bene_sum=114740 for
+    the 2024-12-01 data release published in May 2026.
+  validations:
+  - id: odd.cms.latest.medicare_physician_provider_service
+    description: Compare the CMS Medicare Physician provider-service facade with
+      the direct latest CSV distribution discovered from CMS DCAT metadata.
+    release: latest
+    compare: exact
+    direct_sql: |
+      LOAD httpfs;
+      SET VARIABLE cms_medicare_physician_provider_service_csv_url = (
+        WITH datasets AS (
+          SELECT unnest(dataset) AS d
+          FROM read_json('https://data.cms.gov/data.json', maximum_object_size = 50000000)
+        ), distributions AS (
+          SELECT d.title AS title, d.modified AS modified, unnest(d.distribution) AS dist
+          FROM datasets
+          WHERE d.title LIKE 'Medicare Physician & Other Practitioners - by Provider and Service : %'
+        )
+        SELECT dist.downloadURL
+        FROM distributions
+        WHERE dist.format = 'CSV'
+          AND dist.downloadURL IS NOT NULL
+        ORDER BY modified DESC, title DESC
+        LIMIT 1
+      );
+      SELECT count(*) AS sample_rows,
+             min(Rndrng_Prvdr_State_Abrvtn) AS first_state,
+             max(Rndrng_Prvdr_State_Abrvtn) AS last_state,
+             sum(TRY_CAST(Tot_Benes AS BIGINT)) AS bene_sum
+      FROM read_csv_auto(getvariable('cms_medicare_physician_provider_service_csv_url'), sample_size = 20480)
+      WHERE Rndrng_Prvdr_State_Abrvtn = 'AK'
+        AND HCPCS_Cd = '99213';
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS sample_rows,
+             min(Rndrng_Prvdr_State_Abrvtn) AS first_state,
+             max(Rndrng_Prvdr_State_Abrvtn) AS last_state,
+             sum(TRY_CAST(Tot_Benes AS BIGINT)) AS bene_sum
+      FROM odd.cms.latest.medicare_physician_provider_service
+      WHERE Rndrng_Prvdr_State_Abrvtn = 'AK'
+        AND HCPCS_Cd = '99213';
+release:
+  latest:
+    method: dcat-latest-csv
+    url: https://data.cms.gov/data.json
+discovery:
+  namespace: odd.cms.latest
+  discover_sql: |
+    WITH datasets AS (
+      SELECT unnest(dataset) AS d
+      FROM read_json('https://data.cms.gov/data.json', maximum_object_size = 50000000)
+    ), distributions AS (
+      SELECT d.title AS title, d.modified AS modified, unnest(d.distribution) AS dist
+      FROM datasets
+      WHERE d.title LIKE 'Medicare Physician & Other Practitioners - by Provider and Service : %'
+    )
+    SELECT 'medicare_physician_provider_service' AS name,
+           'read_csv_auto' AS reader,
+           dist.downloadURL AS path
+    FROM distributions
+    WHERE dist.format = 'CSV'
+      AND dist.downloadURL IS NOT NULL
+    ORDER BY modified DESC, title DESC
+    LIMIT 1;
