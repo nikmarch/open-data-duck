@@ -830,6 +830,73 @@ def test_known_table_validation_queries_preserve_direct_readers_and_facades() ->
     assert "from odd.census_cbp.latest.county_business_patterns_county" in census_cbp_sql
     assert "fipscty = '170'" in census_cbp_sql
 
+    census_lehd_sql = all_validation_sql(by_id["census.lehd-lodes"])
+    assert "read_csv_auto" in census_lehd_sql
+    assert "lehd.ces.census.gov/data/lodes/lodes8/al/od/al_od_main_jt00_2024.csv.gz" in census_lehd_sql
+    assert "from odd.census_lehd_lodes.latest.origin_destination_main" in census_lehd_sql
+    assert "from odd.census_lehd_lodes.latest.residence_area_characteristics" in census_lehd_sql
+    assert "from odd.census_lehd_lodes.latest.workplace_area_characteristics" in census_lehd_sql
+
+
+def test_project_census_lehd_lodes_uses_fixed_gzip_csv_facade_samples() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "census.lehd-lodes")
+    tables = {table["id"]: table for table in source["tables"]}
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            "\n".join("\n".join(table.get("warnings", [])) for table in tables.values()),
+            "\n".join("\n".join(table.get("ask_for", [])) for table in tables.values()),
+            "\n".join(validation["direct_sql"] for table in tables.values() for validation in table["validations"]),
+            "\n".join(validation["odd_sql"] for table in tables.values() for validation in table["validations"]),
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "U.S. Census Bureau Center for Economic Studies / Longitudinal Employer-Household Dynamics"
+    assert source["license_url"] == "https://lehd.ces.census.gov/data/"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert source["release"]["latest"] == {
+        "method": "static-gzip-csv-samples",
+        "url": "https://lehd.ces.census.gov/data/#lodes",
+    }
+    assert source["discovery"]["namespace"] == "odd.census_lehd_lodes.latest"
+    assert "al_od_main_JT00_2024.csv.gz" in source["discovery"]["discover_sql"]
+    assert "al_rac_S000_JT00_2024.csv.gz" in source["discovery"]["discover_sql"]
+    assert "al_wac_S000_JT00_2016.csv.gz" in source["discovery"]["discover_sql"]
+    assert '\'{"compression":"gzip","sample_size":20000}\' AS reader_options' in source["discovery"]["discover_sql"]
+    assert set(tables) == {
+        "origin_destination_main",
+        "residence_area_characteristics",
+        "workplace_area_characteristics",
+    }
+
+    expected_refs = {
+        "origin_destination_main": "odd.census_lehd_lodes.latest.origin_destination_main",
+        "residence_area_characteristics": "odd.census_lehd_lodes.latest.residence_area_characteristics",
+        "workplace_area_characteristics": "odd.census_lehd_lodes.latest.workplace_area_characteristics",
+    }
+    for table_id, expected_ref in expected_refs.items():
+        table = tables[table_id]
+        validation = table["validations"][0]
+        assert table["ref"] == expected_ref
+        assert validation["id"] == expected_ref
+        assert "compression = 'gzip'" in validation["direct_sql"]
+        assert f"FROM {expected_ref}" in validation["odd_sql"]
+
+    assert tables["origin_destination_main"]["columns_hint"]["w_geocode"] == "Workplace Census block GEOID."
+    assert tables["residence_area_characteristics"]["columns_hint"]["h_geocode"] == "Home Census block GEOID."
+    assert tables["workplace_area_characteristics"]["columns_hint"]["CFA01"].startswith("Jobs at firms age")
+    assert "fixed alabama 2024 od main jt00 validation sample" in rendered_metadata
+    assert "fixed alabama 2016 wac s000 jt00 validation sample" in rendered_metadata
+    assert "state abbreviation" in rendered_metadata
+    assert "parameterized lodes" in rendered_metadata
+    assert "nonsampling error" in rendered_metadata
+
 
 def test_project_census_cbp_uses_zipfs_county_csv_facade_metadata() -> None:
     registry = load_project_registry()
