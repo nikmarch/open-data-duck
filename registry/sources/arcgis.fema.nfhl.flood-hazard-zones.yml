@@ -2,21 +2,93 @@
 # Canonical source files live one-per-file to keep source PRs additive.
 id: arcgis.fema.nfhl.flood-hazard-zones
 name: FEMA National Flood Hazard Layer flood hazard zones
-status: connector-blocked
+status: candidate
 source_type: arcgis
 authority: Federal Emergency Management Agency
 license_url: https://www.fema.gov/about/openfema/terms-conditions
 attribution: Federal Emergency Management Agency National Flood Hazard Layer.
 requirements:
   duckdb_extensions:
-  - arcgis
+  - httpfs
 tables:
 - id: flood_hazard_zones
-  description: FEMA NFHL flood hazard zone features. One row per flood hazard zone
-    feature.
+  ref: odd.fema_nfhl.latest.flood_hazard_zones
+  description: FEMA National Flood Hazard Layer flood hazard zone attributes from the Flood Hazard Zones ArcGIS layer. One row is one flood hazard polygon feature in a bounded REST sample.
+  columns_hint:
+    oid: ArcGIS Online object identifier for the feature.
+    dfirm_id: FEMA Digital Flood Insurance Rate Map identifier.
+    flood_area_id: FEMA flood hazard area identifier.
+    flood_zone: Flood insurance risk zone code such as AE or X.
+    sfha_tf: Whether the feature is in a Special Flood Hazard Area, T or F.
+    static_bfe: Static base flood elevation where supplied by NFHL, or FEMA sentinel values when not applicable.
   ask_for:
-  - bbox or jurisdiction
-  - fields
-  - whether geometry is needed
+  - bbox, county, or DFIRM identifier before broadening beyond the validation sample
+  - fields needed from the NFHL flood hazard zone layer
+  - whether geometry is needed; this facade intentionally starts with attributes only
   warnings:
-  - Not a substitute for official determinations; connector path is not stable yet.
+  - Facade uses a bounded ArcGIS REST JSON sample from FEMA NFHL hosted on ArcGIS Online with returnGeometry=false so queries stay small and deterministic.
+  - Full NFHL flood hazard geometry scans need pagination and geometry handling before ODD should expose unbounded polygon reads.
+  - Not a substitute for official FEMA flood determinations.
+  - "Smoke sample: first 10 hosted NFHL rows returned row_count=10, first_oid=1, last_oid=10, dfirm_id=06017C, flood_zone=AE on 2026-12-07."
+  validations:
+  - id: odd.fema_nfhl.latest.flood_hazard_zones
+    description: Compare the FEMA NFHL ArcGIS REST facade with the direct bounded JSON query for a stable hosted flood hazard zone sample.
+    release: latest
+    compare: exact
+    order_by:
+    - row_count
+    limit: 1
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(features) AS feature
+        FROM read_json('https://services8.arcgis.com/yZMpWjUY470LlO5I/arcgis/rest/services/fema_nfhl/FeatureServer/0/query?f=json&where=1%3D1&outFields=agol_objectid%2CDFIRM_ID%2CFLD_AR_ID%2CFLD_ZONE%2CSFHA_TF%2CSTATIC_BFE&returnGeometry=false&orderByFields=agol_objectid&resultRecordCount=10')
+      ), flood_hazard_zones AS (
+        SELECT feature.attributes.agol_objectid AS oid,
+               feature.attributes.DFIRM_ID AS dfirm_id,
+               feature.attributes.FLD_AR_ID AS flood_area_id,
+               feature.attributes.FLD_ZONE AS flood_zone,
+               feature.attributes.SFHA_TF AS sfha_tf,
+               feature.attributes.STATIC_BFE AS static_bfe
+        FROM raw
+      )
+      SELECT count(*) AS row_count,
+             min(oid) AS first_oid,
+             max(oid) AS last_oid,
+             min(dfirm_id) AS first_dfirm_id,
+             max(dfirm_id) AS last_dfirm_id,
+             string_agg(DISTINCT flood_zone, ',' ORDER BY flood_zone) AS flood_zones,
+             string_agg(DISTINCT sfha_tf, ',' ORDER BY sfha_tf) AS sfha_values
+      FROM flood_hazard_zones;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             min(oid) AS first_oid,
+             max(oid) AS last_oid,
+             min(dfirm_id) AS first_dfirm_id,
+             max(dfirm_id) AS last_dfirm_id,
+             string_agg(DISTINCT flood_zone, ',' ORDER BY flood_zone) AS flood_zones,
+             string_agg(DISTINCT sfha_tf, ',' ORDER BY sfha_tf) AS sfha_values
+      FROM odd.fema_nfhl.latest.flood_hazard_zones;
+release:
+  latest:
+    method: static-arcgis-rest-query
+    url: https://services8.arcgis.com/yZMpWjUY470LlO5I/arcgis/rest/services/fema_nfhl/FeatureServer/0
+discovery:
+  namespace: odd.fema_nfhl.latest
+  discover_sql: |
+    SELECT 'flood_hazard_zones' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(features) AS feature
+              FROM read_json(''https://services8.arcgis.com/yZMpWjUY470LlO5I/arcgis/rest/services/fema_nfhl/FeatureServer/0/query?f=json&where=1%3D1&outFields=agol_objectid%2CDFIRM_ID%2CFLD_AR_ID%2CFLD_ZONE%2CSFHA_TF%2CSTATIC_BFE&returnGeometry=false&orderByFields=agol_objectid&resultRecordCount=10'')
+            )
+            SELECT feature.attributes.agol_objectid AS oid,
+                   feature.attributes.DFIRM_ID AS dfirm_id,
+                   feature.attributes.FLD_AR_ID AS flood_area_id,
+                   feature.attributes.FLD_ZONE AS flood_zone,
+                   feature.attributes.SFHA_TF AS sfha_tf,
+                   feature.attributes.STATIC_BFE AS static_bfe
+            FROM raw
+            ORDER BY oid' AS path;
