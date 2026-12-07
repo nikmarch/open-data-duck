@@ -58,6 +58,8 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert not (output_dir / "terminal.js").exists()
     assert not (output_dir / "demo-recipes.json").exists()
     assert (output_dir / ".nojekyll").exists()
+    assert (output_dir / "assets" / "demo" / "odd-noaa-join.webm").exists()
+    assert (output_dir / "assets" / "demo" / "odd-noaa-join.sql").exists()
 
     parser = LinkAndAssetParser()
     parser.feed(index.read_text(encoding="utf-8"))
@@ -67,6 +69,7 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert (output_dir / "assets" / "brand" / "odd-wordmark.svg").exists()
     assert (output_dir / "assets" / "brand" / "odd-icon.svg").exists()
     assert parser.scripts == set()
+    assert "#real-work-demo" in parser.links
     assert "#plugin-api" in parser.links
     assert "#source-catalog" in parser.links
     assert "#try-it" not in parser.links
@@ -102,10 +105,42 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "demo-recipes.json" not in index
     assert "Demo playback" not in index
     assert "Try the terminal" not in index
-    assert "<video" not in index
     assert "<iframe" not in index
     assert "<canvas" not in index
     assert "@keyframes terminal-type" not in styles
+
+
+def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
+    index = render_site_index_html(load_sources(Path("registry/sources.yml")))
+    parser = LinkAndAssetParser()
+    parser.feed(index)
+
+    assert "id=\"real-work-demo\"" in index
+    assert "Real work demo" in index
+    assert "assets/demo/odd-noaa-join.webm" in index
+    assert "assets/demo/odd-noaa-join-poster.svg" in index
+    assert "assets/demo/odd-noaa-join.sql" in index
+    assert "assets/demo/odd-noaa-join-transcript.txt" in index
+    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in index
+    assert "FROM odd.tables" in index
+    assert "JOIN odd.noaa.latest.storm_events_fatalities" in index
+    assert "odd.noaa.latest.storm_events_details" in index
+    assert "odd.noaa.latest.storm_events_fatalities" in index
+    assert "source CSV paths stay behind the plugin" in index
+    assert "terminal.js" not in index
+    assert "demo-recipes.json" not in index
+    assert "assets/demo/odd-noaa-join.sql" in parser.links
+    assert "assets/demo/odd-noaa-join-transcript.txt" in parser.links
+
+    sql = Path("site/assets/demo/odd-noaa-join.sql").read_text(encoding="utf-8")
+    transcript = Path("site/assets/demo/odd-noaa-join-transcript.txt").read_text(encoding="utf-8")
+    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in sql
+    assert "FROM odd.index" in sql
+    assert "FROM odd.tables" in sql
+    assert "JOIN odd.noaa.latest.storm_events_fatalities" in sql
+    assert "FROM read_csv" not in sql
+    assert "read_csv(" not in sql
+    assert "CALIFORNIA   Excessive Heat" in transcript
 
 
 def test_pages_site_is_rendered_from_split_registry() -> None:
