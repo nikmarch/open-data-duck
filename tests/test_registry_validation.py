@@ -1491,6 +1491,69 @@ def test_project_bts_transtats_on_time_performance_uses_zipfs_behind_facade() ->
     assert "u.s. dot web policies" in rendered_metadata
 
 
+def test_project_bls_qcew_annual_singlefile_uses_zipfs_csv_facade_metadata() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "bls.qcew-annual-singlefile")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "U.S. Bureau of Labor Statistics Quarterly Census of Employment and Wages"
+    assert source["license_url"] == "https://www.bls.gov/bls/linksite.htm"
+    assert source["requirements"] == {"duckdb_extensions": [{"name": "zipfs", "repository": "community"}]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert source["release"]["latest"] == {
+        "method": "static-zip-member",
+        "url": "https://data.bls.gov/cew/data/files/2025/csv/2025_annual_singlefile.zip",
+    }
+    assert source["discovery"] == {
+        "namespace": "odd.bls_qcew.latest",
+        "discover_sql": (
+            "SELECT 'annual_singlefile' AS name,\n"
+            "       'read_csv_auto' AS reader,\n"
+            "       'zip://https://data.bls.gov/cew/data/files/2025/csv/2025_annual_singlefile.zip/2025.annual.singlefile.csv' AS path,\n"
+            "       NULL AS layer,\n"
+            '       \'{"all_varchar":false,"ignore_errors":true}\' AS reader_options;\n'
+        ),
+    }
+    assert table["id"] == "annual_singlefile"
+    assert table["ref"] == "odd.bls_qcew.latest.annual_singlefile"
+    assert validation["id"] == table["ref"]
+    assert "read_csv_auto('zip://https://data.bls.gov/cew/data/files/2025/csv/2025_annual_singlefile.zip" in validation[
+        "direct_sql"
+    ]
+    assert "FROM odd.bls_qcew.latest.annual_singlefile" in validation["odd_sql"]
+    assert "area_fips = '01000'" in validation["odd_sql"]
+    assert "industry_code = '10'" in validation["odd_sql"]
+    assert "year = 2025" in validation["odd_sql"]
+    assert table["columns_hint"]["annual_avg_estabs"] == "Annual average number of establishments."
+    assert table["columns_hint"]["total_annual_wages"] == "Total annual wages in dollars."
+    assert any("area FIPS" in item for item in table["ask_for"])
+    assert any("annual single-file" in item for item in table["ask_for"])
+    assert "community zipfs behind the facade" in rendered_metadata
+    assert "2025 annual singlefile zip" in rendered_metadata
+    assert "multiple layouts and historical formats" in rendered_metadata
+    assert "cite bls qcew" in rendered_metadata
+
+
 def test_project_bls_laus_series_observations_exposes_fixed_api_smoke_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "bls.laus-series-observations")
