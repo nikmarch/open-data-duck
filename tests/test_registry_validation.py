@@ -663,11 +663,17 @@ def test_project_registry_has_no_redundant_source_attributes_or_duckdb_junk_draw
             assert table["description"].strip(), f"{source['id']}:{table.get('id')}"
 
 
-def test_non_commercial_biodiversity_sources_stay_metadata_only_until_license_review() -> None:
+def test_non_commercial_sources_stay_metadata_only_until_license_review() -> None:
     registry = load_project_registry()
     sources = {source["id"]: source for source in registry["sources"]}
 
-    for source_id in ["gbif.occurrence", "obis.occurrence"]:
+    source_expectations = {
+        "gbif.occurrence": ["cc-by-nc", "license-policy review", "metadata-only"],
+        "obis.occurrence": ["cc-by-nc", "license-policy review", "metadata-only"],
+        "ookla.performance-tiles": ["cc by-nc-sa", "non-commercial", "share-alike", "metadata-only"],
+    }
+
+    for source_id, expected_warning_fragments in source_expectations.items():
         source = sources[source_id]
         table = source["tables"][0]
         warnings = "\n".join(table.get("warnings", [])).casefold()
@@ -678,9 +684,8 @@ def test_non_commercial_biodiversity_sources_stay_metadata_only_until_license_re
         assert "release" not in source
         assert "ref" not in table
         assert "validations" not in table
-        assert "cc-by-nc" in warnings
-        assert "license-policy review" in warnings
-        assert "metadata-only" in warnings
+        for fragment in expected_warning_fragments:
+            assert fragment in warnings
 
 
 def test_seed_validation_pairs_use_odd_ids_and_direct_sql_contract() -> None:
@@ -814,6 +819,148 @@ def test_known_table_validation_queries_preserve_direct_readers_and_facades() ->
     assert "read_csv_auto" in cms_sql
     assert "from odd.cms.latest.medicare_monthly_enrollment" in cms_sql
 
+    cms_physician_sql = all_validation_sql(by_id["cms.medicare-physician-provider-service"])
+    assert "read_json('https://data.cms.gov/data.json'" in cms_physician_sql
+    assert "read_csv_auto" in cms_physician_sql
+    assert "from odd.cms.latest.medicare_physician_provider_service" in cms_physician_sql
+
+    census_cbp_sql = all_validation_sql(by_id["census.cbp"])
+    assert "read_csv_auto" in census_cbp_sql
+    assert "www2.census.gov/programs-surveys/cbp/datasets/2023/cbp23co.zip" in census_cbp_sql
+    assert "from odd.census_cbp.latest.county_business_patterns_county" in census_cbp_sql
+    assert "fipscty = '170'" in census_cbp_sql
+
+    census_lehd_sql = all_validation_sql(by_id["census.lehd-lodes"])
+    assert "read_csv_auto" in census_lehd_sql
+    assert "lehd.ces.census.gov/data/lodes/lodes8/al/od/al_od_main_jt00_2024.csv.gz" in census_lehd_sql
+    assert "from odd.census_lehd_lodes.latest.origin_destination_main" in census_lehd_sql
+    assert "from odd.census_lehd_lodes.latest.residence_area_characteristics" in census_lehd_sql
+    assert "from odd.census_lehd_lodes.latest.workplace_area_characteristics" in census_lehd_sql
+
+
+def test_project_census_lehd_lodes_uses_fixed_gzip_csv_facade_samples() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "census.lehd-lodes")
+    tables = {table["id"]: table for table in source["tables"]}
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            "\n".join("\n".join(table.get("warnings", [])) for table in tables.values()),
+            "\n".join("\n".join(table.get("ask_for", [])) for table in tables.values()),
+            "\n".join(validation["direct_sql"] for table in tables.values() for validation in table["validations"]),
+            "\n".join(validation["odd_sql"] for table in tables.values() for validation in table["validations"]),
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "U.S. Census Bureau Center for Economic Studies / Longitudinal Employer-Household Dynamics"
+    assert source["license_url"] == "https://lehd.ces.census.gov/data/"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert source["release"]["latest"] == {
+        "method": "static-gzip-csv-samples",
+        "url": "https://lehd.ces.census.gov/data/#lodes",
+    }
+    assert source["discovery"]["namespace"] == "odd.census_lehd_lodes.latest"
+    assert "al_od_main_JT00_2024.csv.gz" in source["discovery"]["discover_sql"]
+    assert "al_rac_S000_JT00_2024.csv.gz" in source["discovery"]["discover_sql"]
+    assert "al_wac_S000_JT00_2016.csv.gz" in source["discovery"]["discover_sql"]
+    assert '\'{"compression":"gzip","sample_size":20000}\' AS reader_options' in source["discovery"]["discover_sql"]
+    assert set(tables) == {
+        "origin_destination_main",
+        "residence_area_characteristics",
+        "workplace_area_characteristics",
+    }
+
+    expected_refs = {
+        "origin_destination_main": "odd.census_lehd_lodes.latest.origin_destination_main",
+        "residence_area_characteristics": "odd.census_lehd_lodes.latest.residence_area_characteristics",
+        "workplace_area_characteristics": "odd.census_lehd_lodes.latest.workplace_area_characteristics",
+    }
+    for table_id, expected_ref in expected_refs.items():
+        table = tables[table_id]
+        validation = table["validations"][0]
+        assert table["ref"] == expected_ref
+        assert validation["id"] == expected_ref
+        assert "compression = 'gzip'" in validation["direct_sql"]
+        assert f"FROM {expected_ref}" in validation["odd_sql"]
+
+    assert tables["origin_destination_main"]["columns_hint"]["w_geocode"] == "Workplace Census block GEOID."
+    assert tables["residence_area_characteristics"]["columns_hint"]["h_geocode"] == "Home Census block GEOID."
+    assert tables["workplace_area_characteristics"]["columns_hint"]["CFA01"].startswith("Jobs at firms age")
+    assert "fixed alabama 2024 od main jt00 validation sample" in rendered_metadata
+    assert "fixed alabama 2016 wac s000 jt00 validation sample" in rendered_metadata
+    assert "state abbreviation" in rendered_metadata
+    assert "parameterized lodes" in rendered_metadata
+    assert "nonsampling error" in rendered_metadata
+
+
+def test_project_census_cbp_uses_zipfs_county_csv_facade_metadata() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "census.cbp")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "U.S. Census Bureau County Business Patterns"
+    assert source["license_url"] == "https://www.census.gov/about/policies/copyright.html"
+    assert source["requirements"] == {"duckdb_extensions": [{"name": "zipfs", "repository": "community"}]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert source["release"]["latest"] == {
+        "method": "static-zip-member",
+        "url": "https://www2.census.gov/programs-surveys/cbp/datasets/2023/cbp23co.zip",
+    }
+    assert source["discovery"] == {
+        "namespace": "odd.census_cbp.latest",
+        "discover_sql": (
+            "SELECT 'county_business_patterns_county' AS name,\n"
+            "       'read_csv_auto' AS reader,\n"
+            "       'zip://https://www2.census.gov/programs-surveys/cbp/datasets/2023/cbp23co.zip/cbp23co.txt' AS path,\n"
+            "       NULL AS layer,\n"
+            '       \'{"header":true,"sample_size":20000}\' AS reader_options;\n'
+        ),
+    }
+    assert table["id"] == "county_business_patterns_county"
+    assert table["ref"] == "odd.census_cbp.latest.county_business_patterns_county"
+    assert validation["id"] == table["ref"]
+    assert "read_csv_auto(" in validation["direct_sql"]
+    assert "cbp23co.zip/cbp23co.txt" in validation["direct_sql"]
+    assert "FROM odd.census_cbp.latest.county_business_patterns_county" in validation["odd_sql"]
+    assert "fipstate = '02'" in validation["odd_sql"]
+    assert "fipscty = '170'" in validation["odd_sql"]
+    assert "naics = '------'" in validation["odd_sql"]
+    assert table["columns_hint"]["naics"].startswith("NAICS industry code")
+    assert table["columns_hint"]["emp"] == "Employment during the week of March 12."
+    assert table["columns_hint"]["qp1"] == "First-quarter payroll in thousands of dollars."
+    assert any("reference year" in item for item in table["ask_for"])
+    assert any("geography level/file" in item for item in table["ask_for"])
+    assert "community zipfs behind the facade" in rendered_metadata
+    assert "2023 county csv as the latest smoke path" in rendered_metadata
+    assert "payroll fields qp1 and ap are published in thousands" in rendered_metadata
+    assert "noise/suppression flag columns" in rendered_metadata
+    assert "matanuska" not in rendered_metadata
+
 
 def test_project_cms_medicare_monthly_enrollment_uses_dcat_latest_csv_facade_metadata() -> None:
     registry = load_project_registry()
@@ -880,6 +1027,73 @@ def test_project_cms_medicare_monthly_enrollment_uses_dcat_latest_csv_facade_met
     assert "month values are names" in rendered_metadata
     assert "try_cast" in rendered_metadata
     assert "row_count=7" in rendered_metadata
+
+
+def test_project_cms_medicare_physician_provider_service_uses_dcat_latest_csv_facade_metadata() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "cms.medicare-physician-provider-service")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "dcat"
+    assert source["license_url"] == "https://www.usa.gov/government-works"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert table["id"] == "medicare_physician_provider_service"
+    assert table["ref"] == "odd.cms.latest.medicare_physician_provider_service"
+    assert validation["id"] == table["ref"]
+    assert "read_json('https://data.cms.gov/data.json'" in validation["direct_sql"]
+    assert "read_csv_auto(getvariable('cms_medicare_physician_provider_service_csv_url'), sample_size = 20480)" in validation["direct_sql"]
+    assert "FROM odd.cms.latest.medicare_physician_provider_service" in validation["odd_sql"]
+    assert source["release"]["latest"] == {
+        "method": "dcat-latest-csv",
+        "url": "https://data.cms.gov/data.json",
+    }
+    assert source["discovery"] == {
+        "namespace": "odd.cms.latest",
+        "discover_sql": (
+            "WITH datasets AS (\n"
+            "  SELECT unnest(dataset) AS d\n"
+            "  FROM read_json('https://data.cms.gov/data.json', maximum_object_size = 50000000)\n"
+            "), distributions AS (\n"
+            "  SELECT d.title AS title, d.modified AS modified, unnest(d.distribution) AS dist\n"
+            "  FROM datasets\n"
+            "  WHERE d.title LIKE 'Medicare Physician & Other Practitioners - by Provider and Service : %'\n"
+            ")\n"
+            "SELECT 'medicare_physician_provider_service' AS name,\n"
+            "       'read_csv_auto' AS reader,\n"
+            "       dist.downloadURL AS path\n"
+            "FROM distributions\n"
+            "WHERE dist.format = 'CSV'\n"
+            "  AND dist.downloadURL IS NOT NULL\n"
+            "ORDER BY modified DESC, title DESC\n"
+            "LIMIT 1;\n"
+        ),
+    }
+    assert "hcpcs code" in rendered_metadata
+    assert "provider geography" in rendered_metadata
+    assert "provider npi" in rendered_metadata
+    assert "fee-for-service part b" in rendered_metadata
+    assert "sample_rows=1379" in rendered_metadata
+    assert "bene_sum=114740" in rendered_metadata
 
 
 def test_project_nps_visitor_use_statistics_exposes_bounded_csv_facade_validations() -> None:
@@ -986,6 +1200,57 @@ def test_project_usgs_gnis_uses_geopackage_domestic_names_metadata() -> None:
     assert "american samoa" in rendered_metadata
     assert "feature_id 1388627" in rendered_metadata
     assert "domesticnames" in rendered_metadata
+
+
+def test_project_irs_soi_zip_code_income_exposes_static_csv_facade_validation() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "irs.soi.zip-code-income")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "Internal Revenue Service Statistics of Income Division"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert source["release"]["latest"] == {
+        "method": "static-current-year-csv",
+        "url": "https://www.irs.gov/pub/irs-soi/23zpallagi.csv",
+        "resolve_sql": "SELECT '2023' AS release;\n",
+    }
+    assert source["release"]["pinned"]["duckdb_setting"] == "irs_soi_tax_year"
+    assert source["discovery"]["namespace"] == "odd.irs_soi.latest"
+    assert table["id"] == "individual_income_tax_zip_code_agi"
+    assert table["ref"] == "odd.irs_soi.latest.individual_income_tax_zip_code_agi"
+    assert validation["id"] == table["ref"]
+    assert "read_csv_auto('https://www.irs.gov/pub/irs-soi/23zpallagi.csv" in validation["direct_sql"]
+    assert "FROM odd.irs_soi.latest.individual_income_tax_zip_code_agi" in validation["odd_sql"]
+    assert "zipcode = '99501'" in validation["odd_sql"]
+    assert "'read_csv_auto' AS reader" in source["discovery"]["discover_sql"]
+    assert "'https://www.irs.gov/pub/irs-soi/' || tax_year_short || 'zpallagi.csv'" in source["discovery"][
+        "discover_sql"
+    ]
+    assert "mailing zips, not census geographies" in rendered_metadata
+    assert "thousands of dollars" in rendered_metadata
+    assert "return counts" in rendered_metadata
+    assert "agi-size classes" in rendered_metadata
 
 
 def test_project_geonames_daily_dumps_uses_zipfs_behind_facade() -> None:
