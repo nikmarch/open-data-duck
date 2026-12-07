@@ -11,9 +11,9 @@ The first path is the recommended spike for real open-data questions. The second
 
 The most practical generic DuckDB MCP server today is MotherDuck's local server, published as `mcp-server-motherduck`. It supports local DuckDB, stdio and HTTP transports, result caps, query timeout, and startup SQL.
 
-Compatibility note: the ODD pre-community repository currently publishes DuckDB `v2.0.0` extension artifacts. A query MCP server must run a DuckDB runtime that can load those artifacts, or ODD must publish artifacts for that server's DuckDB version. In the current smoke test, `mcp-server-motherduck==1.1.1` used DuckDB `v1.5.6` and failed to install ODD from the custom repository because no `v1.5.6` ODD artifact exists. The same SQL succeeds in DuckDB `v2.0.0`, so the remaining gap is MCP server/runtime packaging, not the ODD facade SQL.
+Compatibility note: these examples show the normal community-extension install path. Until ODD is accepted into DuckDB community extensions, use the temporary GitHub Pages repository from the README instead, and make sure the MCP server's DuckDB runtime matches a published ODD artifact version. In the current smoke test, `mcp-server-motherduck==1.1.1` used DuckDB `v1.5.6` while ODD only published `v2.0.0` artifacts.
 
-Use startup SQL to install/load ODD and attach the ODD catalog once the MCP server's DuckDB runtime matches an ODD artifact version:
+Use startup SQL to install/load ODD and attach the ODD catalog:
 
 ```bash
 uvx mcp-server-motherduck \
@@ -23,9 +23,8 @@ uvx mcp-server-motherduck \
   --max-chars 50000 \
   --query-timeout 30 \
   --init-sql "
-    FORCE INSTALL open_data_duck FROM 'https://nikmarch.github.io/open-data-duck/extensions';
+    INSTALL open_data_duck FROM community;
     LOAD open_data_duck;
-    SET s3_region='us-west-2';
     ATTACH ':memory:' AS odd (TYPE open_data_duck);
   "
 ```
@@ -42,7 +41,7 @@ claude mcp add --scope user odd-duckdb --transport stdio -- \
     --max-rows 100 \
     --max-chars 50000 \
     --query-timeout 30 \
-    --init-sql "FORCE INSTALL open_data_duck FROM 'https://nikmarch.github.io/open-data-duck/extensions'; LOAD open_data_duck; SET s3_region='us-west-2'; ATTACH ':memory:' AS odd (TYPE open_data_duck);"
+    --init-sql "INSTALL open_data_duck FROM community; LOAD open_data_duck; ATTACH ':memory:' AS odd (TYPE open_data_duck);"
 ```
 
 ### Hermes
@@ -66,9 +65,8 @@ mcp_servers:
       - "30"
       - --init-sql
       - >-
-        FORCE INSTALL open_data_duck FROM 'https://nikmarch.github.io/open-data-duck/extensions';
+        INSTALL open_data_duck FROM community;
         LOAD open_data_duck;
-        SET s3_region='us-west-2';
         ATTACH ':memory:' AS odd (TYPE open_data_duck);
 ```
 

@@ -501,6 +501,8 @@ struct OpenDataTable {
 	string layer;
 	//! Optional JSON object of safe named arguments passed to CSV-backed readers.
 	string reader_options;
+	//! Optional JSON object of safe DuckDB session settings ODD applies before binding the reader.
+	string table_options;
 };
 
 struct DiscoveredTables {
@@ -598,9 +600,11 @@ static string ResolveAuthenticatedSql(ClientContext &context, const OpenDataSour
 //! different release (SET VARIABLE ...) gets its own cache entry.
 //!
 //! Discovery rows are positional for compatibility:
-//!   name, reader, path[, layer[, reader_options_json]]
+//!   name, reader, path[, layer[, reader_options_json[, table_options_json]]]
 //! `layer` is only applied to ST_Read. `reader_options_json` is a source-controlled
-//! JSON object of whitelisted named arguments for CSV readers.
+//! JSON object of whitelisted named arguments for CSV readers. `table_options_json`
+//! is a source-controlled JSON object of whitelisted session settings ODD applies
+//! before binding the reader, for example `s3_region` for public S3 facade tables.
 static DiscoveredTables DiscoverTables(ClientContext &context, const OpenDataSource &source) {
 	if (source.tables_discover_sql.empty()) {
 		throw InvalidInputException("open_data_duck: source '%s' has no discovery.discover_sql", source.id);
@@ -645,6 +649,9 @@ static DiscoveredTables DiscoverTables(ClientContext &context, const OpenDataSou
 		}
 		if (query_result->ColumnCount() >= 5) {
 			table.reader_options = row.IsNull(4) ? string() : row.GetValue<string>(4);
+		}
+		if (query_result->ColumnCount() >= 6) {
+			table.table_options = row.IsNull(5) ? string() : row.GetValue<string>(5);
 		}
 		if (table.name.empty() || table.path.empty()) {
 			continue;
@@ -1286,6 +1293,82 @@ static void AppendReaderOptions(const string &source_id, const OpenDataTable &ta
 	});
 }
 
+static bool IsSafeS3Region(const string &region) {
+	if (region.empty()) {
+		return false;
+	}
+	for (auto c : region) {
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static string TableSecretName(const string &source_id, const string &table_name) {
+	string secret_name = "open_data_duck_";
+	for (auto c : source_id + "_" + table_name) {
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			secret_name.push_back(char(std::tolower(static_cast<unsigned char>(c))));
+		} else {
+			secret_name.push_back('_');
+		}
+	}
+	return secret_name;
+}
+
+static string S3ScopeForPath(const string &path) {
+	if (!StringUtil::StartsWith(path, "s3://")) {
+		return string();
+	}
+	auto slash = path.find('/', 5);
+	if (slash == string::npos) {
+		return path;
+	}
+	return path.substr(0, slash);
+}
+
+static void ApplyTableOptions(ClientContext &context, const string &source_id, const OpenDataTable &table) {
+	auto options = Stripped(table.table_options);
+	if (options.empty()) {
+		return;
+	}
+	auto document = JSONDocument::Parse(options.c_str(), options.size());
+	auto root = document->GetRoot();
+	if (!root.IsObject()) {
+		throw InvalidInputException("open_data_duck: source '%s' table '%s' table options must be a JSON object", source_id,
+		                            table.name);
+	}
+	root.IterateObject([&](const string &key, JSONValue value) {
+		auto option = StringUtil::Lower(Stripped(key));
+		if (option != "s3_region") {
+			throw InvalidInputException("open_data_duck: source '%s' table '%s' has unsafe table option '%s'", source_id,
+			                            table.name, key);
+		}
+		if (!value.IsString()) {
+			throw InvalidInputException("open_data_duck: source '%s' table '%s' table option '%s' must be a string",
+			                            source_id, table.name, key);
+		}
+		auto region = Stripped(value.GetString());
+		if (!IsSafeS3Region(region)) {
+			throw InvalidInputException("open_data_duck: source '%s' table '%s' declares invalid s3_region '%s'", source_id,
+			                            table.name, region);
+		}
+		auto scope = S3ScopeForPath(table.path);
+		if (scope.empty()) {
+			throw InvalidInputException("open_data_duck: source '%s' table '%s' declares s3_region for non-S3 path", source_id,
+			                            table.name);
+		}
+		auto result = context.Query("CREATE OR REPLACE TEMP SECRET " + TableSecretName(source_id, table.name) +
+		                            " (TYPE S3, PROVIDER config, REGION '" + region + "', SCOPE '" + scope + "')",
+		                            QueryParameters());
+		if (result->HasError()) {
+			throw InvalidInputException("open_data_duck: could not create S3 region secret for source '%s' table '%s': %s",
+			                            source_id, table.name, result->GetError());
+		}
+	});
+}
+
 static unique_ptr<TableRef> OpenDataDuckReplacementScan(ClientContext &context, ReplacementScanInput &input,
                                                         optional_ptr<ReplacementScanData> data) {
 	auto table_name = ReplacementScan::GetFullPath(input);
@@ -1326,6 +1409,7 @@ static unique_ptr<TableRef> OpenDataDuckReplacementScan(ClientContext &context, 
 				return SqlQueryReplacement(context, source, table);
 			}
 			EnsureSourceExtensions(context, source);
+			ApplyTableOptions(context, source.id, table);
 			auto table_function = make_uniq<TableFunctionRef>();
 			vector<FunctionArgument> children;
 			children.emplace_back(ConstantExpression::String(ResolveAuthenticatedPath(context, source, table.path)));

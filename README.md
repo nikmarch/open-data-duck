@@ -39,10 +39,6 @@ After loading the extension, attach the virtual ODD catalog and query table faca
 ```sql
 LOAD open_data_duck;
 
--- Overture Maps public S3 data lives in us-west-2.
--- Set this before the first Overture query to avoid S3 region retry warnings.
-SET s3_region='us-west-2';
-
 -- Attach the virtual ODD catalog.
 ATTACH ':memory:' AS odd (TYPE open_data_duck);
 

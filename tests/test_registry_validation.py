@@ -484,6 +484,16 @@ def test_project_registry_meets_seed_source_targets() -> None:
     assert sum(source_id.startswith("aws.") for source_id in source_ids) >= 3
 
 
+def test_overture_discovery_declares_s3_region_for_facade_tables() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "overture.maps.release")
+    discover_sql = source["discovery"]["discover_sql"]
+
+    assert "'{\"s3_region\":\"us-west-2\"}' AS table_options" in discover_sql
+    assert "NULL AS reader_options" in discover_sql
+    assert "s3://\\1/" in discover_sql
+
+
 def test_census_acs_api_source_exposes_keyed_flattened_facade_validation() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "census.acs-api")

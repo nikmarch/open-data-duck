@@ -221,7 +221,6 @@ INSTALL httpfs;
 INSTALL spatial;
 LOAD httpfs;
 LOAD spatial;
-SET s3_region='us-west-2';
 SET geometry_always_xy = true;
 COPY (
   WITH params AS (
