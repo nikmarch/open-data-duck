@@ -1491,6 +1491,44 @@ def test_project_bts_transtats_on_time_performance_uses_zipfs_behind_facade() ->
     assert "u.s. dot web policies" in rendered_metadata
 
 
+def test_project_openstreetmap_planet_extracts_stays_metadata_only_until_pbf_facade_design() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "openstreetmap.planet-extracts")
+    table = source["tables"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+        ]
+    ).casefold()
+
+    assert source["status"] == "connector-blocked"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "OpenStreetMap Foundation / OpenStreetMap contributors"
+    assert source["license_url"] == "https://www.openstreetmap.org/copyright"
+    assert source["requirements"] == {"duckdb_extensions": ["spatial"]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert "discovery" not in source
+    assert "release" not in source
+    assert table["id"] == "features"
+    assert "ref" not in table
+    assert "validations" not in table
+    assert "odbl" in rendered_metadata
+    assert "share-alike" in rendered_metadata
+    assert ".osm.pbf" in rendered_metadata
+    assert "st_readosm" in rendered_metadata
+    assert "raw pbf nodes, ways, and relations" in rendered_metadata
+    assert "metadata-only" in rendered_metadata
+
+
 def test_project_bls_qcew_annual_singlefile_uses_zipfs_csv_facade_metadata() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "bls.qcew-annual-singlefile")
