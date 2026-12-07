@@ -2,21 +2,93 @@
 # Canonical source files live one-per-file to keep source PRs additive.
 id: arcgis.census.tigerweb.state-county
 name: U.S. Census TIGERweb state and county layers
-status: connector-blocked
+status: candidate
 source_type: arcgis
 authority: U.S. Census Bureau
 license_url: https://www.census.gov/data/developers/about/terms-of-service.html
-attribution: U.S. Census Bureau TIGERweb.
+attribution: U.S. Census Bureau TIGERweb; do not imply Census Bureau endorsement.
 requirements:
   duckdb_extensions:
-  - arcgis
+  - httpfs
 tables:
 - id: county_boundaries
-  description: TIGERweb state/county boundary layer features. One row per ArcGIS boundary
-    feature.
+  ref: odd.census_tigerweb.latest.county_boundaries
+  description: TIGERweb county and county-equivalent boundary attributes from the State/County ArcGIS layer. One row is one county or county-equivalent feature in a bounded Alaska REST sample.
+  columns_hint:
+    oid: TIGERweb object identifier for the ArcGIS feature.
+    geoid: Five-character Census county GEOID.
+    statefp: Two-character Census state FIPS code.
+    countyfp: Three-character Census county FIPS code.
+    name: County or county-equivalent display name.
+    basename: County or county-equivalent base name without legal/statistical area suffix.
+    arealand: Land area in square meters.
+    areawater: Water area in square meters.
   ask_for:
-  - state or county
-  - fields
-  - whether geometry is needed
+  - state FIPS code or other bounded geography before broadening beyond the validation sample
+  - whether geometry is needed; this facade intentionally starts with attributes only
+  - fields needed from the TIGERweb county layer
   warnings:
-  - Connector is blocked; use REST pagination until ArcGIS support is stable.
+  - Facade uses a bounded ArcGIS REST JSON sample for Alaska counties with returnGeometry=false so queries stay small and deterministic.
+  - Full TIGERweb layers require pagination and geometry handling before ODD should expose unbounded national feature scans.
+  - Use the existing Census cartographic boundary facade when generalized county polygons are needed.
+  - "Smoke sample: Alaska county rows returned row_count=30, first_geoid=02013, last_geoid=02290 on 2026-12-07."
+  validations:
+  - id: odd.census_tigerweb.latest.county_boundaries
+    description: Compare the Census TIGERweb ArcGIS REST facade with the direct bounded JSON query for a stable Alaska county sample.
+    release: latest
+    compare: exact
+    order_by:
+    - row_count
+    limit: 1
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(features) AS feature
+        FROM read_json('https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/1/query?f=json&where=STATE%3D%2702%27&outFields=OID%2CGEOID%2CNAME%2CBASENAME%2CSTATE%2CCOUNTY%2CAREALAND%2CAREAWATER&returnGeometry=false&orderByFields=GEOID&resultRecordCount=100')
+      ), county_boundaries AS (
+        SELECT feature.attributes.OID AS oid,
+               feature.attributes.GEOID AS geoid,
+               feature.attributes.STATE AS statefp,
+               feature.attributes.COUNTY AS countyfp,
+               feature.attributes.NAME AS name,
+               feature.attributes.BASENAME AS basename,
+               feature.attributes.AREALAND AS arealand,
+               feature.attributes.AREAWATER AS areawater
+        FROM raw
+      )
+      SELECT count(*) AS row_count,
+             min(geoid) AS first_geoid,
+             max(geoid) AS last_geoid,
+             CAST(sum(arealand) AS BIGINT) AS total_arealand
+      FROM county_boundaries;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             min(geoid) AS first_geoid,
+             max(geoid) AS last_geoid,
+             CAST(sum(arealand) AS BIGINT) AS total_arealand
+      FROM odd.census_tigerweb.latest.county_boundaries;
+release:
+  latest:
+    method: static-arcgis-rest-query
+    url: https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/1
+discovery:
+  namespace: odd.census_tigerweb.latest
+  discover_sql: |
+    SELECT 'county_boundaries' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(features) AS feature
+              FROM read_json(''https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/1/query?f=json&where=STATE%3D%2702%27&outFields=OID%2CGEOID%2CNAME%2CBASENAME%2CSTATE%2CCOUNTY%2CAREALAND%2CAREAWATER&returnGeometry=false&orderByFields=GEOID&resultRecordCount=100'')
+            )
+            SELECT feature.attributes.OID AS oid,
+                   feature.attributes.GEOID AS geoid,
+                   feature.attributes.STATE AS statefp,
+                   feature.attributes.COUNTY AS countyfp,
+                   feature.attributes.NAME AS name,
+                   feature.attributes.BASENAME AS basename,
+                   feature.attributes.AREALAND AS arealand,
+                   feature.attributes.AREAWATER AS areawater
+            FROM raw
+            ORDER BY geoid' AS path;
