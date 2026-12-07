@@ -1529,6 +1529,46 @@ def test_project_openstreetmap_planet_extracts_stays_metadata_only_until_pbf_fac
     assert "metadata-only" in rendered_metadata
 
 
+def test_project_commoncrawl_web_crawl_archives_stays_metadata_only_until_warc_facade_design() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "commoncrawl.web-crawl-archives")
+    tables = {table["id"]: table for table in source["tables"]}
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            "\n".join(table["description"] for table in tables.values()),
+            "\n".join("\n".join(table.get("ask_for", [])) for table in tables.values()),
+            "\n".join("\n".join(table.get("warnings", [])) for table in tables.values()),
+            "\n".join("\n".join(table.get("columns_hint", {}).values()) for table in tables.values()),
+        ]
+    ).casefold()
+
+    assert source["status"] == "connector-blocked"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "Common Crawl Foundation"
+    assert source["license_url"] == "https://commoncrawl.org/terms-of-use/"
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert "discovery" not in source
+    assert "release" not in source
+    assert set(tables) == {"wet_records", "warc_metadata"}
+    for table in tables.values():
+        assert "ref" not in table
+        assert "validations" not in table
+    assert "warc" in rendered_metadata
+    assert "wet" in rendered_metadata
+    assert "wat" in rendered_metadata
+    assert "first-class duckdb table formats" in rendered_metadata
+    assert "crawled web content" in rendered_metadata
+    assert "copyright" in rendered_metadata
+    assert "privacy" in rendered_metadata
+    assert "metadata-only" in rendered_metadata
+
+
 def test_project_bls_qcew_annual_singlefile_uses_zipfs_csv_facade_metadata() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "bls.qcew-annual-singlefile")
