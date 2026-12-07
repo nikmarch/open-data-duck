@@ -1432,6 +1432,65 @@ def test_project_gdelt_events_uses_zipfs_behind_facade() -> None:
     assert "cite the gdelt project" in rendered_metadata
 
 
+def test_project_bts_transtats_on_time_performance_uses_zipfs_behind_facade() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "bts.transtats-on-time-performance")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "U.S. Department of Transportation Bureau of Transportation Statistics / TranStats"
+    assert source["license_url"] == "https://www.transportation.gov/web-policies"
+    assert source["requirements"] == {"duckdb_extensions": [{"name": "zipfs", "repository": "community"}]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert source["release"]["latest"] == {
+        "method": "static-zip-member",
+        "url": "https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2026_9.zip",
+    }
+    assert source["discovery"]["namespace"] == "odd.bts_transtats.latest"
+    assert table["id"] == "on_time_performance"
+    assert table["ref"] == "odd.bts_transtats.latest.on_time_performance"
+    assert validation["id"] == table["ref"]
+    assert "read_csv_auto('zip://https://transtats.bts.gov/prezip/on_time_reporting_carrier" in validation[
+        "direct_sql"
+    ].casefold()
+    assert "FROM odd.bts_transtats.latest.on_time_performance" in validation["odd_sql"]
+    assert "FlightDate = DATE '2026-09-09'" in validation["odd_sql"]
+    assert "Reporting_Airline = 'DL'" in validation["odd_sql"]
+    assert "read_csv_auto" in source["discovery"]["discover_sql"]
+    assert "zip://https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier" in source["discovery"]["discover_sql"]
+    assert '"all_varchar":false' in source["discovery"]["discover_sql"]
+    assert '"ignore_errors":true' in source["discovery"]["discover_sql"]
+    assert "scheduled passenger flight segment" in table["description"].casefold()
+    assert "FlightDate" in table["columns_hint"]
+    assert "ArrDelay" in table["columns_hint"]
+    assert "LateAircraftDelay" in table["columns_hint"]
+    assert any("year and month" in item for item in table["ask_for"])
+    assert any("date range" in item for item in table["ask_for"])
+    assert "zip archives containing wide csv files" in rendered_metadata
+    assert "community zipfs behind the facade" in rendered_metadata
+    assert "september 2026 smoke month" in rendered_metadata
+    assert "u.s. dot web policies" in rendered_metadata
+
+
 def test_project_bls_laus_series_observations_exposes_fixed_api_smoke_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "bls.laus-series-observations")
