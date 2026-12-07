@@ -155,6 +155,18 @@ def test_pages_workflow_uses_github_actions_pages_deploy() -> None:
     assert "python -m pip install ." in workflow
     assert "python scripts/build_pages_site.py" in workflow
     assert "branches: [main]" in workflow
+    assert "pull_request_target:" in workflow
+    assert "types: [labeled, synchronize, reopened]" in workflow
+    assert "STAGING_LABEL: staging" in workflow
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in workflow
+    assert "contains(github.event.pull_request.labels.*.name, 'staging')" in workflow
+    assert "Check out staging source" in workflow
+    assert "path: staging-source" in workflow
+    assert "Build staging preview under /staging/" in workflow
+    assert "module.build_site(Path(\"_site/staging\"))" in workflow
+    assert "Comment staging preview URL" in workflow
+    assert "<!-- odd-pages-staging-preview -->" in workflow
+    assert "This is a shared staging path" in workflow
 
 
 def test_pages_site_source_is_valid_html() -> None:
