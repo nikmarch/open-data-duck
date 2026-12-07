@@ -1202,6 +1202,57 @@ def test_project_usgs_gnis_uses_geopackage_domestic_names_metadata() -> None:
     assert "domesticnames" in rendered_metadata
 
 
+def test_project_irs_soi_zip_code_income_exposes_static_csv_facade_validation() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "irs.soi.zip-code-income")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "Internal Revenue Service Statistics of Income Division"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert source["release"]["latest"] == {
+        "method": "static-current-year-csv",
+        "url": "https://www.irs.gov/pub/irs-soi/23zpallagi.csv",
+        "resolve_sql": "SELECT '2023' AS release;\n",
+    }
+    assert source["release"]["pinned"]["duckdb_setting"] == "irs_soi_tax_year"
+    assert source["discovery"]["namespace"] == "odd.irs_soi.latest"
+    assert table["id"] == "individual_income_tax_zip_code_agi"
+    assert table["ref"] == "odd.irs_soi.latest.individual_income_tax_zip_code_agi"
+    assert validation["id"] == table["ref"]
+    assert "read_csv_auto('https://www.irs.gov/pub/irs-soi/23zpallagi.csv" in validation["direct_sql"]
+    assert "FROM odd.irs_soi.latest.individual_income_tax_zip_code_agi" in validation["odd_sql"]
+    assert "zipcode = '99501'" in validation["odd_sql"]
+    assert "'read_csv_auto' AS reader" in source["discovery"]["discover_sql"]
+    assert "'https://www.irs.gov/pub/irs-soi/' || tax_year_short || 'zpallagi.csv'" in source["discovery"][
+        "discover_sql"
+    ]
+    assert "mailing zips, not census geographies" in rendered_metadata
+    assert "thousands of dollars" in rendered_metadata
+    assert "return counts" in rendered_metadata
+    assert "agi-size classes" in rendered_metadata
+
+
 def test_project_geonames_daily_dumps_uses_zipfs_behind_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "geonames.daily-dumps")

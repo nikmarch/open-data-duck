@@ -1,0 +1,92 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: irs.soi.zip-code-income
+name: IRS SOI individual income tax ZIP Code data
+status: candidate
+source_type: other
+authority: Internal Revenue Service Statistics of Income Division
+license_url: https://www.irs.gov/statistics/soi-tax-stats-individual-income-tax-statistics-zip-code-data-soi
+attribution: Attribute the Internal Revenue Service Statistics of Income Division as the publisher, cite the selected tax year and ZIP Code data release, and do not imply IRS endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: individual_income_tax_zip_code_agi
+  ref: odd.irs_soi.latest.individual_income_tax_zip_code_agi
+  description: IRS SOI individual income tax aggregates by ZIP Code and adjusted-gross-income class. One row describes one filing-year ZIP Code and AGI-size class aggregate with return counts, income amounts, tax items, credits, and deductions.
+  columns_hint:
+    STATEFIPS: Two-character state FIPS code published by IRS SOI.
+    STATE: State postal abbreviation.
+    zipcode: IRS mailing ZIP Code or aggregate ZIP marker; treat as mailing geography, not Census geography.
+    agi_stub: Adjusted-gross-income size class code from the IRS ZIP Code data record layout.
+    N1: Number of returns in the aggregate row.
+    A00100: Adjusted gross income amount, generally published in thousands of dollars.
+    N02650: Number of returns with total income.
+    A02650: Total income amount, generally published in thousands of dollars.
+  ask_for:
+  - tax year, or latest IRS SOI ZIP Code CSV
+  - state, ZIP Code, national aggregate, or other geography filter
+  - whether AGI-size classes should stay separate or be aggregated
+  - income, tax, deduction, credit, or return-count measures needed from the IRS record layout
+  - limit
+  warnings:
+  - IRS ZIP Codes are mailing ZIPs, not Census geographies; do not use them as exact spatial boundaries.
+  - Amount columns are generally in thousands of dollars and require the IRS ZIP Code data record layout for precise interpretation.
+  - Some aggregates are rounded or suppressed; small-cell analysis needs SOI disclosure and record-layout caveats.
+  - ODD pins latest to tax year 2023 until a newer IRS SOI ZIP Code CSV resolver is added.
+  validations:
+  - id: odd.irs_soi.latest.individual_income_tax_zip_code_agi
+    description: Compare Alaska Anchorage ZIP/AGI rows from the fixed 2023 IRS SOI ZIP Code CSV through direct httpfs SQL and the ODD facade.
+    release: latest
+    source_release: '2023'
+    direct_sql: |
+      LOAD httpfs;
+      SELECT STATEFIPS,
+             STATE,
+             zipcode,
+             agi_stub,
+             CAST(N1 AS BIGINT) AS return_count,
+             CAST(A00100 AS BIGINT) AS adjusted_gross_income_thousands
+      FROM read_csv_auto('https://www.irs.gov/pub/irs-soi/23zpallagi.csv', sample_size = 20000)
+      WHERE STATE = 'AK'
+        AND zipcode = '99501'
+        AND agi_stub <= 3
+      ORDER BY agi_stub;
+    odd_sql: |
+      SELECT STATEFIPS,
+             STATE,
+             zipcode,
+             agi_stub,
+             CAST(N1 AS BIGINT) AS return_count,
+             CAST(A00100 AS BIGINT) AS adjusted_gross_income_thousands
+      FROM odd.irs_soi.latest.individual_income_tax_zip_code_agi
+      WHERE STATE = 'AK'
+        AND zipcode = '99501'
+        AND agi_stub <= 3
+      ORDER BY agi_stub;
+    compare: exact
+    order_by:
+    - agi_stub
+    limit: 3
+release:
+  latest:
+    method: static-current-year-csv
+    url: https://www.irs.gov/pub/irs-soi/23zpallagi.csv
+    resolve_sql: |
+      SELECT '2023' AS release;
+  pinned:
+    duckdb_setting: irs_soi_tax_year
+    example: '2023'
+discovery:
+  namespace: odd.irs_soi.latest
+  discover_sql: |
+    WITH release AS (
+      SELECT '{release}' AS tax_year,
+             substr('{release}', 3, 2) AS tax_year_short
+    )
+    SELECT 'individual_income_tax_zip_code_agi' AS name,
+           'read_csv_auto' AS reader,
+           'https://www.irs.gov/pub/irs-soi/' || tax_year_short || 'zpallagi.csv' AS path,
+           NULL AS layer,
+           '{"sample_size":20000}' AS reader_options
+    FROM release;
