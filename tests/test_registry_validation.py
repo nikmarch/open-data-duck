@@ -1491,6 +1491,53 @@ def test_project_bts_transtats_on_time_performance_uses_zipfs_behind_facade() ->
     assert "u.s. dot web policies" in rendered_metadata
 
 
+def test_project_arcgis_census_tigerweb_state_county_uses_bounded_rest_json_facade() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "arcgis.census.tigerweb.state-county")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "arcgis"
+    assert source["authority"] == "U.S. Census Bureau"
+    assert source["license_url"] == "https://www.census.gov/data/developers/about/terms-of-service.html"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert source["release"]["latest"] == {
+        "method": "static-arcgis-rest-query",
+        "url": "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/1",
+    }
+    assert source["discovery"]["namespace"] == "odd.census_tigerweb.latest"
+    assert "'sql' AS reader" in source["discovery"]["discover_sql"]
+    assert "read_json(''https://tigerweb.geo.census.gov" in source["discovery"]["discover_sql"]
+    assert table["id"] == "county_boundaries"
+    assert table["ref"] == "odd.census_tigerweb.latest.county_boundaries"
+    assert validation["id"] == table["ref"]
+    assert "read_json('https://tigerweb.geo.census.gov" in validation["direct_sql"]
+    assert "FROM odd.census_tigerweb.latest.county_boundaries" in validation["odd_sql"]
+    assert "returngeometry=false" in rendered_metadata
+    assert "alaska county rows returned row_count=30" in rendered_metadata
+    assert "pagination and geometry handling" in rendered_metadata
+    assert "generalized county polygons" in rendered_metadata
+
+
 def test_project_openstreetmap_planet_extracts_stays_metadata_only_until_pbf_facade_design() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "openstreetmap.planet-extracts")
