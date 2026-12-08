@@ -291,7 +291,7 @@ def render_site_index_html(sources: list[Source]) -> str:
   <meta name=\"twitter:image:alt\" content=\"Open Data Duck logo\">
   <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
   <link rel=\"stylesheet\" href=\"styles.css\">
-  <script src=\"copy-code.js\" defer></script>
+  <script src="copy-code.js?v=sql-tabs-2" defer></script>
 </head>
 <body>
   <main>

@@ -79,7 +79,7 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert "assets/brand/odd-icon.svg" in parser.assets
     assert (output_dir / "assets" / "brand" / "odd-wordmark.svg").exists()
     assert (output_dir / "assets" / "brand" / "odd-icon.svg").exists()
-    assert parser.scripts == {"copy-code.js"}
+    assert parser.scripts == {"copy-code.js?v=sql-tabs-2"}
     assert "#real-work-demo" in parser.links
     assert "#plugin-api" in parser.links
     assert "sources.html" in parser.links
@@ -117,6 +117,7 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "assets/demo/property-risk-example.sql" in parser.links
     assert "role=\"tablist\"" in index
     assert index.count("data-sql-tab") == 2
+    assert "copy-code.js?v=sql-tabs-2" in index
     assert "data-sql-tab=\"sql-tab-facade\"" in index
     assert "data-sql-tab=\"sql-tab-property-risk\"" in index
     assert "id=\"sql-tab-property-risk\" role=\"tabpanel\"" in index
@@ -132,9 +133,9 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "sql-line" in index
     assert index.count("data-copy-code") == 2
     assert "Copy SQL" in index
-    assert "copy-code.js" in parser.scripts
+    assert "copy-code.js?v=sql-tabs-2" in parser.scripts
     assert "Replay with recorded waits" not in index
-    assert parser.scripts == {"copy-code.js"}
+    assert parser.scripts == {"copy-code.js?v=sql-tabs-2"}
     assert parser.examples == set()
     assert "terminal.js" not in index
     assert "demo-recipes.json" not in index
@@ -233,7 +234,10 @@ def test_pages_sql_cards_have_copy_buttons_without_line_numbers() -> None:
     assert "navigator.clipboard.writeText" in copier
     assert "querySelectorAll(\"[data-sql-tab]\")" in copier
     assert "panel.hidden = panel.id !== targetId" in copier
-    assert ".sql-line::before" in Path("site/styles.css").read_text(encoding="utf-8")
+    styles = Path("site/styles.css").read_text(encoding="utf-8")
+    assert ".sql-line::before" in styles
+    assert "border-radius: 12px 12px 0 0" in styles
+    assert "border-bottom: 1px solid rgba(143, 227, 216, 0.28)" in styles
     assert "querySelectorAll(\".sql-line\")" not in copier
     assert "data-demo-events" not in copier
 
