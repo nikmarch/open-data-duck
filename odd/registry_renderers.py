@@ -291,14 +291,46 @@ def render_site_index_html(sources: list[Source]) -> str:
       <h1 id=\"site-title\">Find authoritative open data sources and query them safely with DuckDB.</h1>
       <p class=\"lede\">Open Data Duck stores table metadata, licenses, attribution, and executable validation pairs so ODD facade queries can be checked against direct DuckDB controls.</p>
       <div class=\"actions\" aria-label=\"Primary links\">
-        <a class=\"button primary\" href=\"#plugin-api\">Plugin API direction</a>
-        <a class=\"button\" href=\"#source-catalog\">Browse generated catalog</a>
+        <a class="button primary" href="#real-work-demo">Watch real work demo</a>
+        <a class="button" href="#plugin-api">Plugin API direction</a>
+        <a class="button" href="#source-catalog">Browse generated catalog</a>
         <a class=\"button\" href=\"https://github.com/nikmarch/open-data-duck\">View the repository</a>
         <a class=\"button\" href=\"#source-catalog\">Browse the source index</a>
       </div>
     </section>
 
-    <section class=\"api-preview\" id=\"plugin-api\" aria-labelledby=\"plugin-api-title\">
+    <section class="demo" id="real-work-demo" aria-labelledby="real-work-demo-title">
+      <div class="demo-copy">
+        <p class="eyebrow">Real work demo</p>
+        <h2 id="real-work-demo-title">Attach ODD, research available tables, then join two NOAA tables.</h2>
+        <p>This recording is a checked-in transcript from a smoke query. It searches the attached catalog, discovers the NOAA facade tables, and joins details to fatalities by <code>event_id</code>. The SQL reads <code>odd.noaa.latest.*</code> tables directly; the source CSV paths stay behind the plugin.</p>
+        <p><a href="assets/demo/odd-noaa-join.sql">Open the demo SQL</a> or <a href="assets/demo/odd-noaa-join-transcript.txt">read the transcript</a>.</p>
+      </div>
+      <div class="demo-player">
+        <video controls preload="metadata" poster="assets/demo/odd-noaa-join-poster.svg" aria-label="Open Data Duck NOAA join terminal recording">
+          <source src="assets/demo/odd-noaa-join.webm" type="video/webm">
+          <a href="assets/demo/odd-noaa-join-transcript.txt">Read the Open Data Duck NOAA join transcript.</a>
+        </video>
+        <pre><code>ATTACH ':memory:' AS odd (TYPE open_data_duck);
+
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference IN (
+  'odd.noaa.latest.storm_events_details',
+  'odd.noaa.latest.storm_events_fatalities'
+);
+
+SELECT d.state, d.event_type, count(*) AS fatality_rows
+FROM odd.noaa.latest.storm_events_details AS d
+JOIN odd.noaa.latest.storm_events_fatalities AS f
+  ON d.event_id = f.event_id
+GROUP BY d.state, d.event_type
+ORDER BY fatality_rows DESC
+LIMIT 8;</code></pre>
+      </div>
+    </section>
+
+    <section class="api-preview" id="plugin-api" aria-labelledby="plugin-api-title">
       <div class=\"api-copy\">
         <p class=\"eyebrow\">Plugin API direction</p>
         <h2 id=\"plugin-api-title\">Attach once. Search the catalog table. Query the facade table.</h2>
