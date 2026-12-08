@@ -28,22 +28,20 @@ ORDER BY table_reference;
 
 -- Pick one known property/place from Overture inside a tight review bbox.
 WITH property AS (
-  SELECT id,
-         names.primary                    AS place_name,
-         categories.primary               AS place_category,
-         ST_X(ST_Centroid(geometry))      AS lon,
-         ST_Y(ST_Centroid(geometry))      AS lat,
-         geometry
-  FROM odd.overturemaps.latest.place
-  WHERE bbox.xmin <= -117.163
-    AND bbox.xmax >= -117.163
-    AND bbox.ymin <= 32.715
-    AND bbox.ymax >= 32.715
+  SELECT p.id,
+         p.names.primary                  AS place_name,
+         ST_X(ST_Centroid(p.geometry))    AS lon,
+         ST_Y(ST_Centroid(p.geometry))    AS lat,
+         p.geometry
+  FROM odd.overturemaps.latest.place AS p
+  WHERE p.bbox.xmin <= -117.163
+    AND p.bbox.xmax >= -117.163
+    AND p.bbox.ymin <= 32.715
+    AND p.bbox.ymax >= 32.715
   LIMIT 1
 ),
 county AS (
   SELECT p.place_name,
-         p.place_category,
          p.lon,
          p.lat,
          c.GEOID                          AS geoid,
@@ -65,7 +63,6 @@ storm_history AS (
            event_type
 )
 SELECT c.place_name,
-       c.place_category,
        c.county,
        c.state,
        h.event_type,

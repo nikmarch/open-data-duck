@@ -118,6 +118,8 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "FROM odd.overturemaps.latest.place" in text
     assert "ST_Intersects" in text
     assert "direct_harm_count" in text
+    assert "categories.primary" not in index
+    assert "p.names.primary" in text
     assert "sql-card" in index
     assert "sql-line" in index
     assert "Replay with recorded waits" not in index
@@ -169,6 +171,7 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert 'href="#source-catalog"' not in index
 
     sql = Path("site/assets/demo/main-page.sql").read_text(encoding="utf-8")
+    property_sql = Path("site/assets/demo/property-risk-example.sql").read_text(encoding="utf-8")
     transcript = Path("site/assets/demo/odd-noaa-join-transcript.txt").read_text(encoding="utf-8")
     assert "INSTALL open_data_duck FROM community;" in sql
     assert "FORCE INSTALL open_data_duck" not in sql
@@ -185,6 +188,9 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "c.aland      AS land_area_m2" in sql
     assert "FROM read_csv" not in sql
     assert "read_csv(" not in sql
+    assert "categories.primary" not in property_sql
+    assert "p.names.primary" in property_sql
+    assert "FROM odd.overturemaps.latest.place AS p" in property_sql
     assert "California  San Diego" in transcript
 
     assert not Path("site/assets/demo/odd-noaa-join-events.json").exists()
