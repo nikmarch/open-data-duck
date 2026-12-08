@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -259,6 +260,43 @@ def render_site_index_html(sources: list[Source]) -> str:
     source_cards = "\n".join(_render_site_source_card(source) for source in sources)
     table_rows = "\n".join(_render_site_table_row(source, table) for source, table in queryable_tables[:8])
     source_type_counts = ", ".join(f"{_html(source_type)} ({sum(1 for source in sources if source.source_type == source_type)})" for source_type in sorted({source.source_type for source in sources}))
+    demo_sql = _highlight_sql("""ATTACH ':memory:' AS odd (TYPE open_data_duck);
+
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference IN (
+  'odd.noaa.latest.storm_events_details',
+  'odd.noaa.latest.storm_events_fatalities'
+);
+
+SELECT d.state, d.event_type, count(*) AS fatality_rows
+FROM odd.noaa.latest.storm_events_details AS d
+JOIN odd.noaa.latest.storm_events_fatalities AS f
+  ON d.event_id = f.event_id
+GROUP BY d.state, d.event_type
+ORDER BY fatality_rows DESC
+LIMIT 8;""")
+    api_sql = _highlight_sql("""INSTALL open_data_duck;
+LOAD open_data_duck;
+
+ATTACH ':memory:' AS odd (TYPE open_data_duck);
+
+SELECT *
+FROM odd.index
+WHERE name ILIKE '%building%'
+   OR source_type = 'overture';
+
+SELECT table_reference, reader, path
+FROM odd.tables
+WHERE table_reference = 'odd.overturemaps.latest.building';
+
+SELECT *
+FROM odd.overturemaps.latest.building
+WHERE bbox.xmin <= -149
+  AND bbox.xmax >= -150
+  AND bbox.ymin <= 61
+  AND bbox.ymax >= 60
+LIMIT 10;""")
     return f"""<!doctype html>
 <html lang=\"en\">
 <head>
@@ -311,22 +349,7 @@ def render_site_index_html(sources: list[Source]) -> str:
           <source src="assets/demo/odd-noaa-join.webm" type="video/webm">
           <a href="assets/demo/odd-noaa-join-transcript.txt">Read the Open Data Duck NOAA join transcript.</a>
         </video>
-        <pre><code>ATTACH ':memory:' AS odd (TYPE open_data_duck);
-
-SELECT table_reference, reader
-FROM odd.tables
-WHERE table_reference IN (
-  'odd.noaa.latest.storm_events_details',
-  'odd.noaa.latest.storm_events_fatalities'
-);
-
-SELECT d.state, d.event_type, count(*) AS fatality_rows
-FROM odd.noaa.latest.storm_events_details AS d
-JOIN odd.noaa.latest.storm_events_fatalities AS f
-  ON d.event_id = f.event_id
-GROUP BY d.state, d.event_type
-ORDER BY fatality_rows DESC
-LIMIT 8;</code></pre>
+        <pre class="sql-block"><code>{demo_sql}</code></pre>
       </div>
     </section>
 
@@ -337,27 +360,7 @@ LIMIT 8;</code></pre>
         <p>The public site stays static for now. No fake terminal, no browser query runner, and no preset picker. The native extension resolves ODD table references with a replacement scan and applies source-specific reader setup for facade tables. Registry validations keep each facade query paired with a direct DuckDB control.</p>
       </div>
       <div class=\"api-card\" aria-label=\"Open Data Duck plugin API example\">
-        <pre><code>INSTALL open_data_duck;
-LOAD open_data_duck;
-
-ATTACH ':memory:' AS odd (TYPE open_data_duck);
-
-SELECT *
-FROM odd.index
-WHERE name ILIKE '%building%'
-   OR source_type = 'overture';
-
-SELECT table_reference, reader, path
-FROM odd.tables
-WHERE table_reference = 'odd.overturemaps.latest.building';
-
-SELECT *
-FROM odd.overturemaps.latest.building
-WHERE bbox.xmin <= -149
-  AND bbox.xmax >= -150
-  AND bbox.ymin <= 61
-  AND bbox.ymax >= 60
-LIMIT 10;</code></pre>
+        <pre class="sql-block"><code>{api_sql}</code></pre>
         <table>
           <caption>Generated queryable table refs from registry/sources/</caption>
           <thead><tr><th>source</th><th>table</th><th>table_reference</th></tr></thead>
@@ -411,6 +414,71 @@ def _render_site_source_table(table: dict[str, Any]) -> str:
 
 def _html(value: str) -> str:
     return html.escape(value, quote=True)
+
+
+_SQL_TOKEN_RE = re.compile(
+    r"(--[^\n]*|'(?:''|[^'])*'|\bodd(?:\.[A-Za-z0-9_]+)+\b|\b(?:ATTACH|AS|TYPE|SELECT|FROM|WHERE|IN|JOIN|ON|GROUP|BY|ORDER|DESC|LIMIT|LOAD|INSTALL|FORCE|SET|VARIABLE|OR|AND|COUNT|CAST|CASE|WHEN|THEN|ELSE|END|SUM|IS|NOT|NULL|ILIKE)\b|\b\d+\b|\b[A-Za-z_][\w.]*\b(?=\())",
+    re.IGNORECASE,
+)
+
+
+def _highlight_sql(value: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        escaped = _html(token)
+        upper = token.upper()
+        if token.startswith("--"):
+            return f'<span class="sql-comment">{escaped}</span>'
+        if token.startswith("'"):
+            return f'<span class="sql-string">{escaped}</span>'
+        if token.startswith("odd."):
+            return f'<span class="sql-ref">{escaped}</span>'
+        if token.isdigit():
+            return f'<span class="sql-number">{escaped}</span>'
+        if upper in {
+            "ATTACH",
+            "AS",
+            "TYPE",
+            "SELECT",
+            "FROM",
+            "WHERE",
+            "IN",
+            "JOIN",
+            "ON",
+            "GROUP",
+            "BY",
+            "ORDER",
+            "DESC",
+            "LIMIT",
+            "LOAD",
+            "INSTALL",
+            "FORCE",
+            "SET",
+            "VARIABLE",
+            "OR",
+            "AND",
+            "CAST",
+            "CASE",
+            "WHEN",
+            "THEN",
+            "ELSE",
+            "END",
+            "IS",
+            "NOT",
+            "NULL",
+            "ILIKE",
+        }:
+            return f'<span class="sql-keyword">{escaped}</span>'
+        return f'<span class="sql-function">{escaped}</span>'
+
+    parts: list[str] = []
+    last = 0
+    for match in _SQL_TOKEN_RE.finditer(value):
+        parts.append(_html(value[last : match.start()]))
+        parts.append(replace(match))
+        last = match.end()
+    parts.append(_html(value[last:]))
+    return "".join(parts)
 
 
 def write_index_artifacts(registry_path: Path, output_dir: Path) -> list[Path]:

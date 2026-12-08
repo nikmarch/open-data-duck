@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import html
 import importlib.util
+import re
 import shutil
 import subprocess
 from html.parser import HTMLParser
@@ -48,6 +50,10 @@ def load_pages_builder():
     return module
 
 
+def visible_text(markup: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", markup))
+
+
 def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -> None:
     builder = load_pages_builder()
     output_dir = builder.build_site(tmp_path / "site")
@@ -80,24 +86,28 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
 
 def test_pages_plugin_api_direction_is_static() -> None:
     index = render_site_index_html(load_sources(Path("registry/sources.yml")))
+    text = visible_text(index)
     styles = Path("site/styles.css").read_text(encoding="utf-8")
     parser = LinkAndAssetParser()
     parser.feed(index)
 
     assert "id=\"plugin-api\"" in index
     assert "Plugin API direction" in index
-    assert "INSTALL open_data_duck;" in index
-    assert "LOAD open_data_duck;" in index
+    assert "INSTALL open_data_duck;" in text
+    assert "LOAD open_data_duck;" in text
     assert "SET s3_region" not in index
-    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in index
-    assert "FROM odd.index" in index
-    assert "name ILIKE '%building%'" in index
+    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in text
+    assert "FROM odd.index" in text
+    assert "name ILIKE '%building%'" in text
     assert "alaska building" not in index
-    assert "FROM odd.tables" in index
+    assert "FROM odd.tables" in text
     assert "replacement scan" in index
     assert "source-specific reader setup" in index
-    assert "FROM odd.overturemaps.latest.building" in index
+    assert "FROM odd.overturemaps.latest.building" in text
     assert "odd.overturemaps.latest.buildings" not in index
+    assert "sql-keyword" in index
+    assert "sql-ref" in index
+    assert "sql-string" in index
     assert "No fake terminal" in index
     assert parser.scripts == set()
     assert parser.examples == set()
@@ -112,6 +122,7 @@ def test_pages_plugin_api_direction_is_static() -> None:
 
 def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     index = render_site_index_html(load_sources(Path("registry/sources.yml")))
+    text = visible_text(index)
     parser = LinkAndAssetParser()
     parser.feed(index)
 
@@ -121,12 +132,15 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "assets/demo/odd-noaa-join-poster.svg" in index
     assert "assets/demo/odd-noaa-join.sql" in index
     assert "assets/demo/odd-noaa-join-transcript.txt" in index
-    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in index
-    assert "FROM odd.tables" in index
-    assert "JOIN odd.noaa.latest.storm_events_fatalities" in index
+    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in text
+    assert "FROM odd.tables" in text
+    assert "JOIN odd.noaa.latest.storm_events_fatalities" in text
     assert "odd.noaa.latest.storm_events_details" in index
     assert "odd.noaa.latest.storm_events_fatalities" in index
     assert "source CSV paths stay behind the plugin" in index
+    assert "sql-keyword" in index
+    assert "sql-function" in index
+    assert "sql-ref" in index
     assert "terminal.js" not in index
     assert "demo-recipes.json" not in index
     assert "assets/demo/odd-noaa-join.sql" in parser.links
