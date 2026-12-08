@@ -276,7 +276,7 @@ JOIN odd.noaa.latest.storm_events_fatalities AS f
 GROUP BY d.state, d.event_type
 ORDER BY fatality_rows DESC
 LIMIT 8;""")
-    api_sql = _highlight_sql("""INSTALL open_data_duck;
+    api_sql = _highlight_sql("""INSTALL open_data_duck FROM community;
 LOAD open_data_duck;
 
 ATTACH ':memory:' AS odd (TYPE open_data_duck);

@@ -96,7 +96,7 @@ def test_pages_plugin_api_direction_is_static() -> None:
 
     assert "id=\"plugin-api\"" in index
     assert "Plugin API direction" in index
-    assert "INSTALL open_data_duck;" in text
+    assert "INSTALL open_data_duck FROM community;" in text
     assert "LOAD open_data_duck;" in text
     assert "SET s3_region" not in index
     assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in text
@@ -156,6 +156,8 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
 
     sql = Path("site/assets/demo/odd-noaa-join.sql").read_text(encoding="utf-8")
     transcript = Path("site/assets/demo/odd-noaa-join-transcript.txt").read_text(encoding="utf-8")
+    assert "INSTALL open_data_duck FROM community;" in sql
+    assert "FORCE INSTALL open_data_duck" not in sql
     assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in sql
     assert "FROM odd.index" in sql
     assert "FROM odd.tables" in sql
@@ -187,6 +189,8 @@ def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> Non
     generator = Path("scripts/generate_pages_demo_assets.py").read_text(encoding="utf-8")
 
     assert "$ duckdb -unsigned :memory:" in source
+    assert "D INSTALL open_data_duck FROM community;" in source
+    assert "FORCE INSTALL open_data_duck" not in source
     assert "D ATTACH ':memory:' AS odd (TYPE open_data_duck);" in source
     assert "D SELECT id, name, namespace" in source
     assert "D SELECT table_reference, reader" in source

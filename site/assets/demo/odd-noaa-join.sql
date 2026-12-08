@@ -1,6 +1,5 @@
 -- Real Open Data Duck demo: research NOAA storm-event tables, then join them.
--- Start DuckDB with unsigned extensions enabled while ODD is pre-community.
-FORCE INSTALL open_data_duck FROM 'https://nikmarch.github.io/open-data-duck/extensions';
+INSTALL open_data_duck FROM community;
 LOAD open_data_duck;
 
 ATTACH ':memory:' AS odd (TYPE open_data_duck);
