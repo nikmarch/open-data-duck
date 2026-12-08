@@ -141,6 +141,37 @@ def test_socrata_candidate_evidence_requires_public_multi_page_smoke() -> None:
     os.environ.get("ODD_SOCRATA_NETWORK_TESTS") != "1",
     reason="set ODD_SOCRATA_NETWORK_TESTS=1 to run public Socrata SODA smoke tests",
 )
+def test_cfpb_official_api_smoke_uses_verified_host_instead_of_broken_socrata_host() -> None:
+    duckdb = pytest.importorskip("duckdb")
+
+    official_api_url = (
+        "https://www.consumerfinance.gov/data-research/consumer-complaints/search/api/v1/"
+        "?date_received_min=2020-01-01&date_received_max=2020-01-02&field=all&sort=created_date_desc&format=csv"
+    )
+
+    connection = duckdb.connect(":memory:")
+    try:
+        connection.execute("INSTALL httpfs; LOAD httpfs;")
+        rows = connection.execute(
+            f"""
+            SELECT count(*) AS row_count,
+                   min("Date received") AS first_date,
+                   max("Date received") AS last_date,
+                   count(DISTINCT Product) AS product_count,
+                   count(DISTINCT State) AS state_count
+            FROM read_csv_auto('{official_api_url}', all_varchar = true)
+            """
+        ).fetchone()
+    finally:
+        connection.close()
+
+    assert rows == (1136, "2020-01-01T00:10:33.000Z", "2020-01-02T23:59:51.000Z", 9, 49)
+
+
+@pytest.mark.skipif(
+    os.environ.get("ODD_SOCRATA_NETWORK_TESTS") != "1",
+    reason="set ODD_SOCRATA_NETWORK_TESTS=1 to run public Socrata SODA smoke tests",
+)
 def test_public_socrata_dataset_smoke_plans_multiple_pages_and_reads_one_in_duckdb() -> None:
     duckdb = pytest.importorskip("duckdb")
 
