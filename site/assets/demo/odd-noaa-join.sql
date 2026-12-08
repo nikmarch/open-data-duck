@@ -1,35 +1,46 @@
--- Real Open Data Duck demo: research NOAA storm-event tables, then join them.
+-- Real Open Data Duck demo: join NOAA storm events to Census county boundaries.
 INSTALL open_data_duck FROM community;
 LOAD open_data_duck;
 
+LOAD spatial;
 ATTACH ':memory:' AS odd (TYPE open_data_duck);
 
--- Research the registry from SQL.
+-- Research the relevant sources from SQL.
 SELECT id, name, namespace
 FROM odd.index
-WHERE id = 'noaa.ncei.storm-events';
+WHERE id IN ('noaa.ncei.storm-events', 'census.county-boundaries')
+ORDER BY id;
 
 -- Pin the public NOAA Storm Events release used in this demo.
 SET VARIABLE noaa_storm_events_year = '2024';
 
--- Discover the queryable facade tables exposed by that source.
+-- Discover facade tables from two different sources.
 SELECT table_reference, reader
 FROM odd.tables
 WHERE table_reference IN (
   'odd.noaa.latest.storm_events_details',
-  'odd.noaa.latest.storm_events_fatalities'
+  'odd.census.latest.county_500k'
 )
 ORDER BY table_reference;
 
--- Join two ODD facade tables. No read_csv path plumbing in user SQL.
-SELECT d.state,
-       d.event_type,
-       count(*) AS fatality_rows,
-       CAST(sum(CASE WHEN f.fatality_age IS NOT NULL THEN 1 ELSE 0 END) AS BIGINT) AS with_age
-FROM odd.noaa.latest.storm_events_details AS d
-JOIN odd.noaa.latest.storm_events_fatalities AS f
-  ON d.event_id = f.event_id
-WHERE d.state IN ('ALASKA', 'TEXAS', 'CALIFORNIA')
-GROUP BY d.state, d.event_type
-ORDER BY fatality_rows DESC, d.state, d.event_type
+-- Join NOAA events to Census counties by GEOID. No raw CSV or shapefile path plumbing.
+WITH storm_counties AS (
+  SELECT
+    lpad(CAST(state_fips AS VARCHAR), 2, '0') || lpad(CAST(cz_fips AS VARCHAR), 3, '0') AS geoid,
+    event_type,
+    count(*) AS event_count
+  FROM odd.noaa.latest.storm_events_details
+  WHERE state IN ('ALASKA', 'TEXAS', 'CALIFORNIA')
+    AND cz_type = 'C'
+  GROUP BY geoid, event_type
+)
+SELECT c.state_name,
+       c.name AS county,
+       s.event_type,
+       s.event_count,
+       c.aland AS land_area_m2
+FROM storm_counties AS s
+JOIN odd.census.latest.county_500k AS c
+  ON c.geoid = s.geoid
+ORDER BY s.event_count DESC, c.state_name, c.name
 LIMIT 8;

@@ -23,7 +23,7 @@ RUN_WAIT_SECONDS = {
     "INSTALL open_data_duck": 0.9,
     "FROM odd.index": 0.7,
     "FROM odd.tables": 2.4,
-    "JOIN odd.noaa.latest.storm_events_fatalities": 1.8,
+    "JOIN odd.census.latest.county_500k": 1.8,
 }
 
 

@@ -260,22 +260,6 @@ def render_site_index_html(sources: list[Source]) -> str:
     source_cards = "\n".join(_render_site_source_card(source) for source in sources)
     table_rows = "\n".join(_render_site_table_row(source, table) for source, table in queryable_tables[:8])
     source_type_counts = ", ".join(f"{_html(source_type)} ({sum(1 for source in sources if source.source_type == source_type)})" for source_type in sorted({source.source_type for source in sources}))
-    demo_sql = _highlight_sql("""ATTACH ':memory:' AS odd (TYPE open_data_duck);
-
-SELECT table_reference, reader
-FROM odd.tables
-WHERE table_reference IN (
-  'odd.noaa.latest.storm_events_details',
-  'odd.noaa.latest.storm_events_fatalities'
-);
-
-SELECT d.state, d.event_type, count(*) AS fatality_rows
-FROM odd.noaa.latest.storm_events_details AS d
-JOIN odd.noaa.latest.storm_events_fatalities AS f
-  ON d.event_id = f.event_id
-GROUP BY d.state, d.event_type
-ORDER BY fatality_rows DESC
-LIMIT 8;""")
     api_sql = _highlight_sql("""INSTALL open_data_duck FROM community;
 LOAD open_data_duck;
 
@@ -341,14 +325,14 @@ LIMIT 10;""")
     <section class="demo" id="real-work-demo" aria-labelledby="real-work-demo-title">
       <div class="demo-copy">
         <p class="eyebrow">Real work demo</p>
-        <h2 id="real-work-demo-title">Attach ODD, research available tables, then join two NOAA tables.</h2>
-        <p>This recording is a checked-in transcript from a smoke query. It searches the attached catalog, discovers the NOAA facade tables, and joins details to fatalities by <code>event_id</code>. The SQL reads <code>odd.noaa.latest.*</code> tables directly; the source CSV paths stay behind the plugin.</p>
+        <h2 id="real-work-demo-title">Attach ODD, find two source families, then join NOAA events to Census counties.</h2>
+        <p>This recording is a checked-in transcript from a smoke query. It searches the attached catalog, discovers NOAA and Census facade tables, and joins storm events to county metadata by GEOID. The SQL reads <code>odd.noaa.latest.*</code> and <code>odd.census.latest.*</code> tables directly; the source CSV and shapefile paths stay behind the plugin.</p>
         <p>The replay below uses the measured smoke-query waits, including the slow <code>odd.tables</code> discovery step. It is not a browser SQL runner.</p>
         <p><a href="assets/demo/odd-noaa-join.sql">Open the demo SQL</a> or <a href="assets/demo/odd-noaa-join-transcript.txt">read the transcript</a>.</p>
       </div>
       <div class="demo-player">
         <video autoplay muted loop playsinline controls preload="auto" poster="assets/demo/odd-noaa-join-poster.svg" aria-label="Open Data Duck NOAA join terminal recording">
-          <source src="assets/demo/odd-noaa-join.webm?v=typed-replay-3" type="video/webm">
+          <source src="assets/demo/odd-noaa-join.webm?v=cross-source-typed-4" type="video/webm">
           <a href="assets/demo/odd-noaa-join-transcript.txt">Read the Open Data Duck NOAA join transcript.</a>
         </video>
         <div class="demo-replay" data-demo-events="assets/demo/odd-noaa-join-events.json">
@@ -366,7 +350,6 @@ LIMIT 10;""")
           <p class="demo-replay-status" data-demo-status>Loading recorded replay…</p>
           <pre class="terminal-replay" aria-live="polite"><code data-demo-output>Loading recorded replay…</code></pre>
         </div>
-        {_render_sql_card("Demo query", demo_sql)}
       </div>
     </section>
 

@@ -134,7 +134,7 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
 
     assert "id=\"real-work-demo\"" in index
     assert "Real work demo" in index
-    assert "assets/demo/odd-noaa-join.webm?v=typed-replay-3" in index
+    assert "assets/demo/odd-noaa-join.webm?v=cross-source-typed-4" in index
     assert "autoplay muted loop playsinline controls preload=\"auto\"" in index
     assert "assets/demo/odd-noaa-join-poster.svg" in index
     assert "assets/demo/odd-noaa-join.sql" in index
@@ -146,15 +146,12 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "not a browser SQL runner" in index
     assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in text
     assert "FROM odd.tables" in text
-    assert "JOIN odd.noaa.latest.storm_events_fatalities" in text
-    assert "odd.noaa.latest.storm_events_details" in index
-    assert "odd.noaa.latest.storm_events_fatalities" in index
-    assert "source CSV paths stay behind the plugin" in index
+    assert "joins storm events to county metadata by GEOID" in text
+    assert "odd.noaa.latest.*" in index
+    assert "odd.census.latest.*" in index
+    assert "source CSV and shapefile paths stay behind the plugin" in index
     assert "sql-keyword" in index
-    assert "sql-function" in index
     assert "sql-ref" in index
-    assert "Demo query" in index
-    assert "sql-card" in index
     assert "sql-line" in index
     assert "terminal.js" not in index
     assert "demo-recipes.json" not in index
@@ -168,16 +165,17 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in sql
     assert "FROM odd.index" in sql
     assert "FROM odd.tables" in sql
-    assert "JOIN odd.noaa.latest.storm_events_fatalities" in sql
+    assert "JOIN odd.census.latest.county_500k" in sql
+    assert "odd.census.latest.county_500k" in sql
     assert "FROM read_csv" not in sql
     assert "read_csv(" not in sql
-    assert "CALIFORNIA   Excessive Heat" in transcript
+    assert "California   San Diego" in transcript
 
     events = json.loads(Path("site/assets/demo/odd-noaa-join-events.json").read_text(encoding="utf-8"))
     assert "does not execute SQL" in events["description"]
     assert any(event["command"].startswith("SELECT table_reference") for event in events["events"])
     assert any(event["runtimeMs"] >= 8000 for event in events["events"])
-    assert any("ARIZONA" in line for event in events["events"] for line in event.get("output", []))
+    assert any("Tarrant" in line for event in events["events"] for line in event.get("output", []))
 
 
 def test_pages_demo_replay_javascript_is_recorded_transcript_only() -> None:
@@ -202,8 +200,8 @@ def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> Non
     assert "D ATTACH ':memory:' AS odd (TYPE open_data_duck);" in source
     assert "D SELECT id, name, namespace" in source
     assert "D SELECT table_reference, reader" in source
-    assert "JOIN odd.noaa.latest.storm_events_fatalities AS f" in source
-    assert "CALIFORNIA   Excessive Heat" in source
+    assert "JOIN odd.census.latest.county_500k AS c" in source
+    assert "California   San Diego" in source
     assert "Attach the ODD catalog from DuckDB." not in source
     assert "drawtext=fontfile" not in generator
     assert "subtitles=" in generator
