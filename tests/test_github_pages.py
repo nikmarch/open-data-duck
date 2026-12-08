@@ -195,7 +195,8 @@ def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> Non
     source = Path("site/assets/demo/odd-noaa-join-video.txt").read_text(encoding="utf-8")
     generator = Path("scripts/generate_pages_demo_assets.py").read_text(encoding="utf-8")
 
-    assert "$ duckdb -unsigned :memory:" in source
+    assert "$ duckdb :memory:" in source
+    assert "-unsigned" not in source
     assert "D INSTALL open_data_duck FROM community;" in source
     assert "FORCE INSTALL open_data_duck" not in source
     assert "D ATTACH ':memory:' AS odd (TYPE open_data_duck);" in source
@@ -206,7 +207,9 @@ def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> Non
     assert "Attach the ODD catalog from DuckDB." not in source
     assert "drawtext=fontfile" not in generator
     assert "subtitles=" in generator
-    assert "SECONDS_PER_LINE" in generator
+    assert "TYPE_STEP_SECONDS" in generator
+    assert "CHARS_PER_STEP" in generator
+    assert "RUN_WAIT_SECONDS" in generator
 
 
 def test_pages_site_is_rendered_from_split_registry() -> None:
