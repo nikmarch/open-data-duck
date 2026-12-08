@@ -256,10 +256,6 @@ def _compact(value: dict[str, Any]) -> dict[str, Any]:
 
 
 def render_site_index_html(sources: list[Source]) -> str:
-    queryable_tables = [(source, table) for source in sources for table in source.tables if isinstance(table.get("ref"), str) and str(table.get("ref")).startswith("odd.")]
-    source_cards = "\n".join(_render_site_source_card(source) for source in sources)
-    table_rows = "\n".join(_render_site_table_row(source, table) for source, table in queryable_tables[:8])
-    source_type_counts = ", ".join(f"{_html(source_type)} ({sum(1 for source in sources if source.source_type == source_type)})" for source_type in sorted({source.source_type for source in sources}))
     api_sql = _highlight_sql("""INSTALL open_data_duck FROM community;
 LOAD open_data_duck;
 
@@ -304,7 +300,6 @@ LIMIT 10;""")
   <meta name=\"twitter:image:alt\" content=\"Open Data Duck logo\">
   <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
   <link rel=\"stylesheet\" href=\"styles.css\">
-  <script src=\"demo-player.js\" defer></script>
 </head>
 <body>
   <main>
@@ -316,7 +311,7 @@ LIMIT 10;""")
       <div class=\"actions\" aria-label=\"Primary links\">
         <a class="button primary" href="#real-work-demo">Watch real work demo</a>
         <a class="button" href="#plugin-api">Plugin API direction</a>
-        <a class="button" href="#source-catalog">Browse generated catalog</a>
+        <a class="button" href="sources.html">Browse sources</a>
         <a class=\"button\" href=\"https://github.com/nikmarch/open-data-duck\">View the repository</a>
       </div>
     </section>
@@ -326,7 +321,7 @@ LIMIT 10;""")
         <p class="eyebrow">Real work demo</p>
         <h2 id="real-work-demo-title">Attach ODD, find two source families, then join NOAA events to Census counties.</h2>
         <p>This recording is a checked-in transcript from a smoke query. It searches the attached catalog, discovers NOAA and Census facade tables, and joins storm events to county metadata by GEOID. The SQL reads <code>odd.noaa.latest.*</code> and <code>odd.census.latest.*</code> tables directly; the source CSV and shapefile paths stay behind the plugin.</p>
-        <p>The replay below uses the measured smoke-query waits, including the slow <code>odd.tables</code> discovery step. It is not a browser SQL runner.</p>
+        <p>The video is generated from a checked-in terminal transcript. It is not a browser SQL runner.</p>
         <p><a href="assets/demo/odd-noaa-join.sql">Open the demo SQL</a> or <a href="assets/demo/odd-noaa-join-transcript.txt">read the transcript</a>.</p>
       </div>
       <div class="demo-player">
@@ -334,21 +329,6 @@ LIMIT 10;""")
           <source src="assets/demo/odd-noaa-join.webm?v=discovery-search-6" type="video/webm">
           <a href="assets/demo/odd-noaa-join-transcript.txt">Read the Open Data Duck NOAA join transcript.</a>
         </video>
-        <div class="demo-replay" data-demo-events="assets/demo/odd-noaa-join-events.json">
-          <div class="demo-replay-controls">
-            <button class="button primary" type="button" data-demo-run>Replay with recorded waits</button>
-            <button class="button" type="button" data-demo-skip>Show full transcript</button>
-            <label>Speed
-              <select data-demo-speed>
-                <option value="1">1x</option>
-                <option value="2">2x</option>
-                <option value="4">4x</option>
-              </select>
-            </label>
-          </div>
-          <p class="demo-replay-status" data-demo-status>Loading recorded replay…</p>
-          <pre class="terminal-replay" aria-live="polite"><code data-demo-output>Loading recorded replay…</code></pre>
-        </div>
       </div>
     </section>
 
@@ -356,31 +336,46 @@ LIMIT 10;""")
       <div class=\"api-copy\">
         <p class=\"eyebrow\">Plugin API direction</p>
         <h2 id=\"plugin-api-title\">Attach once. Search the catalog table. Query the facade table.</h2>
-        <p>The public site stays static for now. No fake terminal, no browser query runner, and no preset picker. The native extension resolves ODD table references with a replacement scan and applies source-specific reader setup for facade tables. Registry validations keep each facade query paired with a direct DuckDB control.</p>
+        <p>The extension exposes the registry as DuckDB tables. Search <code>odd.index</code>, discover queryable refs in <code>odd.tables</code>, then query <code>odd.*</code> facade tables directly. Reader setup stays behind the plugin.</p>
       </div>
       <div class=\"api-card\" aria-label=\"Open Data Duck plugin API example\">
         {_render_sql_card("Community install + facade query", api_sql)}
-        <table>
-          <caption>Generated queryable table refs from registry/sources/</caption>
-          <thead><tr><th>source</th><th>table</th><th>table_reference</th></tr></thead>
-          <tbody>
-{table_rows}
-          </tbody>
-        </table>
-      </div>
-    </section>
-    <section class=\"catalog\" id=\"source-catalog\" aria-labelledby=\"source-catalog-title\">
-      <p class=\"eyebrow\">Generated catalog</p>
-      <h2 id=\"source-catalog-title\">Source and table metadata rendered from split registry files.</h2>
-      <p class=\"catalog-summary\">{len(sources)} sources across {source_type_counts}. Markdown docs and this page use the same table-first registry renderer so table descriptions, ask-for hints, warnings, licenses, and references drift in one place only.</p>
-      <div class=\"catalog-grid\">
-{source_cards}
       </div>
     </section>
     <section class=\"grid\" aria-label=\"Project documentation\">
-      <article><h2>Source index</h2><p>Human- and AI-friendly catalog entries for public data sources, licenses, table hints, and executable validation pairs.</p><a href=\"#source-catalog\">Read the generated catalog</a></article>
+      <article><h2>Source index</h2><p>Human- and AI-friendly catalog entries for public data sources, licenses, table hints, and executable validation pairs.</p><a href=\"sources.html\">Browse sources</a></article>
       <article><h2>Engine track</h2><p>Connector status for ArcGIS, CKAN/DCAT, Socrata, Overture, STAC, and public object-storage paths.</p><a href=\"https://github.com/nikmarch/open-data-duck/blob/main/docs/engine-maintenance.md\">See engine maintenance</a></article>
       <article><h2>Brand assets</h2><p>The project wordmark and icon are checked into the repo and reused here by the Pages build.</p><a href=\"https://github.com/nikmarch/open-data-duck/blob/main/docs/brand-assets.md\">View brand assets</a></article>
+    </section>
+  </main>
+</body>
+</html>
+"""
+
+
+def render_site_sources_html(sources: list[Source]) -> str:
+    source_cards = "\n".join(_render_site_source_card(source) for source in sources)
+    source_type_counts = ", ".join(f"{_html(source_type)} ({sum(1 for source in sources if source.source_type == source_type)})" for source_type in sorted({source.source_type for source in sources}))
+    return f"""<!doctype html>
+<html lang=\"en\">
+<head>
+  <meta charset=\"utf-8\">
+  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
+  <title>Open Data Duck sources</title>
+  <meta name=\"description\" content=\"Generated Open Data Duck source and table catalog.\">
+  <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
+  <link rel=\"stylesheet\" href=\"styles.css\">
+</head>
+<body>
+  <main>
+    <section class=\"catalog sources-page\" id=\"source-catalog\" aria-labelledby=\"source-catalog-title\">
+      <p class=\"eyebrow\">Generated catalog</p>
+      <h1 id=\"source-catalog-title\">Source and table metadata rendered from split registry files.</h1>
+      <p class=\"catalog-summary\">{len(sources)} sources across {source_type_counts}. Markdown docs and this page use the same table-first registry renderer so table descriptions, ask-for hints, warnings, licenses, and references drift in one place only.</p>
+      <p><a class=\"button\" href=\"index.html\">Back to overview</a></p>
+      <div class=\"catalog-grid\">
+{source_cards}
+      </div>
     </section>
   </main>
 </body>
@@ -417,7 +412,7 @@ def _html(value: str) -> str:
 
 def _render_sql_card(title: str, highlighted_sql: str) -> str:
     lines = highlighted_sql.split("\n")
-    rendered_lines = "\n".join(f'<span class="sql-line">{line}</span>' for line in lines)
+    rendered_lines = "\n".join(f'<span class="sql-line"><span class="sql-code">{line}</span></span>' for line in lines)
     return (
         '<figure class="sql-card">\n'
         f'  <figcaption><span>{_html(title)}</span><span>SQL</span></figcaption>\n'

@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import html
 import importlib.util
-import json
 import re
 import shutil
 import subprocess
 from html.parser import HTMLParser
 from pathlib import Path
 
-from odd.registry import load_sources, render_site_index_html
+from odd.registry import load_sources, render_site_index_html, render_site_sources_html
 
 
 class LinkAndAssetParser(HTMLParser):
@@ -64,11 +63,11 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert (output_dir / "styles.css").exists()
     assert not (output_dir / "terminal.js").exists()
     assert not (output_dir / "demo-recipes.json").exists()
+    assert not (output_dir / "demo-player.js").exists()
     assert (output_dir / ".nojekyll").exists()
+    assert (output_dir / "sources.html").exists()
     assert (output_dir / "assets" / "demo" / "odd-noaa-join.webm").exists()
     assert (output_dir / "assets" / "demo" / "odd-noaa-join.sql").exists()
-    assert (output_dir / "assets" / "demo" / "odd-noaa-join-events.json").exists()
-    assert (output_dir / "demo-player.js").exists()
 
     parser = LinkAndAssetParser()
     parser.feed(index.read_text(encoding="utf-8"))
@@ -77,14 +76,13 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert "assets/brand/odd-icon.svg" in parser.assets
     assert (output_dir / "assets" / "brand" / "odd-wordmark.svg").exists()
     assert (output_dir / "assets" / "brand" / "odd-icon.svg").exists()
-    assert parser.scripts == {"demo-player.js"}
+    assert parser.scripts == set()
     assert "#real-work-demo" in parser.links
     assert "#plugin-api" in parser.links
-    assert "#source-catalog" in parser.links
+    assert "sources.html" in parser.links
     assert "#try-it" not in parser.links
     assert "#workflow" not in parser.links
     assert "https://github.com/nikmarch/open-data-duck" in parser.links
-    assert "#source-catalog" in parser.links
 
 
 def test_pages_plugin_api_direction_is_static() -> None:
@@ -104,8 +102,8 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "name ILIKE '%building%'" in text
     assert "alaska building" not in index
     assert "FROM odd.tables" in text
-    assert "replacement scan" in index
-    assert "source-specific reader setup" in index
+    assert "Search <code>odd.index</code>" in index
+    assert "Reader setup stays behind the plugin" in index
     assert "FROM odd.overturemaps.latest.building" in text
     assert "odd.overturemaps.latest.buildings" not in index
     assert "sql-keyword" in index
@@ -114,8 +112,8 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "Community install + facade query" in index
     assert "sql-card" in index
     assert "sql-line" in index
-    assert "No fake terminal" in index
-    assert parser.scripts == {"demo-player.js"}
+    assert "Replay with recorded waits" not in index
+    assert parser.scripts == set()
     assert parser.examples == set()
     assert "terminal.js" not in index
     assert "demo-recipes.json" not in index
@@ -139,10 +137,10 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "assets/demo/odd-noaa-join-poster.svg" in index
     assert "assets/demo/odd-noaa-join.sql" in index
     assert "assets/demo/odd-noaa-join-transcript.txt" in index
-    assert "assets/demo/odd-noaa-join-events.json" in index
-    assert "Replay with recorded waits" in index
-    assert "Show full transcript" in index
-    assert "measured smoke-query waits" in index
+    assert "assets/demo/odd-noaa-join-events.json" not in index
+    assert "Replay with recorded waits" not in index
+    assert "Show full transcript" not in index
+    assert "measured smoke-query waits" not in index
     assert "not a browser SQL runner" in index
     assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in text
     assert "FROM odd.tables" in text
@@ -153,12 +151,14 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "sql-keyword" in index
     assert "sql-ref" in index
     assert "sql-line" in index
+    assert "sql-code" in index
     assert "terminal.js" not in index
     assert "demo-recipes.json" not in index
     assert "assets/demo/odd-noaa-join.sql" in parser.links
     assert "assets/demo/odd-noaa-join-transcript.txt" in parser.links
     assert "Browse the source index" not in index
-    assert index.count('class="button" href="#source-catalog"') == 1
+    assert "sources.html" in parser.links
+    assert 'href="#source-catalog"' not in index
 
     sql = Path("site/assets/demo/odd-noaa-join.sql").read_text(encoding="utf-8")
     transcript = Path("site/assets/demo/odd-noaa-join-transcript.txt").read_text(encoding="utf-8")
@@ -179,22 +179,17 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "read_csv(" not in sql
     assert "California   San Diego" in transcript
 
-    events = json.loads(Path("site/assets/demo/odd-noaa-join-events.json").read_text(encoding="utf-8"))
-    assert "does not execute SQL" in events["description"]
-    assert any("SELECT table_reference" in event["command"] for event in events["events"])
-    assert any(event["runtimeMs"] >= 8000 for event in events["events"])
-    assert any("Tarrant" in line for event in events["events"] for line in event.get("output", []))
+    assert not Path("site/assets/demo/odd-noaa-join-events.json").exists()
 
 
-def test_pages_demo_replay_javascript_is_recorded_transcript_only() -> None:
-    player = Path("site/demo-player.js").read_text(encoding="utf-8")
+def test_pages_demo_has_no_recorded_replay_widget() -> None:
+    index = render_site_index_html(load_sources(Path("registry/sources.yml")))
 
-    assert "data-demo-events" in player
-    assert "recorded runtime" in player
-    assert "fetch(eventsUrl" in player
-    assert "execute(" not in player
-    assert "eval(" not in player
-    assert "new Function" not in player
+    assert not Path("site/demo-player.js").exists()
+    assert "data-demo-events" not in index
+    assert "terminal-replay" not in index
+    assert "Replay with recorded waits" not in index
+    assert "Show full transcript" not in index
 
 
 def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> None:
@@ -225,14 +220,16 @@ def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> Non
 def test_pages_site_is_rendered_from_split_registry() -> None:
     sources = load_sources(Path("registry/sources.yml"))
     index = render_site_index_html(sources)
+    sources_page = render_site_sources_html(sources)
 
-    assert "Generated queryable table refs from registry/sources/" in index
-    assert "Source and table metadata rendered from split registry files" in index
+    assert "Source and table metadata rendered from split registry files" not in index
+    assert "Source and table metadata rendered from split registry files" in sources_page
     assert "odd.local.anchorage.building_permits" not in index
+    assert "odd.local.anchorage.building_permits" not in sources_page
 
 
 def test_pages_catalog_includes_registry_table_metadata() -> None:
-    index = render_site_index_html(load_sources(Path("registry/sources.yml")))
+    index = render_site_sources_html(load_sources(Path("registry/sources.yml")))
 
     assert "id=\"source-catalog\"" in index
     assert "U.S. Census cartographic county boundary files" in index
