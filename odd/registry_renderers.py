@@ -318,7 +318,6 @@ LIMIT 10;""")
         <a class="button" href="#plugin-api">Plugin API direction</a>
         <a class="button" href="#source-catalog">Browse generated catalog</a>
         <a class=\"button\" href=\"https://github.com/nikmarch/open-data-duck\">View the repository</a>
-        <a class=\"button\" href=\"#source-catalog\">Browse the source index</a>
       </div>
     </section>
 

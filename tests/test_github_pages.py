@@ -157,6 +157,8 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "demo-recipes.json" not in index
     assert "assets/demo/odd-noaa-join.sql" in parser.links
     assert "assets/demo/odd-noaa-join-transcript.txt" in parser.links
+    assert "Browse the source index" not in index
+    assert index.count('class="button" href="#source-catalog"') == 1
 
     sql = Path("site/assets/demo/odd-noaa-join.sql").read_text(encoding="utf-8")
     transcript = Path("site/assets/demo/odd-noaa-join-transcript.txt").read_text(encoding="utf-8")
