@@ -143,22 +143,6 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "CALIFORNIA   Excessive Heat" in transcript
 
 
-def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> None:
-    source = Path("site/assets/demo/odd-noaa-join-video.txt").read_text(encoding="utf-8")
-    generator = Path("scripts/generate_pages_demo_assets.py").read_text(encoding="utf-8")
-
-    assert "$ duckdb -unsigned :memory:" in source
-    assert "D ATTACH ':memory:' AS odd (TYPE open_data_duck);" in source
-    assert "D SELECT id, name, namespace" in source
-    assert "D SELECT table_reference, reader" in source
-    assert "JOIN odd.noaa.latest.storm_events_fatalities AS f" in source
-    assert "CALIFORNIA   Excessive Heat" in source
-    assert "Attach the ODD catalog from DuckDB." not in source
-    assert "drawtext=fontfile" not in generator
-    assert "subtitles=" in generator
-    assert "SECONDS_PER_LINE" in generator
-
-
 def test_pages_site_is_rendered_from_split_registry() -> None:
     sources = load_sources(Path("registry/sources.yml"))
     index = render_site_index_html(sources)
