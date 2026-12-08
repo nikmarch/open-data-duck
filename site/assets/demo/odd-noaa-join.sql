@@ -5,8 +5,10 @@ LOAD open_data_duck;
 LOAD spatial;
 ATTACH ':memory:' AS odd (TYPE open_data_duck);
 
--- Research the relevant sources from SQL.
-SELECT id, name, namespace
+-- Find the source families we need: NOAA storm events + Census counties.
+SELECT id,
+       name,
+       namespace
 FROM odd.index
 WHERE id IN ('noaa.ncei.storm-events', 'census.county-boundaries')
 ORDER BY id;
@@ -15,7 +17,8 @@ ORDER BY id;
 SET VARIABLE noaa_storm_events_year = '2024';
 
 -- Discover facade tables from two different sources.
-SELECT table_reference, reader
+SELECT table_reference,
+       reader
 FROM odd.tables
 WHERE table_reference IN (
   'odd.noaa.latest.storm_events_details',
@@ -23,24 +26,28 @@ WHERE table_reference IN (
 )
 ORDER BY table_reference;
 
--- Join NOAA events to Census counties by GEOID. No raw CSV or shapefile path plumbing.
+-- Join NOAA events to Census counties by GEOID.
+-- ODD hides the raw CSV and shapefile reader plumbing.
 WITH storm_counties AS (
-  SELECT
-    lpad(CAST(state_fips AS VARCHAR), 2, '0') || lpad(CAST(cz_fips AS VARCHAR), 3, '0') AS geoid,
-    event_type,
-    count(*) AS event_count
+  SELECT lpad(CAST(state_fips AS VARCHAR), 2, '0') ||
+         lpad(CAST(cz_fips AS VARCHAR), 3, '0') AS geoid,
+         event_type,
+         count(*) AS event_count
   FROM odd.noaa.latest.storm_events_details
   WHERE state IN ('ALASKA', 'TEXAS', 'CALIFORNIA')
     AND cz_type = 'C'
-  GROUP BY geoid, event_type
+  GROUP BY geoid,
+           event_type
 )
 SELECT c.state_name,
-       c.name AS county,
+       c.name       AS county,
        s.event_type,
        s.event_count,
-       c.aland AS land_area_m2
+       c.aland      AS land_area_m2
 FROM storm_counties AS s
 JOIN odd.census.latest.county_500k AS c
   ON c.geoid = s.geoid
-ORDER BY s.event_count DESC, c.state_name, c.name
+ORDER BY s.event_count DESC,
+         c.state_name,
+         c.name
 LIMIT 8;

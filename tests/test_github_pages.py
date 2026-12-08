@@ -134,7 +134,7 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
 
     assert "id=\"real-work-demo\"" in index
     assert "Real work demo" in index
-    assert "assets/demo/odd-noaa-join.webm?v=cross-source-typed-4" in index
+    assert "assets/demo/odd-noaa-join.webm?v=commented-sql-5" in index
     assert "autoplay muted loop playsinline controls preload=\"auto\"" in index
     assert "assets/demo/odd-noaa-join-poster.svg" in index
     assert "assets/demo/odd-noaa-join.sql" in index
@@ -167,13 +167,16 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "FROM odd.tables" in sql
     assert "JOIN odd.census.latest.county_500k" in sql
     assert "odd.census.latest.county_500k" in sql
+    assert "-- Join NOAA events to Census counties by GEOID." in sql
+    assert "c.name       AS county" in sql
+    assert "c.aland      AS land_area_m2" in sql
     assert "FROM read_csv" not in sql
     assert "read_csv(" not in sql
     assert "California   San Diego" in transcript
 
     events = json.loads(Path("site/assets/demo/odd-noaa-join-events.json").read_text(encoding="utf-8"))
     assert "does not execute SQL" in events["description"]
-    assert any(event["command"].startswith("SELECT table_reference") for event in events["events"])
+    assert any("SELECT table_reference" in event["command"] for event in events["events"])
     assert any(event["runtimeMs"] >= 8000 for event in events["events"])
     assert any("Tarrant" in line for event in events["events"] for line in event.get("output", []))
 
@@ -198,9 +201,12 @@ def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> Non
     assert "D INSTALL open_data_duck FROM community;" in source
     assert "FORCE INSTALL open_data_duck" not in source
     assert "D ATTACH ':memory:' AS odd (TYPE open_data_duck);" in source
-    assert "D SELECT id, name, namespace" in source
-    assert "D SELECT table_reference, reader" in source
+    assert "D -- Find the source families we need" in source
+    assert "D -- Discover facade tables from two different sources." in source
+    assert "SELECT table_reference," in source
     assert "JOIN odd.census.latest.county_500k AS c" in source
+    assert "D -- Discover facade tables from two different sources." in source
+    assert "D -- Join NOAA events to Census counties by GEOID." in source
     assert "California   San Diego" in source
     assert "Attach the ODD catalog from DuckDB." not in source
     assert "drawtext=fontfile" not in generator
