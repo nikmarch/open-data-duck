@@ -68,6 +68,7 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert (output_dir / "sources.html").exists()
     assert (output_dir / "assets" / "demo" / "odd-noaa-join.webm").exists()
     assert (output_dir / "assets" / "demo" / "main-page.sql").exists()
+    assert (output_dir / "assets" / "demo" / "property-risk-example.sql").exists()
     assert not (output_dir / "assets" / "demo" / "odd-noaa-join.sql").exists()
 
     parser = LinkAndAssetParser()
@@ -111,6 +112,12 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "sql-ref" in index
     assert "sql-string" in index
     assert "Community install + facade query" in index
+    assert "Property risk direction" in index
+    assert "assets/demo/property-risk-example.sql" in parser.links
+    assert "Overture place lookup" in index
+    assert "FROM odd.overturemaps.latest.place" in text
+    assert "ST_Intersects" in text
+    assert "direct_harm_count" in text
     assert "sql-card" in index
     assert "sql-line" in index
     assert "Replay with recorded waits" not in index
