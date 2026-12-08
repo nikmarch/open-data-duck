@@ -162,9 +162,13 @@ def test_pages_workflow_uses_github_actions_pages_deploy() -> None:
     assert "contains(github.event.pull_request.labels.*.name, 'staging')" in workflow
     assert "Check out staging source" in workflow
     assert "path: staging-source" in workflow
-    assert "Build staging preview under /staging/" in workflow
+    assert "PAGES_BASE_URL: https://nikmarch.github.io/open-data-duck" in workflow
+    assert "staging-preview:" in workflow
+    assert "Build PR site under /staging/" in workflow
     assert "module.build_site(Path(\"_site/staging\"))" in workflow
-    assert "Comment staging preview URL" in workflow
+    assert "Preserve current extension repository" in workflow
+    assert "${PAGES_BASE_URL}/${CUSTOM_EXTENSION_REPO_PATH}" in workflow
+    assert "Upsert staging preview comment" in workflow
     assert "<!-- odd-pages-staging-preview -->" in workflow
     assert "This is a shared staging path" in workflow
 
