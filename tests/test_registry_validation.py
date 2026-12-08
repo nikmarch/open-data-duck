@@ -1720,10 +1720,11 @@ def test_project_commoncrawl_web_crawl_archives_stays_metadata_only_until_warc_f
     assert "metadata-only" in rendered_metadata
 
 
-def test_project_usda_fooddata_central_stays_metadata_only_until_remote_zip_strategy() -> None:
+def test_project_usda_fooddata_central_uses_api_facade_while_download_zip_remains_blocked() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "usda.fooddata-central")
     tables = {table["id"]: table for table in source["tables"]}
+    validations = {table_id: table["validations"][0] for table_id, table in tables.items()}
     rendered_metadata = "\n".join(
         [
             source["name"],
@@ -1733,32 +1734,47 @@ def test_project_usda_fooddata_central_stays_metadata_only_until_remote_zip_stra
             "\n".join("\n".join(table.get("ask_for", [])) for table in tables.values()),
             "\n".join("\n".join(table.get("warnings", [])) for table in tables.values()),
             "\n".join("\n".join(table.get("columns_hint", {}).values()) for table in tables.values()),
+            "\n".join(validation["direct_sql"] for validation in validations.values()),
+            "\n".join(validation["odd_sql"] for validation in validations.values()),
+            source["discovery"]["discover_sql"],
         ]
     ).casefold()
 
-    assert source["status"] == "connector-blocked"
+    assert source["status"] == "candidate"
     assert source["source_type"] == "other"
     assert source["authority"] == "U.S. Department of Agriculture Agricultural Research Service FoodData Central"
     assert source["license_url"] == "https://creativecommons.org/publicdomain/zero/1.0/"
-    assert source["requirements"] == {"duckdb_extensions": [{"name": "zipfs", "repository": "community"}]}
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert source["auth"] == {
+        "type": "api_key",
+        "required": True,
+        "duckdb_setting": "odd_usda_fdc_api_key",
+        "env_var": "USDA_FDC_API_KEY",
+        "placeholder": "{api_key}",
+        "query_parameter": "api_key",
+        "url": "https://fdc.nal.usda.gov/api-key-signup",
+        "custom_user_agent": "open-data-duck/dev",
+    }
     assert "duckdb" not in source
     assert "description" not in source
     assert "homepage" not in source
     assert "ai" not in source
-    assert "discovery" not in source
-    assert "release" not in source
+    assert source["discovery"]["namespace"] == "odd.usda_fooddata.latest"
+    assert source["release"]["latest"]["method"] == "static-foundation-foods-api-sample"
     assert set(tables) == {"foundation_foods_food", "foundation_foods_food_nutrient", "foundation_foods_nutrient"}
     for table in tables.values():
-        assert "ref" not in table
-        assert "validations" not in table
+        assert table["ref"].startswith("odd.usda_fooddata.latest.")
+        assert table["validations"][0]["id"] == table["ref"]
+        assert "api.nal.usda.gov/fdc/v1/foods/list" in table["validations"][0]["direct_sql"]
+        assert table["ref"] in table["validations"][0]["odd_sql"]
     assert "fooddata central" in rendered_metadata
     assert "public domain" in rendered_metadata
     assert "cc0" in rendered_metadata
     assert "fdc_id" in rendered_metadata
     assert "food_nutrient" in rendered_metadata
-    assert "zipfs" in rendered_metadata
-    assert "etag-change" in rendered_metadata
-    assert "metadata-only" in rendered_metadata
+    assert "api key" in rendered_metadata
+    assert "remote zip-member reader problem" in rendered_metadata
+    assert "not yet a general parameterized fooddata central api table" in rendered_metadata
 
 
 def test_project_bls_qcew_annual_singlefile_uses_zipfs_csv_facade_metadata() -> None:
