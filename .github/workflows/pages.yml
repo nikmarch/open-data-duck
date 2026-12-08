@@ -3,6 +3,8 @@ name: GitHub Pages
 on:
   push:
     branches: [main]
+  pull_request_target:
+    types: [labeled, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
@@ -13,6 +15,7 @@ env:
   EXTENSION_NAME: open_data_duck
   EXTENSION_PLATFORMS: linux_amd64 osx_arm64
   CUSTOM_EXTENSION_REPO_PATH: extensions
+  STAGING_LABEL: staging
 
 concurrency:
   group: github-pages
@@ -21,6 +24,11 @@ concurrency:
 jobs:
   duckdb-stable-build:
     name: Build Linux x64 and macOS arm64 extensions for Pages repository
+    if: >-
+      github.event_name != 'pull_request_target' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.labels.*.name, 'staging') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'staging'))
     permissions:
       contents: read
     uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera
@@ -34,6 +42,11 @@ jobs:
   build:
     name: Build Pages artifact
     needs: duckdb-stable-build
+    if: >-
+      github.event_name != 'pull_request_target' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.labels.*.name, 'staging') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'staging'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -57,6 +70,35 @@ jobs:
 
       - name: Build static site
         run: python scripts/build_pages_site.py
+
+      - name: Check out staging source
+        if: github.event_name == 'pull_request_target'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: staging-source
+          persist-credentials: false
+
+      - name: Install staging build dependencies
+        if: github.event_name == 'pull_request_target'
+        run: python -m pip install ./staging-source
+
+      - name: Build staging preview under /staging/
+        if: github.event_name == 'pull_request_target'
+        run: |
+          python - <<'PY'
+          import importlib.util
+          from pathlib import Path
+
+          script = Path("staging-source/scripts/build_pages_site.py")
+          spec = importlib.util.spec_from_file_location("staging_build_pages_site", script)
+          if spec is None or spec.loader is None:
+              raise SystemExit(f"could not load {script}")
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          module.build_site(Path("_site/staging"))
+          PY
 
       - name: Download extension artifacts
         uses: actions/download-artifact@v4
@@ -89,7 +131,12 @@ jobs:
   deploy:
     name: Deploy Pages site
     needs: build
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'pull_request_target' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.labels.*.name, 'staging') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'staging'))
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -97,8 +144,53 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  comment-staging-preview:
+    name: Comment staging preview URL
+    needs: deploy
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'staging') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'staging')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      STAGING_URL: ${{ needs.deploy.outputs.page_url }}staging/
+
+    steps:
+      - name: Upsert staging preview comment
+        run: |
+          marker="<!-- odd-pages-staging-preview -->"
+          body_file="$(mktemp)"
+          cat > "${body_file}" <<EOF
+          ${marker}
+          Staging Pages preview is ready:
+
+          ${STAGING_URL}
+
+          This is a shared staging path. The latest PR with the \`${STAGING_LABEL}\` label overwrites it.
+          EOF
+
+          existing_id="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.body | contains(\"${marker}\")) | .id" | head -n 1)"
+
+          if [ -n "${existing_id}" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing_id}" \
+              -f "body=$(cat "${body_file}")"
+          else
+            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -f "body=$(cat "${body_file}")"
+          fi
