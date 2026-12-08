@@ -610,6 +610,43 @@ def test_cfpb_consumer_complaints_source_uses_official_api_instead_of_broken_soc
     assert "all_varchar = true" in validation["direct_sql"]
 
 
+def test_fema_openfema_ihp_valid_registrations_uses_bounded_api_csv_facade() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "fema.openfema.ihp-valid-registrations")
+
+    assert source["source_type"] == "other"
+    assert source["requirements"]["duckdb_extensions"] == ["httpfs"]
+    assert source["license_url"] == "https://www.fema.gov/about/openfema/terms-conditions"
+    assert source["release"]["latest"] == {
+        "method": "static-openfema-api-csv-sample",
+        "url": "https://www.fema.gov/api/open/v2/IndividualsAndHouseholdsProgramValidRegistrations.csv?%24top=100",
+        "resolve_sql": "SELECT 'v2' AS release;\n",
+    }
+    assert source["release"]["pinned"] == {
+        "duckdb_setting": "fema_ihp_valid_registrations_release",
+        "example": "v2",
+    }
+    assert source["discovery"]["namespace"] == "odd.fema.latest"
+    assert "IndividualsAndHouseholdsProgramValidRegistrations.csv?%24top=100" in source["discovery"][
+        "discover_sql"
+    ]
+    assert "'{\"all_varchar\":false}' AS reader_options" in source["discovery"]["discover_sql"]
+    table = source["tables"][0]
+    assert table["id"] == "ihp_valid_registrations"
+    assert table["ref"] == "odd.fema.latest.ihp_valid_registrations"
+    assert "state or territory" in table["ask_for"]
+    assert any("100-row OpenFEMA API CSV smoke sample" in warning for warning in table["warnings"])
+    assert any("100 rows across 11 damaged states" in warning for warning in table["warnings"])
+    assert table["columns_hint"]["ihpAmount"].startswith("Individuals and Households Program amount")
+    validation = table["validations"][0]
+    assert validation["id"] == table["ref"]
+    assert "read_csv('https://www.fema.gov/api/open/v2/IndividualsAndHouseholdsProgramValidRegistrations.csv" in validation[
+        "direct_sql"
+    ]
+    assert "FROM odd.fema.latest.ihp_valid_registrations" in validation["odd_sql"]
+    assert "all_varchar = false" in validation["direct_sql"]
+
+
 def test_chicago_building_permits_source_exposes_bounded_socrata_facade_validation() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "socrata.chicago.building-permits")
@@ -796,6 +833,11 @@ def test_known_table_validation_queries_preserve_direct_readers_and_facades() ->
     assert "read_parquet" in fema_public_assistance_sql
     assert "from odd.fema.latest.public_assistance_funded_projects" in fema_public_assistance_sql
     assert "federalshareobligated" in fema_public_assistance_sql
+
+    fema_ihp_sql = all_validation_sql(by_id["fema.openfema.ihp-valid-registrations"])
+    assert "read_csv" in fema_ihp_sql
+    assert "from odd.fema.latest.ihp_valid_registrations" in fema_ihp_sql
+    assert "ihpamount" in fema_ihp_sql
 
     coops_sql = all_validation_sql(by_id["noaa.coops.water-level-observations"])
     assert "api.tidesandcurrents.noaa.gov/api/prod/datagetter" in coops_sql
