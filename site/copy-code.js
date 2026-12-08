@@ -53,7 +53,7 @@
         item.setAttribute("aria-selected", selected ? "true" : "false");
       });
 
-      card.querySelectorAll(".sql-card[role='tabpanel']").forEach((panel) => {
+      card.querySelectorAll(".sql-panel[role='tabpanel']").forEach((panel) => {
         panel.hidden = panel.id !== targetId;
       });
     });

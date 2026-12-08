@@ -105,7 +105,7 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "name ILIKE '%storm%'" in text
     assert "alaska building" not in index
     assert "FROM odd.tables" in text
-    assert "Search <code>odd.index</code>" in index
+    assert "Search odd.index" in text
     assert "Reader setup stays behind the plugin" in index
     assert "FROM odd.noaa.latest.storm_events_details" in text
     assert "JOIN odd.census.latest.county_500k" in text
@@ -120,10 +120,12 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "copy-code.js?v=sql-tabs-2" in index
     assert "data-sql-tab=\"sql-tab-facade\"" in index
     assert "data-sql-tab=\"sql-tab-property-risk\"" in index
-    assert "id=\"sql-tab-property-risk\" role=\"tabpanel\"" in index
+    assert "class=\"sql-panel\" id=\"sql-tab-facade\" role=\"tabpanel\"" in index
+    assert "class=\"sql-panel\" id=\"sql-tab-property-risk\" role=\"tabpanel\"" in index
     assert "id=\"sql-tab-property-risk\" role=\"tabpanel\" aria-label=\"Property risk direction\" hidden" in index
+    assert "tab-intro" in index
     assert "reviewed property point" in index
-    assert "fixed Houston point" in index
+    assert "Houston sample property" in text
     assert "odd.overturemaps.latest.place" in text
     assert "ST_Intersects" in text
     assert "direct_harm_count" in text
@@ -234,10 +236,12 @@ def test_pages_sql_cards_have_copy_buttons_without_line_numbers() -> None:
     assert "navigator.clipboard.writeText" in copier
     assert "querySelectorAll(\"[data-sql-tab]\")" in copier
     assert "panel.hidden = panel.id !== targetId" in copier
+    assert "querySelectorAll(\".sql-panel[role='tabpanel']\")" in copier
     styles = Path("site/styles.css").read_text(encoding="utf-8")
     assert ".sql-line::before" in styles
-    assert "border-radius: 12px 12px 0 0" in styles
-    assert "border-bottom: 1px solid rgba(143, 227, 216, 0.28)" in styles
+    assert "linear-gradient(135deg, #8fe3d8, #f6d365)" in styles
+    assert ".tab-intro" in styles
+    assert ".sql-panel[hidden]" in styles
     assert "querySelectorAll(\".sql-line\")" not in copier
     assert "data-demo-events" not in copier
 

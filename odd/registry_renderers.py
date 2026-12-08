@@ -328,17 +328,30 @@ def render_site_index_html(sources: list[Source]) -> str:
       <div class=\"api-copy\">
         <p class=\"eyebrow\">Plugin API direction</p>
         <h2 id=\"plugin-api-title\">Attach once. Search the catalog table. Query the facade table.</h2>
-        <p>The extension exposes the registry as DuckDB tables. Search <code>odd.index</code>, discover queryable refs in <code>odd.tables</code>, then query <code>odd.*</code> facade tables directly. Reader setup stays behind the plugin.</p>
-        <p>The recorded smoke query stays fast with NOAA + Census. The direction sample below shows the property-risk workflow: reviewed property point, Census county match, then NOAA storm history for that county. Overture stays in discovery as the intended place/address lookup source, but the runnable sample uses a fixed Houston point until Overture pruning is faster.</p>
+        <p>Two examples, one surface. The tabs switch the description and SQL together so the plugin API story stays focused.</p>
       </div>
       <div class=\"api-card\" aria-label=\"Open Data Duck plugin API example\">
         <div class="sql-tabs" role="tablist" aria-label="SQL examples">
           <button class="sql-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="sql-tab-facade" data-sql-tab="sql-tab-facade">Facade query</button>
           <button class="sql-tab" type="button" role="tab" aria-selected="false" aria-controls="sql-tab-property-risk" data-sql-tab="sql-tab-property-risk">Property risk</button>
         </div>
-        {_render_sql_card("Community install + facade query", api_sql, panel_id="sql-tab-facade")}
-        {_render_sql_card("Property risk direction", property_risk_sql, panel_id="sql-tab-property-risk", hidden=True)}
-        <p class="code-note"><a href="assets/demo/main-page.sql">Open the facade SQL</a> or <a href="assets/demo/property-risk-example.sql">open the property-risk SQL</a>.</p>
+        {_render_sql_panel(
+            "Community install + facade query",
+            "Search odd.index, discover queryable refs in odd.tables, then query odd.* facade tables directly. Reader setup stays behind the plugin.",
+            "assets/demo/main-page.sql",
+            "Open the facade SQL",
+            api_sql,
+            panel_id="sql-tab-facade",
+        )}
+        {_render_sql_panel(
+            "Property risk direction",
+            "Start from a reviewed property point, match it to a Census county, then summarize NOAA storm history for that county. Overture remains the intended place/address lookup source once pruning is fast enough.",
+            "assets/demo/property-risk-example.sql",
+            "Open the property-risk SQL",
+            property_risk_sql,
+            panel_id="sql-tab-property-risk",
+            hidden=True,
+        )}
       </div>
     </section>
     <section class=\"grid\" aria-label=\"Project documentation\">
@@ -409,15 +422,21 @@ def _html(value: str) -> str:
     return html.escape(value, quote=True)
 
 
-def _render_sql_card(title: str, highlighted_sql: str, *, panel_id: str | None = None, hidden: bool = False) -> str:
-    lines = highlighted_sql.split("\n")
-    rendered_lines = "\n".join(f'<span class="sql-line"><span class="sql-code">{line}</span></span>' for line in lines)
-    panel_attrs = ""
-    if panel_id:
-        panel_attrs = f' id="{_html(panel_id)}" role="tabpanel" aria-label="{_html(title)}"'
+def _render_sql_panel(title: str, description: str, href: str, link_text: str, highlighted_sql: str, *, panel_id: str, hidden: bool = False) -> str:
     hidden_attr = " hidden" if hidden else ""
     return (
-        f'<figure class="sql-card"{panel_attrs}{hidden_attr}>\n'
+        f'<div class="sql-panel" id="{_html(panel_id)}" role="tabpanel" aria-label="{_html(title)}"{hidden_attr}>\n'
+        f'  <div class="tab-intro"><h3>{_html(title)}</h3><p>{_html(description)}</p><a href="{_html(href)}">{_html(link_text)}</a></div>\n'
+        f'  {_render_sql_card(title, highlighted_sql)}\n'
+        '</div>'
+    )
+
+
+def _render_sql_card(title: str, highlighted_sql: str) -> str:
+    lines = highlighted_sql.split("\n")
+    rendered_lines = "\n".join(f'<span class="sql-line"><span class="sql-code">{line}</span></span>' for line in lines)
+    return (
+        '<figure class="sql-card">\n'
         f'  <figcaption><span>{_html(title)}</span><button class="copy-code" type="button" data-copy-code aria-label="Copy SQL">Copy</button></figcaption>\n'
         f'  <pre class="sql-block"><code>{rendered_lines}</code></pre>\n'
         '</figure>'
