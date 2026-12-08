@@ -577,6 +577,39 @@ def test_cdc_chronic_disease_indicators_source_exposes_bounded_socrata_facade_va
     assert "count(DISTINCT topic)" in validation["odd_sql"]
 
 
+def test_cfpb_consumer_complaints_source_uses_official_api_instead_of_broken_socrata_host() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "cfpb.consumer-complaints")
+
+    assert source["source_type"] == "other"
+    assert source["requirements"]["duckdb_extensions"] == ["httpfs"]
+    assert source["release"]["latest"]["method"] == "static-official-api-csv-sample"
+    assert source["release"]["latest"]["url"] == (
+        "https://www.consumerfinance.gov/data-research/consumer-complaints/search/api/v1/"
+    )
+    assert source["discovery"]["namespace"] == "odd.cfpb.latest"
+    assert "data.consumerfinance.gov" not in source["discovery"]["discover_sql"]
+    assert "www.consumerfinance.gov/data-research/consumer-complaints/search/api/v1/" in source["discovery"][
+        "discover_sql"
+    ]
+    assert "all_varchar = true" in source["discovery"]["discover_sql"]
+    table = source["tables"][0]
+    assert table["id"] == "consumer_complaints"
+    assert table["ref"] == "odd.cfpb.latest.consumer_complaints"
+    assert "date range" in table["ask_for"]
+    assert any("incomplete TLS certificate chain" in warning for warning in table["warnings"])
+    assert any("row_count=1136" in warning for warning in table["warnings"])
+    assert table["columns_hint"]["complaint_id"] == "CFPB complaint identifier."
+    validation = table["validations"][0]
+    assert validation["id"] == table["ref"]
+    assert "data.consumerfinance.gov" not in validation["direct_sql"]
+    assert "read_csv_auto('https://www.consumerfinance.gov/data-research/consumer-complaints/search/api/v1/" in validation[
+        "direct_sql"
+    ]
+    assert "FROM odd.cfpb.latest.consumer_complaints" in validation["odd_sql"]
+    assert "all_varchar = true" in validation["direct_sql"]
+
+
 def test_chicago_building_permits_source_exposes_bounded_socrata_facade_validation() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "socrata.chicago.building-permits")
