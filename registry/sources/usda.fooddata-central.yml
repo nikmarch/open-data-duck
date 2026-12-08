@@ -1,62 +1,214 @@
 # Open Data Duck source definition.
 # Canonical source files live one-per-file to keep source PRs additive.
 id: usda.fooddata-central
-name: USDA FoodData Central downloadable nutrient archives
-status: connector-blocked
+name: USDA FoodData Central foundation foods API
+status: candidate
 source_type: other
 authority: U.S. Department of Agriculture Agricultural Research Service FoodData Central
 license_url: https://creativecommons.org/publicdomain/zero/1.0/
-attribution: U.S. Department of Agriculture, Agricultural Research Service. FoodData Central, 2019. fdc.nal.usda.gov. Cite the selected release date and downloaded archive.
+attribution: U.S. Department of Agriculture, Agricultural Research Service. FoodData Central, 2019. fdc.nal.usda.gov. Cite the selected API endpoint, filters, and access date.
 requirements:
   duckdb_extensions:
-  - name: zipfs
-    repository: community
+  - httpfs
+auth:
+  type: api_key
+  required: true
+  duckdb_setting: odd_usda_fdc_api_key
+  env_var: USDA_FDC_API_KEY
+  placeholder: "{api_key}"
+  query_parameter: api_key
+  url: https://fdc.nal.usda.gov/api-key-signup
+  custom_user_agent: open-data-duck/dev
+release:
+  latest:
+    method: static-foundation-foods-api-sample
+    url: https://api.nal.usda.gov/fdc/v1/foods/list
+discovery:
+  namespace: odd.usda_fooddata.latest
+  discover_sql: |
+    SELECT 'foundation_foods_food' AS name,
+           'sql' AS reader,
+           'SELECT fdcId AS fdc_id,
+                   description,
+                   dataType AS data_type,
+                   publicationDate AS publication_date,
+                   ndbNumber AS ndb_number
+            FROM read_json_auto(''https://api.nal.usda.gov/fdc/v1/foods/list?dataType=Foundation&pageSize=25&pageNumber=1&api_key={api_key}'')' AS path
+    UNION ALL
+    SELECT 'foundation_foods_food_nutrient' AS name,
+           'sql' AS reader,
+           'WITH foods AS (
+              SELECT fdcId, description, foodNutrients
+              FROM read_json_auto(''https://api.nal.usda.gov/fdc/v1/foods/list?dataType=Foundation&pageSize=25&pageNumber=1&api_key={api_key}'')
+            ), nutrients AS (
+              SELECT fdcId, description, unnest(foodNutrients) AS nutrient
+              FROM foods
+            )
+            SELECT fdcId AS fdc_id,
+                   description,
+                   nutrient.number AS nutrient_number,
+                   nutrient.name AS nutrient_name,
+                   nutrient.amount AS amount,
+                   nutrient.unitName AS unit_name,
+                   nutrient.derivationCode AS derivation_code,
+                   nutrient.derivationDescription AS derivation_description
+            FROM nutrients' AS path
+    UNION ALL
+    SELECT 'foundation_foods_nutrient' AS name,
+           'sql' AS reader,
+           'WITH foods AS (
+              SELECT foodNutrients
+              FROM read_json_auto(''https://api.nal.usda.gov/fdc/v1/foods/list?dataType=Foundation&pageSize=25&pageNumber=1&api_key={api_key}'')
+            ), nutrients AS (
+              SELECT unnest(foodNutrients) AS nutrient
+              FROM foods
+            )
+            SELECT DISTINCT nutrient.number AS nutrient_number,
+                   nutrient.name AS nutrient_name,
+                   nutrient.unitName AS unit_name
+            FROM nutrients' AS path;
 tables:
 - id: foundation_foods_food
-  description: Foundation Foods food records from a FoodData Central Foundation Foods CSV release archive. One row represents one published food item keyed by FoodData Central `fdc_id`.
+  ref: odd.usda_fooddata.latest.foundation_foods_food
+  description: FoodData Central Foundation Foods API smoke sample. One row represents one published Foundation food item from the first bounded API page.
   columns_hint:
     fdc_id: FoodData Central food identifier.
-    data_type: FoodData Central data type, such as Foundation.
     description: Published food description.
-    food_category_id: Food category identifier when present in the selected archive.
+    data_type: FoodData Central data type; this facade pins Foundation.
     publication_date: Date the food record was published in FoodData Central.
+    ndb_number: Legacy NDB number when the API publishes one.
   ask_for:
-  - release date, for example October 2026 or a specific FoodData Central ZIP URL
-  - data type scope, for example Foundation Foods only or full all-data download
-  - food name/category filters to keep the first query bounded
+  - FoodData Central API key
+  - data type scope, for example Foundation Foods, SR Legacy, Branded, or FNDDS
+  - food name/category filters before a broader query
+  - whether the fixed Foundation Foods smoke-sample facade is sufficient or a parameterized query is needed
   warnings:
-  - FoodData Central downloads are authoritative USDA public data and the API Guide says the data are public domain / CC0, but ODD should still cite USDA ARS and the selected release.
-  - The public downloadable CSV files are distributed inside ZIP archives; DuckDB community zipfs can read local archive members, but direct HTTPS reads from fdc.nal.usda.gov have failed with an ETag-change error.
-  - The full all-data CSV ZIP is large, and Branded/FNDDS downloads are much larger than the Foundation Foods smoke sample; avoid accidental broad scans.
-  - This is metadata-only until ODD has a stable remote ZIP member reader, cache strategy outside the repo, or another non-key-gated public path for FoodData Central downloads.
+  - Requires a FoodData Central/data.gov API key via SET odd_usda_fdc_api_key or USDA_FDC_API_KEY.
+  - "Validation facade is a small fixed smoke sample: Foundation Foods, pageSize=25, pageNumber=1; it is not yet a general parameterized FoodData Central API table."
+  - Downloadable CSV ZIP archives remain a separate remote ZIP-member reader problem on fdc.nal.usda.gov; this facade uses the official JSON API instead.
+  - FoodData Central data are public domain / CC0, but downstream output should still cite USDA ARS and the selected endpoint/date.
+  validations:
+  - id: odd.usda_fooddata.latest.foundation_foods_food
+    description: Compare the bounded FoodData Central Foundation Foods API sample with the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SET odd_usda_fdc_api_key = '<your FoodData Central API key>';
+      SELECT fdcId AS fdc_id,
+             description,
+             dataType AS data_type,
+             publicationDate AS publication_date,
+             ndbNumber AS ndb_number
+      FROM read_json_auto('https://api.nal.usda.gov/fdc/v1/foods/list?dataType=Foundation&pageSize=25&pageNumber=1&api_key=' || current_setting('odd_usda_fdc_api_key'))
+      ORDER BY fdc_id
+      LIMIT 5;
+    odd_sql: |
+      SET odd_usda_fdc_api_key = '<your FoodData Central API key>';
+      SELECT fdc_id, description, data_type, publication_date, ndb_number
+      FROM odd.usda_fooddata.latest.foundation_foods_food
+      ORDER BY fdc_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - fdc_id
+    limit: 5
 - id: foundation_foods_food_nutrient
-  description: Foundation Foods nutrient measurement rows from a FoodData Central Foundation Foods CSV release archive. One row represents one nutrient amount associated with one `fdc_id` food record.
+  ref: odd.usda_fooddata.latest.foundation_foods_food_nutrient
+  description: Nutrient measurement rows nested inside the FoodData Central Foundation Foods API smoke sample. One row represents one nutrient amount associated with one sampled `fdc_id` food record.
   columns_hint:
-    id: FoodData Central food_nutrient row identifier.
-    fdc_id: Food identifier that joins to the food table.
-    nutrient_id: Nutrient identifier that joins to the nutrient lookup table.
-    amount: Published nutrient amount.
-    data_points: Number of data points supporting the amount when present.
-    derivation_id: Derivation method identifier when present.
-  ask_for:
-  - release date and data type scope
-  - nutrient ids or nutrient names needed before writing a bounded query
-  - whether values should be reported per 100g, per portion, or as raw archive rows
-  warnings:
-  - Join to the food and nutrient lookup tables before interpreting amounts, units, or nutrient names.
-  - Some nutrient values can be missing, rounded, derived, or below limits of quantification depending on the selected food and release.
-  - This is metadata-only until the FoodData Central ZIP reader/cache blocker is resolved.
-- id: foundation_foods_nutrient
-  description: Foundation Foods nutrient lookup rows from a FoodData Central Foundation Foods CSV release archive. One row represents one nutrient definition, including name, unit, and nutrient number metadata.
-  columns_hint:
-    id: Nutrient identifier used by food_nutrient rows.
-    name: Nutrient name.
+    fdc_id: Food identifier that joins to the sampled food rows.
+    description: Food description repeated from the sampled food row.
+    nutrient_number: USDA nutrient number such as 203 for Protein.
+    nutrient_name: Nutrient display name.
+    amount: Published nutrient amount for the food.
     unit_name: Unit for the nutrient amount.
-    nutrient_nbr: USDA nutrient number when present.
-    rank: Display/order rank when present.
+    derivation_code: FoodData Central derivation code when present.
+    derivation_description: Human-readable derivation description when present.
   ask_for:
-  - release date
-  - nutrient names or ids to use as filters
+  - FoodData Central API key
+  - food filters or known fdc_id values
+  - nutrient numbers or nutrient names needed before writing a bounded query
+  - whether values should be reported per 100g, per portion, or as raw API rows
   warnings:
-  - The lookup table is useful mainly with food_nutrient rows; it is not a standalone food composition table.
-  - This is metadata-only until the FoodData Central ZIP reader/cache blocker is resolved.
+  - The current facade unnests nutrients from the first bounded Foundation Foods API page only.
+  - Join to sampled food rows and preserve units before interpreting nutrient amounts.
+  - Some nutrient values can be missing, rounded, derived, or below limits of quantification depending on the selected food and release.
+  validations:
+  - id: odd.usda_fooddata.latest.foundation_foods_food_nutrient
+    description: Compare flattened nutrients from the bounded FoodData Central Foundation Foods API sample with the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SET odd_usda_fdc_api_key = '<your FoodData Central API key>';
+      WITH foods AS (
+        SELECT fdcId, description, foodNutrients
+        FROM read_json_auto('https://api.nal.usda.gov/fdc/v1/foods/list?dataType=Foundation&pageSize=25&pageNumber=1&api_key=' || current_setting('odd_usda_fdc_api_key'))
+      ), nutrients AS (
+        SELECT fdcId, description, unnest(foodNutrients) AS nutrient
+        FROM foods
+      )
+      SELECT fdcId AS fdc_id,
+             description,
+             nutrient.number AS nutrient_number,
+             nutrient.name AS nutrient_name,
+             nutrient.amount AS amount,
+             nutrient.unitName AS unit_name
+      FROM nutrients
+      WHERE nutrient.number = '203'
+      ORDER BY fdc_id
+      LIMIT 5;
+    odd_sql: |
+      SET odd_usda_fdc_api_key = '<your FoodData Central API key>';
+      SELECT fdc_id, description, nutrient_number, nutrient_name, amount, unit_name
+      FROM odd.usda_fooddata.latest.foundation_foods_food_nutrient
+      WHERE nutrient_number = '203'
+      ORDER BY fdc_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - fdc_id
+    limit: 5
+- id: foundation_foods_nutrient
+  ref: odd.usda_fooddata.latest.foundation_foods_nutrient
+  description: Distinct nutrient definitions present in the bounded FoodData Central Foundation Foods API smoke sample. One row represents one nutrient number/name/unit combination observed in the sampled foods.
+  columns_hint:
+    nutrient_number: USDA nutrient number such as 203 for Protein.
+    nutrient_name: Nutrient display name.
+    unit_name: Unit for the nutrient amount.
+  ask_for:
+  - FoodData Central API key
+  - nutrient names or ids to use as filters
+  - whether a full downloadable nutrient lookup table is needed instead of the API smoke sample
+  warnings:
+  - This is a distinct lookup extracted from the bounded API smoke sample, not the full downloadable nutrient lookup table.
+  - The full downloadable CSV nutrient table is still tied to the remote ZIP-member reader/cache problem.
+  validations:
+  - id: odd.usda_fooddata.latest.foundation_foods_nutrient
+    description: Compare distinct nutrient definitions from the bounded FoodData Central Foundation Foods API sample with the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SET odd_usda_fdc_api_key = '<your FoodData Central API key>';
+      WITH foods AS (
+        SELECT foodNutrients
+        FROM read_json_auto('https://api.nal.usda.gov/fdc/v1/foods/list?dataType=Foundation&pageSize=25&pageNumber=1&api_key=' || current_setting('odd_usda_fdc_api_key'))
+      ), nutrients AS (
+        SELECT unnest(foodNutrients) AS nutrient
+        FROM foods
+      )
+      SELECT DISTINCT nutrient.number AS nutrient_number,
+             nutrient.name AS nutrient_name,
+             nutrient.unitName AS unit_name
+      FROM nutrients
+      WHERE nutrient.number = '203'
+      ORDER BY nutrient_number;
+    odd_sql: |
+      SET odd_usda_fdc_api_key = '<your FoodData Central API key>';
+      SELECT nutrient_number, nutrient_name, unit_name
+      FROM odd.usda_fooddata.latest.foundation_foods_nutrient
+      WHERE nutrient_number = '203'
+      ORDER BY nutrient_number;
+    compare: exact
+    order_by:
+    - nutrient_number
+    limit: 1
