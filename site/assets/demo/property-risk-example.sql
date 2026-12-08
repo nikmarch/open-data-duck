@@ -1,4 +1,4 @@
--- Direction sample: start from an Overture place, locate its county, then summarize NOAA risk history.
+-- Direction sample: start from a reviewed property point, locate its county, then summarize NOAA risk history.
 INSTALL open_data_duck FROM community;
 LOAD open_data_duck;
 LOAD spatial;
@@ -26,27 +26,22 @@ WHERE table_reference IN (
 )
 ORDER BY table_reference;
 
--- Pick one known property/place from Overture inside a tight review bbox.
+-- Overture should provide this point from a place/address lookup.
+-- For this runnable sample, use a known Houston property point directly.
+SET VARIABLE noaa_storm_events_year = '2024';
+
 WITH property AS (
-  SELECT p.id,
-         p.names.primary                  AS place_name,
-         ST_X(ST_Centroid(p.geometry))    AS lon,
-         ST_Y(ST_Centroid(p.geometry))    AS lat,
-         p.geometry
-  FROM odd.overturemaps.latest.place AS p
-  WHERE p.bbox.xmin <= -117.163
-    AND p.bbox.xmax >= -117.163
-    AND p.bbox.ymin <= 32.715
-    AND p.bbox.ymax >= 32.715
-  LIMIT 1
+  SELECT 'Houston sample property' AS place_name,
+         -95.3698::DOUBLE         AS lon,
+          29.7604::DOUBLE         AS lat
 ),
 county AS (
   SELECT p.place_name,
          p.lon,
          p.lat,
-         c.GEOID                          AS geoid,
-         c.NAME                           AS county,
-         c.STATE_NAME                     AS state
+         c.GEOID                  AS geoid,
+         c.NAME                   AS county,
+         c.STATE_NAME             AS state
   FROM property AS p
   JOIN odd.census.latest.county_500k AS c
     ON ST_Intersects(c.geom, ST_Point(p.lon, p.lat))

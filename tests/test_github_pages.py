@@ -115,12 +115,13 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "Community install + facade query" in index
     assert "Property risk direction" in index
     assert "assets/demo/property-risk-example.sql" in parser.links
-    assert "Overture place lookup" in index
-    assert "FROM odd.overturemaps.latest.place" in text
+    assert "reviewed property point" in index
+    assert "fixed Houston point" in index
+    assert "odd.overturemaps.latest.place" in text
     assert "ST_Intersects" in text
     assert "direct_harm_count" in text
     assert "categories.primary" not in index
-    assert "p.names.primary" in text
+    assert "Houston sample property" in text
     assert "sql-card" in index
     assert "sql-line" in index
     assert index.count("data-copy-code") == 2
@@ -195,8 +196,11 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "FROM read_csv" not in sql
     assert "read_csv(" not in sql
     assert "categories.primary" not in property_sql
-    assert "p.names.primary" in property_sql
-    assert "FROM odd.overturemaps.latest.place AS p" in property_sql
+    assert "p.names.primary" not in property_sql
+    assert "Houston sample property" in property_sql
+    assert "-95.3698::DOUBLE" in property_sql
+    assert "29.7604::DOUBLE" in property_sql
+    assert "FROM odd.overturemaps.latest.place AS p" not in property_sql
     assert "California  San Diego" in transcript
 
     assert not Path("site/assets/demo/odd-noaa-join-events.json").exists()

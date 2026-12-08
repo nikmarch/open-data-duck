@@ -329,7 +329,7 @@ def render_site_index_html(sources: list[Source]) -> str:
         <p class=\"eyebrow\">Plugin API direction</p>
         <h2 id=\"plugin-api-title\">Attach once. Search the catalog table. Query the facade table.</h2>
         <p>The extension exposes the registry as DuckDB tables. Search <code>odd.index</code>, discover queryable refs in <code>odd.tables</code>, then query <code>odd.*</code> facade tables directly. Reader setup stays behind the plugin.</p>
-        <p>The recorded smoke query stays fast with NOAA + Census. The direction sample below shows the property-risk workflow: Overture place lookup, Census county match, then NOAA storm history for that county.</p>
+        <p>The recorded smoke query stays fast with NOAA + Census. The direction sample below shows the property-risk workflow: reviewed property point, Census county match, then NOAA storm history for that county. Overture stays in discovery as the intended place/address lookup source, but the runnable sample uses a fixed Houston point until Overture pruning is faster.</p>
       </div>
       <div class=\"api-card\" aria-label=\"Open Data Duck plugin API example\">
         {_render_sql_card("Community install + facade query", api_sql)}
