@@ -1720,6 +1720,47 @@ def test_project_commoncrawl_web_crawl_archives_stays_metadata_only_until_warc_f
     assert "metadata-only" in rendered_metadata
 
 
+def test_project_usda_fooddata_central_stays_metadata_only_until_remote_zip_strategy() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "usda.fooddata-central")
+    tables = {table["id"]: table for table in source["tables"]}
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            "\n".join(table["description"] for table in tables.values()),
+            "\n".join("\n".join(table.get("ask_for", [])) for table in tables.values()),
+            "\n".join("\n".join(table.get("warnings", [])) for table in tables.values()),
+            "\n".join("\n".join(table.get("columns_hint", {}).values()) for table in tables.values()),
+        ]
+    ).casefold()
+
+    assert source["status"] == "connector-blocked"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "U.S. Department of Agriculture Agricultural Research Service FoodData Central"
+    assert source["license_url"] == "https://creativecommons.org/publicdomain/zero/1.0/"
+    assert source["requirements"] == {"duckdb_extensions": [{"name": "zipfs", "repository": "community"}]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert "discovery" not in source
+    assert "release" not in source
+    assert set(tables) == {"foundation_foods_food", "foundation_foods_food_nutrient", "foundation_foods_nutrient"}
+    for table in tables.values():
+        assert "ref" not in table
+        assert "validations" not in table
+    assert "fooddata central" in rendered_metadata
+    assert "public domain" in rendered_metadata
+    assert "cc0" in rendered_metadata
+    assert "fdc_id" in rendered_metadata
+    assert "food_nutrient" in rendered_metadata
+    assert "zipfs" in rendered_metadata
+    assert "etag-change" in rendered_metadata
+    assert "metadata-only" in rendered_metadata
+
+
 def test_project_bls_qcew_annual_singlefile_uses_zipfs_csv_facade_metadata() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "bls.qcew-annual-singlefile")
