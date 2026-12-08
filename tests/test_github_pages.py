@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import importlib.util
+import json
 import re
 import shutil
 import subprocess
@@ -66,6 +67,8 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert (output_dir / ".nojekyll").exists()
     assert (output_dir / "assets" / "demo" / "odd-noaa-join.webm").exists()
     assert (output_dir / "assets" / "demo" / "odd-noaa-join.sql").exists()
+    assert (output_dir / "assets" / "demo" / "odd-noaa-join-events.json").exists()
+    assert (output_dir / "demo-player.js").exists()
 
     parser = LinkAndAssetParser()
     parser.feed(index.read_text(encoding="utf-8"))
@@ -74,7 +77,7 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert "assets/brand/odd-icon.svg" in parser.assets
     assert (output_dir / "assets" / "brand" / "odd-wordmark.svg").exists()
     assert (output_dir / "assets" / "brand" / "odd-icon.svg").exists()
-    assert parser.scripts == set()
+    assert parser.scripts == {"demo-player.js"}
     assert "#real-work-demo" in parser.links
     assert "#plugin-api" in parser.links
     assert "#source-catalog" in parser.links
@@ -109,7 +112,7 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "sql-ref" in index
     assert "sql-string" in index
     assert "No fake terminal" in index
-    assert parser.scripts == set()
+    assert parser.scripts == {"demo-player.js"}
     assert parser.examples == set()
     assert "terminal.js" not in index
     assert "demo-recipes.json" not in index
@@ -132,6 +135,11 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "assets/demo/odd-noaa-join-poster.svg" in index
     assert "assets/demo/odd-noaa-join.sql" in index
     assert "assets/demo/odd-noaa-join-transcript.txt" in index
+    assert "assets/demo/odd-noaa-join-events.json" in index
+    assert "Replay with recorded waits" in index
+    assert "Show full transcript" in index
+    assert "measured smoke-query waits" in index
+    assert "not a browser SQL runner" in index
     assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in text
     assert "FROM odd.tables" in text
     assert "JOIN odd.noaa.latest.storm_events_fatalities" in text
@@ -155,6 +163,23 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "FROM read_csv" not in sql
     assert "read_csv(" not in sql
     assert "CALIFORNIA   Excessive Heat" in transcript
+
+    events = json.loads(Path("site/assets/demo/odd-noaa-join-events.json").read_text(encoding="utf-8"))
+    assert "does not execute SQL" in events["description"]
+    assert any(event["command"].startswith("SELECT table_reference") for event in events["events"])
+    assert any(event["runtimeMs"] >= 8000 for event in events["events"])
+    assert any("ARIZONA" in line for event in events["events"] for line in event.get("output", []))
+
+
+def test_pages_demo_replay_javascript_is_recorded_transcript_only() -> None:
+    player = Path("site/demo-player.js").read_text(encoding="utf-8")
+
+    assert "data-demo-events" in player
+    assert "recorded runtime" in player
+    assert "fetch(eventsUrl" in player
+    assert "execute(" not in player
+    assert "eval(" not in player
+    assert "new Function" not in player
 
 
 def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> None:

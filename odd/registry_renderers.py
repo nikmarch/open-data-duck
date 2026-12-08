@@ -320,6 +320,7 @@ LIMIT 10;""")
   <meta name=\"twitter:image:alt\" content=\"Open Data Duck logo\">
   <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
   <link rel=\"stylesheet\" href=\"styles.css\">
+  <script src=\"demo-player.js\" defer></script>
 </head>
 <body>
   <main>
@@ -342,6 +343,7 @@ LIMIT 10;""")
         <p class="eyebrow">Real work demo</p>
         <h2 id="real-work-demo-title">Attach ODD, research available tables, then join two NOAA tables.</h2>
         <p>This recording is a checked-in transcript from a smoke query. It searches the attached catalog, discovers the NOAA facade tables, and joins details to fatalities by <code>event_id</code>. The SQL reads <code>odd.noaa.latest.*</code> tables directly; the source CSV paths stay behind the plugin.</p>
+        <p>The replay below uses the measured smoke-query waits, including the slow <code>odd.tables</code> discovery step. It is not a browser SQL runner.</p>
         <p><a href="assets/demo/odd-noaa-join.sql">Open the demo SQL</a> or <a href="assets/demo/odd-noaa-join-transcript.txt">read the transcript</a>.</p>
       </div>
       <div class="demo-player">
@@ -349,6 +351,21 @@ LIMIT 10;""")
           <source src="assets/demo/odd-noaa-join.webm" type="video/webm">
           <a href="assets/demo/odd-noaa-join-transcript.txt">Read the Open Data Duck NOAA join transcript.</a>
         </video>
+        <div class="demo-replay" data-demo-events="assets/demo/odd-noaa-join-events.json">
+          <div class="demo-replay-controls">
+            <button class="button primary" type="button" data-demo-run>Replay with recorded waits</button>
+            <button class="button" type="button" data-demo-skip>Show full transcript</button>
+            <label>Speed
+              <select data-demo-speed>
+                <option value="1">1x</option>
+                <option value="2">2x</option>
+                <option value="4">4x</option>
+              </select>
+            </label>
+          </div>
+          <p class="demo-replay-status" data-demo-status>Loading recorded replay…</p>
+          <pre class="terminal-replay" aria-live="polite"><code data-demo-output>Loading recorded replay…</code></pre>
+        </div>
         <pre class="sql-block"><code>{demo_sql}</code></pre>
       </div>
     </section>
