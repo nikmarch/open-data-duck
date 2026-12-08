@@ -155,6 +155,12 @@ def test_pages_workflow_uses_github_actions_pages_deploy() -> None:
     assert "python -m pip install ." in workflow
     assert "python scripts/build_pages_site.py" in workflow
     assert "branches: [main]" in workflow
+    assert "pull_request_target:" not in workflow
+
+
+def test_pages_staging_workflow_deploys_labeled_pr_to_shared_path() -> None:
+    workflow = Path(".github/workflows/pages-staging.yml").read_text(encoding="utf-8")
+
     assert "pull_request_target:" in workflow
     assert "types: [labeled, synchronize, reopened]" in workflow
     assert "STAGING_LABEL: staging" in workflow
@@ -168,6 +174,8 @@ def test_pages_workflow_uses_github_actions_pages_deploy() -> None:
     assert "module.build_site(Path(\"_site/staging\"))" in workflow
     assert "Preserve current extension repository" in workflow
     assert "${PAGES_BASE_URL}/${CUSTOM_EXTENSION_REPO_PATH}" in workflow
+    assert "actions/upload-pages-artifact@v3" in workflow
+    assert "actions/deploy-pages@v4" in workflow
     assert "Upsert staging preview comment" in workflow
     assert "<!-- odd-pages-staging-preview -->" in workflow
     assert "This is a shared staging path" in workflow
