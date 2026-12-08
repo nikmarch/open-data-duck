@@ -1642,10 +1642,11 @@ def test_project_usgs_national_map_contours_uses_bounded_arcgis_rest_facade() ->
     assert "elevation_ft=50" in rendered_metadata
 
 
-def test_project_openstreetmap_planet_extracts_stays_metadata_only_until_pbf_facade_design() -> None:
+def test_project_openstreetmap_planet_extracts_uses_raw_element_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "openstreetmap.planet-extracts")
     table = source["tables"][0]
+    validation = table["validations"][0]
     rendered_metadata = "\n".join(
         [
             source["name"],
@@ -1655,10 +1656,13 @@ def test_project_openstreetmap_planet_extracts_stays_metadata_only_until_pbf_fac
             "\n".join(table.get("ask_for", [])),
             "\n".join(table.get("warnings", [])),
             "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
         ]
     ).casefold()
 
-    assert source["status"] == "connector-blocked"
+    assert source["status"] == "candidate"
     assert source["source_type"] == "other"
     assert source["authority"] == "OpenStreetMap Foundation / OpenStreetMap contributors"
     assert source["license_url"] == "https://www.openstreetmap.org/copyright"
@@ -1667,57 +1671,60 @@ def test_project_openstreetmap_planet_extracts_stays_metadata_only_until_pbf_fac
     assert "description" not in source
     assert "homepage" not in source
     assert "ai" not in source
-    assert "discovery" not in source
-    assert "release" not in source
-    assert table["id"] == "features"
-    assert "ref" not in table
-    assert "validations" not in table
+    assert source["discovery"]["namespace"] == "odd.openstreetmap.latest"
+    assert source["release"]["latest"]["method"] == "static-geofabrik-smoke"
+    assert table["id"] == "raw_elements"
+    assert table["ref"] == "odd.openstreetmap.latest.raw_elements"
+    assert validation["id"] == table["ref"]
     assert "odbl" in rendered_metadata
     assert "share-alike" in rendered_metadata
     assert ".osm.pbf" in rendered_metadata
     assert "st_readosm" in rendered_metadata
-    assert "raw pbf nodes, ways, and relations" in rendered_metadata
-    assert "metadata-only" in rendered_metadata
+    assert "raw pbf elements" in rendered_metadata
+    assert "not a normalized map feature" in rendered_metadata
 
 
-def test_project_commoncrawl_web_crawl_archives_stays_metadata_only_until_warc_facade_design() -> None:
+def test_project_commoncrawl_web_crawl_archives_uses_cdx_index_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "commoncrawl.web-crawl-archives")
-    tables = {table["id"]: table for table in source["tables"]}
+    table = source["tables"][0]
+    validation = table["validations"][0]
     rendered_metadata = "\n".join(
         [
             source["name"],
             source["authority"],
             source["attribution"],
-            "\n".join(table["description"] for table in tables.values()),
-            "\n".join("\n".join(table.get("ask_for", [])) for table in tables.values()),
-            "\n".join("\n".join(table.get("warnings", [])) for table in tables.values()),
-            "\n".join("\n".join(table.get("columns_hint", {}).values()) for table in tables.values()),
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
         ]
     ).casefold()
 
-    assert source["status"] == "connector-blocked"
+    assert source["status"] == "candidate"
     assert source["source_type"] == "other"
     assert source["authority"] == "Common Crawl Foundation"
     assert source["license_url"] == "https://commoncrawl.org/terms-of-use/"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
     assert "duckdb" not in source
     assert "description" not in source
     assert "homepage" not in source
     assert "ai" not in source
-    assert "discovery" not in source
-    assert "release" not in source
-    assert set(tables) == {"wet_records", "warc_metadata"}
-    for table in tables.values():
-        assert "ref" not in table
-        assert "validations" not in table
+    assert source["discovery"]["namespace"] == "odd.commoncrawl.latest"
+    assert source["release"]["latest"]["method"] == "static-cdx-index-smoke"
+    assert table["id"] == "cdx_index_records"
+    assert table["ref"] == "odd.commoncrawl.latest.cdx_index_records"
+    assert validation["id"] == table["ref"]
     assert "warc" in rendered_metadata
     assert "wet" in rendered_metadata
     assert "wat" in rendered_metadata
-    assert "first-class duckdb table formats" in rendered_metadata
-    assert "crawled web content" in rendered_metadata
-    assert "copyright" in rendered_metadata
+    assert "read_json_auto" in rendered_metadata
+    assert "cdx index" in rendered_metadata
+    assert "crawled page content" in rendered_metadata
     assert "privacy" in rendered_metadata
-    assert "metadata-only" in rendered_metadata
 
 
 def test_project_usda_fooddata_central_uses_api_facade_while_download_zip_remains_blocked() -> None:
