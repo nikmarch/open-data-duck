@@ -347,8 +347,8 @@ LIMIT 10;""")
         <p><a href="assets/demo/odd-noaa-join.sql">Open the demo SQL</a> or <a href="assets/demo/odd-noaa-join-transcript.txt">read the transcript</a>.</p>
       </div>
       <div class="demo-player">
-        <video controls preload="metadata" poster="assets/demo/odd-noaa-join-poster.svg" aria-label="Open Data Duck NOAA join terminal recording">
-          <source src="assets/demo/odd-noaa-join.webm" type="video/webm">
+        <video autoplay muted loop playsinline controls preload="auto" poster="assets/demo/odd-noaa-join-poster.svg" aria-label="Open Data Duck NOAA join terminal recording">
+          <source src="assets/demo/odd-noaa-join.webm?v=community-replay-2" type="video/webm">
           <a href="assets/demo/odd-noaa-join-transcript.txt">Read the Open Data Duck NOAA join transcript.</a>
         </video>
         <div class="demo-replay" data-demo-events="assets/demo/odd-noaa-join-events.json">
