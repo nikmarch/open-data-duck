@@ -348,7 +348,7 @@ LIMIT 10;""")
       </div>
       <div class="demo-player">
         <video autoplay muted loop playsinline controls preload="auto" poster="assets/demo/odd-noaa-join-poster.svg" aria-label="Open Data Duck NOAA join terminal recording">
-          <source src="assets/demo/odd-noaa-join.webm?v=community-replay-2" type="video/webm">
+          <source src="assets/demo/odd-noaa-join.webm?v=typed-replay-3" type="video/webm">
           <a href="assets/demo/odd-noaa-join-transcript.txt">Read the Open Data Duck NOAA join transcript.</a>
         </video>
         <div class="demo-replay" data-demo-events="assets/demo/odd-noaa-join-events.json">

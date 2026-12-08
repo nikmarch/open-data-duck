@@ -134,7 +134,7 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
 
     assert "id=\"real-work-demo\"" in index
     assert "Real work demo" in index
-    assert "assets/demo/odd-noaa-join.webm?v=community-replay-2" in index
+    assert "assets/demo/odd-noaa-join.webm?v=typed-replay-3" in index
     assert "autoplay muted loop playsinline controls preload=\"auto\"" in index
     assert "assets/demo/odd-noaa-join-poster.svg" in index
     assert "assets/demo/odd-noaa-join.sql" in index
