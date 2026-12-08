@@ -67,7 +67,8 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert (output_dir / ".nojekyll").exists()
     assert (output_dir / "sources.html").exists()
     assert (output_dir / "assets" / "demo" / "odd-noaa-join.webm").exists()
-    assert (output_dir / "assets" / "demo" / "odd-noaa-join.sql").exists()
+    assert (output_dir / "assets" / "demo" / "main-page.sql").exists()
+    assert not (output_dir / "assets" / "demo" / "odd-noaa-join.sql").exists()
 
     parser = LinkAndAssetParser()
     parser.feed(index.read_text(encoding="utf-8"))
@@ -99,13 +100,13 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "SET s3_region" not in index
     assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in text
     assert "FROM odd.index" in text
-    assert "name ILIKE '%building%'" in text
+    assert "name ILIKE '%storm%'" in text
     assert "alaska building" not in index
     assert "FROM odd.tables" in text
     assert "Search <code>odd.index</code>" in index
     assert "Reader setup stays behind the plugin" in index
-    assert "FROM odd.overturemaps.latest.building" in text
-    assert "odd.overturemaps.latest.buildings" not in index
+    assert "FROM odd.noaa.latest.storm_events_details" in text
+    assert "JOIN odd.census.latest.county_500k" in text
     assert "sql-keyword" in index
     assert "sql-ref" in index
     assert "sql-string" in index
@@ -132,10 +133,10 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
 
     assert "id=\"real-work-demo\"" in index
     assert "Real work demo" in index
-    assert "assets/demo/odd-noaa-join.webm?v=discovery-search-6" in index
+    assert "assets/demo/odd-noaa-join.webm?v=main-page-sql-7" in index
     assert "autoplay muted loop playsinline controls preload=\"auto\"" in index
     assert "assets/demo/odd-noaa-join-poster.svg" in index
-    assert "assets/demo/odd-noaa-join.sql" in index
+    assert "assets/demo/main-page.sql" in index
     assert "assets/demo/odd-noaa-join-transcript.txt" in index
     assert "assets/demo/odd-noaa-join-events.json" not in index
     assert "Replay with recorded waits" not in index
@@ -154,13 +155,13 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "sql-code" in index
     assert "terminal.js" not in index
     assert "demo-recipes.json" not in index
-    assert "assets/demo/odd-noaa-join.sql" in parser.links
+    assert "assets/demo/main-page.sql" in parser.links
     assert "assets/demo/odd-noaa-join-transcript.txt" in parser.links
     assert "Browse the source index" not in index
     assert "sources.html" in parser.links
     assert 'href="#source-catalog"' not in index
 
-    sql = Path("site/assets/demo/odd-noaa-join.sql").read_text(encoding="utf-8")
+    sql = Path("site/assets/demo/main-page.sql").read_text(encoding="utf-8")
     transcript = Path("site/assets/demo/odd-noaa-join-transcript.txt").read_text(encoding="utf-8")
     assert "INSTALL open_data_duck FROM community;" in sql
     assert "FORCE INSTALL open_data_duck" not in sql
@@ -177,7 +178,7 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "c.aland      AS land_area_m2" in sql
     assert "FROM read_csv" not in sql
     assert "read_csv(" not in sql
-    assert "California   San Diego" in transcript
+    assert "California  San Diego" in transcript
 
     assert not Path("site/assets/demo/odd-noaa-join-events.json").exists()
 
@@ -198,7 +199,7 @@ def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> Non
 
     assert "$ duckdb :memory:" in source
     assert "-unsigned" not in source
-    assert "D INSTALL open_data_duck FROM community;" in source
+    assert "INSTALL open_data_duck FROM community;" in source
     assert "FORCE INSTALL open_data_duck" not in source
     assert "D ATTACH ':memory:' AS odd (TYPE open_data_duck);" in source
     assert "D -- We do not know the exact source IDs yet" in source
@@ -208,13 +209,16 @@ def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> Non
     assert "SELECT table_reference," in source
     assert "JOIN odd.census.latest.county_500k AS c" in source
     assert "D -- Join NOAA events to Census counties by GEOID." in source
-    assert "California   San Diego" in source
+    assert "California  San Diego" in source
     assert "Attach the ODD catalog from DuckDB." not in source
     assert "drawtext=fontfile" not in generator
     assert "subtitles=" in generator
+    assert 'SQL = DEMO_DIR / "main-page.sql"' in generator
+    assert "TRANSCRIPT.write_text" in generator
+    assert "TEXT.write_text" in generator
     assert "TYPE_STEP_SECONDS" in generator
     assert "CHARS_PER_STEP" in generator
-    assert "RUN_WAIT_SECONDS" in generator
+    assert "WAIT_SECONDS_PER_RUNTIME_SECOND" in generator
 
 
 def test_pages_site_is_rendered_from_split_registry() -> None:

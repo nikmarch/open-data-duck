@@ -255,28 +255,13 @@ def _compact(value: dict[str, Any]) -> dict[str, Any]:
     return {key: item for key, item in value.items() if item not in (None, [], {})}
 
 
+def _main_page_demo_sql() -> str:
+    path = Path(__file__).resolve().parents[1] / "site" / "assets" / "demo" / "main-page.sql"
+    return path.read_text(encoding="utf-8").strip()
+
+
 def render_site_index_html(sources: list[Source]) -> str:
-    api_sql = _highlight_sql("""INSTALL open_data_duck FROM community;
-LOAD open_data_duck;
-
-ATTACH ':memory:' AS odd (TYPE open_data_duck);
-
-SELECT *
-FROM odd.index
-WHERE name ILIKE '%building%'
-   OR source_type = 'overture';
-
-SELECT table_reference, reader, path
-FROM odd.tables
-WHERE table_reference = 'odd.overturemaps.latest.building';
-
-SELECT *
-FROM odd.overturemaps.latest.building
-WHERE bbox.xmin <= -149
-  AND bbox.xmax >= -150
-  AND bbox.ymin <= 61
-  AND bbox.ymax >= 60
-LIMIT 10;""")
+    api_sql = _highlight_sql(_main_page_demo_sql())
     return f"""<!doctype html>
 <html lang=\"en\">
 <head>
@@ -322,11 +307,11 @@ LIMIT 10;""")
         <h2 id="real-work-demo-title">Attach ODD, find two source families, then join NOAA events to Census counties.</h2>
         <p>This recording is a checked-in transcript from a smoke query. It searches the attached catalog, discovers NOAA and Census facade tables, and joins storm events to county metadata by GEOID. The SQL reads <code>odd.noaa.latest.*</code> and <code>odd.census.latest.*</code> tables directly; the source CSV and shapefile paths stay behind the plugin.</p>
         <p>The video is generated from a checked-in terminal transcript. It is not a browser SQL runner.</p>
-        <p><a href="assets/demo/odd-noaa-join.sql">Open the demo SQL</a> or <a href="assets/demo/odd-noaa-join-transcript.txt">read the transcript</a>.</p>
+        <p><a href="assets/demo/main-page.sql">Open the demo SQL</a> or <a href="assets/demo/odd-noaa-join-transcript.txt">read the transcript</a>.</p>
       </div>
       <div class="demo-player">
         <video autoplay muted loop playsinline controls preload="auto" poster="assets/demo/odd-noaa-join-poster.svg" aria-label="Open Data Duck NOAA join terminal recording">
-          <source src="assets/demo/odd-noaa-join.webm?v=discovery-search-6" type="video/webm">
+          <source src="assets/demo/odd-noaa-join.webm?v=main-page-sql-7" type="video/webm">
           <a href="assets/demo/odd-noaa-join-transcript.txt">Read the Open Data Duck NOAA join transcript.</a>
         </video>
       </div>

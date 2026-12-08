@@ -38,9 +38,9 @@ WITH storm_counties AS (
   GROUP BY geoid,
            event_type
 )
-SELECT c.state_name,
+SELECT c.state_name AS state,
        c.name       AS county,
-       s.event_type,
+       s.event_type  AS event_type,
        s.event_count,
        c.aland      AS land_area_m2
 FROM storm_counties AS s
