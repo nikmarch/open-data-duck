@@ -1548,6 +1548,100 @@ def test_project_arcgis_census_tigerweb_state_county_uses_bounded_rest_json_faca
     assert "generalized county polygons" in rendered_metadata
 
 
+def test_project_fema_nfhl_flood_hazard_zones_uses_bounded_arcgis_rest_facade() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "arcgis.fema.nfhl.flood-hazard-zones")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "arcgis"
+    assert source["authority"] == "Federal Emergency Management Agency"
+    assert source["license_url"] == "https://www.fema.gov/about/openfema/terms-conditions"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert source["release"]["latest"] == {
+        "method": "static-arcgis-rest-query",
+        "url": "https://services8.arcgis.com/yZMpWjUY470LlO5I/arcgis/rest/services/fema_nfhl/FeatureServer/0",
+    }
+    assert source["discovery"]["namespace"] == "odd.fema_nfhl.latest"
+    assert "'sql' AS reader" in source["discovery"]["discover_sql"]
+    assert "read_json(''https://services8.arcgis.com/yZMpWjUY470LlO5I" in source["discovery"]["discover_sql"]
+    assert table["id"] == "flood_hazard_zones"
+    assert table["ref"] == "odd.fema_nfhl.latest.flood_hazard_zones"
+    assert validation["id"] == table["ref"]
+    assert "read_json('https://services8.arcgis.com/yZMpWjUY470LlO5I" in validation["direct_sql"]
+    assert "FROM odd.fema_nfhl.latest.flood_hazard_zones" in validation["odd_sql"]
+    assert "returngeometry=false" in rendered_metadata
+    assert "first 10 hosted nfhl rows returned row_count=10" in rendered_metadata
+    assert "pagination and geometry handling" in rendered_metadata
+    assert "not a substitute for official fema flood determinations" in rendered_metadata
+
+
+def test_project_usgs_national_map_contours_uses_bounded_arcgis_rest_facade() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "arcgis.usgs.national-map-contours")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "arcgis"
+    assert source["authority"] == "U.S. Geological Survey"
+    assert source["license_url"] == "https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert source["release"]["latest"] == {
+        "method": "static-arcgis-rest-query",
+        "url": "https://carto.nationalmap.gov/arcgis/rest/services/contours/MapServer/4",
+    }
+    assert source["discovery"]["namespace"] == "odd.usgs_contours.latest"
+    assert "'sql' AS reader" in source["discovery"]["discover_sql"]
+    assert "read_json(''https://carto.nationalmap.gov" in source["discovery"]["discover_sql"]
+    assert table["id"] == "contours"
+    assert table["ref"] == "odd.usgs_contours.latest.contours"
+    assert validation["id"] == table["ref"]
+    assert "read_json('https://carto.nationalmap.gov" in validation["direct_sql"]
+    assert "FROM odd.usgs_contours.latest.contours" in validation["odd_sql"]
+    assert "returngeometry=false" in rendered_metadata
+    assert "first 10 alaska contour rows returned row_count=10" in rendered_metadata
+    assert "pagination and geometry handling" in rendered_metadata
+    assert "elevation_ft=50" in rendered_metadata
+
+
 def test_project_openstreetmap_planet_extracts_stays_metadata_only_until_pbf_facade_design() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "openstreetmap.planet-extracts")

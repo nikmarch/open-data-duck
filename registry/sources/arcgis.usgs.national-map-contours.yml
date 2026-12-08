@@ -2,21 +2,87 @@
 # Canonical source files live one-per-file to keep source PRs additive.
 id: arcgis.usgs.national-map-contours
 name: USGS National Map elevation contours
-status: connector-blocked
+status: candidate
 source_type: arcgis
 authority: U.S. Geological Survey
 license_url: https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits
 attribution: U.S. Geological Survey National Map.
 requirements:
   duckdb_extensions:
-  - arcgis
+  - httpfs
 tables:
 - id: contours
-  description: USGS National Map elevation contour line features. One row per contour
-    segment feature.
+  ref: odd.usgs_contours.latest.contours
+  description: USGS National Map Alaska contour line attributes from the public contours ArcGIS layer. One row is one contour feature in a bounded REST sample.
+  columns_hint:
+    oid: ArcGIS object identifier for the contour feature.
+    contour_id: Source contour feature identifier.
+    elevation_ft: Contour elevation in feet for the Alaska contour layer.
+    shape_length: Source geometry length reported by the ArcGIS layer.
   ask_for:
-  - bbox
+  - bbox before broadening beyond the validation sample
   - contour interval or elevation need
-  - fields
+  - fields needed from the National Map contours layer
+  - whether geometry is needed; this facade intentionally starts with attributes only
   warnings:
-  - Connector is blocked; large geometry layers need paging.
+  - Facade uses a bounded ArcGIS REST JSON sample from the USGS Alaska Contours layer with returnGeometry=false so queries stay small and deterministic.
+  - Full National Map contour geometry scans need pagination and geometry handling before ODD should expose unbounded line reads.
+  - "Smoke sample: first 10 Alaska contour rows returned row_count=10, first_oid=1, last_oid=10, contour_id range 1-11, elevation_ft=50 on 2026-12-07."
+  validations:
+  - id: odd.usgs_contours.latest.contours
+    description: Compare the USGS National Map contours ArcGIS REST facade with the direct bounded JSON query for a stable Alaska contour sample.
+    release: latest
+    compare: exact
+    order_by:
+    - row_count
+    limit: 1
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(features) AS feature
+        FROM read_json('https://carto.nationalmap.gov/arcgis/rest/services/contours/MapServer/4/query?f=json&where=1%3D1&outFields=OBJECTID%2CId%2CContour%2CShape_Length&returnGeometry=false&orderByFields=OBJECTID&resultRecordCount=10')
+      ), contours AS (
+        SELECT feature.attributes.OBJECTID AS oid,
+               feature.attributes.Id AS contour_id,
+               feature.attributes.Contour AS elevation_ft,
+               feature.attributes.Shape_Length AS shape_length
+        FROM raw
+      )
+      SELECT count(*) AS row_count,
+             min(oid) AS first_oid,
+             max(oid) AS last_oid,
+             min(contour_id) AS first_contour_id,
+             max(contour_id) AS last_contour_id,
+             min(elevation_ft) AS min_elevation_ft,
+             max(elevation_ft) AS max_elevation_ft
+      FROM contours;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             min(oid) AS first_oid,
+             max(oid) AS last_oid,
+             min(contour_id) AS first_contour_id,
+             max(contour_id) AS last_contour_id,
+             min(elevation_ft) AS min_elevation_ft,
+             max(elevation_ft) AS max_elevation_ft
+      FROM odd.usgs_contours.latest.contours;
+release:
+  latest:
+    method: static-arcgis-rest-query
+    url: https://carto.nationalmap.gov/arcgis/rest/services/contours/MapServer/4
+discovery:
+  namespace: odd.usgs_contours.latest
+  discover_sql: |
+    SELECT 'contours' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(features) AS feature
+              FROM read_json(''https://carto.nationalmap.gov/arcgis/rest/services/contours/MapServer/4/query?f=json&where=1%3D1&outFields=OBJECTID%2CId%2CContour%2CShape_Length&returnGeometry=false&orderByFields=OBJECTID&resultRecordCount=10'')
+            )
+            SELECT feature.attributes.OBJECTID AS oid,
+                   feature.attributes.Id AS contour_id,
+                   feature.attributes.Contour AS elevation_ft,
+                   feature.attributes.Shape_Length AS shape_length
+            FROM raw
+            ORDER BY oid' AS path;
