@@ -64,6 +64,7 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert not (output_dir / "terminal.js").exists()
     assert not (output_dir / "demo-recipes.json").exists()
     assert not (output_dir / "demo-player.js").exists()
+    assert (output_dir / "copy-code.js").exists()
     assert (output_dir / ".nojekyll").exists()
     assert (output_dir / "sources.html").exists()
     assert (output_dir / "assets" / "demo" / "odd-noaa-join.webm").exists()
@@ -78,7 +79,7 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert "assets/brand/odd-icon.svg" in parser.assets
     assert (output_dir / "assets" / "brand" / "odd-wordmark.svg").exists()
     assert (output_dir / "assets" / "brand" / "odd-icon.svg").exists()
-    assert parser.scripts == set()
+    assert parser.scripts == {"copy-code.js"}
     assert "#real-work-demo" in parser.links
     assert "#plugin-api" in parser.links
     assert "sources.html" in parser.links
@@ -122,11 +123,15 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "p.names.primary" in text
     assert "sql-card" in index
     assert "sql-line" in index
+    assert index.count("data-copy-code") == 2
+    assert "Copy SQL" in index
+    assert "copy-code.js" in parser.scripts
     assert "Replay with recorded waits" not in index
-    assert parser.scripts == set()
+    assert parser.scripts == {"copy-code.js"}
     assert parser.examples == set()
     assert "terminal.js" not in index
     assert "demo-recipes.json" not in index
+    assert "copy-code.js" in index
     assert "Demo playback" not in index
     assert "Try the terminal" not in index
     assert "<iframe" not in index
@@ -162,6 +167,7 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "sql-ref" in index
     assert "sql-line" in index
     assert "sql-code" in index
+    assert "data-copy-code" in index
     assert "terminal.js" not in index
     assert "demo-recipes.json" not in index
     assert "assets/demo/main-page.sql" in parser.links
@@ -204,6 +210,20 @@ def test_pages_demo_has_no_recorded_replay_widget() -> None:
     assert "terminal-replay" not in index
     assert "Replay with recorded waits" not in index
     assert "Show full transcript" not in index
+
+
+def test_pages_sql_cards_have_copy_buttons_without_line_numbers() -> None:
+    index = render_site_index_html(load_sources(Path("registry/sources.yml")))
+    copier = Path("site/copy-code.js").read_text(encoding="utf-8")
+
+    assert index.count('class="copy-code"') == 2
+    assert index.count("data-copy-code") == 2
+    assert "aria-label=\"Copy SQL\"" in index
+    assert "querySelectorAll(\".sql-code\")" in copier
+    assert "navigator.clipboard.writeText" in copier
+    assert ".sql-line::before" in Path("site/styles.css").read_text(encoding="utf-8")
+    assert "querySelectorAll(\".sql-line\")" not in copier
+    assert "data-demo-events" not in copier
 
 
 def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> None:

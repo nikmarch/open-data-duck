@@ -291,6 +291,7 @@ def render_site_index_html(sources: list[Source]) -> str:
   <meta name=\"twitter:image:alt\" content=\"Open Data Duck logo\">
   <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
   <link rel=\"stylesheet\" href=\"styles.css\">
+  <script src=\"copy-code.js\" defer></script>
 </head>
 <body>
   <main>
@@ -409,7 +410,7 @@ def _render_sql_card(title: str, highlighted_sql: str) -> str:
     rendered_lines = "\n".join(f'<span class="sql-line"><span class="sql-code">{line}</span></span>' for line in lines)
     return (
         '<figure class="sql-card">\n'
-        f'  <figcaption><span>{_html(title)}</span><span>SQL</span></figcaption>\n'
+        f'  <figcaption><span>{_html(title)}</span><button class="copy-code" type="button" data-copy-code aria-label="Copy SQL">Copy</button></figcaption>\n'
         f'  <pre class="sql-block"><code>{rendered_lines}</code></pre>\n'
         '</figure>'
     )
