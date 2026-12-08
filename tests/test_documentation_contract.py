@@ -65,10 +65,10 @@ def test_readme_uses_current_facade_first_language() -> None:
     assert "hive_partitioning = true" not in readme
 
 
-def test_readme_overture_facade_example_sets_region_and_uses_exact_table_refs() -> None:
+def test_readme_overture_facade_example_uses_exact_table_refs_without_manual_region() -> None:
     readme = Path("README.md").read_text(encoding="utf-8")
 
-    assert "SET s3_region='us-west-2';" in readme
+    assert "SET s3_region" not in readme
     assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in readme
     assert "Query `odd.tables` first and copy the `table_reference` exactly" in readme
     assert "Overture facade table names are singular" in readme
@@ -82,7 +82,8 @@ def test_mcp_docs_explain_query_and_registry_server_paths() -> None:
 
     assert "mcp-server-motherduck" in docs
     assert "--init-sql" in docs
-    assert "FORCE INSTALL open_data_duck" in docs
+    assert "INSTALL open_data_duck FROM community;" in docs
+    assert "FORCE INSTALL open_data_duck" not in docs
     assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in docs
     assert "open-data-duck-mcp" in docs
     assert "odd.overturemaps.latest.building" in docs
