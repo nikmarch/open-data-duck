@@ -115,6 +115,12 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "Community install + facade query" in index
     assert "Property risk direction" in index
     assert "assets/demo/property-risk-example.sql" in parser.links
+    assert "role=\"tablist\"" in index
+    assert index.count("data-sql-tab") == 2
+    assert "data-sql-tab=\"sql-tab-facade\"" in index
+    assert "data-sql-tab=\"sql-tab-property-risk\"" in index
+    assert "id=\"sql-tab-property-risk\" role=\"tabpanel\"" in index
+    assert "id=\"sql-tab-property-risk\" role=\"tabpanel\" aria-label=\"Property risk direction\" hidden" in index
     assert "reviewed property point" in index
     assert "fixed Houston point" in index
     assert "odd.overturemaps.latest.place" in text
@@ -225,6 +231,8 @@ def test_pages_sql_cards_have_copy_buttons_without_line_numbers() -> None:
     assert "aria-label=\"Copy SQL\"" in index
     assert "querySelectorAll(\".sql-code\")" in copier
     assert "navigator.clipboard.writeText" in copier
+    assert "querySelectorAll(\"[data-sql-tab]\")" in copier
+    assert "panel.hidden = panel.id !== targetId" in copier
     assert ".sql-line::before" in Path("site/styles.css").read_text(encoding="utf-8")
     assert "querySelectorAll(\".sql-line\")" not in copier
     assert "data-demo-events" not in copier
