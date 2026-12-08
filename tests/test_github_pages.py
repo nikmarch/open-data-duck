@@ -111,6 +111,9 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "sql-keyword" in index
     assert "sql-ref" in index
     assert "sql-string" in index
+    assert "Community install + facade query" in index
+    assert "sql-card" in index
+    assert "sql-line" in index
     assert "No fake terminal" in index
     assert parser.scripts == {"demo-player.js"}
     assert parser.examples == set()
@@ -149,6 +152,9 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "sql-keyword" in index
     assert "sql-function" in index
     assert "sql-ref" in index
+    assert "Demo query" in index
+    assert "sql-card" in index
+    assert "sql-line" in index
     assert "terminal.js" not in index
     assert "demo-recipes.json" not in index
     assert "assets/demo/odd-noaa-join.sql" in parser.links

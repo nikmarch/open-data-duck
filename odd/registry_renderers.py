@@ -366,7 +366,7 @@ LIMIT 10;""")
           <p class="demo-replay-status" data-demo-status>Loading recorded replay…</p>
           <pre class="terminal-replay" aria-live="polite"><code data-demo-output>Loading recorded replay…</code></pre>
         </div>
-        <pre class="sql-block"><code>{demo_sql}</code></pre>
+        {_render_sql_card("Demo query", demo_sql)}
       </div>
     </section>
 
@@ -377,7 +377,7 @@ LIMIT 10;""")
         <p>The public site stays static for now. No fake terminal, no browser query runner, and no preset picker. The native extension resolves ODD table references with a replacement scan and applies source-specific reader setup for facade tables. Registry validations keep each facade query paired with a direct DuckDB control.</p>
       </div>
       <div class=\"api-card\" aria-label=\"Open Data Duck plugin API example\">
-        <pre class="sql-block"><code>{api_sql}</code></pre>
+        {_render_sql_card("Community install + facade query", api_sql)}
         <table>
           <caption>Generated queryable table refs from registry/sources/</caption>
           <thead><tr><th>source</th><th>table</th><th>table_reference</th></tr></thead>
@@ -431,6 +431,17 @@ def _render_site_source_table(table: dict[str, Any]) -> str:
 
 def _html(value: str) -> str:
     return html.escape(value, quote=True)
+
+
+def _render_sql_card(title: str, highlighted_sql: str) -> str:
+    lines = highlighted_sql.split("\n")
+    rendered_lines = "\n".join(f'<span class="sql-line">{line}</span>' for line in lines)
+    return (
+        '<figure class="sql-card">\n'
+        f'  <figcaption><span>{_html(title)}</span><span>SQL</span></figcaption>\n'
+        f'  <pre class="sql-block"><code>{rendered_lines}</code></pre>\n'
+        '</figure>'
+    )
 
 
 _SQL_TOKEN_RE = re.compile(
