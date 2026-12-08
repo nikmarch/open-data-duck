@@ -134,7 +134,7 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
 
     assert "id=\"real-work-demo\"" in index
     assert "Real work demo" in index
-    assert "assets/demo/odd-noaa-join.webm?v=commented-sql-5" in index
+    assert "assets/demo/odd-noaa-join.webm?v=discovery-search-6" in index
     assert "autoplay muted loop playsinline controls preload=\"auto\"" in index
     assert "assets/demo/odd-noaa-join-poster.svg" in index
     assert "assets/demo/odd-noaa-join.sql" in index
@@ -165,6 +165,9 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in sql
     assert "FROM odd.index" in sql
     assert "FROM odd.tables" in sql
+    assert "WHERE id IN" not in sql
+    assert "WHERE name ILIKE '%storm%'" in sql
+    assert "WHERE table_reference ILIKE '%storm_events_details%'" in sql
     assert "JOIN odd.census.latest.county_500k" in sql
     assert "odd.census.latest.county_500k" in sql
     assert "-- Join NOAA events to Census counties by GEOID." in sql
@@ -201,11 +204,12 @@ def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> Non
     assert "D INSTALL open_data_duck FROM community;" in source
     assert "FORCE INSTALL open_data_duck" not in source
     assert "D ATTACH ':memory:' AS odd (TYPE open_data_duck);" in source
-    assert "D -- Find the source families we need" in source
-    assert "D -- Discover facade tables from two different sources." in source
+    assert "D -- We do not know the exact source IDs yet" in source
+    assert "WHERE name ILIKE '%storm%'" in source
+    assert "D -- Search table names until we find" in source
+    assert "WHERE table_reference ILIKE '%storm_events_details%'" in source
     assert "SELECT table_reference," in source
     assert "JOIN odd.census.latest.county_500k AS c" in source
-    assert "D -- Discover facade tables from two different sources." in source
     assert "D -- Join NOAA events to Census counties by GEOID." in source
     assert "California   San Diego" in source
     assert "Attach the ODD catalog from DuckDB." not in source

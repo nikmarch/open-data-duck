@@ -5,25 +5,24 @@ LOAD open_data_duck;
 LOAD spatial;
 ATTACH ':memory:' AS odd (TYPE open_data_duck);
 
--- Find the source families we need: NOAA storm events + Census counties.
+-- We do not know the exact source IDs yet, so search the catalog by words.
 SELECT id,
        name,
        namespace
 FROM odd.index
-WHERE id IN ('noaa.ncei.storm-events', 'census.county-boundaries')
+WHERE name ILIKE '%storm%'
+   OR name ILIKE '%county%'
 ORDER BY id;
 
 -- Pin the public NOAA Storm Events release used in this demo.
 SET VARIABLE noaa_storm_events_year = '2024';
 
--- Discover facade tables from two different sources.
+-- Search table names until we find the NOAA detail table and Census county table.
 SELECT table_reference,
        reader
 FROM odd.tables
-WHERE table_reference IN (
-  'odd.noaa.latest.storm_events_details',
-  'odd.census.latest.county_500k'
-)
+WHERE table_reference ILIKE '%storm_events_details%'
+   OR table_reference ILIKE '%county_500k%'
 ORDER BY table_reference;
 
 -- Join NOAA events to Census counties by GEOID.
