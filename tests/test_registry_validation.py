@@ -610,6 +610,40 @@ def test_cfpb_consumer_complaints_source_uses_official_api_instead_of_broken_soc
     assert "all_varchar = true" in validation["direct_sql"]
 
 
+def test_treasury_daily_treasury_statement_uses_bounded_fiscaldata_csv_facade() -> None:
+    registry = load_project_registry()
+    source = next(
+        source for source in registry["sources"] if source["id"] == "treasury.fiscaldata.daily-treasury-statement"
+    )
+
+    assert source["source_type"] == "other"
+    assert source["requirements"]["duckdb_extensions"] == ["httpfs"]
+    assert source["license_url"] == (
+        "https://fiscaldata.treasury.gov/datasets/daily-treasury-statement/operating-cash-balance"
+    )
+    assert source["release"]["latest"]["method"] == "static-fiscaldata-api-csv-sample"
+    assert "accounting/dts/operating_cash_balance" in source["release"]["latest"]["url"]
+    assert source["discovery"]["namespace"] == "odd.treasury_fiscaldata.latest"
+    assert "page%5Bsize%5D=8" in source["discovery"]["discover_sql"]
+    assert '"compression":"gzip"' in source["discovery"]["discover_sql"]
+    assert '"all_varchar":true' in source["discovery"]["discover_sql"]
+    table = source["tables"][0]
+    assert table["id"] == "operating_cash_balance"
+    assert table["ref"] == "odd.treasury_fiscaldata.latest.operating_cash_balance"
+    assert "record date window" in table["ask_for"]
+    assert any("fixed 8-row Fiscal Data API CSV smoke sample" in warning for warning in table["warnings"])
+    assert any("open_today_bal sum 3625010" in warning for warning in table["warnings"])
+    assert table["columns_hint"]["src_line_nbr"].startswith("Source display line number")
+    validation = table["validations"][0]
+    assert validation["id"] == table["ref"]
+    assert "read_csv_auto(" in validation["direct_sql"]
+    assert "accounting/dts/operating_cash_balance" in validation["direct_sql"]
+    assert "compression = 'gzip'" in validation["direct_sql"]
+    assert "all_varchar = true" in validation["direct_sql"]
+    assert "FROM odd.treasury_fiscaldata.latest.operating_cash_balance" in validation["odd_sql"]
+    assert "open_today_balance_sum" in validation["odd_sql"]
+
+
 def test_fema_openfema_ihp_valid_registrations_uses_bounded_api_csv_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "fema.openfema.ihp-valid-registrations")
