@@ -65,6 +65,7 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert not (output_dir / "demo-recipes.json").exists()
     assert not (output_dir / "demo-player.js").exists()
     assert (output_dir / "copy-code.js").exists()
+    assert (output_dir / "source-search.js").exists()
     assert (output_dir / ".nojekyll").exists()
     assert (output_dir / "sources.html").exists()
     assert (output_dir / "assets" / "demo" / "odd-noaa-join.webm").exists()
@@ -80,6 +81,11 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert (output_dir / "assets" / "brand" / "odd-wordmark.svg").exists()
     assert (output_dir / "assets" / "brand" / "odd-icon.svg").exists()
     assert parser.scripts == {"copy-code.js?v=sql-tabs-2"}
+
+    sources_parser = LinkAndAssetParser()
+    sources_parser.feed((output_dir / "sources.html").read_text(encoding="utf-8"))
+    assert sources_parser.scripts == {"source-search.js"}
+
     assert "#real-work-demo" in parser.links
     assert "#plugin-api" in parser.links
     assert "sources.html" in parser.links
@@ -295,6 +301,35 @@ def test_pages_catalog_includes_registry_table_metadata() -> None:
     assert "odd.census.latest.county_20m" in index
     assert "Ask for: year, scale, state filter, GEOID join key" in index
     assert "Warnings: Large global table; always use tight bbox filters." in index
+
+
+def test_pages_sources_catalog_has_client_side_search() -> None:
+    index = render_site_sources_html(load_sources(Path("registry/sources.yml")))
+    parser = LinkAndAssetParser()
+    parser.feed(index)
+    script = Path("site/source-search.js").read_text(encoding="utf-8")
+    styles = Path("site/styles.css").read_text(encoding="utf-8")
+
+    assert parser.scripts == {"source-search.js"}
+    assert "data-source-search-input" in index
+    assert "data-source-search-count" in index
+    assert "Showing " in index
+    assert " of " in index
+    assert "data-source-search-empty hidden" in index
+    assert "No sources match that search." in index
+    assert "data-source-card" in index
+    assert "data-source-search-text=" in index
+    assert "odd.census.latest.county_20m" in index
+    assert "GEOID join key" in index
+    assert "U.S. Census cartographic county boundary files" in index
+    assert "querySelectorAll(\"[data-source-card]\")" in script
+    assert "data-source-search-text" in script
+    assert "card.hidden = !matches" in script
+    assert "Showing ${visible} of ${cards.length} sources" in script
+    assert "data-copy-code" not in script
+    assert "querySelectorAll(\".sql-code\")" not in script
+    assert ".source-search" in styles
+    assert ".source-search-empty" in styles
 
 
 def test_pages_site_has_social_preview_metadata() -> None:

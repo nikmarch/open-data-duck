@@ -392,11 +392,18 @@ def render_site_sources_html(sources: list[Source]) -> str:
       <h1 id=\"source-catalog-title\">Source and table metadata rendered from split registry files.</h1>
       <p class=\"catalog-summary\">{len(sources)} sources across {source_type_counts}. Markdown docs and this page use the same table-first registry renderer so table descriptions, ask-for hints, warnings, licenses, and references drift in one place only.</p>
       <p><a class=\"button\" href=\"index.html\">Back to overview</a></p>
+      <div class=\"source-search\" role=\"search\" aria-label=\"Search sources\">
+        <label for=\"source-search-input\">Search sources</label>
+        <input id=\"source-search-input\" type=\"search\" placeholder=\"Search by source, table, authority, status, or warning\" autocomplete=\"off\" data-source-search-input>
+        <p class=\"source-search-status\" data-source-search-count aria-live=\"polite\">Showing {len(sources)} of {len(sources)} sources</p>
+      </div>
+      <p class=\"source-search-empty\" data-source-search-empty hidden>No sources match that search.</p>
       <div class=\"catalog-grid\">
 {source_cards}
       </div>
     </section>
   </main>
+  <script src=\"source-search.js\"></script>
 </body>
 </html>
 """
@@ -409,13 +416,41 @@ def _render_site_table_row(source: Source, table: dict[str, Any]) -> str:
 
 def _render_site_source_card(source: Source) -> str:
     table_items = "".join(_render_site_source_table(table) for table in source.tables[:4])
-    return f"""        <article class=\"source-card\">
+    search_text = _site_source_search_text(source)
+    return f"""        <article class=\"source-card\" data-source-card data-source-search-text=\"{_html(search_text)}\">
           <div class=\"source-card-header\"><span class=\"status\">{_html(source.status)}</span><span>{_html(source.source_type)}</span></div>
           <h3><code>{_html(source.id)}</code></h3>
           <p>{_html(source.name)}</p>
           <dl><dt>Authority</dt><dd>{_html(source.authority)}</dd><dt>License</dt><dd><a href=\"{_html(source.license_url)}\">Terms</a></dd></dl>
           <ul class=\"table-list\">{table_items}</ul>
         </article>"""
+
+
+def _site_source_search_text(source: Source) -> str:
+    table_text = " ".join(
+        " ".join(
+            str(value)
+            for value in (
+                table.get("id", ""),
+                table.get("ref", ""),
+                table.get("description", ""),
+                _inline_value(table.get("ask_for", "")),
+                _inline_value(table.get("warnings", "")),
+            )
+        )
+        for table in source.tables
+    )
+    return " ".join(
+        str(value)
+        for value in (
+            source.id,
+            source.name,
+            source.authority,
+            source.source_type,
+            source.status,
+            table_text,
+        )
+    )
 
 
 def _render_site_source_table(table: dict[str, Any]) -> str:
