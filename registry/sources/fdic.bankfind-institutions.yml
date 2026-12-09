@@ -1,0 +1,77 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: fdic.bankfind-institutions
+name: FDIC BankFind Suite institutions API
+status: candidate
+source_type: other
+authority: Federal Deposit Insurance Corporation
+license_url: https://www.fdic.gov/about/website-policies
+attribution: Federal Deposit Insurance Corporation BankFind Suite / FDIC Bank Data API; cite the selected endpoint, filters, and access date, and do not imply FDIC endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+release:
+  latest:
+    method: static-bankfind-institutions-api-csv-sample
+    url: https://api.fdic.gov/banks/institutions
+discovery:
+  namespace: odd.fdic_bankfind.latest
+  discover_sql: |
+    SELECT 'institutions' AS name,
+           'sql' AS reader,
+           'SELECT NAME AS name,
+                   CERT AS cert,
+                   CITY AS city,
+                   STALP AS state,
+                   ASSET AS asset_thousands
+            FROM read_csv_auto(''https://api.fdic.gov/banks/institutions?filters=ACTIVE%3A1&fields=NAME,CERT,CITY,STALP,ASSET&sort_by=ASSET&sort_order=DESC&limit=5&format=csv&download=false'', header = true, all_varchar = true)' AS path;
+tables:
+- id: institutions
+  ref: odd.fdic_bankfind.latest.institutions
+  description: FDIC BankFind Suite fixed institutions API smoke sample. One row represents one active FDIC-tracked financial institution returned by the bounded BankFind Suite institutions endpoint.
+  columns_hint:
+    name: Institution name as published by FDIC.
+    cert: FDIC certificate number.
+    city: Institution headquarters city in the bounded sample.
+    state: Institution headquarters state abbreviation in the bounded sample.
+    asset_thousands: Total assets reported by FDIC in thousands of dollars, exposed as text by the CSV smoke facade.
+  ask_for:
+  - active institutions only or historical/all institutions
+  - state, city, name, certificate, or asset filters before writing a broader query
+  - fields needed from the BankFind institutions properties definition
+  - result limit, ordering, and pagination budget
+  - whether sibling BankFind endpoints such as locations, failures, financials, or Summary of Deposits are needed
+  warnings:
+  - "Validation facade is a small fixed BankFind Suite CSV sample: ACTIVE:1, selected identity/location/asset fields, top 5 active institutions by asset; it is not yet a general parameterized FDIC API table."
+  - BankFind filter values are uppercase; use explicit fields, limits, and deterministic ordering for reproducible DuckDB reads.
+  - The BankFind API docs describe optional API keys; this bounded smoke facade is intentionally keyless and should not be used to assume all API paths are anonymous forever.
+  - Asset fields are numeric-looking CSV strings; the facade uses all_varchar = true to avoid inference surprises and leaves casting to query authors.
+  - "Smoke sample: row_count=5, largest_asset_thousands=4174631000, first_name=JPMorgan Chase Bank, National Association, cert=628 on 2026-12-09."
+  validations:
+  - id: odd.fdic_bankfind.latest.institutions
+    description: Compare the bounded FDIC BankFind Suite institutions API CSV sample with the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT count(*) AS row_count,
+             max(TRY_CAST(asset_thousands AS BIGINT)) AS largest_asset_thousands,
+             min(length(cert)) > 0 AS all_sample_rows_have_cert
+      FROM (
+        SELECT NAME AS name,
+               CERT AS cert,
+               CITY AS city,
+               STALP AS state,
+               ASSET AS asset_thousands
+        FROM read_csv_auto('https://api.fdic.gov/banks/institutions?filters=ACTIVE%3A1&fields=NAME,CERT,CITY,STALP,ASSET&sort_by=ASSET&sort_order=DESC&limit=5&format=csv&download=false', header = true, all_varchar = true)
+      );
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             max(TRY_CAST(asset_thousands AS BIGINT)) AS largest_asset_thousands,
+             min(length(cert)) > 0 AS all_sample_rows_have_cert
+      FROM odd.fdic_bankfind.latest.institutions;
+    compare: exact
+    order_by:
+    - row_count
+    limit: 1
