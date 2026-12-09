@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import html
 import importlib.util
+import re
 import shutil
 import subprocess
 from html.parser import HTMLParser
 from pathlib import Path
 
-from odd.registry import load_sources, render_site_index_html
+from odd.registry import load_sources, render_site_index_html, render_site_sources_html
 
 
 class LinkAndAssetParser(HTMLParser):
@@ -48,6 +50,10 @@ def load_pages_builder():
     return module
 
 
+def visible_text(markup: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", markup))
+
+
 def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -> None:
     builder = load_pages_builder()
     output_dir = builder.build_site(tmp_path / "site")
@@ -57,7 +63,14 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert (output_dir / "styles.css").exists()
     assert not (output_dir / "terminal.js").exists()
     assert not (output_dir / "demo-recipes.json").exists()
+    assert not (output_dir / "demo-player.js").exists()
+    assert (output_dir / "copy-code.js").exists()
     assert (output_dir / ".nojekyll").exists()
+    assert (output_dir / "sources.html").exists()
+    assert (output_dir / "assets" / "demo" / "odd-noaa-join.webm").exists()
+    assert (output_dir / "assets" / "demo" / "main-page.sql").exists()
+    assert (output_dir / "assets" / "demo" / "property-risk-example.sql").exists()
+    assert not (output_dir / "assets" / "demo" / "odd-noaa-join.sql").exists()
 
     parser = LinkAndAssetParser()
     parser.feed(index.read_text(encoding="utf-8"))
@@ -66,59 +79,216 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert "assets/brand/odd-icon.svg" in parser.assets
     assert (output_dir / "assets" / "brand" / "odd-wordmark.svg").exists()
     assert (output_dir / "assets" / "brand" / "odd-icon.svg").exists()
-    assert parser.scripts == set()
+    assert parser.scripts == {"copy-code.js?v=sql-tabs-2"}
+    assert "#real-work-demo" in parser.links
     assert "#plugin-api" in parser.links
-    assert "#source-catalog" in parser.links
+    assert "sources.html" in parser.links
     assert "#try-it" not in parser.links
     assert "#workflow" not in parser.links
     assert "https://github.com/nikmarch/open-data-duck" in parser.links
-    assert "#source-catalog" in parser.links
 
 
 def test_pages_plugin_api_direction_is_static() -> None:
     index = render_site_index_html(load_sources(Path("registry/sources.yml")))
+    text = visible_text(index)
     styles = Path("site/styles.css").read_text(encoding="utf-8")
     parser = LinkAndAssetParser()
     parser.feed(index)
 
     assert "id=\"plugin-api\"" in index
     assert "Plugin API direction" in index
-    assert "INSTALL open_data_duck;" in index
-    assert "LOAD open_data_duck;" in index
+    assert "INSTALL open_data_duck FROM community;" in text
+    assert "LOAD open_data_duck;" in text
     assert "SET s3_region" not in index
-    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in index
-    assert "FROM odd.index" in index
-    assert "name ILIKE '%building%'" in index
+    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in text
+    assert "FROM odd.index" in text
+    assert "name ILIKE '%storm%'" in text
     assert "alaska building" not in index
-    assert "FROM odd.tables" in index
-    assert "replacement scan" in index
-    assert "source-specific reader setup" in index
-    assert "FROM odd.overturemaps.latest.building" in index
-    assert "odd.overturemaps.latest.buildings" not in index
-    assert "No fake terminal" in index
-    assert parser.scripts == set()
+    assert "FROM odd.tables" in text
+    assert "Search odd.index" in text
+    assert "Reader setup stays behind the plugin" in index
+    assert "FROM odd.noaa.latest.storm_events_details" in text
+    assert "JOIN odd.census.latest.county_500k" in text
+    assert "sql-keyword" in index
+    assert "sql-ref" in index
+    assert "sql-string" in index
+    assert "Community install + facade query" in index
+    assert "Property risk direction" in index
+    assert "assets/demo/property-risk-example.sql" in parser.links
+    assert "role=\"tablist\"" in index
+    assert index.count('class="sql-tab-input"') == 2
+    assert "id=\"api-tab-facade\" checked" in index
+    assert "id=\"api-tab-property-risk\"" in index
+    assert "copy-code.js?v=sql-tabs-2" in index
+    assert "for=\"api-tab-facade\"" in index
+    assert "for=\"api-tab-property-risk\"" in index
+    assert "class=\"sql-panel\" id=\"sql-tab-facade\" role=\"tabpanel\"" in index
+    assert "class=\"sql-panel\" id=\"sql-tab-property-risk\" role=\"tabpanel\"" in index
+    assert "aria-labelledby=\"api-tab-property-risk-label\"" in index
+    assert "tab-intro" in index
+    assert "reviewed property point" in index
+    assert "Houston sample property" in text
+    assert "odd.overturemaps.latest.place" in text
+    assert "ST_Intersects" in text
+    assert "direct_harm_count" in text
+    assert "categories.primary" not in index
+    assert "Houston sample property" in text
+    assert "sql-card" in index
+    assert "sql-line" in index
+    assert index.count("data-copy-code") == 2
+    assert "Copy SQL" in index
+    assert "copy-code.js?v=sql-tabs-2" in parser.scripts
+    assert "Replay with recorded waits" not in index
+    assert parser.scripts == {"copy-code.js?v=sql-tabs-2"}
     assert parser.examples == set()
     assert "terminal.js" not in index
     assert "demo-recipes.json" not in index
+    assert "copy-code.js" in index
     assert "Demo playback" not in index
     assert "Try the terminal" not in index
-    assert "<video" not in index
     assert "<iframe" not in index
     assert "<canvas" not in index
     assert "@keyframes terminal-type" not in styles
 
 
+def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
+    index = render_site_index_html(load_sources(Path("registry/sources.yml")))
+    text = visible_text(index)
+    parser = LinkAndAssetParser()
+    parser.feed(index)
+
+    assert "id=\"real-work-demo\"" in index
+    assert "Real work demo" in index
+    assert "assets/demo/odd-noaa-join.webm?v=main-page-sql-7" in index
+    assert "autoplay muted loop playsinline controls preload=\"auto\"" in index
+    assert "assets/demo/odd-noaa-join-poster.svg" in index
+    assert "assets/demo/main-page.sql" in index
+    assert "assets/demo/odd-noaa-join-transcript.txt" in index
+    assert "assets/demo/odd-noaa-join-events.json" not in index
+    assert "Replay with recorded waits" not in index
+    assert "Show full transcript" not in index
+    assert "measured smoke-query waits" not in index
+    assert "not a browser SQL runner" in index
+    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in text
+    assert "FROM odd.tables" in text
+    assert "joins storm events to county metadata by GEOID" in text
+    assert "odd.noaa.latest.*" in index
+    assert "odd.census.latest.*" in index
+    assert "source CSV and shapefile paths stay behind the plugin" in index
+    assert "sql-keyword" in index
+    assert "sql-ref" in index
+    assert "sql-line" in index
+    assert "sql-code" in index
+    assert "data-copy-code" in index
+    assert "terminal.js" not in index
+    assert "demo-recipes.json" not in index
+    assert "assets/demo/main-page.sql" in parser.links
+    assert "assets/demo/odd-noaa-join-transcript.txt" in parser.links
+    assert "Browse the source index" not in index
+    assert "sources.html" in parser.links
+    assert 'href="#source-catalog"' not in index
+
+    sql = Path("site/assets/demo/main-page.sql").read_text(encoding="utf-8")
+    property_sql = Path("site/assets/demo/property-risk-example.sql").read_text(encoding="utf-8")
+    transcript = Path("site/assets/demo/odd-noaa-join-transcript.txt").read_text(encoding="utf-8")
+    assert "INSTALL open_data_duck FROM community;" in sql
+    assert "FORCE INSTALL open_data_duck" not in sql
+    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in sql
+    assert "FROM odd.index" in sql
+    assert "FROM odd.tables" in sql
+    assert "WHERE id IN" not in sql
+    assert "WHERE name ILIKE '%storm%'" in sql
+    assert "WHERE table_reference ILIKE '%storm_events_details%'" in sql
+    assert "JOIN odd.census.latest.county_500k" in sql
+    assert "odd.census.latest.county_500k" in sql
+    assert "-- Join NOAA events to Census counties by GEOID." in sql
+    assert "c.name       AS county" in sql
+    assert "c.aland      AS land_area_m2" in sql
+    assert "FROM read_csv" not in sql
+    assert "read_csv(" not in sql
+    assert "categories.primary" not in property_sql
+    assert "p.names.primary" not in property_sql
+    assert "Houston sample property" in property_sql
+    assert "-95.3698::DOUBLE" in property_sql
+    assert "29.7604::DOUBLE" in property_sql
+    assert "FROM odd.overturemaps.latest.place AS p" not in property_sql
+    assert "California  San Diego" in transcript
+
+    assert not Path("site/assets/demo/odd-noaa-join-events.json").exists()
+
+
+def test_pages_demo_has_no_recorded_replay_widget() -> None:
+    index = render_site_index_html(load_sources(Path("registry/sources.yml")))
+
+    assert not Path("site/demo-player.js").exists()
+    assert "data-demo-events" not in index
+    assert "terminal-replay" not in index
+    assert "Replay with recorded waits" not in index
+    assert "Show full transcript" not in index
+
+
+def test_pages_sql_cards_have_copy_buttons_without_line_numbers() -> None:
+    index = render_site_index_html(load_sources(Path("registry/sources.yml")))
+    copier = Path("site/copy-code.js").read_text(encoding="utf-8")
+
+    assert index.count('class="copy-code"') == 2
+    assert index.count("data-copy-code") == 2
+    assert "aria-label=\"Copy SQL\"" in index
+    assert "querySelectorAll(\".sql-code\")" in copier
+    assert "navigator.clipboard.writeText" in copier
+    assert "querySelectorAll(\"[data-sql-tab]\")" not in copier
+    assert "panel.hidden = panel.id !== targetId" not in copier
+    styles = Path("site/styles.css").read_text(encoding="utf-8")
+    assert ".sql-line::before" in styles
+    assert "linear-gradient(135deg, #8fe3d8, #f6d365)" in styles
+    assert ".tab-intro" in styles
+    assert "#api-tab-property-risk:checked ~ .sql-panels #sql-tab-property-risk" in styles
+    assert ".sql-tabs-shell .sql-panel" in styles
+    assert "querySelectorAll(\".sql-line\")" not in copier
+    assert "data-demo-events" not in copier
+
+
+def test_pages_demo_video_source_is_terminal_transcript_not_static_card() -> None:
+    source = Path("site/assets/demo/odd-noaa-join-video.txt").read_text(encoding="utf-8")
+    generator = Path("scripts/generate_pages_demo_assets.py").read_text(encoding="utf-8")
+
+    assert "$ duckdb :memory:" in source
+    assert "-unsigned" not in source
+    assert "INSTALL open_data_duck FROM community;" in source
+    assert "FORCE INSTALL open_data_duck" not in source
+    assert "D ATTACH ':memory:' AS odd (TYPE open_data_duck);" in source
+    assert "D -- We do not know the exact source IDs yet" in source
+    assert "WHERE name ILIKE '%storm%'" in source
+    assert "D -- Search table names until we find" in source
+    assert "WHERE table_reference ILIKE '%storm_events_details%'" in source
+    assert "SELECT table_reference," in source
+    assert "JOIN odd.census.latest.county_500k AS c" in source
+    assert "D -- Join NOAA events to Census counties by GEOID." in source
+    assert "California  San Diego" in source
+    assert "Attach the ODD catalog from DuckDB." not in source
+    assert "drawtext=fontfile" not in generator
+    assert "subtitles=" in generator
+    assert 'SQL = DEMO_DIR / "main-page.sql"' in generator
+    assert "TRANSCRIPT.write_text" in generator
+    assert "TEXT.write_text" in generator
+    assert "TYPE_STEP_SECONDS" in generator
+    assert "CHARS_PER_STEP" in generator
+    assert "WAIT_SECONDS_PER_RUNTIME_SECOND" in generator
+
+
 def test_pages_site_is_rendered_from_split_registry() -> None:
     sources = load_sources(Path("registry/sources.yml"))
     index = render_site_index_html(sources)
+    sources_page = render_site_sources_html(sources)
 
-    assert "Generated queryable table refs from registry/sources/" in index
-    assert "Source and table metadata rendered from split registry files" in index
+    assert "Source and table metadata rendered from split registry files" not in index
+    assert "Source and table metadata rendered from split registry files" in sources_page
     assert "odd.local.anchorage.building_permits" not in index
+    assert "odd.local.anchorage.building_permits" not in sources_page
 
 
 def test_pages_catalog_includes_registry_table_metadata() -> None:
-    index = render_site_index_html(load_sources(Path("registry/sources.yml")))
+    index = render_site_sources_html(load_sources(Path("registry/sources.yml")))
 
     assert "id=\"source-catalog\"" in index
     assert "U.S. Census cartographic county boundary files" in index

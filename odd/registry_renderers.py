@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -254,11 +255,19 @@ def _compact(value: dict[str, Any]) -> dict[str, Any]:
     return {key: item for key, item in value.items() if item not in (None, [], {})}
 
 
+def _main_page_demo_sql() -> str:
+    path = Path(__file__).resolve().parents[1] / "site" / "assets" / "demo" / "main-page.sql"
+    return path.read_text(encoding="utf-8").strip()
+
+
+def _property_risk_example_sql() -> str:
+    path = Path(__file__).resolve().parents[1] / "site" / "assets" / "demo" / "property-risk-example.sql"
+    return path.read_text(encoding="utf-8").strip()
+
+
 def render_site_index_html(sources: list[Source]) -> str:
-    queryable_tables = [(source, table) for source in sources for table in source.tables if isinstance(table.get("ref"), str) and str(table.get("ref")).startswith("odd.")]
-    source_cards = "\n".join(_render_site_source_card(source) for source in sources)
-    table_rows = "\n".join(_render_site_table_row(source, table) for source, table in queryable_tables[:8])
-    source_type_counts = ", ".join(f"{_html(source_type)} ({sum(1 for source in sources if source.source_type == source_type)})" for source_type in sorted({source.source_type for source in sources}))
+    api_sql = _highlight_sql(_main_page_demo_sql())
+    property_risk_sql = _highlight_sql(_property_risk_example_sql())
     return f"""<!doctype html>
 <html lang=\"en\">
 <head>
@@ -282,6 +291,7 @@ def render_site_index_html(sources: list[Source]) -> str:
   <meta name=\"twitter:image:alt\" content=\"Open Data Duck logo\">
   <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
   <link rel=\"stylesheet\" href=\"styles.css\">
+  <script src="copy-code.js?v=sql-tabs-2" defer></script>
 </head>
 <body>
   <main>
@@ -291,62 +301,100 @@ def render_site_index_html(sources: list[Source]) -> str:
       <h1 id=\"site-title\">Find authoritative open data sources and query them safely with DuckDB.</h1>
       <p class=\"lede\">Open Data Duck stores table metadata, licenses, attribution, and executable validation pairs so ODD facade queries can be checked against direct DuckDB controls.</p>
       <div class=\"actions\" aria-label=\"Primary links\">
-        <a class=\"button primary\" href=\"#plugin-api\">Plugin API direction</a>
-        <a class=\"button\" href=\"#source-catalog\">Browse generated catalog</a>
+        <a class="button primary" href="#real-work-demo">Watch real work demo</a>
+        <a class="button" href="#plugin-api">Plugin API direction</a>
+        <a class="button" href="sources.html">Browse sources</a>
         <a class=\"button\" href=\"https://github.com/nikmarch/open-data-duck\">View the repository</a>
-        <a class=\"button\" href=\"#source-catalog\">Browse the source index</a>
       </div>
     </section>
 
-    <section class=\"api-preview\" id=\"plugin-api\" aria-labelledby=\"plugin-api-title\">
+    <section class="demo" id="real-work-demo" aria-labelledby="real-work-demo-title">
+      <div class="demo-copy">
+        <p class="eyebrow">Real work demo</p>
+        <h2 id="real-work-demo-title">Attach ODD, find two source families, then join NOAA events to Census counties.</h2>
+        <p>This recording is a checked-in transcript from a smoke query. It searches the attached catalog, discovers NOAA and Census facade tables, and joins storm events to county metadata by GEOID. The SQL reads <code>odd.noaa.latest.*</code> and <code>odd.census.latest.*</code> tables directly; the source CSV and shapefile paths stay behind the plugin.</p>
+        <p>The video is generated from a checked-in terminal transcript. It is not a browser SQL runner.</p>
+        <p><a href="assets/demo/main-page.sql">Open the demo SQL</a> or <a href="assets/demo/odd-noaa-join-transcript.txt">read the transcript</a>.</p>
+      </div>
+      <div class="demo-player">
+        <video autoplay muted loop playsinline controls preload="auto" poster="assets/demo/odd-noaa-join-poster.svg" aria-label="Open Data Duck NOAA join terminal recording">
+          <source src="assets/demo/odd-noaa-join.webm?v=main-page-sql-7" type="video/webm">
+          <a href="assets/demo/odd-noaa-join-transcript.txt">Read the Open Data Duck NOAA join transcript.</a>
+        </video>
+      </div>
+    </section>
+
+    <section class="api-preview" id="plugin-api" aria-labelledby="plugin-api-title">
       <div class=\"api-copy\">
         <p class=\"eyebrow\">Plugin API direction</p>
         <h2 id=\"plugin-api-title\">Attach once. Search the catalog table. Query the facade table.</h2>
-        <p>The public site stays static for now. No fake terminal, no browser query runner, and no preset picker. The native extension resolves ODD table references with a replacement scan and applies source-specific reader setup for facade tables. Registry validations keep each facade query paired with a direct DuckDB control.</p>
+        <p>Two examples, one surface. The tabs switch the description and SQL together so the plugin API story stays focused.</p>
       </div>
       <div class=\"api-card\" aria-label=\"Open Data Duck plugin API example\">
-        <pre><code>INSTALL open_data_duck;
-LOAD open_data_duck;
-
-ATTACH ':memory:' AS odd (TYPE open_data_duck);
-
-SELECT *
-FROM odd.index
-WHERE name ILIKE '%building%'
-   OR source_type = 'overture';
-
-SELECT table_reference, reader, path
-FROM odd.tables
-WHERE table_reference = 'odd.overturemaps.latest.building';
-
-SELECT *
-FROM odd.overturemaps.latest.building
-WHERE bbox.xmin <= -149
-  AND bbox.xmax >= -150
-  AND bbox.ymin <= 61
-  AND bbox.ymax >= 60
-LIMIT 10;</code></pre>
-        <table>
-          <caption>Generated queryable table refs from registry/sources/</caption>
-          <thead><tr><th>source</th><th>table</th><th>table_reference</th></tr></thead>
-          <tbody>
-{table_rows}
-          </tbody>
-        </table>
-      </div>
-    </section>
-    <section class=\"catalog\" id=\"source-catalog\" aria-labelledby=\"source-catalog-title\">
-      <p class=\"eyebrow\">Generated catalog</p>
-      <h2 id=\"source-catalog-title\">Source and table metadata rendered from split registry files.</h2>
-      <p class=\"catalog-summary\">{len(sources)} sources across {source_type_counts}. Markdown docs and this page use the same table-first registry renderer so table descriptions, ask-for hints, warnings, licenses, and references drift in one place only.</p>
-      <div class=\"catalog-grid\">
-{source_cards}
+        <div class="sql-tabs-shell">
+          <input class="sql-tab-input" type="radio" name="api-sql-tab" id="api-tab-facade" checked>
+          <input class="sql-tab-input" type="radio" name="api-sql-tab" id="api-tab-property-risk">
+          <div class="sql-tabs" role="tablist" aria-label="SQL examples">
+            <label class="sql-tab" id="api-tab-facade-label" for="api-tab-facade" role="tab" aria-controls="sql-tab-facade">Facade query</label>
+            <label class="sql-tab" id="api-tab-property-risk-label" for="api-tab-property-risk" role="tab" aria-controls="sql-tab-property-risk">Property risk</label>
+          </div>
+          <div class="sql-panels">
+            {_render_sql_panel(
+                "Community install + facade query",
+                "Search odd.index, discover queryable refs in odd.tables, then query odd.* facade tables directly. Reader setup stays behind the plugin.",
+                "assets/demo/main-page.sql",
+                "Open the facade SQL",
+                api_sql,
+                panel_id="sql-tab-facade",
+                labelledby="api-tab-facade-label",
+            )}
+            {_render_sql_panel(
+                "Property risk direction",
+                "Start from a reviewed property point, match it to a Census county, then summarize NOAA storm history for that county. Overture remains the intended place/address lookup source once pruning is fast enough.",
+                "assets/demo/property-risk-example.sql",
+                "Open the property-risk SQL",
+                property_risk_sql,
+                panel_id="sql-tab-property-risk",
+                labelledby="api-tab-property-risk-label",
+            )}
+          </div>
+        </div>
       </div>
     </section>
     <section class=\"grid\" aria-label=\"Project documentation\">
-      <article><h2>Source index</h2><p>Human- and AI-friendly catalog entries for public data sources, licenses, table hints, and executable validation pairs.</p><a href=\"#source-catalog\">Read the generated catalog</a></article>
+      <article><h2>Source index</h2><p>Human- and AI-friendly catalog entries for public data sources, licenses, table hints, and executable validation pairs.</p><a href=\"sources.html\">Browse sources</a></article>
       <article><h2>Engine track</h2><p>Connector status for ArcGIS, CKAN/DCAT, Socrata, Overture, STAC, and public object-storage paths.</p><a href=\"https://github.com/nikmarch/open-data-duck/blob/main/docs/engine-maintenance.md\">See engine maintenance</a></article>
       <article><h2>Brand assets</h2><p>The project wordmark and icon are checked into the repo and reused here by the Pages build.</p><a href=\"https://github.com/nikmarch/open-data-duck/blob/main/docs/brand-assets.md\">View brand assets</a></article>
+    </section>
+  </main>
+</body>
+</html>
+"""
+
+
+def render_site_sources_html(sources: list[Source]) -> str:
+    source_cards = "\n".join(_render_site_source_card(source) for source in sources)
+    source_type_counts = ", ".join(f"{_html(source_type)} ({sum(1 for source in sources if source.source_type == source_type)})" for source_type in sorted({source.source_type for source in sources}))
+    return f"""<!doctype html>
+<html lang=\"en\">
+<head>
+  <meta charset=\"utf-8\">
+  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
+  <title>Open Data Duck sources</title>
+  <meta name=\"description\" content=\"Generated Open Data Duck source and table catalog.\">
+  <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
+  <link rel=\"stylesheet\" href=\"styles.css\">
+</head>
+<body>
+  <main>
+    <section class=\"catalog sources-page\" id=\"source-catalog\" aria-labelledby=\"source-catalog-title\">
+      <p class=\"eyebrow\">Generated catalog</p>
+      <h1 id=\"source-catalog-title\">Source and table metadata rendered from split registry files.</h1>
+      <p class=\"catalog-summary\">{len(sources)} sources across {source_type_counts}. Markdown docs and this page use the same table-first registry renderer so table descriptions, ask-for hints, warnings, licenses, and references drift in one place only.</p>
+      <p><a class=\"button\" href=\"index.html\">Back to overview</a></p>
+      <div class=\"catalog-grid\">
+{source_cards}
+      </div>
     </section>
   </main>
 </body>
@@ -379,6 +427,91 @@ def _render_site_source_table(table: dict[str, Any]) -> str:
 
 def _html(value: str) -> str:
     return html.escape(value, quote=True)
+
+
+def _render_sql_panel(title: str, description: str, href: str, link_text: str, highlighted_sql: str, *, panel_id: str, labelledby: str) -> str:
+    return (
+        f'<div class="sql-panel" id="{_html(panel_id)}" role="tabpanel" aria-labelledby="{_html(labelledby)}">\n'
+        f'  <div class="tab-intro"><h3>{_html(title)}</h3><p>{_html(description)}</p><a href="{_html(href)}">{_html(link_text)}</a></div>\n'
+        f'  {_render_sql_card(title, highlighted_sql)}\n'
+        '</div>'
+    )
+
+
+def _render_sql_card(title: str, highlighted_sql: str) -> str:
+    lines = highlighted_sql.split("\n")
+    rendered_lines = "\n".join(f'<span class="sql-line"><span class="sql-code">{line}</span></span>' for line in lines)
+    return (
+        '<figure class="sql-card">\n'
+        f'  <figcaption><span>{_html(title)}</span><button class="copy-code" type="button" data-copy-code aria-label="Copy SQL">Copy</button></figcaption>\n'
+        f'  <pre class="sql-block"><code>{rendered_lines}</code></pre>\n'
+        '</figure>'
+    )
+
+
+_SQL_TOKEN_RE = re.compile(
+    r"(--[^\n]*|'(?:''|[^'])*'|\bodd(?:\.[A-Za-z0-9_]+)+\b|\b(?:ATTACH|AS|TYPE|SELECT|FROM|WHERE|IN|JOIN|ON|GROUP|BY|ORDER|DESC|LIMIT|LOAD|INSTALL|FORCE|SET|VARIABLE|OR|AND|COUNT|CAST|CASE|WHEN|THEN|ELSE|END|SUM|IS|NOT|NULL|ILIKE)\b|\b\d+\b|\b[A-Za-z_][\w.]*\b(?=\())",
+    re.IGNORECASE,
+)
+
+
+def _highlight_sql(value: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        escaped = _html(token)
+        upper = token.upper()
+        if token.startswith("--"):
+            return f'<span class="sql-comment">{escaped}</span>'
+        if token.startswith("'"):
+            return f'<span class="sql-string">{escaped}</span>'
+        if token.startswith("odd."):
+            return f'<span class="sql-ref">{escaped}</span>'
+        if token.isdigit():
+            return f'<span class="sql-number">{escaped}</span>'
+        if upper in {
+            "ATTACH",
+            "AS",
+            "TYPE",
+            "SELECT",
+            "FROM",
+            "WHERE",
+            "IN",
+            "JOIN",
+            "ON",
+            "GROUP",
+            "BY",
+            "ORDER",
+            "DESC",
+            "LIMIT",
+            "LOAD",
+            "INSTALL",
+            "FORCE",
+            "SET",
+            "VARIABLE",
+            "OR",
+            "AND",
+            "CAST",
+            "CASE",
+            "WHEN",
+            "THEN",
+            "ELSE",
+            "END",
+            "IS",
+            "NOT",
+            "NULL",
+            "ILIKE",
+        }:
+            return f'<span class="sql-keyword">{escaped}</span>'
+        return f'<span class="sql-function">{escaped}</span>'
+
+    parts: list[str] = []
+    last = 0
+    for match in _SQL_TOKEN_RE.finditer(value):
+        parts.append(_html(value[last : match.start()]))
+        parts.append(replace(match))
+        last = match.end()
+    parts.append(_html(value[last:]))
+    return "".join(parts)
 
 
 def write_index_artifacts(registry_path: Path, output_dir: Path) -> list[Path]:
