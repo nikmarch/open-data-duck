@@ -1884,6 +1884,44 @@ def test_project_openstreetmap_planet_extracts_uses_raw_element_facade() -> None
     assert "not a normalized map feature" in rendered_metadata
 
 
+def test_project_fec_campaign_finance_bulk_stays_connector_blocked_without_facade() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "fec.campaign-finance-bulk")
+    table = source["tables"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+        ]
+    ).casefold()
+
+    assert source["status"] == "connector-blocked"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "Federal Election Commission"
+    assert source["license_url"] == "https://www.fec.gov/about/privacy-and-security-policy/"
+    assert source["requirements"] == {"duckdb_extensions": [{"name": "zipfs", "repository": "community"}]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert "discovery" not in source
+    assert "release" not in source
+    assert table["id"] == "candidate_master"
+    assert "ref" not in table
+    assert "validations" not in table
+    assert set(table["columns_hint"]) >= {"cand_id", "cand_name", "cand_office", "cand_pcc"}
+    assert "zip archives" in rendered_metadata
+    assert "pipe-delimited" in rendered_metadata
+    assert "etag change" in rendered_metadata
+    assert "canonical .gov url" in rendered_metadata
+    assert "individual contribution" in rendered_metadata
+
+
 def test_project_commoncrawl_web_crawl_archives_uses_cdx_index_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "commoncrawl.web-crawl-archives")
