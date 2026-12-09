@@ -1517,6 +1517,64 @@ def test_project_gdelt_events_uses_zipfs_behind_facade() -> None:
     assert "cite the gdelt project" in rendered_metadata
 
 
+def test_project_bts_border_crossing_entry_exposes_bounded_socrata_facade_validation() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "bts.border-crossing-entry")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "socrata"
+    assert source["authority"] == (
+        "U.S. Department of Transportation Bureau of Transportation Statistics / "
+        "U.S. Customs and Border Protection"
+    )
+    assert source["license_url"] == "https://www.bts.gov/web-policies-and-notices"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert source["release"]["latest"] == {
+        "method": "static-soda-export",
+        "url": "https://data.bts.gov/resource/keg4-3bc2.csv",
+    }
+    assert source["discovery"]["namespace"] == "odd.bts.latest"
+    assert "keg4-3bc2.csv?$select=border,port_name,state,port_code,date,measure,value" in source["discovery"][
+        "discover_sql"
+    ]
+    assert "2026-10-01T00:00:00.000" in source["discovery"]["discover_sql"]
+    assert '"all_varchar":true' in source["discovery"]["discover_sql"]
+    assert table["id"] == "border_crossing_entry"
+    assert table["ref"] == "odd.bts.latest.border_crossing_entry"
+    assert validation["id"] == table["ref"]
+    assert "read_csv_auto('https://data.bts.gov/resource/keg4-3bc2.csv" in validation["direct_sql"]
+    assert "FROM odd.bts.latest.border_crossing_entry" in validation["odd_sql"]
+    assert "all_varchar = true" in validation["direct_sql"]
+    assert "border" in table["columns_hint"]
+    assert "value" in table["columns_hint"]
+    assert any("measure type" in item for item in table["ask_for"])
+    assert any("row_count=505" in warning for warning in table["warnings"])
+    assert "monthly inbound land-border crossing counts" in rendered_metadata
+    assert "inbound-only crossings into the united states" in rendered_metadata
+    assert "public domain" in rendered_metadata
+    assert "u.s. dot web policies" in rendered_metadata
+
+
 def test_project_bts_transtats_on_time_performance_uses_zipfs_behind_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "bts.transtats-on-time-performance")
