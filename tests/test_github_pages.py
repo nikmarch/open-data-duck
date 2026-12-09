@@ -116,13 +116,15 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "Property risk direction" in index
     assert "assets/demo/property-risk-example.sql" in parser.links
     assert "role=\"tablist\"" in index
-    assert index.count("data-sql-tab") == 2
+    assert index.count('class="sql-tab-input"') == 2
+    assert "id=\"api-tab-facade\" checked" in index
+    assert "id=\"api-tab-property-risk\"" in index
     assert "copy-code.js?v=sql-tabs-2" in index
-    assert "data-sql-tab=\"sql-tab-facade\"" in index
-    assert "data-sql-tab=\"sql-tab-property-risk\"" in index
+    assert "for=\"api-tab-facade\"" in index
+    assert "for=\"api-tab-property-risk\"" in index
     assert "class=\"sql-panel\" id=\"sql-tab-facade\" role=\"tabpanel\"" in index
     assert "class=\"sql-panel\" id=\"sql-tab-property-risk\" role=\"tabpanel\"" in index
-    assert "id=\"sql-tab-property-risk\" role=\"tabpanel\" aria-label=\"Property risk direction\" hidden" in index
+    assert "aria-labelledby=\"api-tab-property-risk-label\"" in index
     assert "tab-intro" in index
     assert "reviewed property point" in index
     assert "Houston sample property" in text
@@ -234,14 +236,14 @@ def test_pages_sql_cards_have_copy_buttons_without_line_numbers() -> None:
     assert "aria-label=\"Copy SQL\"" in index
     assert "querySelectorAll(\".sql-code\")" in copier
     assert "navigator.clipboard.writeText" in copier
-    assert "querySelectorAll(\"[data-sql-tab]\")" in copier
-    assert "panel.hidden = panel.id !== targetId" in copier
-    assert "querySelectorAll(\".sql-panel[role='tabpanel']\")" in copier
+    assert "querySelectorAll(\"[data-sql-tab]\")" not in copier
+    assert "panel.hidden = panel.id !== targetId" not in copier
     styles = Path("site/styles.css").read_text(encoding="utf-8")
     assert ".sql-line::before" in styles
     assert "linear-gradient(135deg, #8fe3d8, #f6d365)" in styles
     assert ".tab-intro" in styles
-    assert ".sql-panel[hidden]" in styles
+    assert "#api-tab-property-risk:checked ~ .sql-panels #sql-tab-property-risk" in styles
+    assert ".sql-tabs-shell .sql-panel" in styles
     assert "querySelectorAll(\".sql-line\")" not in copier
     assert "data-demo-events" not in copier
 

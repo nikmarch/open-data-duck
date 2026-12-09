@@ -39,23 +39,4 @@
       }, 1600);
     });
   });
-
-  document.querySelectorAll("[data-sql-tab]").forEach((tab) => {
-    tab.addEventListener("click", () => {
-      const targetId = tab.getAttribute("data-sql-tab");
-      const tablist = tab.closest("[role='tablist']");
-      const card = tab.closest(".api-card");
-      if (!targetId || !tablist || !card) return;
-
-      tablist.querySelectorAll("[data-sql-tab]").forEach((item) => {
-        const selected = item === tab;
-        item.classList.toggle("is-active", selected);
-        item.setAttribute("aria-selected", selected ? "true" : "false");
-      });
-
-      card.querySelectorAll(".sql-panel[role='tabpanel']").forEach((panel) => {
-        panel.hidden = panel.id !== targetId;
-      });
-    });
-  });
 })();

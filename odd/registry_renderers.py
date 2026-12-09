@@ -331,27 +331,34 @@ def render_site_index_html(sources: list[Source]) -> str:
         <p>Two examples, one surface. The tabs switch the description and SQL together so the plugin API story stays focused.</p>
       </div>
       <div class=\"api-card\" aria-label=\"Open Data Duck plugin API example\">
-        <div class="sql-tabs" role="tablist" aria-label="SQL examples">
-          <button class="sql-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="sql-tab-facade" data-sql-tab="sql-tab-facade">Facade query</button>
-          <button class="sql-tab" type="button" role="tab" aria-selected="false" aria-controls="sql-tab-property-risk" data-sql-tab="sql-tab-property-risk">Property risk</button>
+        <div class="sql-tabs-shell">
+          <input class="sql-tab-input" type="radio" name="api-sql-tab" id="api-tab-facade" checked>
+          <input class="sql-tab-input" type="radio" name="api-sql-tab" id="api-tab-property-risk">
+          <div class="sql-tabs" role="tablist" aria-label="SQL examples">
+            <label class="sql-tab" id="api-tab-facade-label" for="api-tab-facade" role="tab" aria-controls="sql-tab-facade">Facade query</label>
+            <label class="sql-tab" id="api-tab-property-risk-label" for="api-tab-property-risk" role="tab" aria-controls="sql-tab-property-risk">Property risk</label>
+          </div>
+          <div class="sql-panels">
+            {_render_sql_panel(
+                "Community install + facade query",
+                "Search odd.index, discover queryable refs in odd.tables, then query odd.* facade tables directly. Reader setup stays behind the plugin.",
+                "assets/demo/main-page.sql",
+                "Open the facade SQL",
+                api_sql,
+                panel_id="sql-tab-facade",
+                labelledby="api-tab-facade-label",
+            )}
+            {_render_sql_panel(
+                "Property risk direction",
+                "Start from a reviewed property point, match it to a Census county, then summarize NOAA storm history for that county. Overture remains the intended place/address lookup source once pruning is fast enough.",
+                "assets/demo/property-risk-example.sql",
+                "Open the property-risk SQL",
+                property_risk_sql,
+                panel_id="sql-tab-property-risk",
+                labelledby="api-tab-property-risk-label",
+            )}
+          </div>
         </div>
-        {_render_sql_panel(
-            "Community install + facade query",
-            "Search odd.index, discover queryable refs in odd.tables, then query odd.* facade tables directly. Reader setup stays behind the plugin.",
-            "assets/demo/main-page.sql",
-            "Open the facade SQL",
-            api_sql,
-            panel_id="sql-tab-facade",
-        )}
-        {_render_sql_panel(
-            "Property risk direction",
-            "Start from a reviewed property point, match it to a Census county, then summarize NOAA storm history for that county. Overture remains the intended place/address lookup source once pruning is fast enough.",
-            "assets/demo/property-risk-example.sql",
-            "Open the property-risk SQL",
-            property_risk_sql,
-            panel_id="sql-tab-property-risk",
-            hidden=True,
-        )}
       </div>
     </section>
     <section class=\"grid\" aria-label=\"Project documentation\">
@@ -422,10 +429,9 @@ def _html(value: str) -> str:
     return html.escape(value, quote=True)
 
 
-def _render_sql_panel(title: str, description: str, href: str, link_text: str, highlighted_sql: str, *, panel_id: str, hidden: bool = False) -> str:
-    hidden_attr = " hidden" if hidden else ""
+def _render_sql_panel(title: str, description: str, href: str, link_text: str, highlighted_sql: str, *, panel_id: str, labelledby: str) -> str:
     return (
-        f'<div class="sql-panel" id="{_html(panel_id)}" role="tabpanel" aria-label="{_html(title)}"{hidden_attr}>\n'
+        f'<div class="sql-panel" id="{_html(panel_id)}" role="tabpanel" aria-labelledby="{_html(labelledby)}">\n'
         f'  <div class="tab-intro"><h3>{_html(title)}</h3><p>{_html(description)}</p><a href="{_html(href)}">{_html(link_text)}</a></div>\n'
         f'  {_render_sql_card(title, highlighted_sql)}\n'
         '</div>'
