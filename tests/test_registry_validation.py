@@ -644,6 +644,39 @@ def test_treasury_daily_treasury_statement_uses_bounded_fiscaldata_csv_facade() 
     assert "open_today_balance_sum" in validation["odd_sql"]
 
 
+def test_fdic_bankfind_institutions_source_exposes_bounded_csv_facade_validation() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "fdic.bankfind-institutions")
+
+    assert source["source_type"] == "other"
+    assert source["requirements"]["duckdb_extensions"] == ["httpfs"]
+    assert source["license_url"] == "https://www.fdic.gov/about/website-policies"
+    assert source["release"]["latest"] == {
+        "method": "static-bankfind-institutions-api-csv-sample",
+        "url": "https://api.fdic.gov/banks/institutions",
+    }
+    assert source["discovery"]["namespace"] == "odd.fdic_bankfind.latest"
+    assert "https://api.fdic.gov/banks/institutions?filters=ACTIVE%3A1" in source["discovery"][
+        "discover_sql"
+    ]
+    assert "all_varchar = true" in source["discovery"]["discover_sql"]
+    assert "NAME AS name" in source["discovery"]["discover_sql"]
+    table = source["tables"][0]
+    assert table["id"] == "institutions"
+    assert table["ref"] == "odd.fdic_bankfind.latest.institutions"
+    assert "active institutions only or historical/all institutions" in table["ask_for"]
+    assert any("row_count=5" in warning for warning in table["warnings"])
+    assert any("optional API keys" in warning for warning in table["warnings"])
+    assert table["columns_hint"]["cert"] == "FDIC certificate number."
+    validation = table["validations"][0]
+    assert validation["id"] == table["ref"]
+    assert "read_csv_auto('https://api.fdic.gov/banks/institutions?filters=ACTIVE%3A1" in validation[
+        "direct_sql"
+    ]
+    assert "FROM odd.fdic_bankfind.latest.institutions" in validation["odd_sql"]
+    assert "all_varchar = true" in validation["direct_sql"]
+
+
 def test_fema_openfema_ihp_valid_registrations_uses_bounded_api_csv_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "fema.openfema.ihp-valid-registrations")
