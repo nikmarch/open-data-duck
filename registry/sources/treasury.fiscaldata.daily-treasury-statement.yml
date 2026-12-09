@@ -1,0 +1,77 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: treasury.fiscaldata.daily-treasury-statement
+name: U.S. Treasury Daily Treasury Statement API
+status: candidate
+source_type: other
+authority: U.S. Department of the Treasury, Bureau of the Fiscal Service / Fiscal Data
+license_url: https://fiscaldata.treasury.gov/datasets/daily-treasury-statement/operating-cash-balance
+attribution: U.S. Department of the Treasury, Bureau of the Fiscal Service, Fiscal Data / Daily Treasury Statement; do not imply Treasury endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: operating_cash_balance
+  ref: odd.treasury_fiscaldata.latest.operating_cash_balance
+  description: Daily Treasury Statement operating cash balance fixed API smoke sample. One row represents one DTS operating cash balance line item for a record date and account type, with balances rounded to the nearest million.
+  columns_hint:
+    record_date: Daily Treasury Statement record date.
+    account_type: Operating cash balance line item, such as TGA opening balance, deposits, withdrawals, or closing balance.
+    open_today_bal: Amount for the statement day, rounded to the nearest million dollars in the Fiscal Data CSV response.
+    open_month_bal: Month-to-date amount or balance where applicable, rounded to the nearest million dollars.
+    open_fiscal_year_bal: Fiscal-year-to-date amount or balance where applicable, rounded to the nearest million dollars.
+    src_line_nbr: Source display line number for deterministic line-item ordering within each record date.
+  ask_for:
+  - record date window
+  - account type or Treasury General Account line item
+  - whether one DTS endpoint is sufficient or all Daily Treasury Statement tables are needed
+  - page size, pagination budget, and deterministic sort order
+  - limit
+  warnings:
+  - Fiscal Data CSV responses are gzip-compressed; use compression = 'gzip'.
+  - Numeric balance fields are returned as strings and rounded to the nearest million dollars in the source CSV.
+  - The facade is a fixed 8-row Fiscal Data API CSV smoke sample sorted by newest record_date until ODD supports broader parameterized Fiscal Data paging.
+  - After April 18, 2022, close_today_bal is null for the opening-balance table; use the Treasury General Account (TGA) Closing Balance line in the opening-balance fields instead.
+  - 'Smoke sample: page size 8 returned 8 rows across two record dates, four account types, and open_today_bal sum 3625010 on 2026-12-09.'
+  validations:
+  - id: odd.treasury_fiscaldata.latest.operating_cash_balance
+    description: Compare the bounded Treasury Fiscal Data Daily Treasury Statement API CSV sample with the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - row_count
+    direct_sql: |
+      LOAD httpfs;
+      SELECT count(*) AS row_count,
+             min(record_date) AS oldest_record_date,
+             max(record_date) AS newest_record_date,
+             count(DISTINCT account_type) AS account_types,
+             CAST(sum(TRY_CAST(open_today_bal AS BIGINT)) AS BIGINT) AS open_today_balance_sum
+      FROM read_csv_auto(
+        'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/dts/operating_cash_balance?sort=-record_date&page%5Bsize%5D=8&format=csv',
+        header = true,
+        all_varchar = true,
+        compression = 'gzip'
+      );
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             min(record_date) AS oldest_record_date,
+             max(record_date) AS newest_record_date,
+             count(DISTINCT account_type) AS account_types,
+             CAST(sum(TRY_CAST(open_today_bal AS BIGINT)) AS BIGINT) AS open_today_balance_sum
+      FROM odd.treasury_fiscaldata.latest.operating_cash_balance;
+    limit: 1
+release:
+  latest:
+    method: static-fiscaldata-api-csv-sample
+    url: https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/dts/operating_cash_balance?sort=-record_date&page%5Bsize%5D=8&format=csv
+discovery:
+  namespace: odd.treasury_fiscaldata.latest
+  discover_sql: |
+    SELECT 'operating_cash_balance' AS name,
+           'read_csv_auto' AS reader,
+           'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/dts/operating_cash_balance?sort=-record_date&page%5Bsize%5D=8&format=csv' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true,"compression":"gzip"}' AS reader_options;
