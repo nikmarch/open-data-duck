@@ -24,4 +24,4 @@ release: $(REGISTRY_HEADER)
 .PHONY: test-extension-sql
 test-extension-sql: release
 	LOCAL_EXTENSION_REPO=$(PROJ_DIR)build/release/repository \
-		build/release/test/unittest --autoloading available "test/sql/*"
+		build/release/test/unittest --autoloading available "test/sql/*" "test/sql/sources/*"
