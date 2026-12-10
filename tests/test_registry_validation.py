@@ -1016,12 +1016,62 @@ def test_known_table_validation_queries_preserve_direct_readers_and_facades() ->
     assert "from odd.census_cbp.latest.county_business_patterns_county" in census_cbp_sql
     assert "fipscty = '170'" in census_cbp_sql
 
+    census_place_sql = all_validation_sql(by_id["census.cartographic.place-boundaries"])
+    assert "st_read" in census_place_sql
+    assert "www2.census.gov/geo/tiger/genz2025/shp/cb_2025_02_place_500k.zip" in census_place_sql
+    assert "from odd.census_cartographic_place_boundaries.latest.place_boundaries" in census_place_sql
+    assert "placefp" in census_place_sql
+
     census_lehd_sql = all_validation_sql(by_id["census.lehd-lodes"])
     assert "read_csv_auto" in census_lehd_sql
     assert "lehd.ces.census.gov/data/lodes/lodes8/al/od/al_od_main_jt00_2024.csv.gz" in census_lehd_sql
     assert "from odd.census_lehd_lodes.latest.origin_destination_main" in census_lehd_sql
     assert "from odd.census_lehd_lodes.latest.residence_area_characteristics" in census_lehd_sql
     assert "from odd.census_lehd_lodes.latest.workplace_area_characteristics" in census_lehd_sql
+
+
+def test_project_census_cartographic_place_boundaries_uses_bounded_shapefile_facade() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "census.cartographic.place-boundaries")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "U.S. Census Bureau Geography Division"
+    assert source["license_url"] == "https://www.census.gov/data/developers/about/terms-of-service.html"
+    assert source["requirements"] == {"duckdb_extensions": ["spatial"]}
+    assert source["release"]["latest"]["method"] == "html-listing"
+    assert source["release"]["latest"]["url"] == "https://www2.census.gov/geo/tiger/"
+    assert "GENZ([0-9]{4})" in source["release"]["latest"]["resolve_sql"]
+    assert source["release"]["pinned"] == {"duckdb_setting": "census_cartographic_place_year", "example": "2025"}
+    assert source["discovery"]["namespace"] == "odd.census_cartographic_place_boundaries.latest"
+    assert "'place_boundaries' AS name" in source["discovery"]["discover_sql"]
+    assert "'st_read' AS reader" in source["discovery"]["discover_sql"]
+    assert "cb_{release}_02_place_500k.zip" in source["discovery"]["discover_sql"]
+    assert table["id"] == "place_boundaries"
+    assert table["ref"] == "odd.census_cartographic_place_boundaries.latest.place_boundaries"
+    assert validation["id"] == table["ref"]
+    assert validation["source_release"] == "2025"
+    assert "ST_Read" in validation["direct_sql"]
+    assert "FROM odd.census_cartographic_place_boundaries.latest.place_boundaries" in validation["odd_sql"]
+    assert "bounded smoke sample" in rendered_metadata
+    assert "alaska 500k" in rendered_metadata
+    assert "state fips" in rendered_metadata
 
 
 def test_project_census_lehd_lodes_uses_fixed_gzip_csv_facade_samples() -> None:
@@ -2572,6 +2622,10 @@ LATEST_TABLES = {
     "census.cartographic.cbsa-boundaries": (
         "census_cartographic_cbsa_year",
         "odd.census_cartographic_cbsa_boundaries.latest",
+    ),
+    "census.cartographic.place-boundaries": (
+        "census_cartographic_place_year",
+        "odd.census_cartographic_place_boundaries.latest",
     ),
     "census.cartographic.state-boundaries": (
         "census_cartographic_state_boundaries_year",
