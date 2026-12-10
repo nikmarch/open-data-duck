@@ -922,6 +922,10 @@ def test_known_table_validation_queries_preserve_direct_readers_and_facades() ->
     assert "st_read" in natural_earth_sql
     assert "from odd.naturalearth.latest.countries_110m" in natural_earth_sql
 
+    natural_earth_rivers_sql = all_validation_sql(by_id["naturalearth.rivers-lake-centerlines"])
+    assert "st_read" in natural_earth_rivers_sql
+    assert "from odd.naturalearth_rivers_lake_centerlines.latest.rivers_lake_centerlines" in natural_earth_rivers_sql
+
     noaa_sql = all_validation_sql(by_id["noaa.ncei.storm-events"])
     assert "read_csv_auto" in noaa_sql
     assert "from odd.noaa.latest.storm_events_details" in noaa_sql
@@ -2639,6 +2643,10 @@ LATEST_TABLES = {
     "noaa.ncei.storm-events": ("noaa_storm_events_year", "odd.noaa.latest"),
     "aws.noaa-ghcn-daily": ("noaa_ghcn_year", "odd.noaa.latest"),
     "noaa.nclimgrid-epinoaa": ("noaa_nclimgrid_epinoaa_month", "odd.noaa_nclimgrid.latest"),
+    "naturalearth.rivers-lake-centerlines": (
+        "naturalearth_rivers_lake_centerlines_scale",
+        "odd.naturalearth_rivers_lake_centerlines.latest",
+    ),
 }
 
 
