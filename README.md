@@ -48,8 +48,8 @@ FROM odd.index
 WHERE list_contains(tags, 'buildings')
    OR name ILIKE '%building%';
 
--- Inspect only queryable data tables (discovered lazily from each source, cached per process).
-SELECT table_reference, reader, path
+-- Inspect available data tables (discovered lazily from each source, cached per process).
+SELECT table_reference, reader, path, auth_required, auth_status
 FROM odd.tables
 WHERE table_reference = 'odd.overturemaps.latest.building';
 
@@ -72,7 +72,7 @@ The registry stores no table paths. Each source with a namespace carries two SQL
 - `release.latest.resolve_sql` returns the current release id (Overture: the `latest` child of `https://stac.overturemaps.org/catalog.json`; Census: the newest `GENZ<year>` directory; NOAA: the newest `by_year` file).
 - `duckdb.tables.discover_sql` returns one `(name, reader, path)` row per table for a given `{release}` (Overture: every STAC collection of the release; Census: every county/tract shapefile at every scale). CSV-backed facades may return optional trailing `layer` and `reader_options` columns; `reader_options` is a JSON object of whitelisted DuckDB CSV reader arguments such as `delim`, `columns`, and `ignore_errors`.
 
-On the first touch of `odd.tables` or of any `namespace.<table>` in a process, the extension runs both snippets on its own connection and caches the rows for that `source@release`. `odd.tables` discovers sources during scan rather than bind, so `LIMIT` and early catalog browsing do not force every source to resolve up front. Required API-key sources without a usable key are skipped from `odd.tables` until credentials are configured; inspect `odd.auth` / `open_data_auth()` for the setup metadata. Directly querying a key-gated facade still fails fast with the source-specific `SET <setting> = '<secret>'` / environment-variable guidance before discovery touches the API. Pin a release with the source's `release.pinned.duckdb_setting` variable; the pin always wins over the lookup and gets its own cache entry:
+On the first touch of `odd.tables` or of any `namespace.<table>` in a process, the extension runs both snippets on its own connection and caches the rows for that `source@release`. `odd.tables` discovers sources during scan rather than bind, so `LIMIT` and early catalog browsing do not force every source to resolve up front. Required API-key sources without a usable key still appear in `odd.tables` from registry metadata with `auth_required = true` and `auth_status = 'missing_key'`; inspect `odd.auth` / `open_data_auth()` for the detailed setup metadata. Directly querying a key-gated facade still fails fast with the source-specific `SET <setting> = '<secret>'` / environment-variable guidance before discovery touches the API. Pin a release with the source's `release.pinned.duckdb_setting` variable; the pin always wins over the lookup and gets its own cache entry:
 
 ```sql
 SET VARIABLE overture_release = '2026-10-21.0';
@@ -91,7 +91,7 @@ LOAD open_data_duck;
 
 SELECT id, name, status FROM open_data_sources();
 SELECT id, name, namespace FROM open_data_search('building');
-SELECT table_reference, reader, path FROM open_data_tables();
+SELECT table_reference, reader, path, auth_required, auth_status FROM open_data_tables();
 SELECT open_data_sql('overture.maps.release');
 SELECT open_data_validation_sql('overture.maps.release');
 ```
