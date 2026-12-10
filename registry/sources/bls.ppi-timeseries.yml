@@ -1,0 +1,94 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: bls.ppi-timeseries
+name: BLS Producer Price Index time series API
+status: candidate
+source_type: other
+authority: U.S. Bureau of Labor Statistics Producer Price Indexes
+license_url: https://www.bls.gov/bls/linksite.htm
+attribution: Cite the Bureau of Labor Statistics as the source, including the PPI series ID and retrieval date.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: series_observations
+  ref: odd.bls_ppi_timeseries.latest.series_observations
+  description: BLS PPI API response for a fixed Final Demand Goods smoke sample; one row per monthly observation.
+  columns_hint:
+    series_id: PPI series identifier such as WPUFD4 for Final Demand Goods.
+    year: Observation year.
+    period: BLS period code such as M01 for January.
+    period_name: Human-readable BLS period name.
+    value: Producer Price Index value for the series and period.
+    footnotes: BLS footnotes such as preliminary or unavailable-data markers.
+  ask_for:
+  - PPI series id or commodity/final-demand selection
+  - start year
+  - end year
+  - whether preliminary footnotes should be included
+  - whether the fixed Final Demand Goods smoke-sample facade is sufficient or a parameterized query is needed
+  warnings:
+  - The current facade is a fixed Final Demand Goods smoke sample until ODD supports parameterized PPI series IDs.
+  - The public BLS API can rate-limit unauthenticated requests; keep real requests bounded and cite the series ID and retrieval date.
+  - API responses are nested JSON; the ODD facade flattens Results.series[0].data into observation rows for this fixed validation sample.
+  - Values are returned as strings by the API and are cast to DOUBLE by this facade; inspect footnotes before numeric analysis.
+  validations:
+  - id: odd.bls_ppi_timeseries.latest.series_observations
+    description: Compare the fixed BLS PPI Final Demand Goods smoke response through the direct API text reader and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT json(content) AS j
+        FROM read_text('https://api.bls.gov/publicAPI/v2/timeseries/data/WPUFD4?startyear=2024&endyear=2024')
+      ), observations AS (
+        SELECT json_extract_string(j, '$.Results.series[0].seriesID') AS series_id,
+               d.value AS observation
+        FROM raw,
+        UNNEST(json_extract(j, '$.Results.series[0].data')::JSON[]) AS d(value)
+      )
+      SELECT series_id,
+             json_extract_string(observation, '$.year') AS year,
+             json_extract_string(observation, '$.period') AS period,
+             json_extract_string(observation, '$.periodName') AS period_name,
+             TRY_CAST(json_extract_string(observation, '$.value') AS DOUBLE) AS value
+      FROM observations
+      ORDER BY year, period
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT series_id, year, period, period_name, value
+      FROM odd.bls_ppi_timeseries.latest.series_observations
+      ORDER BY year, period
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - year
+    - period
+    limit: 5
+release:
+  latest:
+    method: static-api-smoke
+    url: https://api.bls.gov/publicAPI/v2/timeseries/data/WPUFD4?startyear=2024&endyear=2024
+discovery:
+  namespace: odd.bls_ppi_timeseries.latest
+  discover_sql: |
+    SELECT 'series_observations' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT json(content) AS j
+              FROM read_text(''https://api.bls.gov/publicAPI/v2/timeseries/data/WPUFD4?startyear=2024&endyear=2024'')
+            ), observations AS (
+              SELECT json_extract_string(j, ''$.Results.series[0].seriesID'') AS series_id,
+                     d.value AS observation
+              FROM raw,
+              UNNEST(json_extract(j, ''$.Results.series[0].data'')::JSON[]) AS d(value)
+            )
+            SELECT series_id,
+                   json_extract_string(observation, ''$.year'') AS year,
+                   json_extract_string(observation, ''$.period'') AS period,
+                   json_extract_string(observation, ''$.periodName'') AS period_name,
+                   TRY_CAST(json_extract_string(observation, ''$.value'') AS DOUBLE) AS value,
+                   json_extract(observation, ''$.footnotes'') AS footnotes
+            FROM observations' AS path;
