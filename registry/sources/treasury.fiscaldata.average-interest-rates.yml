@@ -1,0 +1,88 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: treasury.fiscaldata.average-interest-rates
+name: U.S. Treasury Fiscal Data Average Interest Rates API
+status: candidate
+source_type: other
+authority: U.S. Department of the Treasury, Bureau of the Fiscal Service / Fiscal Data
+license_url: https://fiscaldata.treasury.gov/api-documentation/
+attribution: U.S. Department of the Treasury, Bureau of the Fiscal Service, Fiscal Data / Average Interest Rates on U.S. Treasury Securities; do not imply Treasury endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+release:
+  latest:
+    method: static-fiscaldata-api-json-sample
+    url: https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?filter=record_date:eq:2026-11-30&sort=src_line_nbr&page%5Bsize%5D=100
+discovery:
+  namespace: odd.treasury_fiscaldata_average_interest_rates.latest
+  discover_sql: |
+    SELECT 'average_interest_rates' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(data) AS rate
+              FROM read_json(''https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?filter=record_date:eq:2026-11-30&sort=src_line_nbr&page%5Bsize%5D=100'', compression = ''gzip'')
+            )
+            SELECT rate.record_date AS record_date,
+                   rate.security_type_desc AS security_type_desc,
+                   rate.security_desc AS security_desc,
+                   rate.avg_interest_rate_amt AS avg_interest_rate_amt,
+                   rate.src_line_nbr AS src_line_nbr,
+                   rate.record_fiscal_year AS record_fiscal_year,
+                   rate.record_fiscal_quarter AS record_fiscal_quarter,
+                   rate.record_calendar_year AS record_calendar_year,
+                   rate.record_calendar_quarter AS record_calendar_quarter,
+                   rate.record_calendar_month AS record_calendar_month,
+                   rate.record_calendar_day AS record_calendar_day
+            FROM raw' AS path;
+tables:
+- id: average_interest_rates
+  ref: odd.treasury_fiscaldata_average_interest_rates.latest.average_interest_rates
+  description: U.S. Treasury Fiscal Data fixed average-interest-rate API smoke sample. One row represents one monthly average interest rate entry by security type and security description for U.S. Treasury securities.
+  columns_hint:
+    record_date: Fiscal Data record date for the monthly average interest rate row.
+    security_type_desc: Treasury security type grouping such as Marketable, Non-marketable, or Interest-bearing Debt.
+    security_desc: Specific Treasury security description such as Treasury Bills, Treasury Notes, or Total Interest-bearing Debt.
+    avg_interest_rate_amt: Average interest rate amount published by Fiscal Data, exposed as text by the JSON smoke facade.
+    src_line_nbr: Fiscal Data source line number for deterministic row ordering within the record date.
+  ask_for:
+  - record date or date window
+  - security type or security description filter
+  - whether monthly rows are enough or broader Fiscal Data paging is needed
+  - result limit, ordering, and pagination budget
+  warnings:
+  - Fiscal Data JSON API responses are gzip-compressed; use compression = 'gzip' with DuckDB JSON readers.
+  - The facade is a fixed Fiscal Data JSON smoke sample for record_date=2026-11-30 until ODD supports broader parameterized Fiscal Data paging.
+  - Average interest rate fields are numeric-looking strings; cast explicitly for calculations.
+  - "Smoke sample: row_count=16, record_date=2026-11-30, security_type_count=3, security_desc_count=16, average_rate_sum=57.179."
+  validations:
+  - id: odd.treasury_fiscaldata_average_interest_rates.latest.average_interest_rates
+    description: Compare the bounded Treasury Fiscal Data average interest rates JSON sample with the ODD flattened facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(data) AS rate
+        FROM read_json('https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?filter=record_date:eq:2026-11-30&sort=src_line_nbr&page%5Bsize%5D=100', compression = 'gzip')
+      )
+      SELECT count(*) AS row_count,
+             min(rate.record_date) AS oldest_record_date,
+             max(rate.record_date) AS newest_record_date,
+             count(DISTINCT rate.security_type_desc) AS security_type_count,
+             count(DISTINCT rate.security_desc) AS security_desc_count,
+             round(sum(TRY_CAST(rate.avg_interest_rate_amt AS DOUBLE)), 3) AS average_rate_sum
+      FROM raw;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             min(record_date) AS oldest_record_date,
+             max(record_date) AS newest_record_date,
+             count(DISTINCT security_type_desc) AS security_type_count,
+             count(DISTINCT security_desc) AS security_desc_count,
+             round(sum(TRY_CAST(avg_interest_rate_amt AS DOUBLE)), 3) AS average_rate_sum
+      FROM odd.treasury_fiscaldata_average_interest_rates.latest.average_interest_rates;
+    compare: exact
+    order_by:
+    - row_count
+    limit: 1
