@@ -926,6 +926,11 @@ def test_known_table_validation_queries_preserve_direct_readers_and_facades() ->
     assert "st_read" in natural_earth_rivers_sql
     assert "from odd.naturalearth_rivers_lake_centerlines.latest.rivers_lake_centerlines" in natural_earth_rivers_sql
 
+    natural_earth_admin1_sql = all_validation_sql(by_id["naturalearth.admin1-states-provinces"])
+    assert "st_read" in natural_earth_admin1_sql
+    assert "from odd.naturalearth_admin1_states_provinces.latest.admin1_states_provinces" in natural_earth_admin1_sql
+    assert "usa-3563" in natural_earth_admin1_sql
+
     noaa_sql = all_validation_sql(by_id["noaa.ncei.storm-events"])
     assert "read_csv_auto" in noaa_sql
     assert "from odd.noaa.latest.storm_events_details" in noaa_sql
