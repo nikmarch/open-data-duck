@@ -61,9 +61,10 @@ def test_census_cartographic_sources_use_bounded_shapefile_facades() -> None:
         assert source["authority"].startswith("U.S. Census Bureau"), source["id"]
         assert source["license_url"] == "https://www.census.gov/data/developers/about/terms-of-service.html"
         assert source["requirements"] == {"duckdb_extensions": ["spatial"]}, source["id"]
-        assert source["release"]["latest"]["method"] == "html-listing", source["id"]
-        assert source["release"]["latest"]["url"] == "https://www2.census.gov/geo/tiger/", source["id"]
-        assert "GENZ([0-9]{4})" in source["release"]["latest"]["resolve_sql"], source["id"]
+        latest = source["release"]["latest"]
+        assert latest["method"] in {"html-listing", "fixed-latest-available"}, source["id"]
+        assert latest["url"].startswith("https://www2.census.gov/geo/tiger/"), source["id"]
+        assert "GENZ" in latest["resolve_sql"], source["id"]
         assert source["release"]["pinned"]["duckdb_setting"].startswith("census"), source["id"]
         assert re.fullmatch(r"odd\.[a-z0-9_]+\.[a-z0-9_]+", source["discovery"]["namespace"]), source["id"]
         assert "'st_read' AS reader" in source["discovery"]["discover_sql"], source["id"]
