@@ -2123,6 +2123,59 @@ def test_project_bls_qcew_annual_singlefile_uses_zipfs_csv_facade_metadata() -> 
     assert "cite bls qcew" in rendered_metadata
 
 
+def test_project_bls_ces_timeseries_exposes_fixed_api_smoke_facade() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "bls.ces-timeseries")
+    table = source["tables"][0]
+    validation = table["validations"][0]
+    rendered_metadata = "\n".join(
+        [
+            source["name"],
+            source["authority"],
+            source["attribution"],
+            table["description"],
+            "\n".join(table.get("ask_for", [])),
+            "\n".join(table.get("warnings", [])),
+            "\n".join(table.get("columns_hint", {}).values()),
+            validation["direct_sql"],
+            validation["odd_sql"],
+            source["discovery"]["discover_sql"],
+        ]
+    ).casefold()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "other"
+    assert source["authority"] == "U.S. Bureau of Labor Statistics Current Employment Statistics"
+    assert source["license_url"] == "https://www.bls.gov/bls/linksite.htm"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert "duckdb" not in source
+    assert "description" not in source
+    assert "homepage" not in source
+    assert "ai" not in source
+    assert source["release"]["latest"] == {
+        "method": "static-api-smoke",
+        "url": "https://api.bls.gov/publicAPI/v2/timeseries/data/CEU0000000001?startyear=2024&endyear=2024",
+    }
+    assert source["discovery"] == {
+        "namespace": "odd.bls_ces_timeseries.latest",
+        "discover_sql": (
+            "SELECT 'series_observations' AS name,\n"
+            "       'read_text' AS reader,\n"
+            "       'https://api.bls.gov/publicAPI/v2/timeseries/data/CEU0000000001?startyear=2024&endyear=2024' AS path;\n"
+        ),
+    }
+    assert table["id"] == "series_observations"
+    assert table["ref"] == "odd.bls_ces_timeseries.latest.series_observations"
+    assert validation["id"] == table["ref"]
+    assert "from odd.bls_ces_timeseries.latest.series_observations" in rendered_metadata
+    assert "total nonfarm all-employees 2024 smoke sample" in rendered_metadata
+    assert "parameterized ces series ids" in rendered_metadata
+    assert "rate-limit unauthenticated requests" in rendered_metadata
+    assert "try_cast" in rendered_metadata
+    assert any("seasonally adjusted" in item for item in table["ask_for"])
+    assert table["columns_hint"]["series_id"] == "CES series identifier such as CEU0000000001 for total nonfarm all employees."
+
+
 def test_project_bls_laus_series_observations_exposes_fixed_api_smoke_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "bls.laus-series-observations")
