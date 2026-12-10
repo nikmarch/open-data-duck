@@ -41,6 +41,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 
@@ -408,16 +409,61 @@ static string BuildSearchText(const OpenDataSource &source) {
 	return StringUtil::Lower(StringUtil::Join(parts, " "));
 }
 
-static vector<OpenDataSource> ParseEmbeddedRegistry() {
-	auto json = string(open_data_duck::REGISTRY_JSON);
+struct OpenDataRegistry {
+	string json;
+	string source;
+	idx_t schema_version = 0;
+	vector<OpenDataSource> sources;
+};
+
+static idx_t JsonUnsigned(const JSONValue &object, const string &key) {
+	auto member = object.GetMember(key);
+	if (!member.IsValid()) {
+		return 0;
+	}
+	if (member.GetType() == JSONValueType::UNSIGNED_INTEGER) {
+		return static_cast<idx_t>(member.GetUnsignedInteger());
+	}
+	if (member.GetType() == JSONValueType::SIGNED_INTEGER && member.GetSignedInteger() >= 0) {
+		return static_cast<idx_t>(member.GetSignedInteger());
+	}
+	return 0;
+}
+
+static shared_ptr<OpenDataRegistry> ParseRegistryJson(const string &json, const string &source_label, idx_t expected_count = 0) {
 	auto document = JSONDocument::Parse(json.c_str(), json.size());
 	auto root = document->GetRoot();
+	if (!root.IsObject()) {
+		throw InvalidInputException("open_data_duck: registry manifest from %s must be a JSON object", source_label);
+	}
+	auto schema_version = JsonUnsigned(root, "schema_version");
+	if (schema_version != static_cast<idx_t>(open_data_duck::REGISTRY_SCHEMA_VERSION)) {
+		throw InvalidInputException("open_data_duck: registry manifest from %s uses schema_version %llu, but this extension supports %d",
+		                            source_label, (unsigned long long)schema_version, open_data_duck::REGISTRY_SCHEMA_VERSION);
+	}
+	auto required_capabilities = root.GetMember("required_capabilities");
+	if (required_capabilities.IsValid() && required_capabilities.IsArray()) {
+		required_capabilities.IterateArray([&](JSONValue item) {
+			if (!item.IsString()) {
+				throw InvalidInputException("open_data_duck: registry manifest from %s has a non-string capability", source_label);
+			}
+			auto capability = Stripped(item.GetString());
+			if (capability != "registry_v2" && capability != "reader_sql" && capability != "reader_options" &&
+			    capability != "table_options" && capability != "auth_api_key") {
+				throw InvalidInputException("open_data_duck: registry manifest from %s requires unsupported capability '%s'",
+				                            source_label, capability);
+			}
+		});
+	}
 	auto sources_value = root.GetMember("sources");
 	if (!sources_value.IsValid() || !sources_value.IsArray()) {
-		throw InternalException("open_data_duck: embedded registry JSON has no 'sources' array");
+		throw InvalidInputException("open_data_duck: registry manifest from %s has no 'sources' array", source_label);
 	}
 
-	vector<OpenDataSource> sources;
+	auto registry = make_shared_ptr<OpenDataRegistry>();
+	registry->json = json;
+	registry->source = source_label;
+	registry->schema_version = schema_version;
 	sources_value.IterateArray([&](JSONValue item) {
 		OpenDataSource source;
 		source.id = JsonString(item, "id");
@@ -448,23 +494,62 @@ static vector<OpenDataSource> ParseEmbeddedRegistry() {
 			}
 		}
 		source.search_text = BuildSearchText(source);
-		sources.push_back(std::move(source));
+		registry->sources.push_back(std::move(source));
 	});
 
-	if (sources.size() != static_cast<size_t>(open_data_duck::REGISTRY_SOURCE_COUNT)) {
+	if (expected_count > 0 && registry->sources.size() != static_cast<size_t>(expected_count)) {
 		throw InternalException("open_data_duck: embedded registry declares %d sources but JSON has %llu",
-		                        open_data_duck::REGISTRY_SOURCE_COUNT, (unsigned long long)sources.size());
+		                        open_data_duck::REGISTRY_SOURCE_COUNT, (unsigned long long)registry->sources.size());
 	}
-	return sources;
-}
-
-static const vector<OpenDataSource> &GetEmbeddedRegistry() {
-	static const vector<OpenDataSource> registry = ParseEmbeddedRegistry();
 	return registry;
 }
 
-static const OpenDataSource *FindSource(const string &source_id) {
-	for (auto &source : GetEmbeddedRegistry()) {
+static shared_ptr<const OpenDataRegistry> GetEmbeddedRegistry() {
+	static const auto registry = ParseRegistryJson(string(open_data_duck::REGISTRY_JSON), "embedded",
+	                                             open_data_duck::REGISTRY_SOURCE_COUNT);
+	return registry;
+}
+
+static string CurrentSettingString(ClientContext &context, const string &name) {
+	Value value;
+	if (context.TryGetCurrentSetting(Identifier(name), value) && !value.IsNull()) {
+		return Stripped(value.ToString());
+	}
+	return string();
+}
+
+static shared_ptr<const OpenDataRegistry> GetActiveRegistry(ClientContext &context) {
+	auto mode = StringUtil::Lower(CurrentSettingString(context, "odd_registry_mode"));
+	if (mode.empty() || mode == "embedded") {
+		return GetEmbeddedRegistry();
+	}
+	if (mode != "manifest" && mode != "latest" && mode != "pinned") {
+		throw InvalidInputException("open_data_duck: odd_registry_mode must be one of embedded, manifest, latest, or pinned");
+	}
+	auto manifest_json = CurrentSettingString(context, "odd_registry_manifest_json");
+	if (manifest_json.empty()) {
+		throw InvalidInputException("open_data_duck: odd_registry_mode=%s requires odd_registry_manifest_json", mode);
+	}
+	auto manifest_url = CurrentSettingString(context, "odd_registry_manifest_url");
+	auto source_label = manifest_url.empty() ? string("manifest") : manifest_url;
+	static std::mutex cache_lock;
+	static std::unordered_map<string, shared_ptr<const OpenDataRegistry>> cache;
+	auto cache_key = mode + "\n" + source_label + "\n" + manifest_json;
+	{
+		std::lock_guard<std::mutex> guard(cache_lock);
+		auto entry = cache.find(cache_key);
+		if (entry != cache.end()) {
+			return entry->second;
+		}
+	}
+	auto parsed = ParseRegistryJson(manifest_json, source_label);
+	std::lock_guard<std::mutex> guard(cache_lock);
+	cache[cache_key] = parsed;
+	return parsed;
+}
+
+static const OpenDataSource *FindSource(const OpenDataRegistry &registry, const string &source_id) {
+	for (auto &source : registry.sources) {
 		if (source.id == source_id) {
 			return &source;
 		}
@@ -472,8 +557,8 @@ static const OpenDataSource *FindSource(const string &source_id) {
 	return nullptr;
 }
 
-static const OpenDataSource &FindSourceOrThrow(const string &source_id) {
-	auto source = FindSource(source_id);
+static const OpenDataSource &FindSourceOrThrow(const OpenDataRegistry &registry, const string &source_id) {
+	auto source = FindSource(registry, source_id);
 	if (source) {
 		return *source;
 	}
@@ -837,39 +922,14 @@ static void OpenDataDuckVersionFunction(DataChunk &args, ExpressionState &state,
 #endif
 }
 
-// Embedded registry contract (issue #31). The JSON is generated at development
-// time from registry/sources.yml and compiled into the extension, so the runtime
-// never needs Python, PyYAML, or repo-relative files.
-static void OpenDataDuckRegistryJsonFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	result.SetVectorType(VectorType::CONSTANT_VECTOR);
-	auto data = ConstantVector::GetData<string_t>(result);
-	data[0] = StringVector::AddString(result, open_data_duck::REGISTRY_JSON);
-}
-
-static void OpenDataDuckRegistrySourceCountFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	result.SetVectorType(VectorType::CONSTANT_VECTOR);
-	auto data = ConstantVector::GetData<int32_t>(result);
-	data[0] = open_data_duck::REGISTRY_SOURCE_COUNT;
-}
-
-template <bool VALIDATION>
-static void OpenDataSqlFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t source_id) {
-		const string id = source_id.GetString();
-		return StringVector::AddString(result, RenderSourceSql(FindSourceOrThrow(id), VALIDATION));
-	});
-}
-
-// ExpressionState exposes the client context under different names across DuckDB
-// versions (GetContext() in v2.0.0, GetClientContext() on main), so capture it at bind time.
-struct OpenDataReleaseBindData : public FunctionData {
-	explicit OpenDataReleaseBindData(ClientContext &context) : context(context.shared_from_this()) {
+struct OpenDataContextBindData : public FunctionData {
+	explicit OpenDataContextBindData(ClientContext &context) : context(context.shared_from_this()) {
 	}
 
 	weak_ptr<ClientContext> context;
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<OpenDataReleaseBindData>(*context.lock());
+		auto result = make_uniq<OpenDataContextBindData>(*context.lock());
 		return std::move(result);
 	}
 	bool Equals(const FunctionData &other) const override {
@@ -877,19 +937,64 @@ struct OpenDataReleaseBindData : public FunctionData {
 	}
 };
 
-static unique_ptr<FunctionData> OpenDataReleaseBind(BindScalarFunctionInput &input) {
-	return make_uniq<OpenDataReleaseBindData>(input.GetClientContext());
+static unique_ptr<FunctionData> OpenDataContextBind(BindScalarFunctionInput &input) {
+	return make_uniq<OpenDataContextBindData>(input.GetClientContext());
+}
+
+static ClientContext &BoundClientContext(ExpressionState &state, const string &function_name) {
+	auto &bind_data = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<OpenDataContextBindData>();
+	auto context = bind_data.context.lock();
+	if (!context) {
+		throw InternalException("open_data_duck: %s lost its client context", function_name);
+	}
+	return *context;
+}
+
+// Active registry contract (issue #269). The compiled embedded registry remains
+// the offline fallback, while compatible runtime manifests can override it.
+static void OpenDataDuckRegistryJsonFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	auto data = ConstantVector::GetData<string_t>(result);
+	auto registry = GetActiveRegistry(BoundClientContext(state, "open_data_duck_registry_json()"));
+	data[0] = StringVector::AddString(result, registry->json);
+}
+
+static void OpenDataDuckRegistrySourceCountFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	auto data = ConstantVector::GetData<int32_t>(result);
+	auto registry = GetActiveRegistry(BoundClientContext(state, "open_data_duck_registry_source_count()"));
+	data[0] = static_cast<int32_t>(registry->sources.size());
+}
+
+static void OpenDataRegistrySourceFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	auto data = ConstantVector::GetData<string_t>(result);
+	auto registry = GetActiveRegistry(BoundClientContext(state, "open_data_registry_source()"));
+	data[0] = StringVector::AddString(result, registry->source);
+}
+
+static void OpenDataRegistryVersionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	auto data = ConstantVector::GetData<int32_t>(result);
+	auto registry = GetActiveRegistry(BoundClientContext(state, "open_data_registry_version()"));
+	data[0] = static_cast<int32_t>(registry->schema_version);
+}
+
+template <bool VALIDATION>
+static void OpenDataSqlFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto registry = GetActiveRegistry(BoundClientContext(state, VALIDATION ? "open_data_validation_sql()" : "open_data_sql()"));
+	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t source_id) {
+		const string id = source_id.GetString();
+		return StringVector::AddString(result, RenderSourceSql(FindSourceOrThrow(*registry, id), VALIDATION));
+	});
 }
 
 static void OpenDataReleaseFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto &bind_data = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<OpenDataReleaseBindData>();
-	auto context = bind_data.context.lock();
-	if (!context) {
-		throw InternalException("open_data_duck: open_data_release() lost its client context");
-	}
+	auto &context = BoundClientContext(state, "open_data_release()");
+	auto registry = GetActiveRegistry(context);
 	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t source_id) {
 		const string id = source_id.GetString();
-		return StringVector::AddString(result, ResolveRelease(*context, FindSourceOrThrow(id)));
+		return StringVector::AddString(result, ResolveRelease(context, FindSourceOrThrow(*registry, id)));
 	});
 }
 
@@ -898,7 +1003,7 @@ static void OpenDataReleaseFunction(DataChunk &args, ExpressionState &state, Vec
 //===--------------------------------------------------------------------===//
 
 struct OpenDataSourcesBindData : public TableFunctionData {
-	//! Indexes into the embedded registry that this scan should emit.
+	shared_ptr<const OpenDataRegistry> registry;
 	vector<idx_t> selected;
 };
 
@@ -929,8 +1034,8 @@ static unique_ptr<FunctionData> OpenDataSourcesBind(ClientContext &context, Tabl
                                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
 	DefineSourceColumns(return_types, names);
 	auto result = make_uniq<OpenDataSourcesBindData>();
-	auto &registry = GetEmbeddedRegistry();
-	for (idx_t i = 0; i < registry.size(); i++) {
+	result->registry = GetActiveRegistry(context);
+	for (idx_t i = 0; i < result->registry->sources.size(); i++) {
 		result->selected.push_back(i);
 	}
 	return result;
@@ -955,9 +1060,9 @@ static unique_ptr<FunctionData> OpenDataSearchBind(ClientContext &context, Table
 	}
 
 	auto result = make_uniq<OpenDataSourcesBindData>();
-	auto &registry = GetEmbeddedRegistry();
-	for (idx_t i = 0; i < registry.size(); i++) {
-		auto &source = registry[i];
+	result->registry = GetActiveRegistry(context);
+	for (idx_t i = 0; i < result->registry->sources.size(); i++) {
+		auto &source = result->registry->sources[i];
 		bool matches = true;
 		for (auto &term : terms) {
 			if (!StringUtil::Contains(source.search_text, term)) {
@@ -989,7 +1094,7 @@ static Value StringListValue(const vector<string> &items) {
 static void OpenDataSourcesScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind_data = data_p.bind_data->Cast<OpenDataSourcesBindData>();
 	auto &state = data_p.global_state->Cast<OpenDataSourcesGlobalState>();
-	auto &registry = GetEmbeddedRegistry();
+	auto &registry = bind_data.registry->sources;
 
 	// Same append-style fill as DuckDB's own duckdb_extensions() table function.
 	idx_t count = 0;
@@ -1015,6 +1120,7 @@ static void OpenDataSourcesScan(ClientContext &context, TableFunctionInput &data
 //===--------------------------------------------------------------------===//
 
 struct OpenDataAuthBindData : public TableFunctionData {
+	shared_ptr<const OpenDataRegistry> registry;
 	vector<idx_t> selected;
 };
 
@@ -1037,9 +1143,9 @@ static unique_ptr<FunctionData> OpenDataAuthBind(ClientContext &context, TableFu
 	names.emplace_back("required");
 	return_types.emplace_back(LogicalType::BOOLEAN);
 	auto result = make_uniq<OpenDataAuthBindData>();
-	auto &registry = GetEmbeddedRegistry();
-	for (idx_t i = 0; i < registry.size(); i++) {
-		if (!registry[i].auth_type.empty()) {
+	result->registry = GetActiveRegistry(context);
+	for (idx_t i = 0; i < result->registry->sources.size(); i++) {
+		if (!result->registry->sources[i].auth_type.empty()) {
 			result->selected.push_back(i);
 		}
 	}
@@ -1053,7 +1159,7 @@ static unique_ptr<GlobalTableFunctionState> OpenDataAuthInit(ClientContext &cont
 static void OpenDataAuthScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind_data = data_p.bind_data->Cast<OpenDataAuthBindData>();
 	auto &state = data_p.global_state->Cast<OpenDataAuthGlobalState>();
-	auto &registry = GetEmbeddedRegistry();
+	auto &registry = bind_data.registry->sources;
 
 	idx_t count = 0;
 	while (state.offset < bind_data.selected.size() && count < STANDARD_VECTOR_SIZE) {
@@ -1118,7 +1224,7 @@ static unique_ptr<GlobalTableFunctionState> OpenDataTablesInit(ClientContext &co
 
 static void OpenDataTablesScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &state = data_p.global_state->Cast<OpenDataTablesGlobalState>();
-	auto &registry = GetEmbeddedRegistry();
+	auto registry = GetActiveRegistry(context);
 
 	idx_t count = 0;
 	while (count < STANDARD_VECTOR_SIZE) {
@@ -1139,11 +1245,11 @@ static void OpenDataTablesScan(ClientContext &context, TableFunctionInput &data_
 			break;
 		}
 
-		if (state.source_index >= registry.size()) {
+		if (state.source_index >= registry->sources.size()) {
 			break;
 		}
 
-		auto &source = registry[state.source_index++];
+		auto &source = registry->sources[state.source_index++];
 		state.discovered = DiscoveredTables();
 		state.table_index = 0;
 		state.current_source_id.clear();
@@ -1571,7 +1677,7 @@ static unique_ptr<TableRef> OpenDataDuckReplacementScan(ClientContext &context, 
 	string matched_namespace;
 	string wanted;
 	auto parts = QualifiedNameParts(input.name);
-	for (auto &source : GetEmbeddedRegistry()) {
+	for (auto &source : GetActiveRegistry(context)->sources) {
 		if (source.tables_namespace.empty()) {
 			continue;
 		}
@@ -1710,7 +1816,7 @@ struct OpenDataDuckStorageExtension : StorageExtension {
 
 static void RegisterSourceAuthSettings(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
-	for (auto &source : GetEmbeddedRegistry()) {
+	for (auto &source : GetEmbeddedRegistry()->sources) {
 		if (source.auth_variable.empty()) {
 			continue;
 		}
@@ -1723,30 +1829,62 @@ static void RegisterSourceAuthSettings(ExtensionLoader &loader) {
 	}
 }
 
+static void RegisterRegistrySettings(ExtensionLoader &loader) {
+	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
+	if (!config.HasExtensionOption(Identifier("odd_registry_mode"))) {
+		config.AddExtensionOption(Identifier("odd_registry_mode"),
+		                          "Open Data Duck registry mode: embedded, manifest, latest, or pinned",
+		                          LogicalType::VARCHAR, Value("embedded"));
+	}
+	if (!config.HasExtensionOption(Identifier("odd_registry_manifest_json"))) {
+		config.AddExtensionOption(Identifier("odd_registry_manifest_json"),
+		                          "Compatible Open Data Duck registry manifest JSON used when odd_registry_mode is not embedded",
+		                          LogicalType::VARCHAR, Value());
+	}
+	if (!config.HasExtensionOption(Identifier("odd_registry_manifest_url"))) {
+		config.AddExtensionOption(Identifier("odd_registry_manifest_url"),
+		                          "Human-readable source URL for the active Open Data Duck registry manifest",
+		                          LogicalType::VARCHAR, Value());
+	}
+}
+
 static void LoadInternal(ExtensionLoader &loader) {
+	RegisterRegistrySettings(loader);
 	RegisterSourceAuthSettings(loader);
 	loader.RegisterFunction(ScalarFunction("open_data_duck_ping", {}, LogicalType::VARCHAR, OpenDataDuckPingFunction));
 	loader.RegisterFunction(
 	    ScalarFunction("open_data_duck_version", {}, LogicalType::VARCHAR, OpenDataDuckVersionFunction));
-	loader.RegisterFunction(ScalarFunction("open_data_duck_registry_json", {}, LogicalType::VARCHAR,
-	                                       OpenDataDuckRegistryJsonFunction));
-	loader.RegisterFunction(ScalarFunction("open_data_duck_registry_source_count", {}, LogicalType::INTEGER,
-	                                       OpenDataDuckRegistrySourceCountFunction));
+	ScalarFunction registry_json("open_data_duck_registry_json", {}, LogicalType::VARCHAR,
+	                             OpenDataDuckRegistryJsonFunction, OpenDataContextBind);
+	registry_json.SetFallible();
+	loader.RegisterFunction(registry_json);
+	ScalarFunction registry_source_count("open_data_duck_registry_source_count", {}, LogicalType::INTEGER,
+	                                     OpenDataDuckRegistrySourceCountFunction, OpenDataContextBind);
+	registry_source_count.SetFallible();
+	loader.RegisterFunction(registry_source_count);
+	ScalarFunction registry_source("open_data_registry_source", {}, LogicalType::VARCHAR,
+	                               OpenDataRegistrySourceFunction, OpenDataContextBind);
+	registry_source.SetFallible();
+	loader.RegisterFunction(registry_source);
+	ScalarFunction registry_version("open_data_registry_version", {}, LogicalType::INTEGER,
+	                                OpenDataRegistryVersionFunction, OpenDataContextBind);
+	registry_version.SetFallible();
+	loader.RegisterFunction(registry_version);
 
 	// Issue #32: core registry discovery API. Returns SQL recipes; does not execute sources.
 	// Both lookups throw on unknown ids, so they must be marked fallible.
 	ScalarFunction open_data_sql("open_data_sql", {LogicalType::VARCHAR}, LogicalType::VARCHAR,
-	                             OpenDataSqlFunction<false>);
+	                             OpenDataSqlFunction<false>, OpenDataContextBind);
 	open_data_sql.SetFallible();
 	loader.RegisterFunction(open_data_sql);
 	ScalarFunction open_data_validation_sql("open_data_validation_sql", {LogicalType::VARCHAR}, LogicalType::VARCHAR,
-	                                        OpenDataSqlFunction<true>);
+	                                        OpenDataSqlFunction<true>, OpenDataContextBind);
 	open_data_validation_sql.SetFallible();
 	loader.RegisterFunction(open_data_validation_sql);
 
 	// Release a `latest` table resolves to: pinned variable, else cached release.latest.resolve_sql.
 	ScalarFunction open_data_release("open_data_release", {LogicalType::VARCHAR}, LogicalType::VARCHAR,
-	                                 OpenDataReleaseFunction, OpenDataReleaseBind);
+	                                 OpenDataReleaseFunction, OpenDataContextBind);
 	open_data_release.SetFallible();
 	loader.RegisterFunction(open_data_release);
 
