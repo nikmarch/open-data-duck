@@ -2569,6 +2569,10 @@ def test_cli_sql_exits_nonzero_for_unknown_source(
 LATEST_TABLES = {
     "overture.maps.release": ("overture_release", "odd.overturemaps.latest"),
     "census.cartographic.county-boundaries": ("census_cartographic_year", "odd.census.latest"),
+    "census.cartographic.cbsa-boundaries": (
+        "census_cartographic_cbsa_year",
+        "odd.census_cartographic_cbsa_boundaries.latest",
+    ),
     "census.cartographic.state-boundaries": (
         "census_cartographic_state_boundaries_year",
         "odd.census_cartographic_state_boundaries.latest",
