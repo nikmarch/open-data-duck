@@ -37,6 +37,10 @@ VALID_REGISTRY = {
             "license_url": "https://example.com/license",
             "attribution": "Credit Example Authority.",
             "requirements": {"duckdb_extensions": ["httpfs"]},
+            "discovery": {
+                "namespace": "odd.example.latest",
+                "discover_sql": "SELECT 'rows' AS name, 'read_parquet' AS reader, 'https://example.com/data.parquet' AS path",
+            },
             "tables": [
                 {
                     "id": "rows",
@@ -99,6 +103,10 @@ MINIMAL_REGISTRY = {
             "authority": "Minimal Authority",
             "license_url": "https://example.com/license",
             "attribution": "Credit Minimal Authority.",
+            "discovery": {
+                "namespace": "odd.minimal.latest",
+                "discover_sql": "SELECT 'rows' AS name, 'read_parquet' AS reader, 'https://example.com/data.parquet' AS path",
+            },
             "tables": [
                 {
                     "id": "rows",
@@ -241,6 +249,45 @@ def test_validate_registry_rejects_source_level_validations(tmp_path: Path) -> N
     assert any("validations" in error.path or "validations" in error.message for error in errors)
 
 
+def test_validate_registry_accepts_metadata_only_status_for_non_queryable_cards(tmp_path: Path) -> None:
+    registry = yaml.safe_load(yaml.safe_dump(MINIMAL_REGISTRY))
+    source = registry["sources"][0]
+    source["status"] = "metadata-only"
+    source.pop("discovery")
+    table = source["tables"][0]
+    table.pop("ref")
+    table.pop("validations")
+    registry_path, schema_path = write_registry(tmp_path, registry)
+
+    assert validate_registry(registry_path, schema_path) == []
+
+
+def test_validate_registry_rejects_queryable_candidate_without_facade(tmp_path: Path) -> None:
+    registry = yaml.safe_load(yaml.safe_dump(MINIMAL_REGISTRY))
+    source = registry["sources"][0]
+    source.pop("discovery")
+    table = source["tables"][0]
+    table.pop("ref")
+    table.pop("validations")
+    registry_path, schema_path = write_registry(tmp_path, registry)
+
+    errors = validate_registry(registry_path, schema_path)
+
+    assert any("candidate/verified sources must expose" in error.message for error in errors)
+
+
+def test_validate_registry_rejects_metadata_only_facade_fields(tmp_path: Path) -> None:
+    registry = yaml.safe_load(yaml.safe_dump(MINIMAL_REGISTRY))
+    registry["sources"][0]["status"] = "metadata-only"
+    registry_path, schema_path = write_registry(tmp_path, registry)
+
+    errors = validate_registry(registry_path, schema_path)
+
+    assert any(error.path.endswith(".discovery") and "must be absent" in error.message for error in errors)
+    assert any("metadata-only sources must not declare odd.* table refs" == error.message for error in errors)
+    assert any("metadata-only sources must not declare validation pairs" == error.message for error in errors)
+
+
 def test_validate_registry_accepts_connector_blocked_status(tmp_path: Path) -> None:
     registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))
     registry["sources"][0]["status"] = "connector-blocked"
@@ -299,7 +346,10 @@ def test_validate_registry_requires_validations_for_odd_refs(tmp_path: Path) -> 
 
 def test_non_queryable_tables_do_not_need_validation_pairs(tmp_path: Path) -> None:
     registry = yaml.safe_load(yaml.safe_dump(MINIMAL_REGISTRY))
-    table = registry["sources"][0]["tables"][0]
+    source = registry["sources"][0]
+    source["status"] = "metadata-only"
+    source.pop("discovery")
+    table = source["tables"][0]
     table.pop("ref")
     table.pop("validations")
     registry_path, schema_path = write_registry(tmp_path, registry)
@@ -844,6 +894,21 @@ def test_project_registry_has_no_redundant_source_attributes_or_duckdb_junk_draw
             assert table["description"].strip(), f"{source['id']}:{table.get('id')}"
 
 
+def test_project_registry_separates_metadata_only_sources_from_queryable_facades() -> None:
+    registry = load_project_registry()
+
+    for source in registry["sources"]:
+        has_discovery = "discovery" in source
+        has_ref = any(table.get("ref") for table in source["tables"])
+        has_validations = any(table.get("validations") for table in source["tables"])
+        if source["status"] in {"candidate", "verified"}:
+            assert has_discovery and has_ref, source["id"]
+        if source["status"] == "metadata-only":
+            assert not has_discovery, source["id"]
+            assert not has_ref, source["id"]
+            assert not has_validations, source["id"]
+
+
 def test_non_commercial_sources_stay_metadata_only_until_license_review() -> None:
     registry = load_project_registry()
     sources = {source["id"]: source for source in registry["sources"]}
@@ -859,7 +924,7 @@ def test_non_commercial_sources_stay_metadata_only_until_license_review() -> Non
         table = source["tables"][0]
         warnings = "\n".join(table.get("warnings", [])).casefold()
 
-        assert source["status"] == "candidate"
+        assert source["status"] == "metadata-only"
         assert source["source_type"] == "parquet"
         assert "discovery" not in source
         assert "release" not in source
@@ -2415,6 +2480,7 @@ def test_source_ai_dict_exposes_table_metadata_without_sql_by_default(tmp_path: 
     payload = source.to_ai_dict(include_sql=False)
 
     assert payload["tables"][0]["validations"][0]["id"] == "odd.example.latest.rows"
+    assert payload["queryable"] is True
     assert payload["tables"][0]["ai_capabilities"]["grain"] == "one fixture row"
     assert "direct_sql" not in payload["tables"][0]["validations"][0]
     assert "odd_sql" not in payload["tables"][0]["validations"][0]
@@ -2449,8 +2515,10 @@ def test_render_index_outputs_pretty_text_markdown_and_json(tmp_path: Path) -> N
     json_output = render_index_json([source])
 
     assert "Open Data Duck source index" in text
+    assert "Example source (candidate, queryable)" in text
     assert "Example rows" in text
     assert "### `example.source`" in markdown
+    assert "Queryable facade: `yes`" in markdown
     assert "Ask for: limit" in markdown
     assert "Warnings: Fixture only." in markdown
     assert "SELECT id FROM odd.example.latest.rows" in markdown
@@ -2465,6 +2533,7 @@ def test_render_source_detail_includes_table_usage_and_validation_sql(tmp_path: 
     detail = render_source_detail(source)
 
     assert "Ask for: limit" in detail
+    assert "Queryable: yes" in detail
     assert "Warnings: Fixture only." in detail
     assert "Columns: id: Stable fixture row id." in detail
     assert "Validation: odd.example.latest.rows" in detail

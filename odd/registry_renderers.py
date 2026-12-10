@@ -84,7 +84,8 @@ def render_index_text(sources: list[Source]) -> str:
         lines.append(f"{source_type} ({len(group)})")
         lines.append("-" * (len(source_type) + len(str(len(group))) + 3))
         for source in group:
-            lines.append(f"- {source.id} — {source.name} ({source.status})")
+            queryable = "queryable" if source.queryable else "metadata-only"
+            lines.append(f"- {source.id} — {source.name} ({source.status}, {queryable})")
             for table in source.tables:
                 ref = f" ({table['ref']})" if table.get("ref") else ""
                 lines.append(f"  - {table.get('id')}{ref}: {table.get('description')}")
@@ -97,6 +98,7 @@ def render_source_detail(source: Source) -> str:
     fields = [
         ("ID", source.id),
         ("Status", source.status),
+        ("Queryable", "yes" if source.queryable else "no"),
         ("Type", source.source_type),
         ("Authority", source.authority),
         ("License", source.license_url),
@@ -151,6 +153,7 @@ def render_index_markdown(sources: list[Source]) -> str:
         for source in [source for source in sources if source.source_type == source_type]:
             lines.extend((f"### `{source.id}` — {source.name}", ""))
             lines.append(f"- Status: `{source.status}`")
+            lines.append(f"- Queryable facade: `{'yes' if source.queryable else 'no'}`")
             lines.append(f"- Authority: {source.authority}")
             lines.append(f"- License: {source.license_url}")
             extensions = source.requirements.get("duckdb_extensions", [])
@@ -417,8 +420,9 @@ def _render_site_table_row(source: Source, table: dict[str, Any]) -> str:
 def _render_site_source_card(source: Source) -> str:
     table_items = "".join(_render_site_source_table(table) for table in source.tables[:4])
     search_text = _site_source_search_text(source)
+    queryable_label = "Queryable facade" if source.queryable else "Metadata only"
     return f"""        <article class=\"source-card\" data-source-card data-source-search-text=\"{_html(search_text)}\">
-          <div class=\"source-card-header\"><span class=\"status\">{_html(source.status)}</span><span>{_html(source.source_type)}</span></div>
+          <div class=\"source-card-header\"><span class=\"status\">{_html(source.status)}</span><span>{queryable_label}</span><span>{_html(source.source_type)}</span></div>
           <h3><code>{_html(source.id)}</code></h3>
           <p>{_html(source.name)}</p>
           <dl><dt>Authority</dt><dd>{_html(source.authority)}</dd><dt>License</dt><dd><a href=\"{_html(source.license_url)}\">Terms</a></dd></dl>
@@ -448,6 +452,7 @@ def _site_source_search_text(source: Source) -> str:
             source.authority,
             source.source_type,
             source.status,
+            "queryable" if source.queryable else "metadata-only",
             table_text,
         )
     )

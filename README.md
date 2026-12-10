@@ -299,7 +299,7 @@ ODD_SOCRATA_NETWORK_TESTS=1 uv run --extra dev pytest tests/test_socrata_engine.
 
 ## Project notes
 
-- Source lifecycle: `candidate -> verified -> deprecated`; `connector-blocked` means the source is authoritative but the DuckDB engine path still needs work.
+- Source lifecycle: `metadata-only` means legal/table metadata without queryable ODD facades; `candidate -> verified -> deprecated` are queryable facade states; `connector-blocked` means the source is authoritative but the DuckDB engine path still needs work.
 - Engine work is tracked in the [Engine maintenance track](docs/engine-maintenance.md).
 - Architecture maps live in [docs/architecture](docs/architecture/README.md), with diagrams for the CLI/registry flow, generated registry header, schema manifest, and native ODD facade replacement scans.
 - Source-controlled discovery SQL runs inside the [source SQL security boundary](docs/plugin-sql-security.md), isolated from the caller's session secrets and attached databases.

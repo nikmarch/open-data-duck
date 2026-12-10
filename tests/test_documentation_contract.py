@@ -34,6 +34,8 @@ def test_research_worker_uses_table_first_source_candidates() -> None:
     assert "One row means" in brief
     assert "Ask for before writing SQL" in brief
     assert "Validation id linked to this table ref" in brief
+    assert "metadata-only" in brief
+    assert "Use `candidate` only after there is a real queryable ODD facade" in brief
 
 
 def test_readme_links_engine_maintenance_tracker() -> None:
@@ -42,6 +44,8 @@ def test_readme_links_engine_maintenance_tracker() -> None:
     assert "[Engine maintenance track](docs/engine-maintenance.md)" in readme
     assert "[docs/architecture](docs/architecture/README.md)" in readme
     assert "[docs/ai-capability-metadata.md](docs/ai-capability-metadata.md)" in readme
+    assert "metadata-only" in readme
+    assert "candidate -> verified -> deprecated" in readme
     assert "[Open Data Duck with MCP clients](docs/mcp.md)" in readme
 
 

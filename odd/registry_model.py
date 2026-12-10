@@ -32,6 +32,10 @@ class Source:
     release: dict[str, Any]
     discovery: dict[str, Any]
 
+    @property
+    def queryable(self) -> bool:
+        return bool(self.discovery) and any(table.get("ref") for table in self.tables)
+
     @classmethod
     def from_mapping(cls, source: dict[str, Any]) -> Source:
         return cls(
@@ -82,6 +86,7 @@ class Source:
             "id": self.id,
             "name": self.name,
             "status": self.status,
+            "queryable": self.queryable,
             "source_type": self.source_type,
             "authority": self.authority,
             "license_url": self.license_url,

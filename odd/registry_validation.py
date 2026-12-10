@@ -44,6 +44,7 @@ def _validate_hygiene(registry: dict[str, Any]) -> list[ValidationError]:
         errors.extend(_validate_auth(source, source_path))
         errors.extend(_validate_discovery(source, source_path))
         errors.extend(_validate_tables(source, source_path))
+        errors.extend(_validate_queryable_contract(source, source_path))
         for table_index, table in enumerate(_mapping_list(source.get("tables"))):
             table_id = table.get("id", table_index)
             errors.extend(_validate_validation_pairs(table, f"{source_path}.tables[{table_index}]({table_id})"))
@@ -85,6 +86,28 @@ def _validate_discovery(source: dict[str, Any], source_path: str) -> list[Valida
         value = discovery.get(field)
         if not isinstance(value, str) or not value.strip():
             errors.append(ValidationError(f"{source_path}.discovery.{field}", "must be present and non-blank"))
+    return errors
+
+
+def _validate_queryable_contract(source: dict[str, Any], source_path: str) -> list[ValidationError]:
+    status = source.get("status")
+    discovery = source.get("discovery")
+    has_discovery = isinstance(discovery, dict)
+    tables = _mapping_list(source.get("tables"))
+    refs = [table.get("ref") for table in tables if isinstance(table.get("ref"), str) and str(table.get("ref")).strip()]
+    validations = [validation for table in tables for validation in _mapping_list(table.get("validations"))]
+    has_queryable_facade = has_discovery and bool(refs)
+    errors: list[ValidationError] = []
+
+    if status in {"candidate", "verified"} and not has_queryable_facade:
+        errors.append(ValidationError(source_path, "candidate/verified sources must expose at least one queryable facade; use metadata-only for metadata cards"))
+    if status == "metadata-only":
+        if has_discovery:
+            errors.append(ValidationError(f"{source_path}.discovery", "must be absent for metadata-only sources"))
+        if refs:
+            errors.append(ValidationError(f"{source_path}.tables", "metadata-only sources must not declare odd.* table refs"))
+        if validations:
+            errors.append(ValidationError(f"{source_path}.tables", "metadata-only sources must not declare validation pairs"))
     return errors
 
 
