@@ -1,0 +1,75 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: census.cartographic.congressional-district-boundaries
+name: U.S. Census cartographic congressional district boundary files
+status: candidate
+source_type: other
+authority: U.S. Census Bureau Geography Program
+license_url: https://www.census.gov/data/developers/about/terms-of-service.html
+attribution: U.S. Census Bureau Geography Program, Cartographic Boundary Files; cite
+  the selected year, Congress, and scale and do not imply Census Bureau endorsement.
+requirements:
+  duckdb_extensions:
+  - spatial
+tables:
+- id: congressional_district_boundaries
+  ref: odd.census_cartographic_congressional_district_boundaries.latest.congressional_district_boundaries
+  description: Generalized U.S. congressional district polygons at 500k scale. One
+    row per congressional district boundary feature.
+  ask_for:
+  - year or congressional district vintage
+  - state filter
+  - GEOID join key
+  - congressional session field
+  warnings:
+  - Generalized for thematic mapping, not surveying.
+  - Congressional district field names include the Congress number upstream, so prefer
+    stable fields such as GEOID, NAMELSAD, STATEFP, and CDSESSN in reusable SQL.
+  validations:
+  - id: odd.census_cartographic_congressional_district_boundaries.latest.congressional_district_boundaries
+    description: Compare the latest Census congressional district boundary facade with
+      the direct zipped shapefile recipe.
+    release: latest
+    compare: exact
+    order_by:
+    - GEOID
+    limit: 10
+    direct_sql: |
+      LOAD spatial;
+      SELECT GEOID, NAMELSAD, STATEFP, CDSESSN
+      FROM ST_Read('/vsizip/vsicurl/https://www2.census.gov/geo/tiger/GENZ2025/shp/cb_2025_us_cd119_500k.zip/cb_2025_us_cd119_500k.shp')
+      WHERE STATEFP = '02'
+      ORDER BY GEOID
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE census_congressional_district_cartographic_year = '2025';
+      SELECT GEOID, NAMELSAD, STATEFP, CDSESSN
+      FROM odd.census_cartographic_congressional_district_boundaries.latest.congressional_district_boundaries
+      WHERE STATEFP = '02'
+      ORDER BY GEOID
+      LIMIT 10;
+release:
+  latest:
+    method: html-listing
+    url: https://www2.census.gov/geo/tiger/
+    resolve_sql: |
+      SELECT max(regexp_extract(m, 'GENZ([0-9]{4})', 1)) AS release
+      FROM (
+        SELECT unnest(regexp_extract_all(content, 'GENZ[0-9]{4}')) AS m
+        FROM read_text('https://www2.census.gov/geo/tiger/')
+      );
+  pinned:
+    duckdb_setting: census_congressional_district_cartographic_year
+    example: '2025'
+discovery:
+  namespace: odd.census_cartographic_congressional_district_boundaries.latest
+  discover_sql: |
+    SELECT 'congressional_district_boundaries' AS name,
+           'st_read' AS reader,
+           '/vsizip/vsicurl/https://www2.census.gov/geo/tiger/GENZ{release}/shp/' || z || '/' || replace(z, '.zip', '.shp') AS path
+    FROM (
+      SELECT DISTINCT unnest(regexp_extract_all(content, 'cb_{release}_us_cd[0-9]+_500k\.zip')) AS z
+      FROM read_text('https://www2.census.gov/geo/tiger/GENZ{release}/shp/')
+    );

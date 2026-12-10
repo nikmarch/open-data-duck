@@ -2632,6 +2632,10 @@ LATEST_TABLES = {
         "odd.census_cartographic_state_boundaries.latest",
     ),
     "census.cartographic.tract-boundaries": ("census_cartographic_year", "odd.census.latest"),
+    "census.cartographic.congressional-district-boundaries": (
+        "census_congressional_district_cartographic_year",
+        "odd.census_cartographic_congressional_district_boundaries.latest",
+    ),
     "noaa.ncei.storm-events": ("noaa_storm_events_year", "odd.noaa.latest"),
     "aws.noaa-ghcn-daily": ("noaa_ghcn_year", "odd.noaa.latest"),
     "noaa.nclimgrid-epinoaa": ("noaa_nclimgrid_epinoaa_month", "odd.noaa_nclimgrid.latest"),
