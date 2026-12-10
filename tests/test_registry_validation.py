@@ -677,6 +677,40 @@ def test_fdic_bankfind_institutions_source_exposes_bounded_csv_facade_validation
     assert "all_varchar = true" in validation["direct_sql"]
 
 
+def test_education_college_scorecard_source_exposes_zip_download_facade_validation() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "education.college-scorecard")
+
+    assert source["source_type"] == "other"
+    assert source["requirements"]["duckdb_extensions"] == [{"name": "zipfs", "repository": "community"}]
+    assert source["license_url"] == "https://www.opendefinition.org/licenses/cc-by"
+    assert source["release"]["latest"]["method"] == "static-college-scorecard-most-recent-institution-zip"
+    assert "Most-Recent-Cohorts-Institution_11022026.zip" in source["release"]["latest"]["url"]
+    assert source["release"]["pinned"] == {
+        "duckdb_setting": "college_scorecard_release_date",
+        "example": "2026-11-02",
+    }
+    assert source["discovery"]["namespace"] == "odd.college_scorecard.latest"
+    assert "zip://https://ed-public-download.scorecard.network/downloads/Most-Recent-Cohorts-Institution_11022026.zip" in source[
+        "discovery"
+    ]["discover_sql"]
+    assert '"all_varchar":true' in source["discovery"]["discover_sql"]
+    table = source["tables"][0]
+    assert table["id"] == "institutions"
+    assert table["ref"] == "odd.college_scorecard.latest.institutions"
+    assert any("UNITID, state, control, predominant degree" in ask for ask in table["ask_for"])
+    assert any("very wide" in warning for warning in table["warnings"])
+    assert any("JSON API requires an API key" in warning for warning in table["warnings"])
+    assert table["columns_hint"]["UNITID"] == "IPEDS unit identifier for the institution."
+    validation = table["validations"][0]
+    assert validation["id"] == table["ref"]
+    assert "read_csv('zip://https://ed-public-download.scorecard.network/downloads/Most-Recent-Cohorts-Institution_11022026.zip" in validation[
+        "direct_sql"
+    ]
+    assert "FROM odd.college_scorecard.latest.institutions" in validation["odd_sql"]
+    assert "UNITID IN ('100654', '100663', '100690')" in validation["direct_sql"]
+
+
 def test_fema_openfema_ihp_valid_registrations_uses_bounded_api_csv_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "fema.openfema.ihp-valid-registrations")
