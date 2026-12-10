@@ -1,0 +1,110 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: openfda.device-event-reports
+name: FDA openFDA device adverse event reports
+status: candidate
+source_type: other
+authority: U.S. Food and Drug Administration openFDA
+license_url: https://open.fda.gov/license/
+attribution: Data provided by the U.S. Food and Drug Administration (https://open.fda.gov);
+  openFDA materials are public domain / CC0 unless otherwise noted.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: device_event_reports
+  ref: odd.openfda_device_event_reports.latest.device_event_reports
+  description: FDA device adverse event reports. One row per public medical device
+    adverse event report returned from the openFDA device event endpoint after unnesting
+    the JSON results envelope.
+  columns_hint:
+    mdr_report_key: openFDA medical device report key for the adverse event report.
+    report_number: Report number assigned to the device event report.
+    event_type: Event type such as Injury, Death, Malfunction, or Other.
+    date_received: FDA receipt date as YYYYMMDD text.
+    date_of_event: Event date as YYYYMMDD text when reported.
+    device_brand_name: Brand name from the first reported device in the event record.
+    device_generic_name: Generic name from the first reported device in the event record.
+    device_product_code: FDA product code from the first reported device.
+    openfda_device_name: openFDA normalized device name for the first reported device when available.
+  ask_for:
+  - event type
+  - date window
+  - product code, device name, manufacturer, or reporter filter
+  - whether the fixed validation sample is enough or broader openFDA paging is needed
+  - limit
+  warnings:
+  - API keys are optional but keyless access can be rate-limited.
+  - The validation facade is a small fixed smoke sample using the earliest reported
+    device event records; broader openFDA queries should choose filters and limits
+    before scanning.
+  - Preserve openFDA / FDA attribution and cite the selected endpoint, filters,
+    and access date.
+  - Device, patient, text, product-problem, and remedial-action fields can be nested
+    arrays; this facade exposes selected first-device fields only.
+  validations:
+  - id: odd.openfda_device_event_reports.latest.device_event_reports
+    description: Compare a fixed openFDA device event API sample through direct DuckDB JSON SQL and the ODD flattened facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(results) AS report
+        FROM read_json_auto('https://api.fda.gov/device/event.json?sort=date_received:asc&limit=5')
+      ), flattened AS (
+        SELECT report.mdr_report_key AS mdr_report_key,
+               report.date_received AS date_received,
+               report.event_type AS event_type,
+               report.device[1].device_report_product_code AS device_product_code,
+               report.device[1].openfda.device_class AS openfda_device_class
+        FROM raw
+      )
+      SELECT count(*) AS row_count,
+             min(date_received) AS first_date_received,
+             max(date_received) AS last_date_received,
+             string_agg(mdr_report_key, ',' ORDER BY date_received, mdr_report_key) AS report_keys,
+             count(DISTINCT event_type) AS event_type_count
+      FROM flattened;
+    odd_sql: |
+      SELECT count(*) AS row_count,
+             min(date_received) AS first_date_received,
+             max(date_received) AS last_date_received,
+             string_agg(mdr_report_key, ',' ORDER BY date_received, mdr_report_key) AS report_keys,
+             count(DISTINCT event_type) AS event_type_count
+      FROM odd.openfda_device_event_reports.latest.device_event_reports;
+    compare: exact
+    order_by:
+    - row_count
+release:
+  latest:
+    method: static-openfda-api-sample
+    url: https://api.fda.gov/device/event.json
+discovery:
+  namespace: odd.openfda_device_event_reports.latest
+  discover_sql: |
+    SELECT 'device_event_reports' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(results) AS report
+              FROM read_json_auto(''https://api.fda.gov/device/event.json?sort=date_received:asc&limit=5'')
+            ), flattened AS (
+              SELECT report.mdr_report_key AS mdr_report_key,
+                     report.report_number AS report_number,
+                     report.event_type AS event_type,
+                     report.date_received AS date_received,
+                     report.date_of_event AS date_of_event,
+                     report.report_source_code AS report_source_code,
+                     report.reporter_country_code AS reporter_country_code,
+                     report.product_problem_flag AS product_problem_flag,
+                     report.adverse_event_flag AS adverse_event_flag,
+                     report.device[1].brand_name AS device_brand_name,
+                     report.device[1].generic_name AS device_generic_name,
+                     report.device[1].device_report_product_code AS device_product_code,
+                     report.device[1].openfda.device_name AS openfda_device_name,
+                     report.device[1].openfda.medical_specialty_description AS openfda_medical_specialty,
+                     report.device[1].openfda.device_class AS openfda_device_class
+              FROM raw
+            )
+            SELECT *
+            FROM flattened
+            ORDER BY date_received, mdr_report_key' AS path;
