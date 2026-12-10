@@ -41,6 +41,8 @@ The nikmarch builds are temporary unsigned builds, not signed community artifact
 
 Manual GitHub release asset downloads remain available for debugging, rollback, and checksum verification, but they are not the normal install path.
 
+Source freshness and binary freshness are separate concerns. See [runtime registry manifests](docs/runtime-registry.md) for the embedded fallback, compatible runtime manifest settings, and active-registry introspection functions.
+
 ## Query with the ODD catalog
 
 After loading the extension, attach the virtual ODD catalog and query table facades directly. You should not need to write `read_parquet`, `ST_Read`, or source-specific release/path plumbing for the common Overture, Census, and NOAA flows.
