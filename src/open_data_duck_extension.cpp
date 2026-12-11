@@ -390,6 +390,7 @@ static string BuildSearchText(const OpenDataSource &source) {
 	for (auto &table : source.static_tables) {
 		parts.push_back(table.ref);
 	}
+	parts.push_back(source.tables_namespace.empty() ? "metadata-only" : "queryable");
 	parts.push_back(source.example_query);
 	parts.push_back(source.validation_query);
 	return StringUtil::Lower(StringUtil::Join(parts, " "));
@@ -853,6 +854,8 @@ static void DefineSourceColumns(vector<LogicalType> &return_types, vector<Identi
 	return_types.emplace_back(LogicalType::LIST(LogicalType::VARCHAR));
 	names.emplace_back("namespace");
 	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("queryable");
+	return_types.emplace_back(LogicalType::BOOLEAN);
 }
 
 static unique_ptr<FunctionData> OpenDataSourcesBind(ClientContext &context, TableFunctionBindInput &input,
@@ -935,6 +938,7 @@ static void OpenDataSourcesScan(ClientContext &context, TableFunctionInput &data
 		output.data[col++].Append(Value(source.attribution));
 		output.data[col++].Append(StringListValue(ExtensionDisplayStrings(source.extensions)));
 		output.data[col++].Append(Value(source.tables_namespace));
+		output.data[col++].Append(Value::BOOLEAN(!source.tables_namespace.empty()));
 		count++;
 	}
 }

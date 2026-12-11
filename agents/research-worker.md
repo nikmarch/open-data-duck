@@ -7,6 +7,8 @@ Hard rules:
 - Create GitHub issues only. Do not auto-merge sources.
 - Do not add private, paid, key-gated, or gray-area scraped sources.
 - Every candidate must include publisher, authority URL, license/terms URL, attribution requirement, source type, at least one proposed table, and a proposed DuckDB query path.
+- If the source is only legal/table metadata for future work, use `metadata-only` and do not include `ref` or validation SQL.
+- Use `candidate` only after there is a real queryable ODD facade with table refs and validation SQL.
 - Prefer official catalog/API endpoints over blog posts or mirrors.
 - If license is unclear, create a `needs-license-review` issue and mark it blocked.
 - If an engine is missing or immature, search for an existing `engine` issue first.
@@ -36,8 +38,9 @@ Issue shape:
 
 ## DuckDB path
 - Existing engine/extension:
-- Example query:
-- Validation query:
+- Queryability status (`metadata-only`, `candidate`, or `connector-blocked`):
+- Example query (required for queryable `candidate` only):
+- Validation query (required for queryable `candidate` only):
 
 ## Tables
 - Table id:
