@@ -811,7 +811,11 @@ def test_education_college_scorecard_source_exposes_zip_download_facade_validati
     assert "read_csv('zip://https://ed-public-download.scorecard.network/downloads/Most-Recent-Cohorts-Institution_11022026.zip" in validation[
         "direct_sql"
     ]
+    assert "LOAD open_data_duck;" in validation["odd_sql"]
+    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in validation["odd_sql"]
     assert "FROM odd.college_scorecard.latest.institutions" in validation["odd_sql"]
+    assert "CONTROL, PREDDEG, UGDS" in validation["direct_sql"]
+    assert "CONTROL, PREDDEG, UGDS" in validation["odd_sql"]
     assert "UNITID IN ('100654', '100663', '100690')" in validation["direct_sql"]
 
 
