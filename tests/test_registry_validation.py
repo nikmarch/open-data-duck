@@ -1061,7 +1061,8 @@ def test_known_table_validation_queries_preserve_direct_readers_and_facades() ->
     assert "from odd.noaa_nclimgrid.latest.epinoaa_daily_county" in nclimgrid_sql
 
     fema_public_assistance_sql = all_validation_sql(by_id["fema.openfema.public-assistance-funded-projects"])
-    assert "read_parquet" in fema_public_assistance_sql
+    assert "read_csv" in fema_public_assistance_sql
+    assert "publicassistancefundedprojectsdetails.csv?%24select=" in fema_public_assistance_sql
     assert "from odd.fema.latest.public_assistance_funded_projects" in fema_public_assistance_sql
     assert "federalshareobligated" in fema_public_assistance_sql
 
