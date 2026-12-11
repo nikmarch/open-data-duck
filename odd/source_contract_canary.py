@@ -128,7 +128,7 @@ def check_table(
     validation_id = str(validation.get("id", table_ref)) if validation else table_ref
     expected_columns = sorted(str(name) for name in dict(table.get("columns_hint", {})).keys())
     validation_sql = str(validation.get("odd_sql", "")) if validation else ""
-    sql = _table_schema_sql(table_ref)
+    sql = _table_contract_schema_sql(table_ref)
     setup_sql = []
     if install_repository:
         setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
@@ -364,10 +364,16 @@ def _table_contract_sql(table: dict[str, Any]) -> str | None:
     return str(validation.get("odd_sql", "")).strip() or None
 
 
-def _table_schema_sql(table_ref: str) -> str:
+def _table_contract_schema_sql(table_ref: str) -> str:
     if not table_ref.strip():
         raise ValueError("table ref is required for source contract inspection")
-    return f"SELECT * FROM {table_ref} LIMIT 0"
+    return "\n".join(
+        [
+            "LOAD open_data_duck;",
+            "ATTACH ':memory:' AS odd (TYPE open_data_duck);",
+            f"SELECT * FROM {table_ref}",
+        ]
+    )
 
 
 def _setup_statements_from_sql(sql: str) -> list[str]:
