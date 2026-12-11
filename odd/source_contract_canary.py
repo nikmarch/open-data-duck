@@ -121,6 +121,7 @@ def check_table(
     *,
     install_repository: str | None = DEFAULT_INSTALL_REPOSITORY,
     table_timeout_seconds: int = 120,
+    schema_inspection_attempts: int = 2,
 ) -> TableContractResult:
     table_ref = str(table.get("ref", ""))
     table_id = str(table.get("id", table_ref.rsplit(".", 1)[-1]))
@@ -135,7 +136,12 @@ def check_table(
     setup_sql.extend(_setup_statements_from_sql(validation_sql))
 
     try:
-        current_columns = inspect_table_schema_with_timeout(sql, setup_sql=setup_sql, timeout_seconds=table_timeout_seconds)
+        current_columns = inspect_table_schema_with_retries(
+            sql,
+            setup_sql=setup_sql,
+            timeout_seconds=table_timeout_seconds,
+            attempts=schema_inspection_attempts,
+        )
     except Exception as exc:  # noqa: BLE001 - captured in machine-readable report
         return TableContractResult(
             source_id=source.id,
@@ -161,6 +167,24 @@ def check_table(
         current_columns=current_columns,
         issues=issues,
     )
+
+
+def inspect_table_schema_with_retries(
+    sql: str,
+    *,
+    setup_sql: list[str] | None = None,
+    timeout_seconds: int = 120,
+    attempts: int = 2,
+) -> list[SchemaColumn]:
+    last_error: Exception | None = None
+    for _ in range(max(1, attempts)):
+        try:
+            return inspect_table_schema_with_timeout(sql, setup_sql=setup_sql, timeout_seconds=timeout_seconds)
+        except Exception as exc:  # noqa: BLE001 - final failure is reported in the canary result
+            last_error = exc
+    if last_error is None:  # pragma: no cover - max(1, attempts) guarantees at least one try
+        raise RuntimeError("schema inspection failed without an exception")
+    raise last_error
 
 
 def inspect_table_schema_with_timeout(
