@@ -9,8 +9,9 @@ The daily GitHub Action runs `scripts/source_contract_canary.py`.
 For each queryable candidate/verified source table with a table validation pair, it:
 
 - installs the latest published Open Data Duck extension from the GitHub Pages extension repository
-- runs the table's `odd_sql` through DuckDB schema inspection
-- compares the observed columns against registry `columns_hint`
+- runs the setup statements from the table's `odd_sql` validation SQL
+- inspects `SELECT * FROM <table ref> LIMIT 0` against the ODD facade table
+- compares the observed facade columns against registry `columns_hint`
 - treats missing expected columns as breaking
 - treats extra observed columns as informational
 - creates, updates, or closes one GitHub issue per broken source/table

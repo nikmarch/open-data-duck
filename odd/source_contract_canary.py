@@ -127,7 +127,7 @@ def check_table(
     validation = _table_contract_validation(table)
     validation_id = str(validation.get("id", table_ref)) if validation else table_ref
     expected_columns = sorted(str(name) for name in dict(table.get("columns_hint", {})).keys())
-    sql = str(validation.get("odd_sql", "")) if validation else ""
+    sql = _table_contract_sql(table) or ""
     setup_sql = []
     if install_repository:
         setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
@@ -356,10 +356,18 @@ def _table_contract_validation(table: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _table_contract_sql(table: dict[str, Any]) -> str | None:
+    table_ref = str(table.get("ref", "")).strip()
+    if not table_ref:
+        return None
     validation = _table_contract_validation(table)
     if not validation:
         return None
-    return str(validation.get("odd_sql", "")).strip() or None
+    validation_sql = str(validation.get("odd_sql", "")).strip()
+    if not validation_sql:
+        return None
+    setup_statements = split_sql_statements(validation_sql)[:-1]
+    facade_schema_sql = f"SELECT * FROM {table_ref} LIMIT 0"
+    return ";\n".join([*setup_statements, facade_schema_sql]) + ";"
 
 
 def _status_for_issues(issues: list[ContractIssue]) -> str:
