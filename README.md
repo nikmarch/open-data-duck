@@ -9,9 +9,18 @@ Open Data Duck is not an open-data catalog. It is a DuckDB-native, validated que
 The goal is simple: install the plugin, search for a table, then query that table from DuckDB.
 It does not mirror datasets; it maps friendly table names to authoritative public data. See [registry-backed source scouting](docs/source-harvesting.md) for how ODD borrows candidate sources from existing catalogs without becoming another giant metadata portal.
 
-## Quick start: install the latest pre-community extension
+## Quick start: install Open Data Duck
 
-Open Data Duck is not in DuckDB community extensions yet. For normal use, install from the temporary DuckDB custom extension repository published by GitHub Pages. It always serves the latest published Open Data Duck build for the current DuckDB version and platform.
+Use the signed DuckDB community build when you want the normal stable install path:
+
+```sql
+INSTALL open_data_duck FROM community;
+LOAD open_data_duck;
+SELECT open_data_duck_ping();
+SELECT count(*) > 0 FROM open_data_sources();
+```
+
+For the latest build from this repository, install directly from nikmarch's temporary DuckDB custom extension repository published by GitHub Pages. It serves the newest published Open Data Duck build for the current DuckDB version and platform, so it can be ahead of the community build.
 
 ```sql
 -- Start DuckDB as: duckdb -unsigned :memory:
@@ -28,7 +37,7 @@ open_data_duck: pong
 true
 ```
 
-These are temporary unsigned builds, not signed community artifacts. Start DuckDB with unsigned extensions enabled until Open Data Duck is accepted into DuckDB community extensions. Use `INSTALL open_data_duck FROM community;` only after that acceptance.
+The nikmarch builds are temporary unsigned builds, not signed community artifacts. Start DuckDB with unsigned extensions enabled when using that direct latest-build path.
 
 Manual GitHub release asset downloads remain available for debugging, rollback, and checksum verification, but they are not the normal install path.
 
@@ -159,9 +168,9 @@ SELECT * FROM odd.overturemaps.x2026x10x21.place;
 
 The same validation should select the same columns, filters, ordering, and limit in direct SQL and ODD SQL so the result sets can be compared.
 
-## Temporary custom extension repository
+## Latest nikmarch build repository
 
-GitHub Pages publishes the primary pre-community DuckDB custom repository:
+If the community build lags behind the repository, GitHub Pages publishes the latest nikmarch DuckDB custom repository:
 
 ```text
 https://nikmarch.github.io/open-data-duck/extensions/v2.0.0/linux_amd64/open_data_duck.duckdb_extension.gz
@@ -175,7 +184,7 @@ LOAD open_data_duck;
 SELECT open_data_duck_ping();
 ```
 
-Use this path for normal pre-community installs. It fetches the latest GitHub Pages-published build for the current DuckDB version and platform. This is still a temporary unsigned bridge; use `INSTALL open_data_duck FROM community;` only after the community extension is accepted.
+Use this path when you need the latest repository build instead of the community build. It fetches the latest GitHub Pages-published build for the current DuckDB version and platform. This is still a temporary unsigned bridge; use `INSTALL open_data_duck FROM community;` when you want the signed community install path.
 
 Manual release-asset install example:
 
