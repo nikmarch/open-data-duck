@@ -775,6 +775,9 @@ def test_fdic_bankfind_institutions_source_exposes_bounded_csv_facade_validation
         "direct_sql"
     ]
     assert "FROM odd.fdic_bankfind.latest.institutions" in validation["odd_sql"]
+    assert "SELECT name," in validation["odd_sql"]
+    assert "asset_thousands" in validation["odd_sql"]
+    assert "row_count" not in validation["odd_sql"]
     assert "all_varchar = true" in validation["direct_sql"]
 
 
