@@ -133,7 +133,7 @@ def check_table(
     setup_sql = []
     if install_repository:
         setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
-    setup_sql.extend(_setup_statements_from_sql(validation_sql))
+    setup_sql.extend(_setup_statements_from_sql(validation_sql, table_ref=table_ref))
 
     try:
         current_columns = inspect_table_schema_with_retries(
@@ -400,11 +400,23 @@ def _table_contract_schema_sql(table_ref: str) -> str:
     )
 
 
-def _setup_statements_from_sql(sql: str) -> list[str]:
+def _setup_statements_from_sql(sql: str, *, table_ref: str | None = None) -> list[str]:
     statements = split_sql_statements(sql)
     if len(statements) <= 1:
         return []
-    return statements[:-1]
+    setup_statements = statements[:-1]
+    if table_ref:
+        duplicated_schema_setup = {
+            _normalize_sql_statement(statement) for statement in split_sql_statements(_table_contract_schema_sql(table_ref))[:-1]
+        }
+        setup_statements = [
+            statement for statement in setup_statements if _normalize_sql_statement(statement) not in duplicated_schema_setup
+        ]
+    return setup_statements
+
+
+def _normalize_sql_statement(statement: str) -> str:
+    return " ".join(statement.strip().rstrip(";").casefold().split())
 
 
 def _status_for_issues(issues: list[ContractIssue]) -> str:
