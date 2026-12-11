@@ -50,8 +50,14 @@ namespace duckdb {
 // Embedded registry (issue #31 contract, parsed once per process)
 //===--------------------------------------------------------------------===//
 struct DuckDBExtensionRequirement {
+
 	string name;
 	string repository;
+};
+
+struct OpenDataStaticTable {
+	string ref;
+	string name;
 };
 
 struct OpenDataSource {
@@ -66,6 +72,8 @@ struct OpenDataSource {
 	vector<DuckDBExtensionRequirement> extensions;
 	//! discovery.namespace: odd.<provider>.<version> prefix of this source's data tables.
 	string tables_namespace;
+	//! Static table refs from registry metadata, used for catalog browsing before auth is configured.
+	vector<OpenDataStaticTable> static_tables;
 	//! discovery.discover_sql: SQL returning (name, reader, path) rows, with {release} substituted.
 	string tables_discover_sql;
 	//! First table validation's odd_sql, used as the source-level example SQL.
@@ -291,6 +299,33 @@ static void JsonDiscovery(const JSONValue &source_value, OpenDataSource &source)
 	source.tables_discover_sql = std::move(discover_sql);
 }
 
+static void JsonStaticTables(const JSONValue &source_value, OpenDataSource &source) {
+	auto tables_value = source_value.GetMember("tables");
+	if (!tables_value.IsValid() || !tables_value.IsArray() || source.tables_namespace.empty()) {
+		return;
+	}
+	auto namespace_prefix = StringUtil::Lower(source.tables_namespace) + ".";
+	tables_value.IterateArray([&](JSONValue table_value) {
+		if (!table_value.IsObject()) {
+			return;
+		}
+		auto ref = Stripped(JsonString(table_value, "ref"));
+		if (ref.empty()) {
+			return;
+		}
+		auto lower_ref = StringUtil::Lower(ref);
+		if (!StringUtil::StartsWith(lower_ref, namespace_prefix)) {
+			return;
+		}
+		OpenDataStaticTable table;
+		table.ref = ref;
+		table.name = ref.substr(source.tables_namespace.size() + 1);
+		if (!table.name.empty()) {
+			source.static_tables.push_back(std::move(table));
+		}
+	});
+}
+
 static void JsonFirstValidationPair(const JSONValue &source_value, OpenDataSource &source) {
 	auto tables_value = source_value.GetMember("tables");
 	if (!tables_value.IsValid() || !tables_value.IsArray()) {
@@ -352,6 +387,9 @@ static string BuildSearchText(const OpenDataSource &source) {
 	parts.push_back(source.auth_query_parameter);
 	parts.push_back(source.auth_url);
 	parts.push_back(source.tables_namespace);
+	for (auto &table : source.static_tables) {
+		parts.push_back(table.ref);
+	}
 	parts.push_back(source.example_query);
 	parts.push_back(source.validation_query);
 	return StringUtil::Lower(StringUtil::Join(parts, " "));
@@ -382,6 +420,7 @@ static vector<OpenDataSource> ParseEmbeddedRegistry() {
 			source.extensions = JsonDuckDBExtensions(requirements_value);
 		}
 		JsonDiscovery(item, source);
+		JsonStaticTables(item, source);
 		JsonFirstValidationPair(item, source);
 		JsonAuth(item, source);
 		auto release_value = item.GetMember("release");
@@ -510,62 +549,80 @@ struct DiscoveredTables {
 	vector<OpenDataTable> tables;
 };
 
-static string ResolveSourceAuthValue(ClientContext &context, const OpenDataSource &source) {
+static bool UsableSourceAuthValue(const OpenDataSource &source, const string &value) {
+	auto stripped = Stripped(value);
+	return !stripped.empty() && stripped != source.auth_placeholder && stripped != "<secret>";
+}
+
+static string SourceAuthErrorMessage(const OpenDataSource &source) {
+	string message = "open_data_duck: source '" + source.id + "'";
+	if (!source.name.empty()) {
+		message += " (" + source.name + ")";
+	}
+	message += " requires an API key before querying its ODD facade tables.";
+	if (!source.auth_variable.empty()) {
+		message += " Run SET " + source.auth_variable + " = '<secret>';";
+	}
+	if (!source.auth_env_var.empty()) {
+		message += " Or set environment variable " + source.auth_env_var + ".";
+	}
+	if (!source.auth_url.empty()) {
+		message += " Get a key at " + source.auth_url + ".";
+	}
+	if (!source.auth_query_parameter.empty()) {
+		message += " ODD sends it as query parameter '" + source.auth_query_parameter + "'.";
+	}
+	return message;
+}
+
+static string TryResolveSourceAuthValue(ClientContext &context, const OpenDataSource &source) {
 	if (source.auth_placeholder.empty()) {
 		return string();
 	}
-	auto auth_error = [&]() {
-		string message = "open_data_duck: source '" + source.id + "'";
-		if (!source.name.empty()) {
-			message += " (" + source.name + ")";
-		}
-		message += " requires an API key before querying its ODD facade tables.";
-		if (!source.auth_variable.empty()) {
-			message += " Run SET " + source.auth_variable + " = '<secret>';";
-		}
-		if (!source.auth_env_var.empty()) {
-			message += " Or set environment variable " + source.auth_env_var + ".";
-		}
-		if (!source.auth_url.empty()) {
-			message += " Get a key at " + source.auth_url + ".";
-		}
-		if (!source.auth_query_parameter.empty()) {
-			message += " ODD sends it as query parameter '" + source.auth_query_parameter + "'.";
-		}
-		throw InvalidInputException(message);
-	};
-	auto usable_auth = [&](const string &value) {
-		auto stripped = Stripped(value);
-		return !stripped.empty() && stripped != source.auth_placeholder && stripped != "<secret>";
-	};
 	Value auth_value;
 	if (!source.auth_variable.empty() && context.TryGetCurrentSetting(Identifier(source.auth_variable), auth_value) && !auth_value.IsNull()) {
 		auto value = auth_value.ToString();
-		if (usable_auth(value)) {
+		if (UsableSourceAuthValue(source, value)) {
 			return value;
-		}
-		if (source.auth_required) {
-			auth_error();
 		}
 	}
 	if (!source.auth_variable.empty() && ClientConfig::GetConfig(context).GetUserVariable(source.auth_variable, auth_value) &&
 	    !auth_value.IsNull()) {
 		auto value = auth_value.ToString();
-		if (usable_auth(value)) {
+		if (UsableSourceAuthValue(source, value)) {
 			return value;
-		}
-		if (source.auth_required) {
-			auth_error();
 		}
 	}
 	if (!source.auth_env_var.empty()) {
 		const auto env_value = std::getenv(source.auth_env_var.c_str());
-		if (env_value && usable_auth(string(env_value))) {
+		if (env_value && UsableSourceAuthValue(source, string(env_value))) {
 			return string(env_value);
 		}
 	}
+	return string();
+}
+
+static bool SourceAuthAvailable(ClientContext &context, const OpenDataSource &source) {
+	return source.auth_placeholder.empty() || !TryResolveSourceAuthValue(context, source).empty();
+}
+
+static string SourceAuthStatus(ClientContext &context, const OpenDataSource &source) {
+	if (!source.auth_required) {
+		return "available";
+	}
+	if (SourceAuthAvailable(context, source)) {
+		return "available";
+	}
+	return "missing_key";
+}
+
+static string ResolveSourceAuthValue(ClientContext &context, const OpenDataSource &source) {
+	auto auth_value = TryResolveSourceAuthValue(context, source);
+	if (!auth_value.empty() || source.auth_placeholder.empty()) {
+		return auth_value;
+	}
 	if (source.auth_required) {
-		auth_error();
+		throw InvalidInputException(SourceAuthErrorMessage(source));
 	}
 	return string();
 }
@@ -627,6 +684,18 @@ static DiscoveredTables DiscoverTables(ClientContext &context, const OpenDataSou
 		}
 	}
 
+	string discovery_auth_value;
+	if (!source.auth_placeholder.empty() && StringUtil::Contains(sql, source.auth_placeholder)) {
+		discovery_auth_value = ResolveSourceAuthValue(context, source);
+		if (!discovery_auth_value.empty()) {
+			// Auth placeholders in source-controlled discovery SQL normally live inside
+			// quoted URL literals. Escape single quotes before execution, but keep cached
+			// discovered paths placeholder-based so odd.tables never exposes secrets and
+			// later facade binding still uses the current session's credentials.
+			sql = StringUtil::Replace(sql, source.auth_placeholder,
+			                          StringUtil::Replace(discovery_auth_value, "'", "''"));
+		}
+	}
 	auto query_result = RunSourceControlledSql(context, source, "table discovery", sql);
 	if (query_result->HasError()) {
 		throw InvalidInputException("open_data_duck: could not discover tables for '%s': %s", source.id,
@@ -644,6 +713,9 @@ static DiscoveredTables DiscoverTables(ClientContext &context, const OpenDataSou
 		table.name = row.GetValue<string>(0);
 		table.reader = row.IsNull(1) ? string() : row.GetValue<string>(1);
 		table.path = row.GetValue<string>(2);
+		if (!discovery_auth_value.empty()) {
+			table.path = StringUtil::Replace(table.path, discovery_auth_value, source.auth_placeholder);
+		}
 		if (query_result->ColumnCount() >= 4) {
 			table.layer = row.IsNull(3) ? string() : row.GetValue<string>(3);
 		}
@@ -664,6 +736,16 @@ static DiscoveredTables DiscoverTables(ClientContext &context, const OpenDataSou
 
 	std::lock_guard<std::mutex> guard(cache_lock);
 	cache[cache_key] = result;
+	return result;
+}
+
+static DiscoveredTables StaticCatalogTables(const OpenDataSource &source) {
+	DiscoveredTables result;
+	for (auto &static_table : source.static_tables) {
+		OpenDataTable table;
+		table.name = static_table.name;
+		result.tables.push_back(std::move(table));
+	}
 	return result;
 }
 
@@ -922,28 +1004,29 @@ static void OpenDataAuthScan(ClientContext &context, TableFunctionInput &data_p,
 // open_data_tables() and the replacement scan
 //===--------------------------------------------------------------------===//
 
-struct OpenDataTablesRow {
-	string source_id;
-	string table_reference;
-	string reader;
-	string path;
-	string release;
-};
 
 struct OpenDataTablesBindData : public TableFunctionData {
-	vector<OpenDataTablesRow> rows;
 };
 
 struct OpenDataTablesGlobalState : public GlobalTableFunctionState {
-	idx_t offset = 0;
+	idx_t source_index = 0;
+	idx_t table_index = 0;
+	DiscoveredTables discovered;
+	string current_source_id;
+	string current_namespace;
+	string current_release;
+	bool current_auth_required = false;
+	string current_auth_status;
 
 	idx_t MaxThreads() const override {
 		return 1;
 	}
 };
 
-// Discovery happens at bind time so odd.tables reflects the pinned variables of this
-// connection; every source@release is cached after its first discovery.
+// Discovery happens during scan, not bind, so browsing odd.tables does not let one
+// unrelated key-gated source hold the whole catalog hostage. Required API-key sources
+// without usable credentials still list their registry-declared table refs with
+// auth_required/auth_status metadata, while direct facade queries raise the setup error.
 static unique_ptr<FunctionData> OpenDataTablesBind(ClientContext &context, TableFunctionBindInput &input,
                                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
 	const char *varchar_columns[] = {"source_id", "table_reference", "reader", "path", "release"};
@@ -951,23 +1034,11 @@ static unique_ptr<FunctionData> OpenDataTablesBind(ClientContext &context, Table
 		names.emplace_back(column);
 		return_types.emplace_back(LogicalType::VARCHAR);
 	}
-	auto result = make_uniq<OpenDataTablesBindData>();
-	for (auto &source : GetEmbeddedRegistry()) {
-		if (source.tables_namespace.empty()) {
-			continue;
-		}
-		auto discovered = DiscoverTables(context, source);
-		for (auto &table : discovered.tables) {
-			OpenDataTablesRow row;
-			row.source_id = source.id;
-			row.table_reference = source.tables_namespace + "." + table.name;
-			row.reader = table.reader;
-			row.path = table.path;
-			row.release = discovered.release;
-			result->rows.push_back(std::move(row));
-		}
-	}
-	return std::move(result);
+	names.emplace_back("auth_required");
+	return_types.emplace_back(LogicalType::BOOLEAN);
+	names.emplace_back("auth_status");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	return make_uniq<OpenDataTablesBindData>();
 }
 
 static unique_ptr<GlobalTableFunctionState> OpenDataTablesInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -975,19 +1046,53 @@ static unique_ptr<GlobalTableFunctionState> OpenDataTablesInit(ClientContext &co
 }
 
 static void OpenDataTablesScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &bind_data = data_p.bind_data->Cast<OpenDataTablesBindData>();
 	auto &state = data_p.global_state->Cast<OpenDataTablesGlobalState>();
+	auto &registry = GetEmbeddedRegistry();
 
 	idx_t count = 0;
-	while (state.offset < bind_data.rows.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &row = bind_data.rows[state.offset++];
-		idx_t col = 0;
-		output.data[col++].Append(Value(row.source_id));
-		output.data[col++].Append(Value(row.table_reference));
-		output.data[col++].Append(Value(row.reader));
-		output.data[col++].Append(Value(row.path));
-		output.data[col++].Append(Value(row.release));
-		count++;
+	while (count < STANDARD_VECTOR_SIZE) {
+		if (state.table_index < state.discovered.tables.size()) {
+			auto &table = state.discovered.tables[state.table_index++];
+			idx_t col = 0;
+			output.data[col++].Append(Value(state.current_source_id));
+			output.data[col++].Append(Value(state.current_namespace + "." + table.name));
+			output.data[col++].Append(Value(table.reader));
+			output.data[col++].Append(Value(table.path));
+			output.data[col++].Append(Value(state.current_release));
+			output.data[col++].Append(Value::BOOLEAN(state.current_auth_required));
+			output.data[col++].Append(Value(state.current_auth_status));
+			count++;
+			break;
+		}
+
+		if (state.source_index >= registry.size()) {
+			break;
+		}
+
+		auto &source = registry[state.source_index++];
+		state.discovered = DiscoveredTables();
+		state.table_index = 0;
+		state.current_source_id.clear();
+		state.current_namespace.clear();
+		state.current_release.clear();
+		state.current_auth_required = false;
+		state.current_auth_status.clear();
+		if (source.tables_namespace.empty()) {
+			continue;
+		}
+		state.current_source_id = source.id;
+		state.current_namespace = source.tables_namespace;
+		state.current_auth_required = source.auth_required;
+		state.current_auth_status = SourceAuthStatus(context, source);
+		if (source.auth_required && source.auth_type == "api_key" && state.current_auth_status == "missing_key") {
+			state.discovered = StaticCatalogTables(source);
+			if (state.discovered.tables.empty()) {
+				continue;
+			}
+			continue;
+		}
+		state.discovered = DiscoverTables(context, source);
+		state.current_release = state.discovered.release;
 	}
 }
 
