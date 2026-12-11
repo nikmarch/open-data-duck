@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +20,22 @@ from odd.schema_manifest import SchemaColumn, canonical_type, split_sql_statemen
 DUCKDB_HELPERS_PATH = Path(__file__).resolve().parents[1] / "sql" / "open_data_duck.sql"
 DEFAULT_INSTALL_REPOSITORY = "https://nikmarch.github.io/open-data-duck/extensions"
 CONTRACT_LABEL = "source-contract-broken"
+
+# The DuckDB spatial extension bundles GDAL with its own curl, which only probes
+# these CA bundle locations. Debian/Ubuntu (GitHub `ubuntu-latest`) ship neither,
+# so every HTTPS `/vsicurl/` ST_Read fails with "Could not open GDAL dataset"
+# unless curl is pointed at the distro bundle explicitly.
+GDAL_DEFAULT_CA_BUNDLE_PATHS = (
+    Path("/etc/ssl/cert.pem"),
+    Path("/etc/pki/tls/certs/ca-bundle.crt"),
+)
+SYSTEM_CA_BUNDLE_PATHS = (
+    Path("/etc/ssl/certs/ca-certificates.crt"),
+    Path("/etc/pki/tls/certs/ca-bundle.crt"),
+    Path("/etc/ssl/ca-bundle.pem"),
+    Path("/etc/ssl/cert.pem"),
+)
+CA_BUNDLE_ENV_VARS = ("CURL_CA_BUNDLE", "SSL_CERT_FILE", "GDAL_CURL_CA_BUNDLE")
 
 
 @dataclass(frozen=True)
@@ -243,6 +260,7 @@ def inspect_table_schema(sql: str, *, setup_sql: list[str] | None = None) -> lis
     if not statements:
         raise ValueError("SQL must contain at least one statement")
 
+    configure_gdal_ca_bundle()
     connection = duckdb.connect(":memory:", config={"allow_unsigned_extensions": "true"})
     try:
         connection.execute(DUCKDB_HELPERS_PATH.read_text(encoding="utf-8"))
@@ -255,6 +273,30 @@ def inspect_table_schema(sql: str, *, setup_sql: list[str] | None = None) -> lis
         connection.close()
 
     return [SchemaColumn(name=str(row[0]), duckdb_type=canonical_type(str(row[1])), nullable=bool(row[2])) for row in rows]
+
+
+def configure_gdal_ca_bundle(
+    environ: MutableMapping[str, str] | None = None,
+    *,
+    gdal_default_paths: tuple[Path, ...] = GDAL_DEFAULT_CA_BUNDLE_PATHS,
+    system_paths: tuple[Path, ...] = SYSTEM_CA_BUNDLE_PATHS,
+) -> Path | None:
+    """Point GDAL's bundled curl at the system CA bundle when its defaults are missing.
+
+    Returns the bundle path exported, or None when nothing had to change: either the
+    caller already set a CA variable, one of GDAL's default locations exists, or no
+    system bundle could be found.
+    """
+    env = os.environ if environ is None else environ
+    if any(env.get(name) for name in CA_BUNDLE_ENV_VARS):
+        return None
+    if any(path.is_file() for path in gdal_default_paths):
+        return None
+    for candidate in system_paths:
+        if candidate.is_file():
+            env["CURL_CA_BUNDLE"] = str(candidate)
+            return candidate
+    return None
 
 
 def _inspect_table_schema_worker(sql: str, setup_sql: list[str], queue: mp.Queue[tuple[str, Any]]) -> None:

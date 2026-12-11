@@ -8,10 +8,53 @@ from odd.source_contract_canary import (
     build_report,
     check_table,
     compare_table_columns,
+    configure_gdal_ca_bundle,
     issue_body,
     issue_title,
 )
 from odd.schema_manifest import SchemaColumn
+
+
+def test_configure_gdal_ca_bundle_exports_system_bundle_when_gdal_defaults_missing(tmp_path: Any) -> None:
+    system_bundle = tmp_path / "ca-certificates.crt"
+    system_bundle.write_text("cert", encoding="utf-8")
+    env: dict[str, str] = {}
+
+    exported = configure_gdal_ca_bundle(
+        env,
+        gdal_default_paths=(tmp_path / "missing-cert.pem",),
+        system_paths=(tmp_path / "missing-bundle.crt", system_bundle),
+    )
+
+    assert exported == system_bundle
+    assert env == {"CURL_CA_BUNDLE": str(system_bundle)}
+
+
+def test_configure_gdal_ca_bundle_keeps_gdal_defaults_when_present(tmp_path: Any) -> None:
+    gdal_default = tmp_path / "cert.pem"
+    gdal_default.write_text("cert", encoding="utf-8")
+    system_bundle = tmp_path / "ca-certificates.crt"
+    system_bundle.write_text("cert", encoding="utf-8")
+    env: dict[str, str] = {}
+
+    assert configure_gdal_ca_bundle(env, gdal_default_paths=(gdal_default,), system_paths=(system_bundle,)) is None
+    assert env == {}
+
+
+def test_configure_gdal_ca_bundle_respects_caller_override(tmp_path: Any) -> None:
+    system_bundle = tmp_path / "ca-certificates.crt"
+    system_bundle.write_text("cert", encoding="utf-8")
+    env = {"SSL_CERT_FILE": "/custom/bundle.pem"}
+
+    assert configure_gdal_ca_bundle(env, gdal_default_paths=(), system_paths=(system_bundle,)) is None
+    assert env == {"SSL_CERT_FILE": "/custom/bundle.pem"}
+
+
+def test_configure_gdal_ca_bundle_is_noop_without_any_bundle(tmp_path: Any) -> None:
+    env: dict[str, str] = {}
+
+    assert configure_gdal_ca_bundle(env, gdal_default_paths=(), system_paths=(tmp_path / "missing.crt",)) is None
+    assert env == {}
 
 
 def test_compare_table_columns_flags_missing_expected_column() -> None:
