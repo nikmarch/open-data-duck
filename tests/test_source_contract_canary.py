@@ -21,7 +21,7 @@ def test_compare_table_columns_flags_missing_expected_column() -> None:
     assert all(issue.severity == "breaking" for issue in issues)
 
 
-def test_check_table_uses_columns_hint_as_daily_contract() -> None:
+def test_check_table_uses_table_ref_schema_as_daily_contract() -> None:
     source = Source(
         id="local.contract",
         name="Local contract",
@@ -38,13 +38,16 @@ def test_check_table_uses_columns_hint_as_daily_contract() -> None:
     )
     table = {
         "id": "rows",
-        "ref": "odd.local.latest.rows",
+        "ref": "rows",
         "description": "Rows.",
         "columns_hint": {"id": "Identifier.", "name": "Name."},
         "validations": [
             {
                 "id": "odd.local.latest.rows",
-                "odd_sql": "SELECT 1::INTEGER AS id, 'a'::VARCHAR AS name;",
+                "odd_sql": """
+                    CREATE TEMP VIEW rows AS SELECT 1::INTEGER AS id, 'a'::VARCHAR AS name;
+                    SELECT count(*) AS row_count FROM rows;
+                """,
             }
         ],
     }
@@ -72,13 +75,16 @@ def test_check_table_reports_extra_columns_as_info() -> None:
     )
     table = {
         "id": "rows",
-        "ref": "odd.local.latest.rows",
+        "ref": "rows",
         "description": "Rows.",
         "columns_hint": {"id": "Identifier."},
         "validations": [
             {
                 "id": "odd.local.latest.rows",
-                "odd_sql": "SELECT 1::INTEGER AS id, 'a'::VARCHAR AS name;",
+                "odd_sql": """
+                    CREATE TEMP VIEW rows AS SELECT 1::INTEGER AS id, 'a'::VARCHAR AS name;
+                    SELECT count(*) AS row_count FROM rows;
+                """,
             }
         ],
     }
@@ -118,13 +124,15 @@ sources:
       discover_sql: SELECT 1
     tables:
       - id: rows
-        ref: odd.local.latest.rows
+        ref: rows
         description: Rows.
         columns_hint:
           id: Identifier.
         validations:
           - id: odd.local.latest.rows
-            odd_sql: SELECT 1::INTEGER AS id;
+            odd_sql: |
+              CREATE TEMP VIEW rows AS SELECT 1::INTEGER AS id;
+              SELECT count(*) AS row_count FROM rows;
 """.strip(),
         encoding="utf-8",
     )
