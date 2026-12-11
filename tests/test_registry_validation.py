@@ -1211,6 +1211,8 @@ def test_project_census_lehd_lodes_uses_fixed_gzip_csv_facade_samples() -> None:
         assert table["ref"] == expected_ref
         assert validation["id"] == expected_ref
         assert "compression = 'gzip'" in validation["direct_sql"]
+        assert "LOAD open_data_duck;" in validation["odd_sql"]
+        assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in validation["odd_sql"]
         assert f"FROM {expected_ref}" in validation["odd_sql"]
 
     assert tables["origin_destination_main"]["columns_hint"]["w_geocode"] == "Workplace Census block GEOID."
