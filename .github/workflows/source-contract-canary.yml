@@ -1,0 +1,73 @@
+name: Source contract canary
+
+on:
+  schedule:
+    # Daily cheap schema/existence contract check. Weekly result-value checks are
+    # intentionally separate so broad row scans do not pollute the daily signal.
+    - cron: "17 10 * * *"
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Optional single source id to check
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  schema-contract:
+    name: Daily source schema contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      - name: Ensure canary labels exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create source-contract-broken --color B60205 --description "Upstream source contract canary failure" --force || true
+          gh label create inspection-failed --color D93F0B --description "Source schema inspection failed" --force || true
+          gh label create missing-column --color B60205 --description "Expected source column is missing" --force || true
+          gh label create added-column --color 0E8A16 --description "Upstream source added a column" --force || true
+
+      - name: Run source contract canary
+        id: canary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_ID: ${{ inputs.source }}
+        run: |
+          args=()
+          if [ -n "${SOURCE_ID}" ]; then
+            args+=(--source "${SOURCE_ID}")
+          fi
+          uv run python scripts/source_contract_canary.py \
+            --report source-contract-report.json \
+            --table-timeout-seconds 120 \
+            --sync-issues \
+            "${args[@]}"
+
+      - name: Upload source contract report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-contract-report
+          path: source-contract-report.json
+          if-no-files-found: error

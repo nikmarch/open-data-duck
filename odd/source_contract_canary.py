@@ -1,0 +1,413 @@
+from __future__ import annotations
+
+import importlib
+import json
+import multiprocessing as mp
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from odd.registry_model import Source, load_sources, _mapping_list
+from odd.schema_manifest import SchemaColumn, canonical_type, split_sql_statements
+
+DUCKDB_HELPERS_PATH = Path(__file__).resolve().parents[1] / "sql" / "open_data_duck.sql"
+DEFAULT_INSTALL_REPOSITORY = "https://nikmarch.github.io/open-data-duck/extensions"
+CONTRACT_LABEL = "source-contract-broken"
+
+
+@dataclass(frozen=True)
+class ContractIssue:
+    severity: str
+    classification: str
+    message: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "severity": self.severity,
+            "classification": self.classification,
+            "message": self.message,
+        }
+
+
+@dataclass(frozen=True)
+class TableContractResult:
+    source_id: str
+    table_id: str
+    table_ref: str
+    status: str
+    expected_columns: list[str]
+    current_columns: list[SchemaColumn]
+    issues: list[ContractIssue]
+    error: str | None = None
+    validation_id: str | None = None
+
+    @property
+    def breaking(self) -> bool:
+        return self.status == "breaking" or any(issue.severity == "breaking" for issue in self.issues)
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "source_id": self.source_id,
+            "table_id": self.table_id,
+            "table_ref": self.table_ref,
+            "status": self.status,
+            "expected_columns": self.expected_columns,
+            "current_columns": [column.to_dict() for column in self.current_columns],
+            "issues": [issue.to_dict() for issue in self.issues],
+        }
+        if self.error:
+            data["error"] = self.error
+        if self.validation_id:
+            data["validation_id"] = self.validation_id
+        return data
+
+
+def build_report(
+    registry_path: Path,
+    *,
+    source_ids: list[str] | None = None,
+    install_repository: str | None = DEFAULT_INSTALL_REPOSITORY,
+    table_timeout_seconds: int = 120,
+) -> dict[str, Any]:
+    sources = _selected_sources(load_sources(registry_path), source_ids or [])
+    results = [
+        result
+        for source in sources
+        if should_check_source(source)
+        for result in check_source(source, install_repository=install_repository, table_timeout_seconds=table_timeout_seconds)
+    ]
+    summary = {
+        "checked": len(results),
+        "breaking": sum(1 for result in results if result.breaking),
+        "ok": sum(1 for result in results if result.status == "ok"),
+        "info": sum(1 for result in results if result.status == "info"),
+        "skipped": sum(1 for result in results if result.status == "skipped"),
+    }
+    return {
+        "generated_at": _utc_now(),
+        "summary": summary,
+        "results": [result.to_dict() for result in results],
+    }
+
+
+def should_check_source(source: Source) -> bool:
+    if source.status in {"metadata-only", "connector-blocked", "deprecated"}:
+        return False
+    if source.auth.get("required") and not _auth_available(source):
+        return False
+    return any(_table_contract_sql(table) for table in source.tables if table.get("ref"))
+
+
+def check_source(
+    source: Source,
+    *,
+    install_repository: str | None = DEFAULT_INSTALL_REPOSITORY,
+    table_timeout_seconds: int = 120,
+) -> list[TableContractResult]:
+    return [
+        check_table(source, table, install_repository=install_repository, table_timeout_seconds=table_timeout_seconds)
+        for table in source.tables
+        if table.get("ref") and _table_contract_sql(table)
+    ]
+
+
+def check_table(
+    source: Source,
+    table: dict[str, Any],
+    *,
+    install_repository: str | None = DEFAULT_INSTALL_REPOSITORY,
+    table_timeout_seconds: int = 120,
+) -> TableContractResult:
+    table_ref = str(table.get("ref", ""))
+    table_id = str(table.get("id", table_ref.rsplit(".", 1)[-1]))
+    validation = _table_contract_validation(table)
+    validation_id = str(validation.get("id", table_ref)) if validation else table_ref
+    expected_columns = sorted(str(name) for name in dict(table.get("columns_hint", {})).keys())
+    sql = str(validation.get("odd_sql", "")) if validation else ""
+    setup_sql = []
+    if install_repository:
+        setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
+
+    try:
+        current_columns = inspect_table_schema_with_timeout(sql, setup_sql=setup_sql, timeout_seconds=table_timeout_seconds)
+    except Exception as exc:  # noqa: BLE001 - captured in machine-readable report
+        return TableContractResult(
+            source_id=source.id,
+            table_id=table_id,
+            table_ref=table_ref,
+            validation_id=validation_id,
+            status="breaking",
+            expected_columns=expected_columns,
+            current_columns=[],
+            issues=[ContractIssue("breaking", "inspection-failed", f"schema inspection failed: {exc}")],
+            error=str(exc),
+        )
+
+    issues = compare_table_columns(expected_columns, current_columns)
+    status = _status_for_issues(issues)
+    return TableContractResult(
+        source_id=source.id,
+        table_id=table_id,
+        table_ref=table_ref,
+        validation_id=validation_id,
+        status=status,
+        expected_columns=expected_columns,
+        current_columns=current_columns,
+        issues=issues,
+    )
+
+
+def inspect_table_schema_with_timeout(
+    sql: str,
+    *,
+    setup_sql: list[str] | None = None,
+    timeout_seconds: int = 120,
+) -> list[SchemaColumn]:
+    queue: mp.Queue[tuple[str, Any]] = mp.Queue()
+    process = mp.Process(target=_inspect_table_schema_worker, args=(sql, setup_sql or [], queue))
+    process.start()
+    process.join(timeout_seconds)
+    if process.is_alive():
+        process.terminate()
+        process.join(5)
+        raise TimeoutError(f"schema inspection timed out after {timeout_seconds}s")
+    if queue.empty():
+        raise RuntimeError("schema inspection worker exited without a result")
+    status, payload = queue.get()
+    if status == "ok":
+        return [SchemaColumn.from_mapping(column) for column in payload]
+    raise RuntimeError(str(payload))
+
+
+def inspect_table_schema(sql: str, *, setup_sql: list[str] | None = None) -> list[SchemaColumn]:
+    try:
+        duckdb = _import_duckdb()
+    except ImportError as exc:  # pragma: no cover - exercised only without dev extra
+        raise RuntimeError("DuckDB is required for source contract inspection; install the dev extra") from exc
+
+    statements = split_sql_statements(sql)
+    if not statements:
+        raise ValueError("SQL must contain at least one statement")
+
+    connection = duckdb.connect(":memory:", config={"allow_unsigned_extensions": "true"})
+    try:
+        connection.execute(DUCKDB_HELPERS_PATH.read_text(encoding="utf-8"))
+        for statement in setup_sql or []:
+            connection.execute(statement)
+        for statement in statements[:-1]:
+            connection.execute(statement)
+        rows = connection.execute("SELECT name, duckdb_type, nullable FROM open_data_schema(?)", [statements[-1]]).fetchall()
+    finally:
+        connection.close()
+
+    return [SchemaColumn(name=str(row[0]), duckdb_type=canonical_type(str(row[1])), nullable=bool(row[2])) for row in rows]
+
+
+def _inspect_table_schema_worker(sql: str, setup_sql: list[str], queue: mp.Queue[tuple[str, Any]]) -> None:
+    try:
+        queue.put(("ok", [column.to_dict() for column in inspect_table_schema(sql, setup_sql=setup_sql)]))
+    except Exception as exc:  # noqa: BLE001 - serialized back to parent process
+        queue.put(("error", str(exc)))
+
+
+def compare_table_columns(expected_columns: list[str], current_columns: list[SchemaColumn]) -> list[ContractIssue]:
+    issues: list[ContractIssue] = []
+    current_names = {column.name for column in current_columns}
+    for name in expected_columns:
+        if name not in current_names:
+            issues.append(ContractIssue("breaking", "missing-column", f"missing expected column: {name}"))
+    added = sorted(current_names - set(expected_columns)) if expected_columns else []
+    if added:
+        issues.append(ContractIssue("info", "added-column", f"observed extra columns: {', '.join(added)}"))
+    return issues
+
+
+def sync_github_issues(report: dict[str, Any], *, repo: str | None = None, dry_run: bool = False) -> list[str]:
+    actions: list[str] = []
+    for result in report.get("results", []):
+        if not isinstance(result, dict) or not result.get("table_ref"):
+            continue
+        title = issue_title(result)
+        existing = _find_issue_number(title, repo=repo)
+        if _result_breaking(result):
+            body = issue_body(result, report_generated_at=str(report.get("generated_at", "")))
+            if existing:
+                actions.append(f"update #{existing}: {title}")
+                if not dry_run:
+                    _gh(["issue", "edit", str(existing), "--body-file", "-"], repo=repo, input_text=body)
+                    _gh(["issue", "comment", str(existing), "--body", "Source contract is still failing; issue body updated with the latest canary output."], repo=repo)
+            else:
+                actions.append(f"create: {title}")
+                if not dry_run:
+                    _gh(
+                        [
+                            "issue",
+                            "create",
+                            "--title",
+                            title,
+                            "--body-file",
+                            "-",
+                            "--label",
+                            CONTRACT_LABEL,
+                            "--label",
+                            _primary_label(result),
+                        ],
+                        repo=repo,
+                        input_text=body,
+                    )
+        elif existing:
+            actions.append(f"close #{existing}: {title}")
+            if not dry_run:
+                _gh(["issue", "close", str(existing), "--comment", "Source contract canary is green again."], repo=repo)
+    return actions
+
+
+def issue_title(result: dict[str, Any]) -> str:
+    return f"Source contract broken: {result['source_id']} / {result['table_id']}"
+
+
+def issue_body(result: dict[str, Any], *, report_generated_at: str) -> str:
+    issues = result.get("issues", []) if isinstance(result.get("issues"), list) else []
+    issue_lines = [f"- {issue.get('severity', 'unknown')}: {issue.get('message', '')}" for issue in issues if isinstance(issue, dict)]
+    expected = result.get("expected_columns", []) if isinstance(result.get("expected_columns"), list) else []
+    current = result.get("current_columns", []) if isinstance(result.get("current_columns"), list) else []
+    current_lines = [
+        f"- {column.get('name')}: {column.get('duckdb_type')}"
+        for column in current
+        if isinstance(column, dict)
+    ]
+    body = [
+        "Daily source contract canary found a breaking source/table contract.",
+        "",
+        f"- Source: `{result.get('source_id')}`",
+        f"- Table: `{result.get('table_id')}`",
+        f"- Ref: `{result.get('table_ref')}`",
+        f"- Validation: `{result.get('validation_id', '')}`",
+        f"- Report generated: `{report_generated_at}`",
+        "",
+        "Issues:",
+        *(issue_lines or ["- schema inspection failed without structured issue output"]),
+        "",
+        "Expected columns from registry `columns_hint`:",
+        *(f"- `{name}`" for name in expected),
+        "",
+        "Observed schema:",
+        *(current_lines or ["- unavailable"]),
+        "",
+        "Next step:",
+        "- If upstream changed intentionally, update the registry columns/schema and facade SQL.",
+        "- If ODD broke, fix the facade/reader plumbing.",
+    ]
+    if result.get("error"):
+        body.extend(["", "Raw error:", "```", str(result["error"]), "```"])
+    return "\n".join(body).rstrip() + "\n"
+
+
+def _selected_sources(sources: list[Source], source_ids: list[str]) -> list[Source]:
+    if not source_ids:
+        return sources
+    wanted = set(source_ids)
+    return [source for source in sources if source.id in wanted]
+
+
+def _import_duckdb() -> Any:
+    duckdb = importlib.import_module("duckdb")
+    if hasattr(duckdb, "connect"):
+        return duckdb
+
+    # Running repo scripts from the checkout can import the DuckDB git submodule
+    # directory (`./duckdb`) instead of the installed Python wheel. Remove only
+    # the checkout paths long enough to import the wheel, then restore sys.path.
+    repo_root = Path(__file__).resolve().parents[1]
+    original_sys_path = list(sys.path)
+    sys.modules.pop("duckdb", None)
+    try:
+        filtered: list[str] = []
+        for entry in original_sys_path:
+            candidate = Path(entry or os.getcwd()).resolve()
+            if candidate in {repo_root, repo_root / "duckdb"}:
+                continue
+            filtered.append(entry)
+        sys.path = filtered
+        duckdb = importlib.import_module("duckdb")
+    finally:
+        sys.path = original_sys_path
+    if not hasattr(duckdb, "connect"):
+        raise ImportError("installed DuckDB Python package was not found")
+    return duckdb
+
+
+def _auth_available(source: Source) -> bool:
+    env_var = source.auth.get("env_var")
+    if isinstance(env_var, str) and env_var:
+        return bool(os.environ.get(env_var))
+    return False
+
+
+def _table_contract_validation(table: dict[str, Any]) -> dict[str, Any] | None:
+    for validation in _mapping_list(table.get("validations")):
+        if isinstance(validation.get("odd_sql"), str) and validation.get("odd_sql", "").strip():
+            return validation
+    return None
+
+
+def _table_contract_sql(table: dict[str, Any]) -> str | None:
+    validation = _table_contract_validation(table)
+    if not validation:
+        return None
+    return str(validation.get("odd_sql", "")).strip() or None
+
+
+def _status_for_issues(issues: list[ContractIssue]) -> str:
+    if any(issue.severity == "breaking" for issue in issues):
+        return "breaking"
+    if issues:
+        return "info"
+    return "ok"
+
+
+def _result_breaking(result: dict[str, Any]) -> bool:
+    return result.get("status") == "breaking" or any(
+        isinstance(issue, dict) and issue.get("severity") == "breaking"
+        for issue in result.get("issues", [])
+    )
+
+
+def _primary_label(result: dict[str, Any]) -> str:
+    issues = result.get("issues", []) if isinstance(result.get("issues"), list) else []
+    for issue in issues:
+        if isinstance(issue, dict) and issue.get("classification"):
+            return str(issue["classification"])
+    return "schema-changed"
+
+
+def _find_issue_number(title: str, *, repo: str | None = None) -> int | None:
+    args = ["issue", "list", "--state", "open", "--label", CONTRACT_LABEL, "--json", "number,title", "--limit", "100"]
+    output = _gh(args, repo=repo)
+    issues = json.loads(output or "[]")
+    for issue in issues:
+        if isinstance(issue, dict) and issue.get("title") == title:
+            return int(issue["number"])
+    return None
+
+
+def _gh(args: list[str], *, repo: str | None = None, input_text: str | None = None) -> str:
+    command = ["gh", *args]
+    if repo:
+        command.extend(["--repo", repo])
+    completed = subprocess.run(
+        command,
+        input=input_text,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return completed.stdout
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
