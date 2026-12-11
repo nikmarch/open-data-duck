@@ -2283,8 +2283,22 @@ def test_project_bls_ces_timeseries_exposes_fixed_api_smoke_facade() -> None:
         "namespace": "odd.bls_ces_timeseries.latest",
         "discover_sql": (
             "SELECT 'series_observations' AS name,\n"
-            "       'read_text' AS reader,\n"
-            "       'https://api.bls.gov/publicAPI/v2/timeseries/data/CEU0000000001?startyear=2024&endyear=2024' AS path;\n"
+            "       'sql' AS reader,\n"
+            "       'WITH raw AS (\n"
+            "          SELECT json(content) AS j\n"
+            "          FROM read_text(''https://api.bls.gov/publicAPI/v2/timeseries/data/CEU0000000001?startyear=2024&endyear=2024'')\n"
+            "        ), observations AS (\n"
+            "          SELECT json_extract_string(j, ''$.Results.series[0].seriesID'') AS series_id,\n"
+            "                 d.value AS observation\n"
+            "          FROM raw,\n"
+            "          UNNEST(json_extract(j, ''$.Results.series[0].data'')::JSON[]) AS d(value)\n"
+            "        )\n"
+            "        SELECT series_id,\n"
+            "               json_extract_string(observation, ''$.year'') AS year,\n"
+            "               json_extract_string(observation, ''$.period'') AS period,\n"
+            "               json_extract_string(observation, ''$.periodName'') AS period_name,\n"
+            "               TRY_CAST(json_extract_string(observation, ''$.value'') AS BIGINT) AS employees_thousands\n"
+            "        FROM observations' AS path;\n"
         ),
     }
     assert table["id"] == "series_observations"
