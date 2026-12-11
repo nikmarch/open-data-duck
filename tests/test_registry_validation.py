@@ -1061,7 +1061,8 @@ def test_known_table_validation_queries_preserve_direct_readers_and_facades() ->
     assert "from odd.noaa_nclimgrid.latest.epinoaa_daily_county" in nclimgrid_sql
 
     fema_public_assistance_sql = all_validation_sql(by_id["fema.openfema.public-assistance-funded-projects"])
-    assert "read_parquet" in fema_public_assistance_sql
+    assert "read_csv" in fema_public_assistance_sql
+    assert "publicassistancefundedprojectsdetails.csv?%24select=" in fema_public_assistance_sql
     assert "from odd.fema.latest.public_assistance_funded_projects" in fema_public_assistance_sql
     assert "federalshareobligated" in fema_public_assistance_sql
 
@@ -2354,8 +2355,22 @@ def test_project_bls_laus_series_observations_exposes_fixed_api_smoke_facade() -
         "namespace": "odd.bls_laus.latest",
         "discover_sql": (
             "SELECT 'series_observations' AS name,\n"
-            "       'read_text' AS reader,\n"
-            "       'https://api.bls.gov/publicAPI/v2/timeseries/data/LASST020000000000003' AS path;\n"
+            "       'sql' AS reader,\n"
+            "       'WITH raw AS (\n"
+            "          SELECT json(content) AS j\n"
+            "          FROM read_text(''https://api.bls.gov/publicAPI/v2/timeseries/data/LASST020000000000003'')\n"
+            "        ), observations AS (\n"
+            "          SELECT json_extract_string(j, ''$.Results.series[0].seriesID'') AS series_id,\n"
+            "                 d.value AS observation\n"
+            "          FROM raw,\n"
+            "          UNNEST(json_extract(j, ''$.Results.series[0].data'')::JSON[]) AS d(value)\n"
+            "        )\n"
+            "        SELECT series_id,\n"
+            "               json_extract_string(observation, ''$.year'') AS year,\n"
+            "               json_extract_string(observation, ''$.period'') AS period,\n"
+            "               json_extract_string(observation, ''$.periodName'') AS period_name,\n"
+            "               TRY_CAST(json_extract_string(observation, ''$.value'') AS DOUBLE) AS unemployment_rate\n"
+            "        FROM observations' AS path;\n"
         ),
     }
     assert table["ref"] == "odd.bls_laus.latest.series_observations"

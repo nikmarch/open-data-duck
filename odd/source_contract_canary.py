@@ -121,25 +121,27 @@ def check_table(
     *,
     install_repository: str | None = DEFAULT_INSTALL_REPOSITORY,
     table_timeout_seconds: int = 120,
+    schema_inspection_attempts: int = 2,
 ) -> TableContractResult:
     table_ref = str(table.get("ref", ""))
     table_id = str(table.get("id", table_ref.rsplit(".", 1)[-1]))
     validation = _table_contract_validation(table)
     validation_id = str(validation.get("id", table_ref)) if validation else table_ref
     expected_columns = sorted(str(name) for name in dict(table.get("columns_hint", {})).keys())
+    validation_sql = str(validation.get("odd_sql", "")) if validation else ""
     sql = _table_contract_schema_sql(table_ref)
     setup_sql = []
     if install_repository:
-        setup_sql.extend(
-            [
-                f"FORCE INSTALL open_data_duck FROM '{install_repository}'",
-                "LOAD open_data_duck",
-                "ATTACH ':memory:' AS odd (TYPE open_data_duck)",
-            ]
-        )
+        setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
+    setup_sql.extend(_setup_statements_from_sql(validation_sql))
 
     try:
-        current_columns = inspect_table_schema_with_timeout(sql, setup_sql=setup_sql, timeout_seconds=table_timeout_seconds)
+        current_columns = inspect_table_schema_with_retries(
+            sql,
+            setup_sql=setup_sql,
+            timeout_seconds=table_timeout_seconds,
+            attempts=schema_inspection_attempts,
+        )
     except Exception as exc:  # noqa: BLE001 - captured in machine-readable report
         return TableContractResult(
             source_id=source.id,
@@ -165,6 +167,24 @@ def check_table(
         current_columns=current_columns,
         issues=issues,
     )
+
+
+def inspect_table_schema_with_retries(
+    sql: str,
+    *,
+    setup_sql: list[str] | None = None,
+    timeout_seconds: int = 120,
+    attempts: int = 2,
+) -> list[SchemaColumn]:
+    last_error: Exception | None = None
+    for _ in range(max(1, attempts)):
+        try:
+            return inspect_table_schema_with_timeout(sql, setup_sql=setup_sql, timeout_seconds=timeout_seconds)
+        except Exception as exc:  # noqa: BLE001 - final failure is reported in the canary result
+            last_error = exc
+    if last_error is None:  # pragma: no cover - max(1, attempts) guarantees at least one try
+        raise RuntimeError("schema inspection failed without an exception")
+    raise last_error
 
 
 def inspect_table_schema_with_timeout(
@@ -369,7 +389,22 @@ def _table_contract_sql(table: dict[str, Any]) -> str | None:
 
 
 def _table_contract_schema_sql(table_ref: str) -> str:
-    return f"SELECT * FROM {table_ref} LIMIT 0;"
+    if not table_ref.strip():
+        raise ValueError("table ref is required for source contract inspection")
+    return "\n".join(
+        [
+            "LOAD open_data_duck;",
+            "ATTACH ':memory:' AS odd (TYPE open_data_duck);",
+            f"SELECT * FROM {table_ref} LIMIT 0",
+        ]
+    )
+
+
+def _setup_statements_from_sql(sql: str) -> list[str]:
+    statements = split_sql_statements(sql)
+    if len(statements) <= 1:
+        return []
+    return statements[:-1]
 
 
 def _status_for_issues(issues: list[ContractIssue]) -> str:

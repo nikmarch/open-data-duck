@@ -47,5 +47,7 @@ def test_census_cartographic_aiannh_boundaries_declares_additive_facade_metadata
         "cb_2025_us_aiannh_500k.zip",
         "american indian, alaska native, and native hawaiian",
         "aiannhns",
+        "namelsad",
+        "geom",
     ]:
         assert fragment in metadata
