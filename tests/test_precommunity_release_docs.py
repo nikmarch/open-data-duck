@@ -133,12 +133,13 @@ def test_readme_keeps_user_first_latest_custom_repository_guidance() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     blocks = fenced_blocks(readme)
 
-    assert "install the latest pre-community extension" in readme
-    assert "temporary DuckDB custom extension repository" in readme
-    assert "always serves the latest published Open Data Duck build" in readme
-    assert "duckdb -unsigned :memory:" in blocks[0]
-    assert f"FORCE INSTALL open_data_duck FROM '{CUSTOM_REPO_URL}';" in blocks[0]
-    assert "LOAD open_data_duck;" in blocks[0]
+    assert "Quick start: install Open Data Duck" in readme
+    assert "INSTALL open_data_duck FROM community;" in blocks[0]
+    assert "install directly from nikmarch's temporary DuckDB custom extension repository" in readme
+    assert "serves the newest published Open Data Duck build" in readme
+    assert "duckdb -unsigned :memory:" in blocks[1]
+    assert f"FORCE INSTALL open_data_duck FROM '{CUSTOM_REPO_URL}';" in blocks[1]
+    assert "LOAD open_data_duck;" in blocks[1]
     assert "open_data_duck: pong" in readme
     assert "Manual GitHub release asset downloads remain available" in readme
     assert "manual release-asset install" in readme.lower()
@@ -157,7 +158,7 @@ def test_readme_keeps_user_first_latest_custom_repository_guidance() -> None:
     assert "<https://" not in readme
     assert "open_data_duck.duckdb_extension" in readme
     assert "unsupported platform" in readme
-    assert "Use `INSTALL open_data_duck FROM community;` only after" in readme
+    assert "use `INSTALL open_data_duck FROM community;` when you want the signed community install path" in readme
 
 
 def test_release_tag_validation_rejects_non_tag_strings() -> None:
