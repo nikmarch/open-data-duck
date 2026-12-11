@@ -2133,10 +2133,20 @@ def test_project_commoncrawl_web_crawl_archives_uses_cdx_index_facade() -> None:
     assert "homepage" not in source
     assert "ai" not in source
     assert source["discovery"]["namespace"] == "odd.commoncrawl.latest"
+    assert "'read_json_auto' AS reader" in source["discovery"]["discover_sql"]
+    assert '"columns"' in source["discovery"]["discover_sql"]
+    assert '"mime-detected":"VARCHAR"' in source["discovery"]["discover_sql"]
+    assert '"offset":"VARCHAR"' in source["discovery"]["discover_sql"]
     assert source["release"]["latest"]["method"] == "static-cdx-index-smoke"
     assert table["id"] == "cdx_index_records"
     assert table["ref"] == "odd.commoncrawl.latest.cdx_index_records"
     assert validation["id"] == table["ref"]
+    assert '"offset"' in validation["direct_sql"]
+    assert '"mime-detected"' in validation["direct_sql"]
+    assert '"offset"' in validation["odd_sql"]
+    assert '"mime-detected"' in validation["odd_sql"]
+    assert "LOAD open_data_duck" in validation["odd_sql"]
+    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck)" in validation["odd_sql"]
     assert "warc" in rendered_metadata
     assert "wet" in rendered_metadata
     assert "wat" in rendered_metadata
