@@ -1409,12 +1409,20 @@ def test_project_cms_medicare_physician_provider_service_uses_dcat_latest_csv_fa
             "LIMIT 1;\n"
         ),
     }
+    expected_contract_columns = set(table["columns_hint"])
+    for sql in (validation["direct_sql"], validation["odd_sql"]):
+        for column in expected_contract_columns:
+            assert column in sql
+        assert "sample_rows" not in sql
+        assert "bene_sum" not in sql
+        assert "ORDER BY Rndrng_NPI, Place_Of_Srvc" in sql
+        assert "LIMIT 25" in sql
+
     assert "hcpcs code" in rendered_metadata
     assert "provider geography" in rendered_metadata
     assert "provider npi" in rendered_metadata
     assert "fee-for-service part b" in rendered_metadata
-    assert "sample_rows=1379" in rendered_metadata
-    assert "bene_sum=114740" in rendered_metadata
+    assert "source-contract columns" in rendered_metadata
 
 
 def test_project_nps_visitor_use_statistics_exposes_bounded_csv_facade_validations() -> None:
