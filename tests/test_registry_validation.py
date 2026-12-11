@@ -1793,6 +1793,11 @@ def test_project_bts_border_crossing_entry_exposes_bounded_socrata_facade_valida
     assert "read_csv_auto('https://data.bts.gov/resource/keg4-3bc2.csv" in validation["direct_sql"]
     assert "FROM odd.bts.latest.border_crossing_entry" in validation["odd_sql"]
     assert "all_varchar = true" in validation["direct_sql"]
+    assert "row_count" not in validation["odd_sql"]
+    assert "total_value" not in validation["odd_sql"]
+    for column in ("border", "port_name", "state", "port_code", "date", "measure", "value", "latitude", "longitude"):
+        assert column in validation["direct_sql"]
+        assert column in validation["odd_sql"]
     assert "border" in table["columns_hint"]
     assert "value" in table["columns_hint"]
     assert any("measure type" in item for item in table["ask_for"])
