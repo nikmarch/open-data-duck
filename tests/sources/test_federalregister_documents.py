@@ -50,6 +50,7 @@ def test_federalregister_documents_declares_bounded_flattened_api_facade() -> No
     ]["discover_sql"]
     assert "unnest(results)" in source["discovery"]["discover_sql"]
     assert "array_to_string(document.agency_names" in source["discovery"]["discover_sql"]
+    assert "chr(59) || '' ''" in source["discovery"]["discover_sql"]
 
     assert table["id"] == "documents"
     assert table["ref"] == "odd.federalregister.latest.documents"
