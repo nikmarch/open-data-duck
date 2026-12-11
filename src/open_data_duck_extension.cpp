@@ -481,6 +481,59 @@ static string RenderSourceSql(const OpenDataSource &source, bool validation) {
 }
 
 //===--------------------------------------------------------------------===//
+// SQL table-reference helpers
+//===--------------------------------------------------------------------===//
+
+static vector<string> DotParts(const string &value) {
+	vector<string> parts;
+	for (auto &part : StringUtil::Split(value, '.')) {
+		parts.push_back(part);
+	}
+	return parts;
+}
+
+static vector<string> QualifiedNameParts(const QualifiedName &name) {
+	vector<string> parts;
+	for (auto &component : name.Path()) {
+		if (!component.empty()) {
+			parts.push_back(component.GetIdentifierName());
+		}
+	}
+	return parts;
+}
+
+static bool IsUnquotedIdentifier(const string &value) {
+	if (value.empty()) {
+		return false;
+	}
+	const auto first = value[0];
+	if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_')) {
+		return false;
+	}
+	for (auto c : value) {
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static string QuoteIdentifierIfNeeded(const string &value) {
+	if (IsUnquotedIdentifier(value)) {
+		return value;
+	}
+	return "\"" + StringUtil::Replace(value, "\"", "\"\"") + "\"";
+}
+
+static string TableReferenceForRelease(const string &tables_namespace, const string &release, const string &table_name) {
+	auto namespace_parts = DotParts(tables_namespace);
+	if (namespace_parts.size() != 3 || release.empty()) {
+		return tables_namespace + "." + table_name;
+	}
+	return namespace_parts[0] + "." + namespace_parts[1] + "." + QuoteIdentifierIfNeeded(release) + "." + table_name;
+}
+
+//===--------------------------------------------------------------------===//
 // Latest release resolution
 //===--------------------------------------------------------------------===//
 
@@ -663,15 +716,17 @@ static string ResolveAuthenticatedSql(ClientContext &context, const OpenDataSour
 //! JSON object of whitelisted named arguments for CSV readers. `table_options_json`
 //! is a source-controlled JSON object of whitelisted session settings ODD applies
 //! before binding the reader, for example `s3_region` for public S3 facade tables.
-static DiscoveredTables DiscoverTables(ClientContext &context, const OpenDataSource &source) {
+static DiscoveredTables DiscoverTables(ClientContext &context, const OpenDataSource &source, const string &release_override = string()) {
 	if (source.tables_discover_sql.empty()) {
 		throw InvalidInputException("open_data_duck: source '%s' has no discovery.discover_sql", source.id);
 	}
 	DiscoveredTables result;
 	auto sql = source.tables_discover_sql;
 	if (StringUtil::Contains(sql, "{release}")) {
-		result.release = ResolveRelease(context, source);
+		result.release = release_override.empty() ? ResolveRelease(context, source) : release_override;
 		sql = StringUtil::Replace(sql, "{release}", result.release);
+	} else if (!release_override.empty()) {
+		result.release = release_override;
 	}
 	const auto cache_key = source.id + "@" + result.release;
 
@@ -1033,7 +1088,7 @@ struct OpenDataTablesGlobalState : public GlobalTableFunctionState {
 // auth_required/auth_status metadata, while direct facade queries raise the setup error.
 static unique_ptr<FunctionData> OpenDataTablesBind(ClientContext &context, TableFunctionBindInput &input,
                                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
-	const char *varchar_columns[] = {"source_id", "table_reference", "reader", "path", "release"};
+	const char *varchar_columns[] = {"source_id", "table_reference", "reader", "path", "release", "source_release", "resolved_table_reference"};
 	for (auto column : varchar_columns) {
 		names.emplace_back(column);
 		return_types.emplace_back(LogicalType::VARCHAR);
@@ -1059,10 +1114,13 @@ static void OpenDataTablesScan(ClientContext &context, TableFunctionInput &data_
 			auto &table = state.discovered.tables[state.table_index++];
 			idx_t col = 0;
 			output.data[col++].Append(Value(state.current_source_id));
-			output.data[col++].Append(Value(state.current_namespace + "." + table.name));
+			auto table_reference = state.current_namespace + "." + table.name;
+			output.data[col++].Append(Value(table_reference));
 			output.data[col++].Append(Value(table.reader));
 			output.data[col++].Append(Value(table.path));
 			output.data[col++].Append(Value(state.current_release));
+			output.data[col++].Append(Value(state.current_release));
+			output.data[col++].Append(Value(TableReferenceForRelease(state.current_namespace, state.current_release, table.name)));
 			output.data[col++].Append(Value::BOOLEAN(state.current_auth_required));
 			output.data[col++].Append(Value(state.current_auth_status));
 			count++;
@@ -1489,27 +1547,42 @@ static unique_ptr<TableRef> OpenDataDuckReplacementScan(ClientContext &context, 
 		return TableFunctionReplacement("open_data_tables", "tables");
 	}
 
-	// odd.<provider>.<version>.<table>: discover the namespace's tables, then bind reader(path).
-	// Several sources may share a namespace (both Census boundary sources use odd.census.latest).
+	// odd.<provider>.<release>.<table>: discover the source's tables, then bind reader(path).
+	// The release segment may be `latest` or a quoted raw upstream release such as "2026-10-21.0".
+	// Use QualifiedName parts instead of splitting GetFullPath() so dots inside quoted identifiers stay intact.
 	string matched_namespace;
 	string wanted;
+	auto parts = QualifiedNameParts(input.name);
 	for (auto &source : GetEmbeddedRegistry()) {
 		if (source.tables_namespace.empty()) {
 			continue;
 		}
-		auto prefix = StringUtil::Lower(source.tables_namespace) + ".";
-		if (!StringUtil::StartsWith(lower_table_name, prefix)) {
+		auto namespace_parts = DotParts(source.tables_namespace);
+		if (parts.size() != 4 || namespace_parts.size() != 3) {
+			continue;
+		}
+		if (StringUtil::Lower(parts[0]) != StringUtil::Lower(namespace_parts[0]) ||
+		    StringUtil::Lower(parts[1]) != StringUtil::Lower(namespace_parts[1])) {
+			continue;
+		}
+		const auto requested_release = parts[2];
+		const auto namespace_release = namespace_parts[2];
+		if (StringUtil::Lower(requested_release) != StringUtil::Lower(namespace_release) &&
+		    StringUtil::Lower(namespace_release) != "latest") {
 			continue;
 		}
 		matched_namespace = source.tables_namespace;
-		wanted = lower_table_name.substr(prefix.size());
+		wanted = StringUtil::Lower(parts[3]);
+		const auto release_override = StringUtil::Lower(requested_release) == StringUtil::Lower(namespace_release)
+		                                  ? string()
+		                                  : requested_release;
 		// Fail fast for key-protected sources before table discovery installs/loads
 		// reader extensions or touches source-controlled API URLs. This gives users
 		// the setup message for any table under the protected namespace.
 		if (source.auth_required && source.auth_type == "api_key") {
 			ResolveSourceAuthValue(context, source);
 		}
-		auto discovered = DiscoverTables(context, source);
+		auto discovered = DiscoverTables(context, source, release_override);
 		for (auto &table : discovered.tables) {
 			if (StringUtil::Lower(table.name) != wanted) {
 				continue;

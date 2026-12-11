@@ -74,7 +74,8 @@ def test_readme_overture_facade_example_uses_exact_table_refs_without_manual_reg
 
     assert "SET s3_region" not in readme
     assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in readme
-    assert "Query `odd.tables` first and copy the `table_reference` exactly" in readme
+    assert "copy either the `table_reference` alias or the `resolved_table_reference` exact-release path" in readme
+    assert 'odd.overturemaps."2026-10-21.0".place' in readme
     assert "Overture facade table names are singular" in readme
     assert "FROM odd.overturemaps.latest.building" in readme
     assert "odd.overturemaps.latest.buildings" not in readme

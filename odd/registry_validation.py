@@ -149,7 +149,7 @@ def _validate_tables(source: dict[str, Any], source_path: str) -> list[Validatio
 def _validation_matches_table_ref(validation_id: str, table_refs: set[str]) -> bool:
     if validation_id in table_refs:
         return True
-    parts = validation_id.split(".")
+    parts = _split_odd_reference(validation_id)
     if len(parts) != 4:
         return False
     _odd, provider, _release, table = parts
@@ -174,8 +174,8 @@ def _validate_validation_pairs(source: dict[str, Any], source_path: str) -> list
             seen_ids.add(validation_id)
             if not validation_id.startswith("odd."):
                 errors.append(ValidationError(f"{validation_path}.id", "must be an ODD table reference"))
-            if not _is_sql_safe_table_reference(validation_id):
-                errors.append(ValidationError(f"{validation_path}.id", "must use SQL-safe odd.<provider>.<release>.<table> identifiers"))
+            if not _is_valid_odd_table_reference(validation_id):
+                errors.append(ValidationError(f"{validation_path}.id", "must be an odd.<provider>.<release>.<table> reference; quote release identifiers that contain punctuation"))
         for field in ("direct_sql", "odd_sql"):
             value = validation.get(field)
             if not isinstance(value, str) or not value.strip():
@@ -187,14 +187,47 @@ def _validate_validation_pairs(source: dict[str, Any], source_path: str) -> list
         if isinstance(direct_sql, str) and "odd." in direct_sql.casefold():
             errors.append(ValidationError(f"{validation_path}.direct_sql", "must be the direct DuckDB control, not an odd.* facade"))
         release = validation.get("release")
-        if isinstance(release, str) and release.strip() and not _is_sql_safe_identifier(release):
-            errors.append(ValidationError(f"{validation_path}.release", "must be SQL-safe; use x instead of punctuation"))
+        if isinstance(release, str) and release.strip() and '"' in release:
+            errors.append(ValidationError(f"{validation_path}.release", "must be the raw upstream release string without SQL identifier quotes"))
     return errors
 
 
-def _is_sql_safe_table_reference(value: str) -> bool:
-    parts = value.split(".")
-    return len(parts) == 4 and parts[0] == "odd" and all(_is_sql_safe_identifier(part) for part in parts[1:])
+def _is_valid_odd_table_reference(value: str) -> bool:
+    parts = _split_odd_reference(value)
+    if len(parts) != 4 or parts[0] != "odd":
+        return False
+    return all(_is_sql_safe_identifier(part) for part in (parts[1], parts[3])) and _is_valid_release_identifier(parts[2])
+
+
+def _split_odd_reference(value: str) -> list[str]:
+    parts: list[str] = []
+    current: list[str] = []
+    quoted = False
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char == '"':
+            if quoted and index + 1 < len(value) and value[index + 1] == '"':
+                current.append('"')
+                index += 2
+                continue
+            quoted = not quoted
+            index += 1
+            continue
+        if char == "." and not quoted:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+        index += 1
+    if quoted:
+        return []
+    parts.append("".join(current))
+    return parts
+
+
+def _is_valid_release_identifier(value: str) -> bool:
+    return bool(value) and '"' not in value
 
 
 def _is_sql_safe_identifier(value: str) -> bool:
