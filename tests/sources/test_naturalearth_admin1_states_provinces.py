@@ -39,6 +39,8 @@ def test_naturalearth_admin1_states_provinces_declares_additive_facade_metadata(
     assert validation["id"] == table["ref"]
     assert validation["source_release"] == "110m"
     assert "ST_Read" in validation["direct_sql"]
+    assert "adm1_code, name, iso_a2, admin, geom" in validation["direct_sql"]
+    assert "adm1_code, name, iso_a2, admin, geom" in validation["odd_sql"]
     assert f"FROM {table['ref']}" in validation["odd_sql"]
     for fragment in [
         "ne_110m_admin_1_states_provinces.zip",
