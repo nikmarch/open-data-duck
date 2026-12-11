@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import odd.source_contract_canary as canary
 from odd.registry_model import Source
 from odd.source_contract_canary import (
     build_report,
@@ -53,6 +54,54 @@ def test_check_table_uses_columns_hint_as_daily_contract() -> None:
 
     assert result.status == "ok"
     assert [column.name for column in result.current_columns] == ["id", "name"]
+
+
+def test_check_table_retries_transient_schema_inspection_failure(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    source = Source(
+        id="local.contract",
+        name="Local contract",
+        status="candidate",
+        source_type="other",
+        authority="Local",
+        license_url="https://example.com/license",
+        attribution="Local fixture.",
+        requirements={},
+        auth={},
+        release={},
+        discovery={"namespace": "odd.local.latest", "discover_sql": "SELECT 1"},
+        tables=[],
+    )
+    table = {
+        "id": "rows",
+        "ref": "odd.local.latest.rows",
+        "description": "Rows.",
+        "columns_hint": {"id": "Identifier."},
+        "validations": [
+            {
+                "id": "odd.local.latest.rows",
+                "odd_sql": "SELECT 1::INTEGER AS id;",
+            }
+        ],
+    }
+    calls = 0
+
+    def flaky_inspection(sql, *, setup_sql=None, timeout_seconds=120):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("temporary GDAL network open failure")
+        assert sql == "SELECT 1::INTEGER AS id;"
+        assert setup_sql == []
+        assert timeout_seconds == 120
+        return [SchemaColumn("id", "INTEGER", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", flaky_inspection)
+
+    result = check_table(source, table, install_repository=None)
+
+    assert calls == 2
+    assert result.status == "ok"
+    assert [column.name for column in result.current_columns] == ["id"]
 
 
 def test_check_table_reports_extra_columns_as_info() -> None:
