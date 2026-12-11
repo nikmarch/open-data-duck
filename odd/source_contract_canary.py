@@ -395,7 +395,7 @@ def _table_contract_schema_sql(table_ref: str) -> str:
         [
             "LOAD open_data_duck;",
             "ATTACH ':memory:' AS odd (TYPE open_data_duck);",
-            f"SELECT * FROM {table_ref}",
+            f"SELECT * FROM {table_ref} LIMIT 0",
         ]
     )
 
