@@ -26,6 +26,46 @@ from odd.registry import (
 )
 
 
+
+
+def split_odd_reference(value: str) -> list[str]:
+    parts: list[str] = []
+    current: list[str] = []
+    quoted = False
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char == '"':
+            if quoted and index + 1 < len(value) and value[index + 1] == '"':
+                current.append('"')
+                index += 2
+                continue
+            quoted = not quoted
+            index += 1
+            continue
+        if char == "." and not quoted:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+        index += 1
+    if quoted:
+        return []
+    parts.append("".join(current))
+    return parts
+
+
+def valid_odd_reference(value: str) -> bool:
+    parts = split_odd_reference(value)
+    return (
+        len(parts) == 4
+        and parts[0] == "odd"
+        and re.fullmatch(r"[a-z0-9_]+", parts[1]) is not None
+        and re.fullmatch(r"[a-z0-9_]+", parts[3]) is not None
+        and bool(parts[2])
+    )
+
+
 VALID_REGISTRY = {
     "sources": [
         {
@@ -401,16 +441,27 @@ def test_validate_registry_rejects_odd_facade_inside_direct_sql(tmp_path: Path) 
     assert any("direct DuckDB control" in error.message for error in errors)
 
 
-def test_validate_registry_rejects_non_sql_safe_release_ids(tmp_path: Path) -> None:
+def test_validate_registry_accepts_quoted_release_ids(tmp_path: Path) -> None:
     registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))
     validation = registry["sources"][0]["tables"][0]["validations"][0]
-    validation["id"] = "odd.example.2026-10-21.rows"
-    validation["release"] = "2026-10-21"
+    validation["id"] = 'odd.example."2026-10-21.0".rows'
+    validation["release"] = "2026-10-21.0"
     registry_path, schema_path = write_registry(tmp_path, registry)
 
     errors = validate_registry(registry_path, schema_path)
 
-    assert any("SQL-safe" in error.message for error in errors)
+    assert not errors
+
+
+def test_validate_registry_rejects_quoted_release_metadata(tmp_path: Path) -> None:
+    registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))
+    validation = registry["sources"][0]["tables"][0]["validations"][0]
+    validation["release"] = '"2026-10-21.0"'
+    registry_path, schema_path = write_registry(tmp_path, registry)
+
+    errors = validate_registry(registry_path, schema_path)
+
+    assert any("raw upstream release string" in error.message for error in errors)
 
 
 def test_validate_registry_reports_schema_errors(tmp_path: Path) -> None:
@@ -946,7 +997,7 @@ def test_seed_validation_pairs_use_odd_ids_and_direct_sql_contract() -> None:
     ]
 
     assert "odd.overturemaps.latest.place" in {validation["id"] for validation in validations}
-    assert "odd.overturemaps.x2026x10x21.place" in {validation["id"] for validation in validations}
+    assert 'odd.overturemaps."2026-10-21.0".place' in {validation["id"] for validation in validations}
     assert "odd.noaa.latest.storm_events_details" in {validation["id"] for validation in validations}
     assert "odd.noaa_nclimgrid.latest.epinoaa_daily_county" in {validation["id"] for validation in validations}
     table_refs = {
@@ -956,14 +1007,16 @@ def test_seed_validation_pairs_use_odd_ids_and_direct_sql_contract() -> None:
         if table.get("ref")
     }
     validated_refs = {
-        validation["id"] if validation["id"] in table_refs else f"odd.{validation['id'].split('.')[1]}.latest.{validation['id'].split('.')[3]}"
+        validation["id"]
+        if validation["id"] in table_refs
+        else f"odd.{split_odd_reference(validation['id'])[1]}.latest.{split_odd_reference(validation['id'])[3]}"
         for validation in validations
     }
     assert table_refs <= validated_refs
 
     for validation in validations:
-        assert re.fullmatch(r"odd\.[a-z0-9_]+\.[a-z0-9x_]+\.[a-z0-9_]+", validation["id"]), validation["id"]
-        validation_parts = validation["id"].split(".")
+        assert valid_odd_reference(validation["id"]), validation["id"]
+        validation_parts = split_odd_reference(validation["id"])
         latest_ref = f"odd.{validation_parts[1]}.latest.{validation_parts[3]}"
         assert validation["id"] in table_refs or latest_ref in table_refs
         assert validation["direct_sql"].strip(), validation["id"]

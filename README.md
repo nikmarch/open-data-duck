@@ -58,7 +58,7 @@ WHERE list_contains(tags, 'buildings')
    OR name ILIKE '%building%';
 
 -- Inspect available data tables (discovered lazily from each source, cached per process).
-SELECT table_reference, reader, path, auth_required, auth_status
+SELECT table_reference, resolved_table_reference, reader, path, auth_required, auth_status
 FROM odd.tables
 WHERE table_reference = 'odd.overturemaps.latest.building';
 
@@ -72,7 +72,7 @@ WHERE bbox.xmin <= -149
 LIMIT 10;
 ```
 
-`odd.index` is the SQL-searchable catalog view. Each source that exposes data tables carries a `namespace` such as `odd.overturemaps.latest`. The native extension exposes the catalog through `ATTACH ... (TYPE open_data_duck)` and resolves `namespace.<table>` references with replacement scans into DuckDB readers. Query `odd.tables` first and copy the `table_reference` exactly; Overture facade table names are singular, for example `place`, `building`, `address`, and `segment`. Keep bbox filters tight; Overture tables are large.
+`odd.index` is the SQL-searchable catalog view. Each source that exposes data tables carries a `namespace` such as `odd.overturemaps.latest`. The native extension exposes the catalog through `ATTACH ... (TYPE open_data_duck)` and resolves `namespace.<table>` references with replacement scans into DuckDB readers. Query `odd.tables` first and copy either the `table_reference` alias or the `resolved_table_reference` exact-release path; quoted release segments such as `"2026-10-21.0"` are normal DuckDB identifiers. Overture facade table names are singular, for example `place`, `building`, `address`, and `segment`. Keep bbox filters tight; Overture tables are large.
 
 ### How `latest` tables are discovered
 
@@ -88,7 +88,7 @@ SET VARIABLE overture_release = '2026-10-21.0';
 SELECT open_data_release('overture.maps.release');  -- 2026-10-21.0
 RESET VARIABLE overture_release;
 SELECT open_data_release('overture.maps.release');  -- resolved from the STAC catalog, then cached
-SELECT table_reference, path FROM odd.tables WHERE source_id = 'overture.maps.release';
+SELECT table_reference, resolved_table_reference, source_release, path FROM odd.tables WHERE source_id = 'overture.maps.release';
 ```
 
 ## Inspect sources and generated SQL
@@ -100,7 +100,7 @@ LOAD open_data_duck;
 
 SELECT id, name, status FROM open_data_sources();
 SELECT id, name, namespace FROM open_data_search('building');
-SELECT table_reference, reader, path, auth_required, auth_status FROM open_data_tables();
+SELECT table_reference, resolved_table_reference, reader, path, auth_required, auth_status FROM open_data_tables();
 SELECT open_data_sql('overture.maps.release');
 SELECT open_data_validation_sql('overture.maps.release');
 ```
@@ -144,7 +144,7 @@ The registry contract uses proof instead of brochure metadata. The old registry 
 
 There is no separate `freshness` contract. If a source needs update logic, keep it in release discovery or a validation pair.
 
-For queryable facade work, prefer table-level validation pairs over extra prose. Each `tables[]` entry can carry `validations` where every validation `id` is the canonical ODD table reference for that table, or a SQL-safe pinned-release version of the same table. The `odd_sql` side is the user-facing example snippet; the `direct_sql` side is only the control query used to prove ODD returns the same data:
+For queryable facade work, prefer table-level validation pairs over extra prose. Each `tables[]` entry can carry `validations` where every validation `id` is the canonical ODD table reference for that table, or a quoted exact-release version of the same table. The `odd_sql` side is the user-facing example snippet; the `direct_sql` side is only the control query used to prove ODD returns the same data:
 
 ```yaml
 tables:
@@ -160,10 +160,10 @@ tables:
         compare: exact
 ```
 
-For pinned releases, keep the ODD path SQL-safe. Use `x` separators instead of punctuation:
+For exact releases, keep the upstream release readable and quote only the identifier segment that DuckDB cannot parse unquoted:
 
 ```sql
-SELECT * FROM odd.overturemaps.x2026x10x21.place;
+SELECT * FROM odd.overturemaps."2026-10-21.0".place;
 ```
 
 The same validation should select the same columns, filters, ordering, and limit in direct SQL and ODD SQL so the result sets can be compared.
