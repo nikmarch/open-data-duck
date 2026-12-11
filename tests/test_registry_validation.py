@@ -2354,8 +2354,22 @@ def test_project_bls_laus_series_observations_exposes_fixed_api_smoke_facade() -
         "namespace": "odd.bls_laus.latest",
         "discover_sql": (
             "SELECT 'series_observations' AS name,\n"
-            "       'read_text' AS reader,\n"
-            "       'https://api.bls.gov/publicAPI/v2/timeseries/data/LASST020000000000003' AS path;\n"
+            "       'sql' AS reader,\n"
+            "       'WITH raw AS (\n"
+            "          SELECT json(content) AS j\n"
+            "          FROM read_text(''https://api.bls.gov/publicAPI/v2/timeseries/data/LASST020000000000003'')\n"
+            "        ), observations AS (\n"
+            "          SELECT json_extract_string(j, ''$.Results.series[0].seriesID'') AS series_id,\n"
+            "                 d.value AS observation\n"
+            "          FROM raw,\n"
+            "          UNNEST(json_extract(j, ''$.Results.series[0].data'')::JSON[]) AS d(value)\n"
+            "        )\n"
+            "        SELECT series_id,\n"
+            "               json_extract_string(observation, ''$.year'') AS year,\n"
+            "               json_extract_string(observation, ''$.period'') AS period,\n"
+            "               json_extract_string(observation, ''$.periodName'') AS period_name,\n"
+            "               TRY_CAST(json_extract_string(observation, ''$.value'') AS DOUBLE) AS unemployment_rate\n"
+            "        FROM observations' AS path;\n"
         ),
     }
     assert table["ref"] == "odd.bls_laus.latest.series_observations"
