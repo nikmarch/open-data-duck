@@ -1,0 +1,83 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: federalregister.documents
+name: Federal Register documents API
+status: candidate
+source_type: other
+authority: Office of the Federal Register, National Archives and Records Administration, and U.S. Government Publishing Office
+license_url: https://www.federalregister.gov/reader-aids/government-policy-and-ofr-procedures/about-this-site#copyright
+attribution: Data provided by the Office of the Federal Register, National Archives and Records Administration, and U.S. Government Publishing Office; verify legally authoritative materials against the official PDF edition on govinfo.gov when needed.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: documents
+  ref: odd.federalregister.latest.documents
+  description: Federal Register documents returned by the public documents API. One row per published document in a bounded latest-documents smoke sample after unnesting the JSON results envelope.
+  columns_hint:
+    document_number: Federal Register document number assigned by the Office of the Federal Register.
+    publication_date: Date the document was published in the Federal Register.
+    type: Document type, such as Rule, Proposed Rule, Notice, or Presidential Document.
+    agencies: Semicolon-separated agency names derived from the API agency_names array.
+    title: Document title as published by FederalRegister.gov.
+    html_url: FederalRegister.gov HTML URL for the document.
+  ask_for:
+  - date range
+  - agency or agency slug
+  - document type such as Rule, Proposed Rule, Notice, or Presidential Document
+  - subject terms or CFR citations
+  - whether official govinfo.gov PDF verification is required
+  warnings:
+  - FederalRegister.gov provides informational XML/HTML renditions; official legal reliance should verify the PDF edition on govinfo.gov.
+  - The API is paginated and supports many filters; this facade is a small fixed latest-documents validation sample until ODD supports parameterized table arguments.
+  - Public-inspection documents are preview material until published; this facade uses the published documents endpoint only.
+  - Preserve OFR/NARA/GPO attribution and cite the selected endpoint, filters, and access date.
+  validations:
+  - id: odd.federalregister.latest.documents
+    description: Compare a bounded Federal Register latest-documents API sample through direct DuckDB JSON SQL and the ODD flattened facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(results) AS document
+        FROM read_json_auto('https://www.federalregister.gov/api/v1/documents.json?per_page=5&order=newest&fields%5B%5D=document_number&fields%5B%5D=publication_date&fields%5B%5D=type&fields%5B%5D=title&fields%5B%5D=agency_names&fields%5B%5D=html_url')
+      )
+      SELECT document.document_number AS document_number,
+             document.publication_date AS publication_date,
+             document.type AS type,
+             array_to_string(document.agency_names, '; ') AS agencies,
+             document.title AS title,
+             document.html_url AS html_url
+      FROM raw
+      ORDER BY document.publication_date DESC, document.document_number;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT document_number, publication_date, type, agencies, title, html_url
+      FROM odd.federalregister.latest.documents
+      ORDER BY publication_date DESC, document_number;
+    compare: exact
+    order_by:
+    - publication_date
+    - document_number
+    limit: 5
+release:
+  latest:
+    method: static-federalregister-api-sample
+    url: https://www.federalregister.gov/api/v1/documents.json
+discovery:
+  namespace: odd.federalregister.latest
+  discover_sql: |
+    SELECT 'documents' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(results) AS document
+              FROM read_json_auto(''https://www.federalregister.gov/api/v1/documents.json?per_page=5&order=newest&fields%5B%5D=document_number&fields%5B%5D=publication_date&fields%5B%5D=type&fields%5B%5D=title&fields%5B%5D=agency_names&fields%5B%5D=html_url'')
+            )
+            SELECT document.document_number AS document_number,
+                   document.publication_date AS publication_date,
+                   document.type AS type,
+                   array_to_string(document.agency_names, chr(59) || '' '') AS agencies,
+                   document.title AS title,
+                   document.html_url AS html_url
+            FROM raw' AS path;
