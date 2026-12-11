@@ -127,7 +127,7 @@ def check_table(
     validation = _table_contract_validation(table)
     validation_id = str(validation.get("id", table_ref)) if validation else table_ref
     expected_columns = sorted(str(name) for name in dict(table.get("columns_hint", {})).keys())
-    sql = str(validation.get("odd_sql", "")) if validation else ""
+    sql = table_schema_contract_sql(table_ref)
     setup_sql = []
     if install_repository:
         setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
@@ -159,6 +159,14 @@ def check_table(
         current_columns=current_columns,
         issues=issues,
     )
+
+
+def table_schema_contract_sql(table_ref: str) -> str:
+    if not table_ref.strip():
+        raise ValueError("table ref is required for source contract inspection")
+    return f"""LOAD open_data_duck;
+ATTACH ':memory:' AS odd (TYPE open_data_duck);
+SELECT * FROM {table_ref} LIMIT 0;"""
 
 
 def inspect_table_schema_with_timeout(

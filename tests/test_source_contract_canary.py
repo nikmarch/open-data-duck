@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import odd.source_contract_canary as canary
 from odd.registry_model import Source
 from odd.source_contract_canary import (
     build_report,
@@ -7,9 +8,17 @@ from odd.source_contract_canary import (
     compare_table_columns,
     issue_body,
     issue_title,
+    table_schema_contract_sql,
 )
 from odd.schema_manifest import SchemaColumn
 
+
+def test_table_schema_contract_sql_targets_facade_ref() -> None:
+    sql = table_schema_contract_sql('odd.overturemaps."2026-10-21.0".place')
+
+    assert "LOAD open_data_duck" in sql
+    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck)" in sql
+    assert 'SELECT * FROM odd.overturemaps."2026-10-21.0".place LIMIT 0' in sql
 
 def test_compare_table_columns_flags_missing_expected_column() -> None:
     issues = compare_table_columns(
@@ -21,7 +30,15 @@ def test_compare_table_columns_flags_missing_expected_column() -> None:
     assert all(issue.severity == "breaking" for issue in issues)
 
 
-def test_check_table_uses_columns_hint_as_daily_contract() -> None:
+def test_check_table_inspects_facade_schema_not_validation_projection(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    inspected_sql = ""
+
+    def fake_inspect(sql: str, **_kwargs) -> list[SchemaColumn]:  # type: ignore[no-untyped-def]
+        nonlocal inspected_sql
+        inspected_sql = sql
+        return [SchemaColumn("id", "INTEGER", nullable=True), SchemaColumn("name", "VARCHAR", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", fake_inspect)
     source = Source(
         id="local.contract",
         name="Local contract",
@@ -44,7 +61,7 @@ def test_check_table_uses_columns_hint_as_daily_contract() -> None:
         "validations": [
             {
                 "id": "odd.local.latest.rows",
-                "odd_sql": "SELECT 1::INTEGER AS id, 'a'::VARCHAR AS name;",
+                "odd_sql": "SELECT count(*) AS row_count FROM odd.local.latest.rows;",
             }
         ],
     }
@@ -53,9 +70,19 @@ def test_check_table_uses_columns_hint_as_daily_contract() -> None:
 
     assert result.status == "ok"
     assert [column.name for column in result.current_columns] == ["id", "name"]
+    assert "SELECT * FROM odd.local.latest.rows LIMIT 0" in inspected_sql
+    assert "row_count" not in inspected_sql
 
 
-def test_check_table_reports_extra_columns_as_info() -> None:
+def test_check_table_reports_extra_columns_as_info(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(
+        canary,
+        "inspect_table_schema_with_timeout",
+        lambda *_args, **_kwargs: [
+            SchemaColumn("id", "INTEGER", nullable=True),
+            SchemaColumn("name", "VARCHAR", nullable=True),
+        ],
+    )
     source = Source(
         id="local.contract",
         name="Local contract",
@@ -89,7 +116,12 @@ def test_check_table_reports_extra_columns_as_info() -> None:
     assert [(issue.severity, issue.classification) for issue in result.issues] == [("info", "added-column")]
 
 
-def test_build_report_skips_metadata_only_sources(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_build_report_skips_metadata_only_sources(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(
+        canary,
+        "inspect_table_schema_with_timeout",
+        lambda *_args, **_kwargs: [SchemaColumn("id", "INTEGER", nullable=True)],
+    )
     registry = tmp_path / "sources.yml"
     registry.write_text(
         """
