@@ -9,13 +9,14 @@ The daily GitHub Action runs `scripts/source_contract_canary.py`.
 For each queryable candidate/verified source table with a table validation pair, it:
 
 - installs the latest published Open Data Duck extension from the GitHub Pages extension repository
-- binds `SELECT * FROM <table ref>` through the attached ODD catalog to inspect the facade table schema
+- runs validation `odd_sql` setup statements, such as `LOAD` / `ATTACH`, needed for the table facade
+- binds `SELECT * FROM <table ref>` to inspect the facade table schema
 - compares the observed facade columns against registry `columns_hint`
 - treats missing expected columns as breaking
 - treats extra observed columns as informational
 - creates, updates, or closes one GitHub issue per broken source/table
 
-The daily check intentionally uses schema binding on the table facade, not broad row scans or validation aggregate output.
+The daily check intentionally uses schema binding against the table facade, not broad row scans or validation aggregate output.
 
 Skipped by design:
 

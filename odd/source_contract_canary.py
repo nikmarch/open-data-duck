@@ -127,10 +127,12 @@ def check_table(
     validation = _table_contract_validation(table)
     validation_id = str(validation.get("id", table_ref)) if validation else table_ref
     expected_columns = sorted(str(name) for name in dict(table.get("columns_hint", {})).keys())
+    validation_sql = str(validation.get("odd_sql", "")) if validation else ""
     sql = _table_contract_schema_sql(table_ref)
     setup_sql = []
     if install_repository:
         setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
+    setup_sql.extend(_setup_statements_from_sql(validation_sql))
 
     try:
         current_columns = inspect_table_schema_with_timeout(sql, setup_sql=setup_sql, timeout_seconds=table_timeout_seconds)
@@ -363,6 +365,8 @@ def _table_contract_sql(table: dict[str, Any]) -> str | None:
 
 
 def _table_contract_schema_sql(table_ref: str) -> str:
+    if not table_ref.strip():
+        raise ValueError("table ref is required for source contract inspection")
     return "\n".join(
         [
             "LOAD open_data_duck;",
@@ -370,6 +374,13 @@ def _table_contract_schema_sql(table_ref: str) -> str:
             f"SELECT * FROM {table_ref}",
         ]
     )
+
+
+def _setup_statements_from_sql(sql: str) -> list[str]:
+    statements = split_sql_statements(sql)
+    if len(statements) <= 1:
+        return []
+    return statements[:-1]
 
 
 def _status_for_issues(issues: list[ContractIssue]) -> str:

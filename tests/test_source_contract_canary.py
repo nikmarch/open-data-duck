@@ -67,7 +67,8 @@ def test_check_table_uses_table_ref_as_daily_contract(monkeypatch: Any) -> None:
 
 def test_check_table_reports_extra_columns_as_info(monkeypatch: Any) -> None:
     def fake_inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
-        assert "FROM odd.local.latest.rows" in sql
+        assert "FROM rows" in sql
+        assert setup_sql == ["CREATE TEMP VIEW rows AS SELECT 1::INTEGER AS id, 'a'::VARCHAR AS name"]
         return [SchemaColumn("id", "INTEGER", nullable=True), SchemaColumn("name", "VARCHAR", nullable=True)]
 
     monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", fake_inspect)
@@ -87,13 +88,16 @@ def test_check_table_reports_extra_columns_as_info(monkeypatch: Any) -> None:
     )
     table = {
         "id": "rows",
-        "ref": "odd.local.latest.rows",
+        "ref": "rows",
         "description": "Rows.",
         "columns_hint": {"id": "Identifier."},
         "validations": [
             {
                 "id": "odd.local.latest.rows",
-                "odd_sql": "SELECT 1::INTEGER AS id, 'a'::VARCHAR AS name;",
+                "odd_sql": """
+                    CREATE TEMP VIEW rows AS SELECT 1::INTEGER AS id, 'a'::VARCHAR AS name;
+                    SELECT count(*) AS row_count FROM rows;
+                """,
             }
         ],
     }
@@ -138,13 +142,15 @@ sources:
       discover_sql: SELECT 1
     tables:
       - id: rows
-        ref: odd.local.latest.rows
+        ref: rows
         description: Rows.
         columns_hint:
           id: Identifier.
         validations:
           - id: odd.local.latest.rows
-            odd_sql: SELECT 1::INTEGER AS id;
+            odd_sql: |
+              CREATE TEMP VIEW rows AS SELECT 1::INTEGER AS id;
+              SELECT count(*) AS row_count FROM rows;
 """.strip(),
         encoding="utf-8",
     )
