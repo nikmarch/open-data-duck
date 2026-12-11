@@ -47,7 +47,7 @@ def _validate_hygiene(registry: dict[str, Any]) -> list[ValidationError]:
         errors.extend(_validate_queryable_contract(source, source_path))
         for table_index, table in enumerate(_mapping_list(source.get("tables"))):
             table_id = table.get("id", table_index)
-            errors.extend(_validate_validation_pairs(table, f"{source_path}.tables[{table_index}]({table_id})"))
+            errors.extend(_validate_validation_pairs(source, table, f"{source_path}.tables[{table_index}]({table_id})"))
     return errors
 
 
@@ -156,10 +156,11 @@ def _validation_matches_table_ref(validation_id: str, table_refs: set[str]) -> b
     return f"odd.{provider}.latest.{table}" in table_refs
 
 
-def _validate_validation_pairs(source: dict[str, Any], source_path: str) -> list[ValidationError]:
-    validations = source.get("validations", [])
+def _validate_validation_pairs(source: dict[str, Any], table: dict[str, Any], source_path: str) -> list[ValidationError]:
+    validations = table.get("validations", [])
     if validations is None or not isinstance(validations, list):
         return []
+    dynamic_latest = _has_dynamic_latest_release(source)
     errors: list[ValidationError] = []
     seen_ids: set[str] = set()
     for index, validation in enumerate(validations):
@@ -189,7 +190,25 @@ def _validate_validation_pairs(source: dict[str, Any], source_path: str) -> list
         release = validation.get("release")
         if isinstance(release, str) and release.strip() and '"' in release:
             errors.append(ValidationError(f"{validation_path}.release", "must be the raw upstream release string without SQL identifier quotes"))
+        if dynamic_latest and release == "latest":
+            source_release = validation.get("source_release")
+            source_release_floats = validation.get("source_release_floats") is True
+            if not (isinstance(source_release, str) and source_release.strip()) and not source_release_floats:
+                errors.append(
+                    ValidationError(
+                        validation_path,
+                        "dynamic latest validations must declare source_release or source_release_floats: true",
+                    )
+                )
     return errors
+
+
+def _has_dynamic_latest_release(source: dict[str, Any]) -> bool:
+    release = source.get("release")
+    if not isinstance(release, dict):
+        return False
+    latest = release.get("latest")
+    return isinstance(latest, dict) and isinstance(latest.get("resolve_sql"), str) and bool(latest["resolve_sql"].strip())
 
 
 def _is_valid_odd_table_reference(value: str) -> bool:

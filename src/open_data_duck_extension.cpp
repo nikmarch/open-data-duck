@@ -353,9 +353,21 @@ static void JsonFirstValidationPair(const JSONValue &source_value, OpenDataSourc
 			if (validation_id.empty()) {
 				validation_id = source.id;
 			}
+			auto release = Stripped(JsonString(validation_value, "release"));
+			auto source_release = Stripped(JsonString(validation_value, "source_release"));
+			vector<string> metadata_lines;
+			if (!release.empty()) {
+				metadata_lines.push_back("-- release: " + release);
+			}
+			if (!source_release.empty()) {
+				metadata_lines.push_back("-- source_release: " + source_release);
+			} else if (JsonBoolean(validation_value, "source_release_floats")) {
+				metadata_lines.push_back("-- source_release: intentionally floating");
+			}
+			auto metadata = metadata_lines.empty() ? string() : StringUtil::Join(metadata_lines, "\n") + "\n";
 			source.example_query = odd_sql;
-			source.validation_query = "-- direct DuckDB control for " + validation_id + "\n" + direct_sql +
-			                          "\n\n-- ODD facade example for " + validation_id + "\n" + odd_sql;
+			source.validation_query = "-- direct DuckDB control for " + validation_id + "\n" + metadata + direct_sql +
+			                          "\n\n-- ODD facade example for " + validation_id + "\n" + metadata + odd_sql;
 			found = true;
 		});
 	});
