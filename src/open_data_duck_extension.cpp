@@ -1526,9 +1526,14 @@ static void ApplyTableOptions(ClientContext &context, const string &source_id, c
 			throw InvalidInputException("open_data_duck: source '%s' table '%s' declares s3_region for non-S3 path", source_id,
 			                            table.name);
 		}
-		auto result = context.Query("CREATE OR REPLACE TEMP SECRET " + TableSecretName(source_id, table.name) +
-		                            " (TYPE S3, PROVIDER config, REGION '" + region + "', SCOPE '" + scope + "')",
-		                            QueryParameters());
+		// This runs inside the replacement scan, while the binder still holds the
+		// calling context's lock. Querying through that same context would wait on
+		// its own lock forever, so run the secret statement on a fresh connection.
+		// TEMP secrets live in the database instance, not the connection, so the
+		// calling session still sees the region when it binds the reader.
+		Connection connection(DatabaseInstance::GetDatabase(context));
+		auto result = connection.Query("CREATE OR REPLACE TEMP SECRET " + TableSecretName(source_id, table.name) +
+		                               " (TYPE S3, PROVIDER config, REGION '" + region + "', SCOPE '" + scope + "')");
 		if (result->HasError()) {
 			throw InvalidInputException("open_data_duck: could not create S3 region secret for source '%s' table '%s': %s",
 			                            source_id, table.name, result->GetError());
