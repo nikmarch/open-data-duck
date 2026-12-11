@@ -708,6 +708,10 @@ def test_cfpb_consumer_complaints_source_uses_official_api_instead_of_broken_soc
         "direct_sql"
     ]
     assert "FROM odd.cfpb.latest.consumer_complaints" in validation["odd_sql"]
+    assert '"Complaint ID" AS complaint_id' in validation["direct_sql"]
+    assert "submitted_via" in validation["odd_sql"]
+    assert validation["order_by"] == ["complaint_id"]
+    assert validation["limit"] == 25
     assert "all_varchar = true" in validation["direct_sql"]
 
 
