@@ -254,13 +254,30 @@ def test_check_table_attaches_odd_catalog_for_installed_extension(monkeypatch) -
         "sql": "\n".join(
             [
                 "LOAD open_data_duck;",
-                "ATTACH ':memory:' AS odd (TYPE open_data_duck);",
+                "ATTACH IF NOT EXISTS ':memory:' AS odd (TYPE open_data_duck);",
                 "SELECT * FROM odd.local.latest.rows LIMIT 0",
             ]
         ),
         "setup_sql": ["FORCE INSTALL open_data_duck FROM 'https://example.com/extensions'"],
         "timeout_seconds": 30,
     }
+
+
+def test_inspect_table_schema_tolerates_catalog_attached_by_validation_setup() -> None:
+    # Overture-style validations attach `odd` in their own setup statements; the
+    # canary's schema SQL must not fail with "database with name odd already exists".
+    columns = canary.inspect_table_schema(
+        "\n".join(
+            [
+                "ATTACH IF NOT EXISTS ':memory:' AS odd;",
+                "CREATE TABLE odd.rows AS SELECT 1::INTEGER AS id, 'a'::VARCHAR AS name;",
+                "SELECT * FROM odd.rows LIMIT 0",
+            ]
+        ),
+        setup_sql=["ATTACH ':memory:' AS odd"],
+    )
+
+    assert [column.name for column in columns] == ["id", "name"]
 
 
 def test_issue_title_and_body_are_source_table_scoped() -> None:

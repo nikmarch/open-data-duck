@@ -391,10 +391,13 @@ def _table_contract_sql(table: dict[str, Any]) -> str | None:
 def _table_contract_schema_sql(table_ref: str) -> str:
     if not table_ref.strip():
         raise ValueError("table ref is required for source contract inspection")
+    # Validation `odd_sql` setup statements may already attach the ODD catalog;
+    # attaching conditionally keeps those sources from failing with
+    # "database with name odd already exists".
     return "\n".join(
         [
             "LOAD open_data_duck;",
-            "ATTACH ':memory:' AS odd (TYPE open_data_duck);",
+            "ATTACH IF NOT EXISTS ':memory:' AS odd (TYPE open_data_duck);",
             f"SELECT * FROM {table_ref} LIMIT 0",
         ]
     )
