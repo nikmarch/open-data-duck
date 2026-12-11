@@ -127,10 +127,19 @@ def check_table(
     validation = _table_contract_validation(table)
     validation_id = str(validation.get("id", table_ref)) if validation else table_ref
     expected_columns = sorted(str(name) for name in dict(table.get("columns_hint", {})).keys())
-    sql = str(validation.get("odd_sql", "")) if validation else ""
+    if install_repository:
+        sql = f"SELECT * FROM {table_ref} LIMIT 0;"
+    else:
+        sql = str(validation.get("odd_sql", "") if validation else "")
     setup_sql = []
     if install_repository:
-        setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
+        setup_sql.extend(
+            [
+                f"FORCE INSTALL open_data_duck FROM '{install_repository}'",
+                "LOAD open_data_duck",
+                "ATTACH ':memory:' AS odd (TYPE open_data_duck)",
+            ]
+        )
 
     try:
         current_columns = inspect_table_schema_with_timeout(sql, setup_sql=setup_sql, timeout_seconds=table_timeout_seconds)

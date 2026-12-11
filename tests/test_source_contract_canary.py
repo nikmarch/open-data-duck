@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from odd import source_contract_canary as canary
 from odd.registry_model import Source
 from odd.source_contract_canary import (
     build_report,
@@ -133,6 +134,57 @@ sources:
 
     assert report["summary"] == {"breaking": 0, "checked": 1, "info": 0, "ok": 1, "skipped": 0}
     assert report["results"][0]["source_id"] == "local.contract"
+
+
+def test_check_table_attaches_odd_catalog_for_installed_extension(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    captured: dict[str, object] = {}
+
+    def fake_inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        captured["sql"] = sql
+        captured["setup_sql"] = setup_sql
+        captured["timeout_seconds"] = timeout_seconds
+        return [SchemaColumn("id", "INTEGER", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", fake_inspect)
+    source = Source(
+        id="local.contract",
+        name="Local contract",
+        status="candidate",
+        source_type="other",
+        authority="Local",
+        license_url="https://example.com/license",
+        attribution="Local fixture.",
+        requirements={},
+        auth={},
+        release={},
+        discovery={"namespace": "odd.local.latest", "discover_sql": "SELECT 1"},
+        tables=[],
+    )
+    table = {
+        "id": "rows",
+        "ref": "odd.local.latest.rows",
+        "description": "Rows.",
+        "columns_hint": {"id": "Identifier."},
+        "validations": [
+            {
+                "id": "odd.local.latest.rows",
+                "odd_sql": "SELECT id FROM odd.local.latest.rows;",
+            }
+        ],
+    }
+
+    result = check_table(source, table, install_repository="https://example.com/extensions", table_timeout_seconds=30)
+
+    assert result.status == "ok"
+    assert captured == {
+        "sql": "SELECT * FROM odd.local.latest.rows LIMIT 0;",
+        "setup_sql": [
+            "FORCE INSTALL open_data_duck FROM 'https://example.com/extensions'",
+            "LOAD open_data_duck",
+            "ATTACH ':memory:' AS odd (TYPE open_data_duck)",
+        ],
+        "timeout_seconds": 30,
+    }
 
 
 def test_issue_title_and_body_are_source_table_scoped() -> None:
