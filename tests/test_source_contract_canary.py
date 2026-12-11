@@ -345,3 +345,23 @@ def test_issue_title_and_body_are_source_table_scoped() -> None:
     body = issue_body(result, report_generated_at="2026-01-01T00:00:00Z")
     assert "`odd.local.latest.rows`" in body
     assert "missing_table" in body
+
+
+def test_gdal_tls_environment_points_bundled_curl_at_system_ca_bundle(monkeypatch: Any) -> None:
+    monkeypatch.setattr(canary, "find_ca_bundle", lambda: "/etc/ssl/certs/ca-certificates.crt")
+
+    assert canary.gdal_tls_environment({}) == {"CURL_CA_BUNDLE": "/etc/ssl/certs/ca-certificates.crt"}
+
+
+def test_gdal_tls_environment_respects_existing_ca_configuration(monkeypatch: Any) -> None:
+    monkeypatch.setattr(canary, "find_ca_bundle", lambda: "/etc/ssl/certs/ca-certificates.crt")
+
+    assert canary.gdal_tls_environment({"SSL_CERT_FILE": "/custom/ca.pem"}) == {}
+    assert canary.gdal_tls_environment({"CURL_CA_BUNDLE": "/custom/ca.pem"}) == {}
+    assert canary.gdal_tls_environment({"GDAL_CURL_CA_BUNDLE": "/custom/ca.pem"}) == {}
+
+
+def test_gdal_tls_environment_is_empty_without_a_known_bundle(monkeypatch: Any) -> None:
+    monkeypatch.setattr(canary, "find_ca_bundle", lambda: None)
+
+    assert canary.gdal_tls_environment({}) == {}

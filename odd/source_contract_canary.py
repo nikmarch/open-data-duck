@@ -259,9 +259,48 @@ def inspect_table_schema(sql: str, *, setup_sql: list[str] | None = None) -> lis
 
 def _inspect_table_schema_worker(sql: str, setup_sql: list[str], queue: mp.Queue[tuple[str, Any]]) -> None:
     try:
+        os.environ.update(gdal_tls_environment())
         queue.put(("ok", [column.to_dict() for column in inspect_table_schema(sql, setup_sql=setup_sql)]))
     except Exception as exc:  # noqa: BLE001 - serialized back to parent process
         queue.put(("error", str(exc)))
+
+
+# GDAL inside the DuckDB spatial extension bundles its own curl/OpenSSL and does
+# not know the host's CA store. Without a bundle every `/vsicurl/https://` open
+# fails with "Could not open GDAL dataset", which the canary would misreport as a
+# broken upstream source. Point GDAL at the system bundle when nothing is set.
+_CA_BUNDLE_ENV_VARS = ("CURL_CA_BUNDLE", "SSL_CERT_FILE", "GDAL_CURL_CA_BUNDLE")
+_CA_BUNDLE_CANDIDATES = (
+    "/etc/ssl/certs/ca-certificates.crt",  # Debian/Ubuntu
+    "/etc/pki/tls/certs/ca-bundle.crt",  # RHEL/Fedora
+    "/etc/ssl/ca-bundle.pem",  # SUSE
+    "/etc/ssl/cert.pem",  # Alpine/macOS
+)
+
+
+def gdal_tls_environment(environ: dict[str, str] | None = None) -> dict[str, str]:
+    env = os.environ if environ is None else environ
+    if any(env.get(name) for name in _CA_BUNDLE_ENV_VARS):
+        return {}
+    bundle = find_ca_bundle()
+    if bundle is None:
+        return {}
+    return {"CURL_CA_BUNDLE": bundle}
+
+
+def find_ca_bundle() -> str | None:
+    candidates: list[str] = []
+    try:
+        import ssl
+
+        candidates.append(ssl.get_default_verify_paths().openssl_cafile or "")
+    except Exception:  # noqa: BLE001 - fall through to well-known paths
+        pass
+    candidates.extend(_CA_BUNDLE_CANDIDATES)
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return None
 
 
 def compare_table_columns(expected_columns: list[str], current_columns: list[SchemaColumn]) -> list[ContractIssue]:

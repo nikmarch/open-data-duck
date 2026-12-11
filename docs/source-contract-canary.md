@@ -9,6 +9,7 @@ The daily GitHub Action runs `scripts/source_contract_canary.py`.
 For each queryable candidate/verified source table with a table validation pair, it:
 
 - installs the latest published Open Data Duck extension from the GitHub Pages extension repository
+- points GDAL's bundled curl at the system CA bundle (`CURL_CA_BUNDLE`) when no CA variable is set, so `/vsicurl/https://` shapefile facades open on bare runners
 - runs validation `odd_sql` setup statements, such as `LOAD` / `ATTACH`, needed for the table facade
 - loads `open_data_duck` and attaches the ODD catalog in a fresh DuckDB connection
 - binds `SELECT * FROM <table ref> LIMIT 0` to inspect the facade table schema
