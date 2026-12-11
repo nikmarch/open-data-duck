@@ -10,13 +10,13 @@ For each queryable candidate/verified source table with a table validation pair,
 
 - installs the latest published Open Data Duck extension from the GitHub Pages extension repository
 - runs the setup statements from the table's `odd_sql` validation SQL
-- inspects `SELECT * FROM <table ref> LIMIT 0` against the ODD facade table
+- binds `SELECT * FROM <table ref> LIMIT 0` through the attached ODD catalog to inspect the facade table schema
 - compares the observed facade columns against registry `columns_hint`
 - treats missing expected columns as breaking
 - treats extra observed columns as informational
 - creates, updates, or closes one GitHub issue per broken source/table
 
-The daily check intentionally uses schema binding and tiny validation SQL, not broad row scans.
+The daily check intentionally uses schema binding on the table facade, not broad row scans or validation aggregate output.
 
 Skipped by design:
 

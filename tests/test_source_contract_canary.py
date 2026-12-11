@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from typing import Any
+
 from odd.registry_model import Source
+import odd.source_contract_canary as canary
 from odd.source_contract_canary import (
     build_report,
     check_table,
@@ -21,7 +24,14 @@ def test_compare_table_columns_flags_missing_expected_column() -> None:
     assert all(issue.severity == "breaking" for issue in issues)
 
 
-def test_check_table_uses_columns_hint_as_daily_contract() -> None:
+def test_check_table_uses_table_ref_as_daily_contract(monkeypatch: Any) -> None:
+    def fake_inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        assert setup_sql == []
+        assert "FROM odd.local.latest.rows" in sql
+        assert "row_count" not in sql
+        return [SchemaColumn("id", "INTEGER", nullable=True), SchemaColumn("name", "VARCHAR", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", fake_inspect)
     source = Source(
         id="local.contract",
         name="Local contract",
@@ -38,13 +48,13 @@ def test_check_table_uses_columns_hint_as_daily_contract() -> None:
     )
     table = {
         "id": "rows",
-        "ref": "rows",
+        "ref": "odd.local.latest.rows",
         "description": "Rows.",
         "columns_hint": {"id": "Identifier.", "name": "Name."},
         "validations": [
             {
-                "id": "rows",
-                "odd_sql": "CREATE TEMP VIEW rows AS SELECT 1::INTEGER AS id, 'a'::VARCHAR AS name; SELECT count(*) AS row_count FROM rows;",
+                "id": "odd.local.latest.rows",
+                "odd_sql": "LOAD open_data_duck; ATTACH ':memory:' AS odd (TYPE open_data_duck); SELECT count(*) AS row_count FROM odd.local.latest.rows;",
             }
         ],
     }
@@ -55,7 +65,12 @@ def test_check_table_uses_columns_hint_as_daily_contract() -> None:
     assert [column.name for column in result.current_columns] == ["id", "name"]
 
 
-def test_check_table_reports_extra_columns_as_info() -> None:
+def test_check_table_reports_extra_columns_as_info(monkeypatch: Any) -> None:
+    def fake_inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        assert "FROM odd.local.latest.rows" in sql
+        return [SchemaColumn("id", "INTEGER", nullable=True), SchemaColumn("name", "VARCHAR", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", fake_inspect)
     source = Source(
         id="local.contract",
         name="Local contract",
@@ -72,13 +87,13 @@ def test_check_table_reports_extra_columns_as_info() -> None:
     )
     table = {
         "id": "rows",
-        "ref": "rows",
+        "ref": "odd.local.latest.rows",
         "description": "Rows.",
         "columns_hint": {"id": "Identifier."},
         "validations": [
             {
-                "id": "rows",
-                "odd_sql": "CREATE TEMP VIEW rows AS SELECT 1::INTEGER AS id, 'a'::VARCHAR AS name; SELECT count(*) AS row_count FROM rows;",
+                "id": "odd.local.latest.rows",
+                "odd_sql": "LOAD open_data_duck; ATTACH ':memory:' AS odd (TYPE open_data_duck); SELECT count(*) AS row_count FROM odd.local.latest.rows;",
             }
         ],
     }
@@ -89,7 +104,12 @@ def test_check_table_reports_extra_columns_as_info() -> None:
     assert [(issue.severity, issue.classification) for issue in result.issues] == [("info", "added-column")]
 
 
-def test_build_report_skips_metadata_only_sources(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_build_report_skips_metadata_only_sources(tmp_path: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(
+        canary,
+        "inspect_table_schema_with_timeout",
+        lambda sql, *, setup_sql=None, timeout_seconds=120: [SchemaColumn("id", "INTEGER", nullable=True)],
+    )
     registry = tmp_path / "sources.yml"
     registry.write_text(
         """
