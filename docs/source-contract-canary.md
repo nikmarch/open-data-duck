@@ -10,7 +10,7 @@ For each queryable candidate/verified source table with a table validation pair,
 
 - installs the latest published Open Data Duck extension from the GitHub Pages extension repository
 - runs validation `odd_sql` setup statements, such as `LOAD` / `ATTACH`, needed for the table facade
-- loads `open_data_duck` and attaches the ODD catalog in a fresh DuckDB connection
+- loads `open_data_duck` and attaches the ODD catalog in a fresh DuckDB connection (`ATTACH IF NOT EXISTS`, so validation setup that already attached `odd` is not an error)
 - binds `SELECT * FROM <table ref> LIMIT 0` to inspect the facade table schema
 - compares the observed facade columns against registry `columns_hint`
 - treats missing expected columns as breaking
