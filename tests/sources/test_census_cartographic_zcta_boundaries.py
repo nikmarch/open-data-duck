@@ -38,6 +38,8 @@ def test_census_cartographic_zcta_boundaries_declares_additive_facade_metadata()
     assert table["ref"] == "odd.census_cartographic_zcta_boundaries.latest.zcta_boundaries"
     assert validation["id"] == table["ref"]
     assert "ST_Read" in validation["direct_sql"]
+    assert "GEOID20, ZCTA5CE20, NAME20, geom" in validation["direct_sql"]
+    assert "GEOID20, ZCTA5CE20, NAME20, geom" in validation["odd_sql"]
     assert f"FROM {table['ref']}" in validation["odd_sql"]
     for fragment in [
         'cb_2020_us_zcta520_500k.zip',
