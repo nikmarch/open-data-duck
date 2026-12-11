@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from queue import Empty
-from typing import Any
+from typing import Any, MutableMapping
 
 from odd.registry_model import Source, load_sources, _mapping_list
 from odd.schema_manifest import SchemaColumn, canonical_type, split_sql_statements
@@ -19,6 +19,19 @@ from odd.schema_manifest import SchemaColumn, canonical_type, split_sql_statemen
 DUCKDB_HELPERS_PATH = Path(__file__).resolve().parents[1] / "sql" / "open_data_duck.sql"
 DEFAULT_INSTALL_REPOSITORY = "https://nikmarch.github.io/open-data-duck/extensions"
 CONTRACT_LABEL = "source-contract-broken"
+# GDAL inside the DuckDB spatial extension ships its own libcurl whose compiled-in
+# CA path does not exist on Debian/Ubuntu hosts, so `/vsicurl/` HTTPS opens fail
+# with a bare "Could not open GDAL dataset" unless a CA bundle is pointed at
+# explicitly. These env vars are honoured by GDAL's curl HTTP layer.
+GDAL_CA_BUNDLE_ENV_VARS = ("CURL_CA_BUNDLE", "SSL_CERT_FILE")
+SYSTEM_CA_BUNDLE_CANDIDATES = (
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/pki/tls/cacert.pem",
+    "/etc/ssl/cert.pem",
+    "/usr/lib/ssl/cert.pem",
+)
 
 
 @dataclass(frozen=True)
@@ -243,6 +256,7 @@ def inspect_table_schema(sql: str, *, setup_sql: list[str] | None = None) -> lis
     if not statements:
         raise ValueError("SQL must contain at least one statement")
 
+    configure_gdal_ca_bundle()
     connection = duckdb.connect(":memory:", config={"allow_unsigned_extensions": "true"})
     try:
         connection.execute(DUCKDB_HELPERS_PATH.read_text(encoding="utf-8"))
@@ -255,6 +269,27 @@ def inspect_table_schema(sql: str, *, setup_sql: list[str] | None = None) -> lis
         connection.close()
 
     return [SchemaColumn(name=str(row[0]), duckdb_type=canonical_type(str(row[1])), nullable=bool(row[2])) for row in rows]
+
+
+def configure_gdal_ca_bundle(
+    environ: MutableMapping[str, str] | None = None,
+    candidates: tuple[str, ...] = SYSTEM_CA_BUNDLE_CANDIDATES,
+) -> str | None:
+    """Point GDAL's bundled libcurl at the system CA bundle for `/vsicurl/` HTTPS.
+
+    Returns the bundle path that was applied, or None when nothing changed. Any
+    CA variable the caller already exported is respected and left untouched.
+    """
+
+    env = os.environ if environ is None else environ
+    if any(env.get(name) for name in GDAL_CA_BUNDLE_ENV_VARS):
+        return None
+    for candidate in candidates:
+        if Path(candidate).is_file():
+            for name in GDAL_CA_BUNDLE_ENV_VARS:
+                env[name] = candidate
+            return candidate
+    return None
 
 
 def _inspect_table_schema_worker(sql: str, setup_sql: list[str], queue: mp.Queue[tuple[str, Any]]) -> None:
