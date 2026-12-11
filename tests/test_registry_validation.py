@@ -1714,7 +1714,12 @@ def test_project_gdelt_events_uses_zipfs_behind_facade() -> None:
     assert "read_csv_auto('zip://http://data.gdeltproject.org/gdeltv2/20240101000000.export.csv.zip" in validation[
         "direct_sql"
     ].casefold()
+    assert "LOAD open_data_duck;" in validation["odd_sql"]
+    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in validation["odd_sql"]
     assert "FROM odd.gdelt.latest.events" in validation["odd_sql"]
+    assert "Actor1CountryCode" in validation["odd_sql"]
+    assert "ActionGeo_Lat" in validation["odd_sql"]
+    assert "SOURCEURL" in validation["odd_sql"]
     assert "GLOBALEVENTID = 1149157552" in validation["odd_sql"]
     assert "read_csv_auto" in source["discovery"]["discover_sql"]
     assert "zip://http://data.gdeltproject.org/gdeltv2/20240101000000." in source["discovery"]["discover_sql"]
