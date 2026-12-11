@@ -20,6 +20,10 @@ def test_usgs_gnis_domestic_names_pins_the_st_read_layer() -> None:
     assert "'st_read' AS reader" in source["discovery"]["discover_sql"]
     assert "'DomesticNames' AS layer" in source["discovery"]["discover_sql"]
     assert "layer = 'DomesticNames'" in table["validations"][0]["direct_sql"]
+    # The GeoPackage layer exposes its geometry as SHAPE; the canary compares
+    # columns_hint names against the live schema, so `geom` must not come back.
+    assert "SHAPE" in table["columns_hint"]
+    assert "geom" not in table["columns_hint"]
 
 
 def test_replacement_scan_binds_st_read_layer_as_named_argument() -> None:
