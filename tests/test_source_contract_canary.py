@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-import odd.source_contract_canary as canary
+from typing import Any
+
 from odd.registry_model import Source
+import odd.source_contract_canary as canary
 from odd.source_contract_canary import (
     build_report,
     check_table,
@@ -22,7 +24,14 @@ def test_compare_table_columns_flags_missing_expected_column() -> None:
     assert all(issue.severity == "breaking" for issue in issues)
 
 
-def test_check_table_uses_columns_hint_as_daily_contract() -> None:
+def test_check_table_uses_table_ref_as_daily_contract(monkeypatch: Any) -> None:
+    def fake_inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        assert setup_sql == []
+        assert "FROM odd.local.latest.rows" in sql
+        assert "row_count" not in sql
+        return [SchemaColumn("id", "INTEGER", nullable=True), SchemaColumn("name", "VARCHAR", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", fake_inspect)
     source = Source(
         id="local.contract",
         name="Local contract",
@@ -45,7 +54,7 @@ def test_check_table_uses_columns_hint_as_daily_contract() -> None:
         "validations": [
             {
                 "id": "odd.local.latest.rows",
-                "odd_sql": "SELECT 1::INTEGER AS id, 'a'::VARCHAR AS name;",
+                "odd_sql": "SELECT count(*) AS row_count FROM odd.local.latest.rows;",
             }
         ],
     }
@@ -56,7 +65,7 @@ def test_check_table_uses_columns_hint_as_daily_contract() -> None:
     assert [column.name for column in result.current_columns] == ["id", "name"]
 
 
-def test_check_table_retries_transient_schema_inspection_failure(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+def test_check_table_retries_transient_schema_inspection_failure(monkeypatch: Any) -> None:
     source = Source(
         id="local.contract",
         name="Local contract",
@@ -85,12 +94,13 @@ def test_check_table_retries_transient_schema_inspection_failure(monkeypatch) ->
     }
     calls = 0
 
-    def flaky_inspection(sql, *, setup_sql=None, timeout_seconds=120):  # type: ignore[no-untyped-def]
+    def flaky_inspection(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
         nonlocal calls
         calls += 1
         if calls == 1:
             raise RuntimeError("temporary GDAL network open failure")
-        assert sql == "SELECT 1::INTEGER AS id;"
+        assert "FROM odd.local.latest.rows" in sql
+        assert "SELECT 1::INTEGER AS id" not in sql
         assert setup_sql == []
         assert timeout_seconds == 120
         return [SchemaColumn("id", "INTEGER", nullable=True)]
@@ -104,7 +114,12 @@ def test_check_table_retries_transient_schema_inspection_failure(monkeypatch) ->
     assert [column.name for column in result.current_columns] == ["id"]
 
 
-def test_check_table_reports_extra_columns_as_info() -> None:
+def test_check_table_reports_extra_columns_as_info(monkeypatch: Any) -> None:
+    def fake_inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        assert "FROM odd.local.latest.rows" in sql
+        return [SchemaColumn("id", "INTEGER", nullable=True), SchemaColumn("name", "VARCHAR", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", fake_inspect)
     source = Source(
         id="local.contract",
         name="Local contract",
@@ -138,7 +153,12 @@ def test_check_table_reports_extra_columns_as_info() -> None:
     assert [(issue.severity, issue.classification) for issue in result.issues] == [("info", "added-column")]
 
 
-def test_build_report_skips_metadata_only_sources(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_build_report_skips_metadata_only_sources(tmp_path: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(
+        canary,
+        "inspect_table_schema_with_timeout",
+        lambda sql, *, setup_sql=None, timeout_seconds=120: [SchemaColumn("id", "INTEGER", nullable=True)],
+    )
     registry = tmp_path / "sources.yml"
     registry.write_text(
         """

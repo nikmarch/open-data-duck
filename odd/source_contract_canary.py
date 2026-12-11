@@ -128,7 +128,7 @@ def check_table(
     validation = _table_contract_validation(table)
     validation_id = str(validation.get("id", table_ref)) if validation else table_ref
     expected_columns = sorted(str(name) for name in dict(table.get("columns_hint", {})).keys())
-    sql = str(validation.get("odd_sql", "")) if validation else ""
+    sql = _table_contract_schema_sql(table_ref)
     setup_sql = []
     if install_repository:
         setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
@@ -384,6 +384,16 @@ def _table_contract_sql(table: dict[str, Any]) -> str | None:
     if not validation:
         return None
     return str(validation.get("odd_sql", "")).strip() or None
+
+
+def _table_contract_schema_sql(table_ref: str) -> str:
+    return "\n".join(
+        [
+            "LOAD open_data_duck;",
+            "ATTACH ':memory:' AS odd (TYPE open_data_duck);",
+            f"SELECT * FROM {table_ref}",
+        ]
+    )
 
 
 def _status_for_issues(issues: list[ContractIssue]) -> str:
