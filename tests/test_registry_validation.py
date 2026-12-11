@@ -775,6 +775,9 @@ def test_fdic_bankfind_institutions_source_exposes_bounded_csv_facade_validation
         "direct_sql"
     ]
     assert "FROM odd.fdic_bankfind.latest.institutions" in validation["odd_sql"]
+    assert "SELECT name," in validation["odd_sql"]
+    assert "asset_thousands" in validation["odd_sql"]
+    assert "row_count" not in validation["odd_sql"]
     assert "all_varchar = true" in validation["direct_sql"]
 
 
@@ -1793,6 +1796,11 @@ def test_project_bts_border_crossing_entry_exposes_bounded_socrata_facade_valida
     assert "read_csv_auto('https://data.bts.gov/resource/keg4-3bc2.csv" in validation["direct_sql"]
     assert "FROM odd.bts.latest.border_crossing_entry" in validation["odd_sql"]
     assert "all_varchar = true" in validation["direct_sql"]
+    assert "row_count" not in validation["odd_sql"]
+    assert "total_value" not in validation["odd_sql"]
+    for column in ("border", "port_name", "state", "port_code", "date", "measure", "value", "latitude", "longitude"):
+        assert column in validation["direct_sql"]
+        assert column in validation["odd_sql"]
     assert "border" in table["columns_hint"]
     assert "value" in table["columns_hint"]
     assert any("measure type" in item for item in table["ask_for"])
@@ -2283,8 +2291,22 @@ def test_project_bls_ces_timeseries_exposes_fixed_api_smoke_facade() -> None:
         "namespace": "odd.bls_ces_timeseries.latest",
         "discover_sql": (
             "SELECT 'series_observations' AS name,\n"
-            "       'read_text' AS reader,\n"
-            "       'https://api.bls.gov/publicAPI/v2/timeseries/data/CEU0000000001?startyear=2024&endyear=2024' AS path;\n"
+            "       'sql' AS reader,\n"
+            "       'WITH raw AS (\n"
+            "          SELECT json(content) AS j\n"
+            "          FROM read_text(''https://api.bls.gov/publicAPI/v2/timeseries/data/CEU0000000001?startyear=2024&endyear=2024'')\n"
+            "        ), observations AS (\n"
+            "          SELECT json_extract_string(j, ''$.Results.series[0].seriesID'') AS series_id,\n"
+            "                 d.value AS observation\n"
+            "          FROM raw,\n"
+            "          UNNEST(json_extract(j, ''$.Results.series[0].data'')::JSON[]) AS d(value)\n"
+            "        )\n"
+            "        SELECT series_id,\n"
+            "               json_extract_string(observation, ''$.year'') AS year,\n"
+            "               json_extract_string(observation, ''$.period'') AS period,\n"
+            "               json_extract_string(observation, ''$.periodName'') AS period_name,\n"
+            "               TRY_CAST(json_extract_string(observation, ''$.value'') AS BIGINT) AS employees_thousands\n"
+            "        FROM observations' AS path;\n"
         ),
     }
     assert table["id"] == "series_observations"

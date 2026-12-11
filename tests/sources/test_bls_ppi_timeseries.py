@@ -37,7 +37,9 @@ def test_bls_ppi_timeseries_declares_additive_facade_metadata() -> None:
     assert table["ref"] == "odd.bls_ppi_timeseries.latest.series_observations"
     assert validation["id"] == table["ref"]
     assert "read_text('https://api.bls.gov/publicAPI/v2/timeseries/data/WPUFD4" in validation["direct_sql"]
+    assert "json_extract(observation, '$.footnotes') AS footnotes" in validation["direct_sql"]
     assert f"FROM {table['ref']}" in validation["odd_sql"]
+    assert "SELECT series_id, year, period, period_name, value, footnotes" in validation["odd_sql"]
     for fragment in [
         "producer price index",
         "WPUFD4".casefold(),

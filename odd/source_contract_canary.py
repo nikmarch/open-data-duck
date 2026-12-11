@@ -127,10 +127,7 @@ def check_table(
     validation = _table_contract_validation(table)
     validation_id = str(validation.get("id", table_ref)) if validation else table_ref
     expected_columns = sorted(str(name) for name in dict(table.get("columns_hint", {})).keys())
-    if install_repository:
-        sql = f"SELECT * FROM {table_ref} LIMIT 0;"
-    else:
-        sql = str(validation.get("odd_sql", "") if validation else "")
+    sql = _table_contract_schema_sql(table_ref)
     setup_sql = []
     if install_repository:
         setup_sql.extend(
@@ -369,6 +366,10 @@ def _table_contract_sql(table: dict[str, Any]) -> str | None:
     if not validation:
         return None
     return str(validation.get("odd_sql", "")).strip() or None
+
+
+def _table_contract_schema_sql(table_ref: str) -> str:
+    return f"SELECT * FROM {table_ref} LIMIT 0;"
 
 
 def _status_for_issues(issues: list[ContractIssue]) -> str:
