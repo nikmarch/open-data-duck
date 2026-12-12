@@ -1,0 +1,236 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cftc.cot.futures-only-legacy
+name: CFTC Commitments of Traders futures-only legacy annual history
+status: candidate
+source_type: other
+authority: U.S. Commodity Futures Trading Commission (CFTC), Division of Market Oversight
+license_url: https://www.cftc.gov/Privacy/index.htm
+attribution: U.S. Commodity Futures Trading Commission, Commitments of Traders reports (futures-only legacy format); U.S. federal government work in the public domain. Cite the report year and do not imply CFTC endorsement.
+requirements:
+  duckdb_extensions:
+  - name: zipfs
+    repository: community
+tables:
+- id: futures_only
+  ref: odd.cftc_cot.latest.futures_only
+  description: CFTC Commitments of Traders futures-only legacy report rows for one report year. One row is one weekly report (as of Tuesday) for one futures contract market, with open interest and long/short/spreading positions for noncommercial, commercial, total reportable, and nonreportable traders (All / Old / Other crop-year breakdowns), week-over-week changes, percent of open interest, trader counts, and concentration ratios (129 columns, snake_cased and cast from the fixed-width CSV).
+  columns_hint:
+    market_and_exchange_names: Futures contract market and exchange name, for example WHEAT-SRW - CHICAGO BOARD OF TRADE.
+    report_date: Report as-of date (Tuesday), cast to DATE from the YYYY-MM-DD column.
+    report_date_yymmdd: Report as-of date in the legacy YYMMDD text form.
+    cftc_contract_market_code: CFTC contract market code such as 001602; zero-padded text, join key across report years.
+    cftc_market_code_initials: Exchange initials such as CBT or CME.
+    cftc_region_code: CFTC region code.
+    cftc_commodity_code: CFTC commodity code shared by related contract markets.
+    open_interest_all: Total open interest across all crop years, BIGINT.
+    noncommercial_long_all: Noncommercial (speculator) long positions, all crop years.
+    noncommercial_short_all: Noncommercial (speculator) short positions, all crop years.
+    noncommercial_spreading_all: Noncommercial spreading positions, all crop years.
+    commercial_long_all: Commercial (hedger) long positions, all crop years.
+    commercial_short_all: Commercial (hedger) short positions, all crop years.
+    total_reportable_long_all: Total reportable long positions, all crop years.
+    total_reportable_short_all: Total reportable short positions, all crop years.
+    nonreportable_long_all: Nonreportable (small trader) long positions, all crop years.
+    nonreportable_short_all: Nonreportable (small trader) short positions, all crop years.
+    change_open_interest_all: Week-over-week change in open interest, all crop years.
+    pct_oi_noncommercial_long_all: Noncommercial long positions as a percent of open interest, DOUBLE.
+    traders_total_all: Number of reportable traders, all crop years.
+    concentration_net_4_or_less_traders_long_all: Net position share held by the 4 or fewer largest long traders, percent.
+    contract_units: Contract size and unit text, for example CONTRACTS OF 5,000 BUSHELS.
+  ask_for:
+  - report year (ODD pins latest to the most recent complete year; set cftc_cot_report_year to read another year)
+  - market name or CFTC contract market code
+  - whether futures-only legacy categories are enough, or futures-and-options combined / disaggregated / Traders-in-Financial-Futures breakdowns are needed
+  - All, Old, or Other crop-year position columns
+  - limit
+  warnings:
+  - Each report year is one ZIP archive (deacot<YYYY>.zip) with a single annual.txt CSV; ODD reads it with DuckDB community zipfs behind the facade. Do not glob all years in one query.
+  - The facade snake_cases the 129 CFTC column names and casts the fixed-width numeric strings (TRIM then TRY_CAST); codes such as cftc_contract_market_code stay zero-padded text.
+  - latest is pinned to the 2024 closed report year; the current-year archive changes weekly. Pin another year with SET VARIABLE cftc_cot_report_year = '<YYYY>' and read odd.cftc_cot."<YYYY>".futures_only.
+  - Futures-and-options combined (deahistfo<YYYY>.zip), disaggregated, and Traders-in-Financial-Futures archives use different schemas and are not part of this table.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  - "Smoke sample: 2024 archive has 16764 rows, 385 distinct contract market codes, report dates 2024-01-02 through 2024-12-31."
+  validations:
+  - id: odd.cftc_cot.latest.futures_only
+    description: Compare the latest 2024 futures-only legacy report rows for the five lowest contract market codes on the final 2024 report date through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release: '2024'
+    direct_sql: |
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT TRIM("Market and Exchange Names") AS market_and_exchange_names,
+             TRY_CAST(TRIM("As of Date in Form YYYY-MM-DD") AS DATE) AS report_date,
+             TRIM("CFTC Contract Market Code") AS cftc_contract_market_code,
+             TRY_CAST(TRIM("Open Interest (All)") AS BIGINT) AS open_interest_all,
+             TRY_CAST(TRIM("Noncommercial Positions-Long (All)") AS BIGINT) AS noncommercial_long_all,
+             TRY_CAST(TRIM("Noncommercial Positions-Short (All)") AS BIGINT) AS noncommercial_short_all,
+             TRY_CAST(TRIM("Commercial Positions-Long (All)") AS BIGINT) AS commercial_long_all,
+             TRY_CAST(TRIM("Commercial Positions-Short (All)") AS BIGINT) AS commercial_short_all
+      FROM read_csv_auto('zip://https://www.cftc.gov/files/dea/history/deacot2024.zip/annual.txt', header = true, all_varchar = true)
+      ORDER BY report_date DESC, cftc_contract_market_code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT market_and_exchange_names, report_date, cftc_contract_market_code, open_interest_all, noncommercial_long_all, noncommercial_short_all, commercial_long_all, commercial_short_all
+      FROM odd.cftc_cot.latest.futures_only
+      ORDER BY report_date DESC, cftc_contract_market_code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - report_date
+    - cftc_contract_market_code
+    limit: 5
+release:
+  latest:
+    method: static-cftc-cot-annual-zip
+    url: https://www.cftc.gov/files/dea/history/deacot2024.zip
+    resolve_sql: |
+      SELECT '2024' AS release;
+  pinned:
+    duckdb_setting: cftc_cot_report_year
+    example: '2024'
+discovery:
+  namespace: odd.cftc_cot.latest
+  discover_sql: |
+    WITH release AS (SELECT '{release}' AS year)
+    SELECT 'futures_only' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT *
+              FROM read_csv_auto(''zip://https://www.cftc.gov/files/dea/history/deacot' || year || '.zip/annual.txt'', header = true, all_varchar = true)
+            )
+            SELECT TRIM("Market and Exchange Names") AS market_and_exchange_names,
+              TRIM("As of Date in Form YYMMDD") AS report_date_yymmdd,
+              TRY_CAST(TRIM("As of Date in Form YYYY-MM-DD") AS DATE) AS report_date,
+              TRIM("CFTC Contract Market Code") AS cftc_contract_market_code,
+              TRIM("CFTC Market Code in Initials") AS cftc_market_code_initials,
+              TRIM("CFTC Region Code") AS cftc_region_code,
+              TRIM("CFTC Commodity Code") AS cftc_commodity_code,
+              TRY_CAST(TRIM("Open Interest (All)") AS BIGINT) AS open_interest_all,
+              TRY_CAST(TRIM("Noncommercial Positions-Long (All)") AS BIGINT) AS noncommercial_long_all,
+              TRY_CAST(TRIM("Noncommercial Positions-Short (All)") AS BIGINT) AS noncommercial_short_all,
+              TRY_CAST(TRIM("Noncommercial Positions-Spreading (All)") AS BIGINT) AS noncommercial_spreading_all,
+              TRY_CAST(TRIM("Commercial Positions-Long (All)") AS BIGINT) AS commercial_long_all,
+              TRY_CAST(TRIM("Commercial Positions-Short (All)") AS BIGINT) AS commercial_short_all,
+              TRY_CAST(TRIM("Total Reportable Positions-Long (All)") AS BIGINT) AS total_reportable_long_all,
+              TRY_CAST(TRIM("Total Reportable Positions-Short (All)") AS BIGINT) AS total_reportable_short_all,
+              TRY_CAST(TRIM("Nonreportable Positions-Long (All)") AS BIGINT) AS nonreportable_long_all,
+              TRY_CAST(TRIM("Nonreportable Positions-Short (All)") AS BIGINT) AS nonreportable_short_all,
+              TRY_CAST(TRIM("Open Interest (Old)") AS BIGINT) AS open_interest_old,
+              TRY_CAST(TRIM("Noncommercial Positions-Long (Old)") AS BIGINT) AS noncommercial_long_old,
+              TRY_CAST(TRIM("Noncommercial Positions-Short (Old)") AS BIGINT) AS noncommercial_short_old,
+              TRY_CAST(TRIM("Noncommercial Positions-Spreading (Old)") AS BIGINT) AS noncommercial_spreading_old,
+              TRY_CAST(TRIM("Commercial Positions-Long (Old)") AS BIGINT) AS commercial_long_old,
+              TRY_CAST(TRIM("Commercial Positions-Short (Old)") AS BIGINT) AS commercial_short_old,
+              TRY_CAST(TRIM("Total Reportable Positions-Long (Old)") AS BIGINT) AS total_reportable_long_old,
+              TRY_CAST(TRIM("Total Reportable Positions-Short (Old)") AS BIGINT) AS total_reportable_short_old,
+              TRY_CAST(TRIM("Nonreportable Positions-Long (Old)") AS BIGINT) AS nonreportable_long_old,
+              TRY_CAST(TRIM("Nonreportable Positions-Short (Old)") AS BIGINT) AS nonreportable_short_old,
+              TRY_CAST(TRIM("Open Interest (Other)") AS BIGINT) AS open_interest_other,
+              TRY_CAST(TRIM("Noncommercial Positions-Long (Other)") AS BIGINT) AS noncommercial_long_other,
+              TRY_CAST(TRIM("Noncommercial Positions-Short (Other)") AS BIGINT) AS noncommercial_short_other,
+              TRY_CAST(TRIM("Noncommercial Positions-Spreading (Other)") AS BIGINT) AS noncommercial_spreading_other,
+              TRY_CAST(TRIM("Commercial Positions-Long (Other)") AS BIGINT) AS commercial_long_other,
+              TRY_CAST(TRIM("Commercial Positions-Short (Other)") AS BIGINT) AS commercial_short_other,
+              TRY_CAST(TRIM("Total Reportable Positions-Long (Other)") AS BIGINT) AS total_reportable_long_other,
+              TRY_CAST(TRIM("Total Reportable Positions-Short (Other)") AS BIGINT) AS total_reportable_short_other,
+              TRY_CAST(TRIM("Nonreportable Positions-Long (Other)") AS BIGINT) AS nonreportable_long_other,
+              TRY_CAST(TRIM("Nonreportable Positions-Short (Other)") AS BIGINT) AS nonreportable_short_other,
+              TRY_CAST(TRIM("Change in Open Interest (All)") AS BIGINT) AS change_open_interest_all,
+              TRY_CAST(TRIM("Change in Noncommercial-Long (All)") AS BIGINT) AS change_noncommercial_long_all,
+              TRY_CAST(TRIM("Change in Noncommercial-Short (All)") AS BIGINT) AS change_noncommercial_short_all,
+              TRY_CAST(TRIM("Change in Noncommercial-Spreading (All)") AS BIGINT) AS change_noncommercial_spreading_all,
+              TRY_CAST(TRIM("Change in Commercial-Long (All)") AS BIGINT) AS change_commercial_long_all,
+              TRY_CAST(TRIM("Change in Commercial-Short (All)") AS BIGINT) AS change_commercial_short_all,
+              TRY_CAST(TRIM("Change in Total Reportable-Long (All)") AS BIGINT) AS change_total_reportable_long_all,
+              TRY_CAST(TRIM("Change in Total Reportable-Short (All)") AS BIGINT) AS change_total_reportable_short_all,
+              TRY_CAST(TRIM("Change in Nonreportable-Long (All)") AS BIGINT) AS change_nonreportable_long_all,
+              TRY_CAST(TRIM("Change in Nonreportable-Short (All)") AS BIGINT) AS change_nonreportable_short_all,
+              TRY_CAST(TRIM("% of Open Interest (OI) (All)") AS DOUBLE) AS pct_open_interest_all,
+              TRY_CAST(TRIM("% of OI-Noncommercial-Long (All)") AS DOUBLE) AS pct_oi_noncommercial_long_all,
+              TRY_CAST(TRIM("% of OI-Noncommercial-Short (All)") AS DOUBLE) AS pct_oi_noncommercial_short_all,
+              TRY_CAST(TRIM("% of OI-Noncommercial-Spreading (All)") AS DOUBLE) AS pct_oi_noncommercial_spreading_all,
+              TRY_CAST(TRIM("% of OI-Commercial-Long (All)") AS DOUBLE) AS pct_oi_commercial_long_all,
+              TRY_CAST(TRIM("% of OI-Commercial-Short (All)") AS DOUBLE) AS pct_oi_commercial_short_all,
+              TRY_CAST(TRIM("% of OI-Total Reportable-Long (All)") AS DOUBLE) AS pct_oi_total_reportable_long_all,
+              TRY_CAST(TRIM("% of OI-Total Reportable-Short (All)") AS DOUBLE) AS pct_oi_total_reportable_short_all,
+              TRY_CAST(TRIM("% of OI-Nonreportable-Long (All)") AS DOUBLE) AS pct_oi_nonreportable_long_all,
+              TRY_CAST(TRIM("% of OI-Nonreportable-Short (All)") AS DOUBLE) AS pct_oi_nonreportable_short_all,
+              TRY_CAST(TRIM("% of Open Interest (OI)(Old)") AS DOUBLE) AS pct_open_interest_old,
+              TRY_CAST(TRIM("% of OI-Noncommercial-Long (Old)") AS DOUBLE) AS pct_oi_noncommercial_long_old,
+              TRY_CAST(TRIM("% of OI-Noncommercial-Short (Old)") AS DOUBLE) AS pct_oi_noncommercial_short_old,
+              TRY_CAST(TRIM("% of OI-Noncommercial-Spreading (Old)") AS DOUBLE) AS pct_oi_noncommercial_spreading_old,
+              TRY_CAST(TRIM("% of OI-Commercial-Long (Old)") AS DOUBLE) AS pct_oi_commercial_long_old,
+              TRY_CAST(TRIM("% of OI-Commercial-Short (Old)") AS DOUBLE) AS pct_oi_commercial_short_old,
+              TRY_CAST(TRIM("% of OI-Total Reportable-Long (Old)") AS DOUBLE) AS pct_oi_total_reportable_long_old,
+              TRY_CAST(TRIM("% of OI-Total Reportable-Short (Old)") AS DOUBLE) AS pct_oi_total_reportable_short_old,
+              TRY_CAST(TRIM("% of OI-Nonreportable-Long (Old)") AS DOUBLE) AS pct_oi_nonreportable_long_old,
+              TRY_CAST(TRIM("% of OI-Nonreportable-Short (Old)") AS DOUBLE) AS pct_oi_nonreportable_short_old,
+              TRY_CAST(TRIM("% of Open Interest (OI) (Other)") AS DOUBLE) AS pct_open_interest_other,
+              TRY_CAST(TRIM("% of OI-Noncommercial-Long (Other)") AS DOUBLE) AS pct_oi_noncommercial_long_other,
+              TRY_CAST(TRIM("% of OI-Noncommercial-Short (Other)") AS DOUBLE) AS pct_oi_noncommercial_short_other,
+              TRY_CAST(TRIM("% of OI-Noncommercial-Spreading (Other)") AS DOUBLE) AS pct_oi_noncommercial_spreading_other,
+              TRY_CAST(TRIM("% of OI-Commercial-Long (Other)") AS DOUBLE) AS pct_oi_commercial_long_other,
+              TRY_CAST(TRIM("% of OI-Commercial-Short (Other)") AS DOUBLE) AS pct_oi_commercial_short_other,
+              TRY_CAST(TRIM("% of OI-Total Reportable-Long (Other)") AS DOUBLE) AS pct_oi_total_reportable_long_other,
+              TRY_CAST(TRIM("% of OI-Total Reportable-Short (Other)") AS DOUBLE) AS pct_oi_total_reportable_short_other,
+              TRY_CAST(TRIM("% of OI-Nonreportable-Long (Other)") AS DOUBLE) AS pct_oi_nonreportable_long_other,
+              TRY_CAST(TRIM("% of OI-Nonreportable-Short (Other)") AS DOUBLE) AS pct_oi_nonreportable_short_other,
+              TRY_CAST(TRIM("Traders-Total (All)") AS BIGINT) AS traders_total_all,
+              TRY_CAST(TRIM("Traders-Noncommercial-Long (All)") AS BIGINT) AS traders_noncommercial_long_all,
+              TRY_CAST(TRIM("Traders-Noncommercial-Short (All)") AS BIGINT) AS traders_noncommercial_short_all,
+              TRY_CAST(TRIM("Traders-Noncommercial-Spreading (All)") AS BIGINT) AS traders_noncommercial_spreading_all,
+              TRY_CAST(TRIM("Traders-Commercial-Long (All)") AS BIGINT) AS traders_commercial_long_all,
+              TRY_CAST(TRIM("Traders-Commercial-Short (All)") AS BIGINT) AS traders_commercial_short_all,
+              TRY_CAST(TRIM("Traders-Total Reportable-Long (All)") AS BIGINT) AS traders_total_reportable_long_all,
+              TRY_CAST(TRIM("Traders-Total Reportable-Short (All)") AS BIGINT) AS traders_total_reportable_short_all,
+              TRY_CAST(TRIM("Traders-Total (Old)") AS BIGINT) AS traders_total_old,
+              TRY_CAST(TRIM("Traders-Noncommercial-Long (Old)") AS BIGINT) AS traders_noncommercial_long_old,
+              TRY_CAST(TRIM("Traders-Noncommercial-Short (Old)") AS BIGINT) AS traders_noncommercial_short_old,
+              TRY_CAST(TRIM("Traders-Noncommercial-Spreading (Old)") AS BIGINT) AS traders_noncommercial_spreading_old,
+              TRY_CAST(TRIM("Traders-Commercial-Long (Old)") AS BIGINT) AS traders_commercial_long_old,
+              TRY_CAST(TRIM("Traders-Commercial-Short (Old)") AS BIGINT) AS traders_commercial_short_old,
+              TRY_CAST(TRIM("Traders-Total Reportable-Long (Old)") AS BIGINT) AS traders_total_reportable_long_old,
+              TRY_CAST(TRIM("Traders-Total Reportable-Short (Old)") AS BIGINT) AS traders_total_reportable_short_old,
+              TRY_CAST(TRIM("Traders-Total (Other)") AS BIGINT) AS traders_total_other,
+              TRY_CAST(TRIM("Traders-Noncommercial-Long (Other)") AS BIGINT) AS traders_noncommercial_long_other,
+              TRY_CAST(TRIM("Traders-Noncommercial-Short (Other)") AS BIGINT) AS traders_noncommercial_short_other,
+              TRY_CAST(TRIM("Traders-Noncommercial-Spreading (Other)") AS BIGINT) AS traders_noncommercial_spreading_other,
+              TRY_CAST(TRIM("Traders-Commercial-Long (Other)") AS BIGINT) AS traders_commercial_long_other,
+              TRY_CAST(TRIM("Traders-Commercial-Short (Other)") AS BIGINT) AS traders_commercial_short_other,
+              TRY_CAST(TRIM("Traders-Total Reportable-Long (Other)") AS BIGINT) AS traders_total_reportable_long_other,
+              TRY_CAST(TRIM("Traders-Total Reportable-Short (Other)") AS BIGINT) AS traders_total_reportable_short_other,
+              TRY_CAST(TRIM("Concentration-Gross LT = 4 TDR-Long (All)") AS DOUBLE) AS concentration_gross_4_or_less_traders_long_all,
+              TRY_CAST(TRIM("Concentration-Gross LT =4 TDR-Short (All)") AS DOUBLE) AS concentration_gross_4_or_less_traders_short_all,
+              TRY_CAST(TRIM("Concentration-Gross LT =8 TDR-Long (All)") AS DOUBLE) AS concentration_gross_8_or_less_traders_long_all,
+              TRY_CAST(TRIM("Concentration-Gross LT =8 TDR-Short (All)") AS DOUBLE) AS concentration_gross_8_or_less_traders_short_all,
+              TRY_CAST(TRIM("Concentration-Net LT =4 TDR-Long (All)") AS DOUBLE) AS concentration_net_4_or_less_traders_long_all,
+              TRY_CAST(TRIM("Concentration-Net LT =4 TDR-Short (All)") AS DOUBLE) AS concentration_net_4_or_less_traders_short_all,
+              TRY_CAST(TRIM("Concentration-Net LT =8 TDR-Long (All)") AS DOUBLE) AS concentration_net_8_or_less_traders_long_all,
+              TRY_CAST(TRIM("Concentration-Net LT =8 TDR-Short (All)") AS DOUBLE) AS concentration_net_8_or_less_traders_short_all,
+              TRY_CAST(TRIM("Concentration-Gross LT =4 TDR-Long (Old)") AS DOUBLE) AS concentration_gross_4_or_less_traders_long_old,
+              TRY_CAST(TRIM("Concentration-Gross LT =4 TDR-Short (Old)") AS DOUBLE) AS concentration_gross_4_or_less_traders_short_old,
+              TRY_CAST(TRIM("Concentration-Gross LT =8 TDR-Long (Old)") AS DOUBLE) AS concentration_gross_8_or_less_traders_long_old,
+              TRY_CAST(TRIM("Concentration-Gross LT =8 TDR-Short (Old)") AS DOUBLE) AS concentration_gross_8_or_less_traders_short_old,
+              TRY_CAST(TRIM("Concentration-Net LT =4 TDR-Long (Old)") AS DOUBLE) AS concentration_net_4_or_less_traders_long_old,
+              TRY_CAST(TRIM("Concentration-Net LT =4 TDR-Short (Old)") AS DOUBLE) AS concentration_net_4_or_less_traders_short_old,
+              TRY_CAST(TRIM("Concentration-Net LT =8 TDR-Long (Old)") AS DOUBLE) AS concentration_net_8_or_less_traders_long_old,
+              TRY_CAST(TRIM("Concentration-Net LT =8 TDR-Short (Old)") AS DOUBLE) AS concentration_net_8_or_less_traders_short_old,
+              TRY_CAST(TRIM("Concentration-Gross LT =4 TDR-Long (Other)") AS DOUBLE) AS concentration_gross_4_or_less_traders_long_other,
+              TRY_CAST(TRIM("Concentration-Gross LT =4 TDR-Short(Other)") AS DOUBLE) AS concentration_gross_4_or_less_traders_short_other,
+              TRY_CAST(TRIM("Concentration-Gross LT =8 TDR-Long (Other)") AS DOUBLE) AS concentration_gross_8_or_less_traders_long_other,
+              TRY_CAST(TRIM("Concentration-Gross LT =8 TDR-Short(Other)") AS DOUBLE) AS concentration_gross_8_or_less_traders_short_other,
+              TRY_CAST(TRIM("Concentration-Net LT =4 TDR-Long (Other)") AS DOUBLE) AS concentration_net_4_or_less_traders_long_other,
+              TRY_CAST(TRIM("Concentration-Net LT =4 TDR-Short (Other)") AS DOUBLE) AS concentration_net_4_or_less_traders_short_other,
+              TRY_CAST(TRIM("Concentration-Net LT =8 TDR-Long (Other)") AS DOUBLE) AS concentration_net_8_or_less_traders_long_other,
+              TRY_CAST(TRIM("Concentration-Net LT =8 TDR-Short (Other)") AS DOUBLE) AS concentration_net_8_or_less_traders_short_other,
+              TRIM("Contract Units") AS contract_units,
+              TRIM("CFTC Contract Market Code (Quotes)") AS cftc_contract_market_code_quotes,
+              TRIM("CFTC Market Code in Initials (Quotes)") AS cftc_market_code_initials_quotes,
+              TRIM("CFTC Commodity Code (Quotes)") AS cftc_commodity_code_quotes
+            FROM raw' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM release;
