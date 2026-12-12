@@ -61,6 +61,8 @@ def test_crossref_works_declares_bounded_flattened_api_facade() -> None:
     assert "read_json_auto('https://api.crossref.org/works?filter=" in validation["direct_sql"]
     assert "rows=100" in validation["direct_sql"]
     assert "type:journal-article" in validation["direct_sql"]
+    assert "issn:0168-0072" in validation["direct_sql"]
+    assert "issn:0168-0072" in source["discovery"]["discover_sql"]
     assert 'i."is-referenced-by-count" AS is_referenced_by_count' in validation["direct_sql"]
     assert "FROM odd.crossref.latest.works" in validation["odd_sql"]
     assert "ORDER BY doi" in validation["odd_sql"]
