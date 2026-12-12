@@ -1,0 +1,101 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: noaa.nws.active-alerts
+name: NOAA National Weather Service active alerts GeoJSON API
+status: candidate
+source_type: other
+authority: NOAA National Weather Service (NWS), api.weather.gov
+license_url: https://www.weather.gov/disclaimer
+attribution: NOAA National Weather Service, api.weather.gov. Alerts are CAP messages issued by local NWS forecast offices; link back to the alert URL (alert_id) for the authoritative text. The API asks clients to send an identifying User-Agent and keep polling rates reasonable.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: active_alerts
+  ref: odd.nws_alerts.latest.active_alerts
+  description: Currently active NWS watches, warnings, advisories and statements from the api.weather.gov /alerts/active GeoJSON endpoint, flattened to one row per alert feature for a fixed bounded sample (status=actual, message_type=alert, area=AK). The feed is live and changes minute to minute.
+  columns_hint:
+    alert_id: Alert URL and identifier (feature id, https://api.weather.gov/alerts/urn:oid:...); fetch it for the authoritative CAP text.
+    event: NWS event type such as High Wind Warning, Winter Storm Watch or Special Weather Statement.
+    severity: CAP severity (Extreme, Severe, Moderate, Minor, Unknown).
+    certainty: CAP certainty (Observed, Likely, Possible, Unlikely, Unknown).
+    urgency: CAP urgency (Immediate, Expected, Future, Past, Unknown).
+    area_desc: Semicolon-separated human-readable list of affected zones or counties.
+    sender_name: Issuing NWS forecast office, such as NWS Anchorage AK.
+    sent: Time the alert message was sent, cast to VARCHAR from TIMESTAMPTZ (UTC, e.g. 2026-12-12 03:11:00+00).
+    effective: Time the alert became effective, cast to VARCHAR from TIMESTAMPTZ.
+    expires: Time the alert message expires, cast to VARCHAR from TIMESTAMPTZ.
+    ends: Time the hazard ends, cast to VARCHAR from TIMESTAMPTZ; null when the message has no end time.
+    headline: Alert headline as published by the forecast office.
+    description: Full alert description text.
+    ugc_codes: Array of Universal Geographic Codes (zones or counties) from properties.geocode.UGC.
+    affected_zones: Array of api.weather.gov zone URLs; zone polygons live at these URLs because alert geometry is usually null.
+  ask_for:
+  - state or area code (area=XX), zone, or point filter
+  - event types or severity floor
+  - whether expired, updated, or cancelled messages should be included (status, message_type)
+  - whether zone polygons are needed (fetch from affected_zones URLs)
+  warnings:
+  - Live feed; results change minute to minute, so run paired queries in the same session and expect counts to drift.
+  - Always bound requests by area=, zone= or point=; the API rejects unknown query parameters (for example limit returns HTTP 400).
+  - Most alerts carry null geometry; polygons must be fetched from the affected_zones URLs.
+  - Timestamps are TIMESTAMPTZ upstream and are cast to VARCHAR in the facade so Python clients without pytz can read them.
+  - The facade is a fixed bounded sample (status=actual, message_type=alert, area=AK) until ODD supports parameterized table arguments; other areas need the matching filter in a direct read.
+  - NWS asks API clients to send an identifying User-Agent and keep polling rates reasonable; do not poll the facade in tight loops.
+  validations:
+  - id: odd.nws_alerts.latest.active_alerts
+    description: Compare the five most recently sent active Alaska NWS alerts through direct httpfs read_json_auto with unnest(features) and the ODD flattened facade, run in the same session because the feed is live.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT f.id AS alert_id,
+             f.properties.event AS event,
+             f.properties.severity AS severity,
+             f.properties.areaDesc AS area_desc,
+             CAST(f.properties.sent AS VARCHAR) AS sent
+      FROM (
+        SELECT unnest(features) AS f
+        FROM read_json_auto('https://api.weather.gov/alerts/active?status=actual&message_type=alert&area=AK')
+      )
+      ORDER BY sent DESC, alert_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT alert_id, event, severity, area_desc, sent
+      FROM odd.nws_alerts.latest.active_alerts
+      ORDER BY sent DESC, alert_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - sent
+    - alert_id
+    limit: 5
+release:
+  latest:
+    method: static-nws-api-active-alerts-sample
+    url: https://api.weather.gov/alerts/active?status=actual&message_type=alert&area=AK
+discovery:
+  namespace: odd.nws_alerts.latest
+  discover_sql: |
+    SELECT 'active_alerts' AS name,
+           'sql' AS reader,
+           'SELECT f.id AS alert_id,
+                   f.properties.event AS event,
+                   f.properties.severity AS severity,
+                   f.properties.certainty AS certainty,
+                   f.properties.urgency AS urgency,
+                   f.properties.areaDesc AS area_desc,
+                   f.properties.senderName AS sender_name,
+                   CAST(f.properties.sent AS VARCHAR) AS sent,
+                   CAST(f.properties.effective AS VARCHAR) AS effective,
+                   CAST(f.properties.expires AS VARCHAR) AS expires,
+                   CAST(f.properties.ends AS VARCHAR) AS ends,
+                   f.properties.headline AS headline,
+                   f.properties.description AS description,
+                   f.properties.geocode.UGC AS ugc_codes,
+                   f.properties.affectedZones AS affected_zones
+            FROM (
+              SELECT unnest(features) AS f
+              FROM read_json_auto(''https://api.weather.gov/alerts/active?status=actual&message_type=alert&area=AK'')
+            )' AS path;
