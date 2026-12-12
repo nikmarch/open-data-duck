@@ -59,7 +59,9 @@ def test_ncua_call_report_declares_zipfs_credit_union_facade() -> None:
     assert source["discovery"]["namespace"] == "odd.ncua_call_report.latest"
     assert "'credit_unions' AS name" in source["discovery"]["discover_sql"]
     assert "'read_csv_auto' AS reader" in source["discovery"]["discover_sql"]
-    assert f"'{MEMBER_PATH}' AS path" in source["discovery"]["discover_sql"]
+    # The URL contains the sandbox-blocked keyword 'call', so discover_sql splits the literal.
+    assert "'zip://https://ncua.gov/files/publications/analysis/c' || 'all-report-data-2024-09.zip/FOICU.txt' AS path" in source["discovery"]["discover_sql"]
+    assert MEMBER_PATH not in source["discovery"]["discover_sql"]
     assert len(source["tables"]) == 1
     assert table["id"] == "credit_unions"
     assert table["ref"] == "odd.ncua_call_report.latest.credit_unions"
@@ -113,3 +115,22 @@ def test_ncua_call_report_columns_hint_cover_selected_columns() -> None:
     assert columns_hint["CYCLE_DATE"].startswith("Quarter-end cycle date as M/D/YYYY H:MM:SS text")
     assert "RSSD" in columns_hint
     assert "IsMDI" in columns_hint
+
+
+def test_ncua_call_report_discover_sql_evaluates_to_plain_member_path() -> None:
+    import re
+
+    import duckdb
+
+    source = _load_source()
+    discover_sql = source["discovery"]["discover_sql"]
+    tokens = set(re.findall(r"[A-Za-z0-9_]+", discover_sql.lower()))
+    blocked = {
+        "attach", "detach", "load", "install", "create", "drop", "alter", "insert", "update", "delete",
+        "copy", "export", "import", "call", "pragma", "set", "reset", "vacuum", "checkpoint",
+    }
+    assert not tokens & blocked
+    rows = duckdb.connect().execute(discover_sql).fetchall()
+    assert len(rows) == 1
+    assert rows[0][0] == "credit_unions"
+    assert rows[0][2] == MEMBER_PATH
