@@ -1,0 +1,100 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: marinecadastre.ais
+name: MarineCadastre USCG AIS daily vessel position ZIP/CSV archives
+status: candidate
+source_type: other
+authority: U.S. Coast Guard Navigation Center AIS data, processed and published by NOAA Office for Coastal Management and BOEM through MarineCadastre.gov
+license_url: https://marinecadastre.gov/ais/
+attribution: Automatic Identification System (AIS) data, U.S. Coast Guard Navigation Center, processed by NOAA Office for Coastal Management and BOEM, MarineCadastre.gov; vessel identity fields are as broadcast by vessels and are not verified by the publisher.
+requirements:
+  duckdb_extensions:
+  - name: zipfs
+    repository: community
+tables:
+- id: vessel_positions_daily
+  ref: odd.marinecadastre.latest.vessel_positions_daily
+  description: USCG AIS vessel position reports for one UTC day, read from the daily MarineCadastre ZIP/CSV archive. One row is one AIS position report (one vessel broadcast at one timestamp) received by USCG terrestrial receivers in U.S. waters, with MMSI, UTC timestamp, position, speed, course, heading, self-reported vessel identity and dimensions, navigation status, cargo code, and transceiver class.
+  columns_hint:
+    MMSI: Maritime Mobile Service Identity of the broadcasting vessel; the vessel key within a day.
+    BaseDateTime: UTC timestamp of the position report, parsed as TIMESTAMP.
+    LAT: Latitude in decimal degrees (WGS84).
+    LON: Longitude in decimal degrees (WGS84).
+    SOG: Speed over ground in knots.
+    COG: Course over ground in degrees; 360 means not available.
+    Heading: True heading in degrees; 511 means not available.
+    VesselName: Self-reported vessel name; may be blank.
+    IMO: Self-reported IMO number as text such as IMO9935492; may be blank.
+    CallSign: Self-reported radio call sign; may be blank.
+    VesselType: AIS ship-type code (for example 30 fishing, 31-32 towing, 60-69 passenger, 70-79 cargo, 80-89 tanker); may be blank.
+    Status: AIS navigation status code (0 under way using engine, 1 at anchor, 5 moored, 15 undefined); may be blank.
+    Length: Vessel length in meters as self-reported; may be blank.
+    Width: Vessel width in meters as self-reported; may be blank.
+    Draft: Vessel draft in meters as self-reported; may be blank.
+    Cargo: AIS cargo type code; may be blank.
+    TransceiverClass: AIS transceiver class, A or B.
+  ask_for:
+  - UTC day as YYYY-MM-DD (one archive per day; the facade pins 2018-04-05 and SET VARIABLE marinecadastre_ais_day = 'YYYY-MM-DD' selects another published day)
+  - bounding box, MMSI, or IMO list to narrow the scan
+  - vessel type codes, transceiver class, or navigation status of interest
+  - whether position reports or a per-vessel aggregate is needed
+  - an explicit row cap, because a normal daily archive holds tens of millions of position reports
+  warnings:
+  - "The default facade pins a single small published day (2018-04-05, 671127 position reports, 11268 vessels) so validation stays fast; a typical day is 100-400 MB compressed with tens of millions of rows."
+  - "Pick another day with SET VARIABLE marinecadastre_ais_day = 'YYYY-MM-DD' or the quoted exact-release ref odd.marinecadastre.\"2023-01-01\".vessel_positions_daily; days from 2015 through 2023 share this 17-column layout. Years 2014 and earlier used a zone-based layout with different columns, and 2024 files were listed but returned HTTP 404 when checked."
+  - "The daily archive is a ZIP with one deflate-compressed CSV member; ODD reads it through DuckDB community zipfs. The member is not seekable, so LIMIT does not avoid streaming the archive: a full-size day takes about three to four minutes before the first rows arrive and any filter scans the whole file."
+  - "Heading 511, COG 360, and Status 15 are AIS not-available sentinels. VesselName, IMO, CallSign, VesselType, Length, Width, Draft, and Cargo are self-reported by the vessel and may be blank or wrong."
+  - U.S. government work published by NOAA and BOEM with no use restrictions stated; attribute MarineCadastre.gov and the U.S. Coast Guard Navigation Center.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  validations:
+  - id: odd.marinecadastre.latest.vessel_positions_daily
+    description: Compare position-report counts, distinct vessels, and the first/last report timestamps of the fixed 2018-04-05 daily AIS archive through direct zipfs CSV SQL and the ODD facade.
+    release: latest
+    source_release: '2018-04-05'
+    direct_sql: |
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT count(*) AS position_reports,
+             count(DISTINCT MMSI) AS vessels,
+             min(BaseDateTime) AS first_report,
+             max(BaseDateTime) AS last_report
+      FROM read_csv('zip://https://coast.noaa.gov/htdata/CMSP/AISDataHandler/2018/AIS_2018_04_05.zip/AIS_2018_04_05.csv', header = true, columns = {
+        'MMSI': 'BIGINT', 'BaseDateTime': 'TIMESTAMP', 'LAT': 'DOUBLE', 'LON': 'DOUBLE', 'SOG': 'DOUBLE', 'COG': 'DOUBLE', 'Heading': 'DOUBLE',
+        'VesselName': 'VARCHAR', 'IMO': 'VARCHAR', 'CallSign': 'VARCHAR', 'VesselType': 'INTEGER', 'Status': 'INTEGER',
+        'Length': 'DOUBLE', 'Width': 'DOUBLE', 'Draft': 'DOUBLE', 'Cargo': 'INTEGER', 'TransceiverClass': 'VARCHAR'
+      });
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS position_reports,
+             count(DISTINCT MMSI) AS vessels,
+             min(BaseDateTime) AS first_report,
+             max(BaseDateTime) AS last_report
+      FROM odd.marinecadastre.latest.vessel_positions_daily;
+    compare: exact
+    order_by:
+    - position_reports
+    limit: 1
+release:
+  latest:
+    method: static-daily-zip-member
+    url: https://coast.noaa.gov/htdata/CMSP/AISDataHandler/2018/AIS_2018_04_05.zip
+    resolve_sql: |
+      SELECT '2018-04-05' AS release;
+  pinned:
+    duckdb_setting: marinecadastre_ais_day
+    example: '2018-04-05'
+discovery:
+  namespace: odd.marinecadastre.latest
+  discover_sql: |
+    WITH release AS (
+      SELECT '{release}' AS day,
+             substr('{release}', 1, 4) AS year,
+             replace('{release}', '-', '_') AS file_day
+    )
+    SELECT 'vessel_positions_daily' AS name,
+           'read_csv' AS reader,
+           'zip://https://coast.noaa.gov/htdata/CMSP/AISDataHandler/' || year || '/AIS_' || file_day || '.zip/AIS_' || file_day || '.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"MMSI":"BIGINT","BaseDateTime":"TIMESTAMP","LAT":"DOUBLE","LON":"DOUBLE","SOG":"DOUBLE","COG":"DOUBLE","Heading":"DOUBLE","VesselName":"VARCHAR","IMO":"VARCHAR","CallSign":"VARCHAR","VesselType":"INTEGER","Status":"INTEGER","Length":"DOUBLE","Width":"DOUBLE","Draft":"DOUBLE","Cargo":"INTEGER","TransceiverClass":"VARCHAR"}}' AS reader_options
+    FROM release;
