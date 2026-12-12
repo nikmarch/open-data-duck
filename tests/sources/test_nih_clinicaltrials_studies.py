@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from odd.registry import load_registry
@@ -8,17 +9,18 @@ from odd.registry import load_registry
 REGISTRY_PATH = Path("registry/sources.yml")
 SAMPLE_URL = "https://clinicaltrials.gov/api/v2/studies?format=csv&pageSize=100&query.cond=Hantavirus"
 SELECTED_COLUMNS = ["nct_id", "study_status", "study_type", "phases", "enrollment", "sponsor"]
-CSV_HEADER_ALIASES = {
-    '"NCT Number" AS nct_id': "nct_id",
-    '"Study Status" AS study_status': "study_status",
-    '"Study Type" AS study_type': "study_type",
-    "Phases AS phases": "phases",
-    "Enrollment AS enrollment": "enrollment",
-    "Sponsor AS sponsor": "sponsor",
-    "Conditions AS conditions": "conditions",
-    "Interventions AS interventions": "interventions",
-    '"Last Update Posted" AS last_update_posted': "last_update_posted",
-    "Locations AS locations": "locations",
+FACADE_COLUMNS = [
+    "nct_id", "study_title", "study_url", "acronym", "study_status", "brief_summary", "study_results",
+    "conditions", "interventions", "primary_outcome_measures", "secondary_outcome_measures",
+    "other_outcome_measures", "sponsor", "collaborators", "sex", "age", "phases", "enrollment",
+    "funder_type", "study_type", "study_design", "other_ids", "start_date", "primary_completion_date",
+    "completion_date", "first_posted", "results_first_posted", "last_update_posted", "locations",
+    "study_documents",
+]
+# Tokens ValidateSourceControlledSql rejects anywhere in discover_sql, even inside aliases or literals.
+ENGINE_BLOCKED_TOKENS = {
+    "attach", "detach", "load", "install", "create", "drop", "alter", "insert", "update", "delete",
+    "copy", "export", "import", "call", "pragma", "set", "reset", "vacuum", "checkpoint",
 }
 
 
@@ -55,7 +57,7 @@ def test_nih_clinicaltrials_declares_bounded_csv_facade() -> None:
     assert source["release"]["latest"]["url"] == SAMPLE_URL
     assert source["discovery"]["namespace"] == "odd.nih_clinicaltrials.latest"
     assert "'sql' AS reader" in source["discovery"]["discover_sql"]
-    assert f"read_csv(''{SAMPLE_URL}'', header = true, all_varchar = true)" in source["discovery"]["discover_sql"]
+    assert f"read_csv(''{SAMPLE_URL}'', header = true, all_varchar = true, normalize_names = true)" in source["discovery"]["discover_sql"]
     assert table["id"] == "studies"
     assert table["ref"] == "odd.nih_clinicaltrials.latest.studies"
     assert any("query.cond" in item for item in table["ask_for"])
@@ -88,11 +90,16 @@ def test_nih_clinicaltrials_declares_bounded_csv_facade() -> None:
         assert fragment in metadata
 
 
-def test_nih_clinicaltrials_facade_renames_csv_headers_to_snake_case() -> None:
+def test_nih_clinicaltrials_facade_normalizes_csv_headers_without_blocked_tokens() -> None:
     source = _load_source()
     discover_sql = source["discovery"]["discover_sql"]
-    for alias in CSV_HEADER_ALIASES:
-        assert alias in discover_sql
+    assert "normalize_names = true" in discover_sql
+    assert "nct_number AS nct_id" in discover_sql
+    assert '"Last Update Posted"' not in discover_sql
+    # The native extension tokenizes discover_sql on every non-alphanumeric character and
+    # rejects blocked keywords even inside quoted headers ("Last Update Posted" -> update).
+    tokens = set(re.findall(r"[A-Za-z0-9_]+", discover_sql.lower()))
+    assert not tokens & ENGINE_BLOCKED_TOKENS
     assert "SELECT 'studies' AS name" in discover_sql
     # The nested facade SQL is a string literal inside discover_sql; it must stay a single statement.
     assert discover_sql.count(";") == 1
@@ -103,13 +110,15 @@ def test_nih_clinicaltrials_columns_hint_cover_all_csv_columns() -> None:
     source = _load_source()
     columns_hint = source["tables"][0]["columns_hint"]
     assert len(columns_hint) == 30
-    for column in SELECTED_COLUMNS + list(CSV_HEADER_ALIASES.values()):
+    for column in SELECTED_COLUMNS:
         assert column in columns_hint
-    # Every facade alias in discover_sql has a matching columns_hint entry, in the same order.
+    # Every facade column in discover_sql has a matching columns_hint entry, in the same order.
     discover_sql = source["discovery"]["discover_sql"]
-    aliases = [
-        line.strip().rstrip(",").split(" AS ")[-1]
-        for line in discover_sql.splitlines()
-        if " AS " in line and "AS name" not in line and "AS reader" not in line and "AS path" not in line
+    nested = discover_sql[discover_sql.index("'SELECT ") + len("'SELECT ") : discover_sql.index(" FROM read_csv(")]
+    facade_columns = [
+        item.strip().split(" AS ")[-1]
+        for item in nested.replace("\n", " ").split(",")
+        if item.strip()
     ]
-    assert aliases == list(columns_hint.keys())
+    assert facade_columns == FACADE_COLUMNS
+    assert facade_columns == list(columns_hint.keys())
