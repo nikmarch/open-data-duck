@@ -206,7 +206,7 @@ def compare_validation_pair(
     timeout_seconds: int,
 ) -> ValidationOutcome:
     try:
-        direct = _rows_with_timeout(direct_sql, install_repository=None, timeout_seconds=timeout_seconds)
+        direct = _rows_with_timeout(normalize_direct_sql(source, direct_sql), install_repository=None, timeout_seconds=timeout_seconds)
     except Exception as exc:  # noqa: BLE001 - reported, not raised
         return ValidationOutcome(source.id, table_id, validation_id, "error", f"direct_sql failed: {exc}")
     try:
@@ -223,6 +223,39 @@ ODD_CATALOG_SETUP = (
     "LOAD open_data_duck",
     "ATTACH IF NOT EXISTS ':memory:' AS odd (TYPE open_data_duck)",
 )
+
+
+def normalize_direct_sql(source: Source, direct_sql: str) -> str:
+    """Make ``direct_sql`` runnable on a bare DuckDB with no extensions installed.
+
+    Every httpfs-backed source writes ``LOAD httpfs;`` in ``direct_sql`` and none writes
+    ``INSTALL httpfs;`` — the facade installs its own requirements, the control query does
+    not. On a fresh CI runner ``LOAD`` therefore fails with ``Extension ... not found``.
+    Prepend ``INSTALL <ext>`` for each entry in ``requirements.duckdb_extensions`` (with its
+    ``FROM <repository>`` when declared); INSTALL is idempotent so author-written ones stay.
+    """
+    installs = [_install_statement(extension) for extension in _declared_extensions(source)]
+    return ";\n".join([*installs, *split_sql_statements(direct_sql)])
+
+
+def _declared_extensions(source: Source) -> list[tuple[str, str | None]]:
+    declared: list[tuple[str, str | None]] = []
+    for entry in source.requirements.get("duckdb_extensions", []) or []:
+        if isinstance(entry, str):
+            name, repository = entry, None
+        elif isinstance(entry, dict) and entry.get("name"):
+            name, repository = str(entry["name"]), entry.get("repository")
+        else:
+            continue
+        pair = (name, str(repository) if repository else None)
+        if pair not in declared:
+            declared.append(pair)
+    return declared
+
+
+def _install_statement(extension: tuple[str, str | None]) -> str:
+    name, repository = extension
+    return f"INSTALL {name} FROM {repository}" if repository else f"INSTALL {name}"
 
 
 def normalize_odd_sql(odd_sql: str) -> str:
