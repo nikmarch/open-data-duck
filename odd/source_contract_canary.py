@@ -184,19 +184,63 @@ def check_table(
     )
 
 
+TRANSIENT_UPSTREAM_ATTEMPTS = 4
+TRANSIENT_UPSTREAM_BACKOFF_SECONDS = (5.0, 15.0, 30.0)
+_TRANSIENT_HTTP_STATUSES = ("408", "425", "429", "500", "502", "503", "504")
+_TRANSIENT_ERROR_MARKERS = (
+    "timed out",
+    "timeout",
+    "connection error",
+    "could not establish connection",
+    "connection reset",
+    "connection refused",
+    "could not resolve hostname",
+    "temporarily unavailable",
+)
+
+
+def is_transient_upstream_error(error: Exception | str) -> bool:
+    """Return True when a schema inspection failure looks like a flaky upstream, not a contract change.
+
+    Common Crawl's CDX index, for example, answers HTTP HEAD with intermittent 504/400 while the
+    registry columns are unchanged. Those failures deserve a paced retry instead of a GitHub issue.
+    """
+    message = str(error).lower()
+    for status in _TRANSIENT_HTTP_STATUSES:
+        if f"returned http {status}" in message or f"http {status} " in message:
+            return True
+    return any(marker in message for marker in _TRANSIENT_ERROR_MARKERS)
+
+
 def inspect_table_schema_with_retries(
     sql: str,
     *,
     setup_sql: list[str] | None = None,
     timeout_seconds: int = 120,
     attempts: int = 2,
+    transient_attempts: int = TRANSIENT_UPSTREAM_ATTEMPTS,
+    backoff_seconds: tuple[float, ...] = TRANSIENT_UPSTREAM_BACKOFF_SECONDS,
+    sleep: Any = time.sleep,
 ) -> list[SchemaColumn]:
+    """Inspect a table schema, retrying transient upstream failures with a pause between attempts.
+
+    Every error gets `attempts` back-to-back tries. Errors that look like upstream flakiness
+    (HTTP 5xx/429, timeouts, connection resets) get up to `transient_attempts` tries with
+    `backoff_seconds` between them, so a single bad gateway response does not open an issue.
+    """
     last_error: Exception | None = None
-    for _ in range(max(1, attempts)):
+    max_attempts = max(1, attempts)
+    attempt = 0
+    while attempt < max_attempts:
+        attempt += 1
         try:
             return inspect_table_schema_with_timeout(sql, setup_sql=setup_sql, timeout_seconds=timeout_seconds)
         except Exception as exc:  # noqa: BLE001 - final failure is reported in the canary result
             last_error = exc
+            if is_transient_upstream_error(exc):
+                max_attempts = max(max_attempts, transient_attempts)
+                if attempt < max_attempts:
+                    sleep(backoff_seconds[min(attempt - 1, len(backoff_seconds) - 1)] if backoff_seconds else 0.0)
     if last_error is None:  # pragma: no cover - max(1, attempts) guarantees at least one try
         raise RuntimeError("schema inspection failed without an exception")
     raise last_error

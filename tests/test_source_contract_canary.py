@@ -158,6 +158,103 @@ def test_check_table_retries_transient_schema_inspection_failure(monkeypatch: An
     assert [column.name for column in result.current_columns] == ["id"]
 
 
+def test_is_transient_upstream_error_recognizes_gateway_and_network_failures() -> None:
+    cdx_504 = (
+        "HTTP Error: Request returned HTTP 504 for HTTP HEAD to "
+        "'https://index.commoncrawl.org/CC-MAIN-2025-47-index?url=example.com&output=json'"
+    )
+    assert canary.is_transient_upstream_error(RuntimeError(cdx_504))
+    assert canary.is_transient_upstream_error("IO Error: Request returned HTTP 503 for HTTP GET to 'https://x'")
+    assert canary.is_transient_upstream_error(TimeoutError("schema inspection timed out after 120s"))
+    assert canary.is_transient_upstream_error("IO Error: Could not resolve hostname error for HTTP HEAD to 'https://x'")
+
+    assert not canary.is_transient_upstream_error("HTTP Error: Request returned HTTP 404 for HTTP HEAD to 'https://x'")
+    assert not canary.is_transient_upstream_error("Binder Error: Referenced column \"offset\" not found")
+    assert not canary.is_transient_upstream_error('Parser Error: syntax error at or near ","')
+
+
+def test_inspect_table_schema_with_retries_backs_off_on_transient_upstream_errors(monkeypatch: Any) -> None:
+    calls = 0
+    sleeps: list[float] = []
+
+    def flaky_inspection(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        nonlocal calls
+        calls += 1
+        if calls < 4:
+            raise RuntimeError(f"HTTP Error: Request returned HTTP 504 for HTTP HEAD to 'https://index.commoncrawl.org/x' (attempt {calls})")
+        return [SchemaColumn("urlkey", "VARCHAR", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", flaky_inspection)
+
+    columns = canary.inspect_table_schema_with_retries(
+        "SELECT * FROM odd.commoncrawl.latest.cdx_index_records",
+        attempts=2,
+        transient_attempts=4,
+        backoff_seconds=(1.0, 2.0, 3.0),
+        sleep=sleeps.append,
+    )
+
+    assert calls == 4
+    assert sleeps == [1.0, 2.0, 3.0]
+    assert [column.name for column in columns] == ["urlkey"]
+
+
+def test_inspect_table_schema_with_retries_does_not_back_off_on_contract_errors(monkeypatch: Any) -> None:
+    calls = 0
+    sleeps: list[float] = []
+
+    def broken_inspection(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        nonlocal calls
+        calls += 1
+        raise RuntimeError('Binder Error: Referenced column "offset" not found')
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", broken_inspection)
+
+    try:
+        canary.inspect_table_schema_with_retries(
+            "SELECT * FROM odd.local.latest.rows",
+            attempts=2,
+            transient_attempts=4,
+            backoff_seconds=(1.0, 2.0, 3.0),
+            sleep=sleeps.append,
+        )
+    except RuntimeError as exc:
+        assert "offset" in str(exc)
+    else:  # pragma: no cover - the inspection must fail
+        raise AssertionError("expected the contract error to propagate")
+
+    assert calls == 2
+    assert sleeps == []
+
+
+def test_inspect_table_schema_with_retries_gives_up_after_transient_attempts(monkeypatch: Any) -> None:
+    calls = 0
+    sleeps: list[float] = []
+
+    def always_504(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("HTTP Error: Request returned HTTP 504 for HTTP HEAD to 'https://index.commoncrawl.org/x'")
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", always_504)
+
+    try:
+        canary.inspect_table_schema_with_retries(
+            "SELECT * FROM odd.commoncrawl.latest.cdx_index_records",
+            attempts=2,
+            transient_attempts=3,
+            backoff_seconds=(1.0,),
+            sleep=sleeps.append,
+        )
+    except RuntimeError as exc:
+        assert "HTTP 504" in str(exc)
+    else:  # pragma: no cover - the inspection must fail
+        raise AssertionError("expected the transient error to propagate after the last attempt")
+
+    assert calls == 3
+    assert sleeps == [1.0, 1.0]
+
+
 def test_check_table_reports_extra_columns_as_info(monkeypatch: Any) -> None:
     def fake_inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
         assert "FROM rows" in sql
