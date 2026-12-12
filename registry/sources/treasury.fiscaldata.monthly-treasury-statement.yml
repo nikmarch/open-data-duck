@@ -1,0 +1,87 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: treasury.fiscaldata.monthly-treasury-statement
+name: U.S. Treasury Fiscal Data Monthly Treasury Statement API
+status: candidate
+source_type: other
+authority: U.S. Department of the Treasury, Bureau of the Fiscal Service / Fiscal Data
+license_url: https://fiscaldata.treasury.gov/api-documentation/
+attribution: U.S. Department of the Treasury, Bureau of the Fiscal Service, Fiscal Data / Monthly Treasury Statement; do not imply Treasury endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+release:
+  latest:
+    method: static-fiscaldata-api-csv-sample
+    url: https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/mts/mts_table_1?format=csv&filter=record_date:eq:2026-11-30&sort=src_line_nbr&page%5Bsize%5D=100
+discovery:
+  namespace: odd.treasury_fiscaldata_monthly_treasury_statement.latest
+  discover_sql: |
+    SELECT 'receipts_outlays_summary' AS name,
+           'read_csv_auto' AS reader,
+           'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/mts/mts_table_1?format=csv&filter=record_date:eq:2026-11-30&sort=src_line_nbr&page%5Bsize%5D=100' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true,"compression":"gzip"}' AS reader_options;
+tables:
+- id: receipts_outlays_summary
+  ref: odd.treasury_fiscaldata_monthly_treasury_statement.latest.receipts_outlays_summary
+  description: Monthly Treasury Statement Table 1 (Summary of Receipts, Outlays, and the Deficit/Surplus of the U.S. Government) fixed API smoke sample. One row represents one line of MTS Table 1 for one monthly record_date, which is a fiscal-year header row, a month row, or a fiscal-year-to-date row, with gross receipts, gross outlays, and deficit/surplus amounts in dollars.
+  columns_hint:
+    record_date: Monthly Treasury Statement record date; the statement month (last calendar day of the month).
+    classification_desc: Table 1 line label such as a fiscal-year header (FY 2027), a month name, or Year-to-Date.
+    current_month_gross_rcpt_amt: Gross receipts for the line in dollars, returned as text; literal null text on fiscal-year header rows.
+    current_month_gross_outly_amt: Gross outlays for the line in dollars, returned as text; literal null text on fiscal-year header rows.
+    current_month_dfct_sur_amt: Deficit (positive) or surplus (negative) for the line in dollars, returned as text; surplus values may carry a leading apostrophe before the minus sign.
+    src_line_nbr: Source display line number for deterministic ordering of Table 1 lines within each record date.
+    record_fiscal_year: Federal fiscal year of the statement (the fiscal year begins October 1).
+    data_type_cd: Line data type code such as S (section header), D (detail month row), or T (year-to-date total).
+    record_type_cd: Record type code such as SL (summary line) or MTH (month line).
+    sequence_level_nbr: Nesting level of the line within Table 1 (1 for fiscal-year headers, 2 for month and year-to-date rows).
+  ask_for:
+  - statement month (record_date)
+  - whether receipts, outlays, or deficit/surplus is wanted, or a different MTS table such as Table 2 outlays by agency or Table 4 receipts by source
+  - fiscal-year versus calendar-year framing
+  - result limit, ordering, and pagination budget
+  warnings:
+  - Fiscal Data CSV responses are gzip-compressed; use compression = 'gzip'.
+  - Amount fields are numeric strings with the literal text null on fiscal-year header rows; cast with TRY_CAST for arithmetic. Surplus months may be returned with a leading apostrophe before the minus sign (for example '-215024135197.77), so strip it before casting.
+  - Each monthly statement restates the prior fiscal year and fiscal-year-to-date rows, so filter on one record_date to avoid double counting across statements.
+  - The MTS is published around the 8th business day of the following month.
+  - The facade is a fixed 18-row Fiscal Data API CSV smoke sample for record_date=2026-11-30 until ODD supports broader parameterized Fiscal Data paging.
+  - 'Smoke sample: record_date=2026-11-30 returned 18 rows, 15 distinct classification_desc values, and gross receipts sum 12258734982884.52 on 2026-12-12.'
+  validations:
+  - id: odd.treasury_fiscaldata_monthly_treasury_statement.latest.receipts_outlays_summary
+    description: Compare the bounded Treasury Fiscal Data Monthly Treasury Statement Table 1 API CSV sample with the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - src_line_nbr
+    limit: 5
+    direct_sql: |
+      LOAD httpfs;
+      SELECT record_date,
+             classification_desc,
+             current_month_gross_rcpt_amt,
+             current_month_gross_outly_amt,
+             current_month_dfct_sur_amt,
+             TRY_CAST(src_line_nbr AS INTEGER) AS src_line_nbr
+      FROM read_csv_auto(
+        'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/mts/mts_table_1?format=csv&filter=record_date:eq:2026-11-30&sort=src_line_nbr&page%5Bsize%5D=100',
+        header = true,
+        all_varchar = true,
+        compression = 'gzip'
+      )
+      ORDER BY TRY_CAST(src_line_nbr AS INTEGER)
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT record_date,
+             classification_desc,
+             current_month_gross_rcpt_amt,
+             current_month_gross_outly_amt,
+             current_month_dfct_sur_amt,
+             TRY_CAST(src_line_nbr AS INTEGER) AS src_line_nbr
+      FROM odd.treasury_fiscaldata_monthly_treasury_statement.latest.receipts_outlays_summary
+      ORDER BY TRY_CAST(src_line_nbr AS INTEGER)
+      LIMIT 5;
