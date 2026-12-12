@@ -1,0 +1,95 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: treasury.daily-par-yield-curve
+name: U.S. Treasury Daily Par Yield Curve Rates (CMT) CSV
+status: candidate
+source_type: other
+authority: U.S. Department of the Treasury, Office of Debt Management / Interest Rate Statistics
+license_url: https://home.treasury.gov/policy-issues/financing-the-government/interest-rate-statistics
+attribution: U.S. Department of the Treasury, Interest Rate Statistics / Daily Treasury Par Yield Curve Rates; cite the retrieval date because the file updates every business day; do not imply Treasury endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: par_yield_curve_daily
+  ref: odd.treasury_yield_curve.latest.par_yield_curve_daily
+  description: Daily Treasury par yield curve (constant-maturity Treasury, CMT) rates in percent, full history since 1990-01-02 from Treasury's all-history CSV. One row is one business day's par yield curve read at fixed maturity points, with one DOUBLE column per tenor from 1 month to 30 years.
+  columns_hint:
+    Date: Business-day rate date, parsed as DATE from Treasury's MM/DD/YYYY text; quote it as "Date".
+    1 Mo: 1-month par yield in percent (4.19 means 4.19 %); NULL before 2001-07-31. Column names contain spaces and start with digits, so always double-quote them as "1 Mo".
+    1.5 Month: 1.5-month par yield in percent; NULL before 2025-02-18. Quote as "1.5 Month".
+    2 Mo: 2-month par yield in percent; NULL before 2018-10-16. Quote as "2 Mo".
+    3 Mo: 3-month par yield in percent. Quote as "3 Mo".
+    4 Mo: 4-month par yield in percent; NULL before 2022-10-19. Quote as "4 Mo".
+    6 Mo: 6-month par yield in percent. Quote as "6 Mo".
+    1 Yr: 1-year par yield in percent. Quote as "1 Yr".
+    2 Yr: 2-year par yield in percent. Quote as "2 Yr".
+    3 Yr: 3-year par yield in percent. Quote as "3 Yr".
+    5 Yr: 5-year par yield in percent. Quote as "5 Yr".
+    7 Yr: 7-year par yield in percent. Quote as "7 Yr".
+    10 Yr: 10-year par yield in percent (the FRED DGS10 upstream). Quote as "10 Yr".
+    20 Yr: 20-year par yield in percent; absent 1990-01 through 1993-09. Quote as "20 Yr".
+    30 Yr: 30-year par yield in percent; NULL 2002-02-19 through 2006-02 while no 30-year bond was issued. Quote as "30 Yr".
+  ask_for:
+  - date window, or whether only the latest business day is wanted
+  - which tenors to return (default 3 Mo, 2 Yr, 10 Yr, 30 Yr)
+  - whether a spread such as "10 Yr" - "2 Yr" or the raw curve is wanted
+  - nominal par curve versus TIPS real yield curve or bill rates, which are separate Treasury rate types not covered by this table
+  - result limit and ordering
+  warnings:
+  - Column names contain spaces and start with digits; always double-quote them, for example "10 Yr" and "Date".
+  - Values are percent, not basis points or decimals; spreads computed from DOUBLE columns carry float noise, so round(..., 2) for display.
+  - The file is small (about 560 KB, roughly 9,200 rows) but changes every business day around 3:30 PM ET, so unpinned queries drift between runs; pin a "Date" window for reproducible results.
+  - Tenors that did not exist yet are NULL in older rows ("1 Mo" before 2001-07-31, "2 Mo" before 2018-10-16, "4 Mo" before 2022-10-19, "1.5 Month" before 2025-02-18, "30 Yr" 2002-02 through 2006-02); filter with IS NOT NULL or restrict the date window.
+  - Treasury switched to a monotone convex spline methodology on 2021-12-06; long-run comparisons across that date are documented by Treasury but not identical in method.
+  - Rates are par yields read at fixed maturity points from indicative FRBNY bid quotes, not yields of specific securities.
+  - The all-history URL is a Treasury Drupal view export rather than a documented API; yearly URLs for early years carry fewer columns, so the facade reads only the schema-stable all-history file.
+  - 'Smoke sample: the five business days 2024-12-02 through 2024-12-06 return exactly 5 rows with no NULLs; 2024-12-02 reads "1 Mo" 4.75, "3 Mo" 4.51, "2 Yr" 4.17, "10 Yr" 4.19, "30 Yr" 4.36.'
+  validations:
+  - id: odd.treasury_yield_curve.latest.par_yield_curve_daily
+    description: Compare the five business days 2024-12-02 through 2024-12-06 of the Treasury daily par yield curve through direct httpfs read_csv and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "Date" AS rate_date,
+             "1 Mo" AS m1,
+             "3 Mo" AS m3,
+             "2 Yr" AS y2,
+             "10 Yr" AS y10,
+             "30 Yr" AS y30
+      FROM read_csv(
+        'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/all/all?type=daily_treasury_yield_curve&field_tdr_date_value=all&page&_format=csv',
+        header = true
+      )
+      WHERE "Date" BETWEEN DATE '2024-12-02' AND DATE '2024-12-06'
+      ORDER BY rate_date
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "Date" AS rate_date,
+             "1 Mo" AS m1,
+             "3 Mo" AS m3,
+             "2 Yr" AS y2,
+             "10 Yr" AS y10,
+             "30 Yr" AS y30
+      FROM odd.treasury_yield_curve.latest.par_yield_curve_daily
+      WHERE "Date" BETWEEN DATE '2024-12-02' AND DATE '2024-12-06'
+      ORDER BY rate_date
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - rate_date
+    limit: 5
+release:
+  latest:
+    method: static-treasury-all-history-csv
+    url: https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/all/all?type=daily_treasury_yield_curve&field_tdr_date_value=all&page&_format=csv
+discovery:
+  namespace: odd.treasury_yield_curve.latest
+  discover_sql: |
+    SELECT 'par_yield_curve_daily' AS name,
+           'read_csv' AS reader,
+           'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/all/all?type=daily_treasury_yield_curve&field_tdr_date_value=all&page&_format=csv' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options;
