@@ -1335,12 +1335,13 @@ static unique_ptr<TableRef> SqlQueryReplacement(ClientContext &context, const Op
 	return make_uniq<SubqueryRef>(std::move(statement), Identifier(table.name));
 }
 
-static bool IsCsvReader(const string &reader) {
+static bool IsReaderWithSafeOptions(const string &reader) {
 	auto lower_reader = StringUtil::Lower(reader);
-	return lower_reader == "read_csv" || lower_reader == "read_csv_auto";
+	return lower_reader == "read_csv" || lower_reader == "read_csv_auto" || lower_reader == "read_json" ||
+	       lower_reader == "read_json_auto";
 }
 
-static bool IsSafeCsvReaderOption(const string &option) {
+static bool IsSafeReaderOption(const string &option) {
 	static const vector<string> allowed = {"all_varchar",    "auto_detect", "columns",       "compression",
 	                                    "dateformat",     "delim",       "escape",        "header",
 	                                    "ignore_errors",  "max_line_size", "names",        "new_line",
@@ -1431,7 +1432,7 @@ static void AppendReaderOptions(const string &source_id, const OpenDataTable &ta
 	if (options.empty()) {
 		return;
 	}
-	if (!IsCsvReader(table.reader)) {
+	if (!IsReaderWithSafeOptions(table.reader)) {
 		throw InvalidInputException(
 		    "open_data_duck: source '%s' table '%s' declares reader options for unsupported reader '%s'", source_id,
 		    table.name, table.reader);
@@ -1444,8 +1445,8 @@ static void AppendReaderOptions(const string &source_id, const OpenDataTable &ta
 	}
 	root.IterateObject([&](const string &key, JSONValue value) {
 		auto option = StringUtil::Lower(Stripped(key));
-		if (option.empty() || !IsSafeCsvReaderOption(option)) {
-			throw InvalidInputException("open_data_duck: source '%s' table '%s' has unsafe CSV reader option '%s'",
+		if (option.empty() || !IsSafeReaderOption(option)) {
+			throw InvalidInputException("open_data_duck: source '%s' table '%s' has unsafe reader option '%s'",
 			                            source_id, table.name, key);
 		}
 		// Use the legacy `name = expression` shape instead of FunctionArgument's
