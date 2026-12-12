@@ -1092,6 +1092,8 @@ def test_known_table_validation_queries_preserve_direct_readers_and_facades() ->
     fathomnet_sql = all_validation_sql(by_id["fathomnet.metadata"])
     assert "read_parquet" in fathomnet_sql
     assert "fathomnet-pds.s3.us-west-2.amazonaws.com/metadata/collections" in fathomnet_sql
+    assert "load open_data_duck" in fathomnet_sql
+    assert "attach ':memory:' as odd (type open_data_duck)" in fathomnet_sql
     assert "from odd.fathomnet.latest.collections" in fathomnet_sql
     assert "record-level" in "\n".join(by_id["fathomnet.metadata"]["tables"][0]["warnings"]).casefold()
 
