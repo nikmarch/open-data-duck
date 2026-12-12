@@ -1,0 +1,104 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: sba.ppp.foia-loans
+name: SBA Paycheck Protection Program (PPP) FOIA loan-level CSV files
+status: candidate
+source_type: other
+authority: U.S. Small Business Administration (SBA), Office of Capital Access — PPP FOIA release SBA-OCA-2022-07-001
+license_url: https://data.sba.gov/dataset/ppp-foia
+attribution: Attribute the U.S. Small Business Administration Paycheck Protection Program FOIA loan-level data, cite the file vintage (240930 = data as of 2024-09-30), refer to the SBA PPP data dictionary (https://data.sba.gov/sites/default/files/distribution/SBA-OCA-2022-07-001/ppp-data-dictionary.xlsx) for field definitions, and do not imply SBA endorsement. U.S. Government Works (public domain in the United States).
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: loans_150k_plus
+  ref: odd.sba_ppp.latest.loans_150k_plus
+  description: One row is one Paycheck Protection Program loan of $150,000 or more as released by SBA under FOIA for one data vintage, with borrower name and address, approval date and amounts, servicing and originating lender, project location and congressional district, NAICS code, jobs reported, demographic self-reports, proceeds split by use, loan status, and forgiveness amount and date.
+  columns_hint:
+    LoanNumber: SBA loan number; unique within the file.
+    DateApproved: Date SBA approved the loan.
+    ProcessingMethod: PPP for first-draw loans, PPS for second-draw loans.
+    BorrowerName: Borrower business name as published by SBA under FOIA.
+    BorrowerCity: Borrower city as published.
+    BorrowerState: Two-letter borrower state or territory postal code; the primary filter column.
+    BorrowerZip: Borrower ZIP code, often ZIP+4 text.
+    LoanStatus: Paid in Full, Charged Off, or Exemption 4 (SBA withheld details under FOIA exemption 4).
+    Term: Loan term in months.
+    InitialApprovalAmount: Initially approved loan amount in U.S. dollars.
+    CurrentApprovalAmount: Current approved loan amount in U.S. dollars after adjustments.
+    ForgivenessAmount: Amount forgiven in U.S. dollars; NULL when the loan has not been forgiven or details were withheld.
+    ForgivenessDate: Date forgiveness was paid; NULL when not forgiven.
+    ServicingLenderName: Lender currently servicing the loan.
+    OriginatingLender: Lender that originated the loan.
+    ProjectCountyName: County of the project location.
+    ProjectState: Two-letter state or territory postal code of the project location.
+    CD: Congressional district of the project location, such as AK-00; may be truncated to the state prefix.
+    JobsReported: Number of jobs the borrower reported the loan would retain.
+    NAICSCode: Six-digit NAICS industry code as published.
+    BusinessType: Borrower legal structure such as Corporation, LLC, or Non-Profit Organization.
+    Race: Borrower self-reported race; Unanswered when not provided.
+    Ethnicity: Borrower self-reported ethnicity; Unknown/NotStated when not provided.
+    Gender: Borrower self-reported gender; Unanswered when not provided.
+    Veteran: Borrower self-reported veteran status; Unanswered when not provided.
+    NonProfit: Y when the borrower is a non-profit, otherwise NULL.
+    PAYROLL_PROCEED: Loan proceeds designated for payroll costs in U.S. dollars.
+    RENT_PROCEED: Loan proceeds designated for rent in U.S. dollars.
+    UTILITIES_PROCEED: Loan proceeds designated for utilities in U.S. dollars.
+    MORTGAGE_INTEREST_PROCEED: Loan proceeds designated for mortgage interest in U.S. dollars.
+    HEALTH_CARE_PROCEED: Loan proceeds designated for health care costs in U.S. dollars.
+    DEBT_INTEREST_PROCEED: Loan proceeds designated for debt interest in U.S. dollars.
+    REFINANCE_EIDL_PROCEED: Loan proceeds designated to refinance an EIDL loan in U.S. dollars.
+  ask_for:
+  - borrower state or project state to filter on (the file is nationwide and 452 MB)
+  - whether the $150,000-and-above file alone is enough or the twelve loans-up-to-$150,000 chunk files are also needed (they are not exposed by this facade)
+  - an amount threshold, lender, or NAICS filter
+  - limit
+  warnings:
+  - The files are Latin-1 encoded; the facade passes encoding = 'latin-1' to the CSV reader and direct reads must copy that option, because the default UTF-8 sniffer fails on line 18 of the $150k-plus file.
+  - The $150,000-and-above file is a single 452 MB CSV with 968,524 rows; unfiltered scans pull the whole file, so always filter by BorrowerState or ProjectState or pin a LIMIT.
+  - Loans up to $150,000 live in twelve separate chunk files (public_up_to_150k_{1..12}_240930.csv, about 10.8 million rows) that this facade does not expose; read them directly with the same encoding option.
+  - ForgivenessAmount and ForgivenessDate are NULL for loans not yet forgiven or with withheld details; LoanStatus = 'Exemption 4' rows have SBA-withheld details.
+  - Borrower names and addresses are business data released by SBA under FOIA; present them as published and do not enrich them with other personal data.
+  - The data vintage is pinned by the file name (240930 = data as of 2024-09-30, dataset page last modified 2024-10-21); SBA publishes irregularly and a new vintage means new URLs, not a latest redirect.
+  - 'Smoke sample: Alaska loans of $5,000,000 or more in the $150k-plus file returned exactly 15 rows, deterministic by LoanNumber; the first is 1570017908 MATANUSKA TELEPHONE ASSOCIATION 5,928,882.00 and the last is 9224977406 NANA WORLEY, LLC 5,385,310.00.'
+  validations:
+  - id: odd.sba_ppp.latest.loans_150k_plus
+    description: Compare the fifteen Alaska PPP loans of $5,000,000 or more from the SBA FOIA 240930 $150k-plus file through direct httpfs read_csv with encoding = 'latin-1' and the ODD facade.
+    release: latest
+    source_release: '240930'
+    direct_sql: |
+      LOAD httpfs;
+      SELECT LoanNumber, DateApproved, BorrowerName, BorrowerCity, InitialApprovalAmount, ForgivenessAmount, LoanStatus
+      FROM read_csv('https://data.sba.gov/sites/default/files/distribution/SBA-OCA-2022-07-001/public_150k_plus_240930.csv', header = true, encoding = 'latin-1')
+      WHERE BorrowerState = 'AK' AND InitialApprovalAmount >= 5000000
+      ORDER BY LoanNumber
+      LIMIT 15;
+    odd_sql: |
+      SELECT LoanNumber, DateApproved, BorrowerName, BorrowerCity, InitialApprovalAmount, ForgivenessAmount, LoanStatus
+      FROM odd.sba_ppp.latest.loans_150k_plus
+      WHERE BorrowerState = 'AK' AND InitialApprovalAmount >= 5000000
+      ORDER BY LoanNumber
+      LIMIT 15;
+    compare: exact
+    order_by:
+    - LoanNumber
+    limit: 15
+release:
+  latest:
+    method: static-vintage-csv
+    url: https://data.sba.gov/sites/default/files/distribution/SBA-OCA-2022-07-001/public_150k_plus_240930.csv
+    resolve_sql: |
+      SELECT '240930' AS release;
+  pinned:
+    duckdb_setting: sba_ppp_vintage
+    example: '240930'
+discovery:
+  namespace: odd.sba_ppp.latest
+  discover_sql: |
+    WITH release AS (SELECT '{release}' AS vintage)
+    SELECT 'loans_150k_plus' AS name,
+           'read_csv' AS reader,
+           'https://data.sba.gov/sites/default/files/distribution/SBA-OCA-2022-07-001/public_150k_plus_' || vintage || '.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"encoding":"latin-1"}' AS reader_options
+    FROM release;
