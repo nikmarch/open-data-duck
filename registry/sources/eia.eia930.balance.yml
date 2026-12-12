@@ -41,13 +41,13 @@ tables:
     Region: EIA region the balancing authority belongs to (for example California, Texas, Midwest).
   ask_for:
   - balancing authority code(s) (for example CISO, ERCO, PJM, MISO, SWPP, NYIS, ISNE)
-  - six-month release window (`<YYYY>_Jan_Jun` or `<YYYY>_Jul_Dec`); the facade default is the current half-year file and the validation pins 2025_Jul_Dec
+  - six-month release window (`<YYYY>_Jan_Jun` or `<YYYY>_Jul_Dec`); the facade default is the newest file in EIA's manifest and the validation pins 2025_Jul_Dec
   - whether raw reported, EIA adjusted, or imputed series are wanted
   - whether hours should be aligned on local time or on UTC Time at End of Hour
   - date window and limit
   warnings:
   - "The EIA web server answers HTTP range requests with the full 40-50 MB file, which makes DuckDB httpfs fail with `Server sent back more data than expected`; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement). A full-file download takes about 3 seconds."
-  - "One file is one six-month window. `latest` resolves from the current date (minus a seven-day grace period so the new half-year file exists before ODD switches to it) to `<YYYY>_Jan_Jun` or `<YYYY>_Jul_Dec`; pin another window with `SET VARIABLE eia930_release = '2025_Jul_Dec';` or read `odd.eia930.\"2025_Jul_Dec\".balance_hourly` directly."
+  - "One file is one six-month window. `latest` resolves to the newest BALANCE file listed in EIA's own manifest (EIA930_File_List_Meta.csv), currently `<YYYY>_Jul_Dec` or `<YYYY>_Jan_Jun`; pin another window with `SET VARIABLE eia930_release = '2025_Jul_Dec';` or read `odd.eia930.\"2025_Jul_Dec\".balance_hourly` directly."
   - The current half-year file is appended daily and EIA revises earlier files too (every six-month file carries a recent Last-Modified date), so counts and values can change between sessions; compare direct and facade reads in the same session.
   - Column names contain spaces and parentheses and must be double-quoted in SQL; two upstream headers carry typos as published ("Net Generation (MW) from Solar witho Integrated Battery Storage (Adjusted)" and a double space in "Net Generation (MW) from Pumped Storage  (Adjusted)").
   - Sparsely populated columns (several Imputed, storage, and geothermal columns) are entirely empty in some files and then infer as VARCHAR instead of BIGINT; TRY_CAST before arithmetic and do not rely on a fixed type for those columns.
@@ -93,11 +93,12 @@ tables:
     limit: 5
 release:
   latest:
-    method: current-date-six-month-csv
-    url: https://www.eia.gov/electricity/gridmonitor/sixMonthFiles/EIA930_BALANCE_2026_Jul_Dec.csv
+    method: eia-file-list-csv
+    url: https://www.eia.gov/electricity/gridmonitor/sixMonthFiles/EIA930_File_List_Meta.csv
     resolve_sql: |
-      SELECT strftime(current_date - INTERVAL 7 DAY, '%Y')
-             || CASE WHEN month(current_date - INTERVAL 7 DAY) <= 6 THEN '_Jan_Jun' ELSE '_Jul_Dec' END AS release;
+      SELECT arg_max(YEAR || '_' || MONTHS, YEAR * 10 + PERIOD) AS release
+      FROM read_csv_auto('https://www.eia.gov/electricity/gridmonitor/sixMonthFiles/EIA930_File_List_Meta.csv')
+      WHERE DESCRIPTION = 'BALANCE';
   pinned:
     duckdb_setting: eia930_release
     example: 2025_Jul_Dec

@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import duckdb
-import pytest
 
 from odd.registry import load_registry
 
@@ -27,7 +26,7 @@ def test_eia930_declares_six_month_csv_facade() -> None:
     assert source["status"] == "candidate"
     assert source["source_type"] == "other"
     assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
-    assert source["release"]["latest"]["method"] == "current-date-six-month-csv"
+    assert source["release"]["latest"]["method"] == "eia-file-list-csv"
     assert source["release"]["pinned"] == {"duckdb_setting": "eia930_release", "example": "2025_Jul_Dec"}
     assert source["discovery"]["namespace"] == "odd.eia930.latest"
 
@@ -68,27 +67,35 @@ def test_eia930_discovery_substitutes_release_into_file_name() -> None:
     assert discover_sql.count("{release}") == 1
 
 
-@pytest.mark.parametrize(
-    ("today", "expected"),
-    [
-        ("2026-01-01", "2025_Jul_Dec"),  # grace period: the new Jan_Jun file may not exist yet
-        ("2026-01-08", "2026_Jan_Jun"),
-        ("2026-06-30", "2026_Jan_Jun"),
-        ("2026-07-03", "2026_Jan_Jun"),  # grace period again at the July switch
-        ("2026-07-08", "2026_Jul_Dec"),
-        ("2026-12-12", "2026_Jul_Dec"),
-    ],
-)
-def test_eia930_latest_release_resolves_current_half_year_with_grace_period(today: str, expected: str) -> None:
-    """`latest` is derived from the calendar, so pin the clock in the test by
-    swapping `current_date` for a literal and executing the same expression."""
+META_URL = "https://www.eia.gov/electricity/gridmonitor/sixMonthFiles/EIA930_File_List_Meta.csv"
+META_FIXTURE = """\
+"#SURVEY","FILENAME","CONTENT_FILENAME","DESCRIPTION","YEAR","PERIOD","MONTHS","LAST_UPDATED","LAST_REVISED"
+EIA-930 OC,EIA930_BALANCE_2025_Jul_Dec.csv,EIA930_BALANCE_2025_Jul_Dec.csv,BALANCE,2025,2,Jul_Dec,12/11/2026 10:41:39.000000,12/11/2026 10:41:39.000
+EIA-930 OC,EIA930_INTERCHANGE_2025_Jul_Dec.csv,EIA930_INTERCHANGE_2025_Jul_Dec.csv,INTERCHANGE,2025,2,Jul_Dec,12/11/2026 10:41:39.000000,12/11/2026 10:41:39.000
+EIA-930 OC,EIA930_BALANCE_2026_Jul_Dec.csv,EIA930_BALANCE_2026_Jul_Dec.csv,BALANCE,2026,2,Jul_Dec,12/11/2026 10:41:49.000000,12/11/2026 10:41:49.000
+EIA-930 OC,EIA930_BALANCE_2026_Jan_Jun.csv,EIA930_BALANCE_2026_Jan_Jun.csv,BALANCE,2026,1,Jan_Jun,12/11/2026 10:41:44.000000,12/11/2026 10:41:44.000
+EIA-930 OC,EIA930_INTERCHANGE_2026_Jul_Dec.csv,EIA930_INTERCHANGE_2026_Jul_Dec.csv,INTERCHANGE,2026,2,Jul_Dec,12/11/2026 10:41:49.000000,12/11/2026 10:41:49.000
+"""
+
+
+def test_eia930_latest_release_is_newest_balance_file_in_eia_manifest(tmp_path: Path) -> None:
+    """`latest` comes from EIA's own six-month file manifest, not from the
+    calendar, so a new half-year file is picked up only once EIA publishes it.
+    Run the registry's resolve_sql against a local copy of the manifest shape;
+    the newest file must win on (YEAR, PERIOD), not on string order, and
+    INTERCHANGE rows must be ignored."""
     source = _source()
+    assert source["release"]["latest"]["url"] == META_URL
     resolve_sql = source["release"]["latest"]["resolve_sql"]
-    assert "current_date" in resolve_sql
-    pinned_sql = resolve_sql.replace("current_date", f"DATE '{today}'")
+    assert META_URL in resolve_sql
+    assert "WHERE DESCRIPTION = 'BALANCE'" in resolve_sql
+
+    fixture = tmp_path / "EIA930_File_List_Meta.csv"
+    fixture.write_text(META_FIXTURE, encoding="utf-8")
+    local_sql = resolve_sql.replace(META_URL, fixture.as_posix())
 
     with duckdb.connect() as connection:
-        assert connection.execute(pinned_sql).fetchone() == (expected,)
+        assert connection.execute(local_sql).fetchone() == ("2026_Jul_Dec",)
 
 
 def test_eia930_columns_hint_uses_published_header_names() -> None:
