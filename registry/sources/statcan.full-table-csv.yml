@@ -1,0 +1,94 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.full-table-csv
+name: Statistics Canada full-table CSV ZIP downloads
+status: candidate
+source_type: other
+authority: Statistics Canada (Statistique Canada), Government of Canada
+license_url: https://www.statcan.gc.ca/en/reference/licence
+attribution: "Source: Statistics Canada, Table 18-10-0004-01 Consumer Price Index, monthly, not seasonally adjusted. Reproduced and distributed on an 'as is' basis with the permission of Statistics Canada."
+requirements:
+  duckdb_extensions:
+  - name: zipfs
+    repository: community
+tables:
+- id: cpi_monthly
+  ref: odd.statcan.latest.cpi_monthly
+  description: Statistics Canada Table 18-10-0004-01 Consumer Price Index, monthly, not seasonally adjusted, read from the official full-table CSV ZIP. One row is one CPI observation for one reference month, one geography (Canada, a province, or a selected city) and one product group, with the index value (2002=100 for most series), the StatCan vector id and coordinate, and status/symbol/terminated flags.
+  columns_hint:
+    REF_DATE: Reference month as a YYYY-MM string; the table starts at 1914-01.
+    GEO: Geography name such as Canada, Ontario, or Toronto, Ontario.
+    DGUID: Statistics Canada dissemination geography unique identifier for the GEO member.
+    Products and product groups: CPI product dimension such as All-items, Food, Shelter, or Energy; the column name contains spaces and must be double-quoted in SQL.
+    UOM: Unit of measure, which is the index base period such as 2002=100; legacy series also use 1992=100, 2013=100, and month-based bases such as 201812=100.
+    UOM_ID: Statistics Canada numeric unit-of-measure identifier.
+    SCALAR_FACTOR: Scalar factor label; CPI index values publish as units.
+    SCALAR_ID: Statistics Canada numeric scalar factor identifier.
+    VECTOR: Statistics Canada vector id such as v41690973 for Canada All-items; the stable time-series key.
+    COORDINATE: Dotted member coordinate such as 2.2 (geography member.product member), kept as VARCHAR because 2.10 and 2.100 are different members.
+    VALUE: Consumer Price Index value as DOUBLE; null when the observation is unavailable or suppressed.
+    STATUS: Statistics Canada status flag such as E (use with caution) or empty.
+    SYMBOL: Statistics Canada symbol flag; empty for CPI.
+    TERMINATED: t when the series is terminated and no longer updated, otherwise empty; kept as VARCHAR.
+    DECIMALS: Number of decimals published for VALUE.
+  ask_for:
+  - geography such as Canada, a province, or a selected city
+  - product group such as All-items, Food, Shelter, or Energy
+  - reference-period range of YYYY-MM months
+  - whether terminated series (TERMINATED = 't') should be dropped
+  - whether a different index base (UOM) than 2002=100 is acceptable
+  - limit
+  warnings:
+  - Statistics Canada full-table downloads are ZIP archives containing one CSV per table; ODD uses DuckDB community zipfs behind the facade to read 18100004.csv from 18100004-eng.zip.
+  - The table holds about 1.16 million rows across 30 geographies and about 360 product groups starting at 1914-01; always filter GEO and "Products and product groups" before broad scans.
+  - The product dimension column name contains spaces and must be double-quoted as "Products and product groups".
+  - Most series use the 2002=100 index base, but legacy 1992=100 and other bases exist in UOM; compare index values only within one UOM.
+  - COORDINATE and TERMINATED are pinned to VARCHAR because autodetection turns coordinates such as 2.10 and 2.100 into the same DOUBLE and TERMINATED into BOOLEAN.
+  - The ZIP is refreshed with each monthly CPI release, so the newest REF_DATE and recent VALUE rows change over time; run direct and ODD comparisons in the same session.
+  - All Statistics Canada full-table CSV downloads share this 15-column layout, so other tables can follow the same zipfs pattern with their own productId; the WDS getFullTableDownloadCSV endpoint resolves the official ZIP URL.
+  - Statistics Canada Open Licence allows use, reproduction, publication, distribution and sale with attribution; reproduce the required attribution statement.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  validations:
+  - id: odd.statcan.latest.cpi_monthly
+    description: Compare the five newest Canada All-items CPI rows through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT REF_DATE, GEO, DGUID, "Products and product groups" AS product, UOM, VECTOR, COORDINATE, VALUE, STATUS
+      FROM read_csv_auto(
+        'zip://https://www150.statcan.gc.ca/n1/tbl/csv/18100004-eng.zip/18100004.csv',
+        header = true,
+        columns = {
+          'REF_DATE': 'VARCHAR', 'GEO': 'VARCHAR', 'DGUID': 'VARCHAR', 'Products and product groups': 'VARCHAR',
+          'UOM': 'VARCHAR', 'UOM_ID': 'INTEGER', 'SCALAR_FACTOR': 'VARCHAR', 'SCALAR_ID': 'INTEGER', 'VECTOR': 'VARCHAR',
+          'COORDINATE': 'VARCHAR', 'VALUE': 'DOUBLE', 'STATUS': 'VARCHAR', 'SYMBOL': 'VARCHAR', 'TERMINATED': 'VARCHAR', 'DECIMALS': 'INTEGER'
+        }
+      )
+      WHERE GEO = 'Canada' AND "Products and product groups" = 'All-items'
+      ORDER BY REF_DATE DESC
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT REF_DATE, GEO, DGUID, "Products and product groups" AS product, UOM, VECTOR, COORDINATE, VALUE, STATUS
+      FROM odd.statcan.latest.cpi_monthly
+      WHERE GEO = 'Canada' AND "Products and product groups" = 'All-items'
+      ORDER BY REF_DATE DESC
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - REF_DATE
+    limit: 5
+release:
+  latest:
+    method: static-zip-member
+    url: https://www150.statcan.gc.ca/n1/tbl/csv/18100004-eng.zip
+discovery:
+  namespace: odd.statcan.latest
+  discover_sql: |
+    SELECT 'cpi_monthly' AS name,
+           'read_csv_auto' AS reader,
+           'zip://https://www150.statcan.gc.ca/n1/tbl/csv/18100004-eng.zip/18100004.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"REF_DATE":"VARCHAR","GEO":"VARCHAR","DGUID":"VARCHAR","Products and product groups":"VARCHAR","UOM":"VARCHAR","UOM_ID":"INTEGER","SCALAR_FACTOR":"VARCHAR","SCALAR_ID":"INTEGER","VECTOR":"VARCHAR","COORDINATE":"VARCHAR","VALUE":"DOUBLE","STATUS":"VARCHAR","SYMBOL":"VARCHAR","TERMINATED":"VARCHAR","DECIMALS":"INTEGER"}}' AS reader_options;
