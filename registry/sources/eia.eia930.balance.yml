@@ -1,0 +1,111 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: eia.eia930.balance
+name: EIA-930 Hourly Electric Grid Monitor six-month balance CSV files
+status: candidate
+source_type: other
+authority: U.S. Energy Information Administration (EIA), U.S. Department of Energy, Form EIA-930 Hourly Electric Grid Monitor
+license_url: https://www.eia.gov/about/copyrights_reuse.php
+attribution: U.S. Energy Information Administration, Form EIA-930, Hourly and Daily Balance for a Balancing Authority; cite EIA as the source and do not imply EIA endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: balance_hourly
+  ref: odd.eia930.latest.balance_hourly
+  description: EIA-930 hourly balancing-authority balance records from one six-month bulk CSV file (EIA930_BALANCE_<YYYY>_<Jan_Jun|Jul_Dec>.csv). One row is one balancing authority for one hour with demand forecast, demand, net generation, total interchange, the sum of valid directly interconnected BAs, net generation by energy source, and the adjusted and imputed variants EIA publishes.
+  columns_hint:
+    Balancing Authority: EIA balancing authority code such as CISO, ERCO, PJM, MISO, SWPP, NYIS, ISNE, or AECI.
+    Data Date: Local calendar date of the hour, typed DATE.
+    Hour Number: Hour of the local day numbered 1-24 (hour ending), not 0-23.
+    Local Time at End of Hour: Timestamp at the end of the hour in the balancing authority's local time.
+    UTC Time at End of Hour: Timestamp at the end of the hour in UTC; use this column to align hours across balancing authorities.
+    Demand Forecast (MW): Day-ahead demand forecast reported by the balancing authority, in megawatts.
+    Demand (MW): Reported demand in megawatts for the hour.
+    Net Generation (MW): Reported net generation in megawatts for the hour.
+    Total Interchange (MW): Reported total net interchange in megawatts; positive values are exports.
+    Sum(Valid DIBAs) (MW): Sum of valid interchange values reported with directly interconnected balancing authorities, in megawatts.
+    Demand (MW) (Adjusted): EIA-adjusted demand after validation and estimation of missing or anomalous values.
+    Net Generation (MW) (Adjusted): EIA-adjusted net generation after validation and estimation.
+    Total Interchange (MW) (Adjusted): EIA-adjusted total interchange after validation and estimation.
+    Demand (MW) (Imputed): Demand value EIA imputed where the reported value was missing or failed validation.
+    Net Generation (MW) from Coal: Net generation from coal in megawatts.
+    Net Generation (MW) from Natural Gas: Net generation from natural gas in megawatts.
+    Net Generation (MW) from Nuclear: Net generation from nuclear in megawatts.
+    Net Generation (MW) from All Petroleum Products: Net generation from petroleum products in megawatts.
+    Net Generation (MW) from Hydropower Excluding Pumped Storage: Net generation from conventional hydropower in megawatts.
+    Net Generation (MW) from Solar without Integrated Battery Storage: Net generation from solar without co-located batteries in megawatts.
+    Net Generation (MW) from Wind without Integrated Battery Storage: Net generation from wind without co-located batteries in megawatts.
+    Net Generation (MW) from Battery Storage: Net generation (negative when charging) from battery storage in megawatts.
+    Net Generation (MW) from Other Fuel Sources: Net generation from other fuel sources in megawatts.
+    Region: EIA region the balancing authority belongs to (for example California, Texas, Midwest).
+  ask_for:
+  - balancing authority code(s) (for example CISO, ERCO, PJM, MISO, SWPP, NYIS, ISNE)
+  - six-month release window (`<YYYY>_Jan_Jun` or `<YYYY>_Jul_Dec`); the facade default is the newest file in EIA's manifest and the validation pins 2025_Jul_Dec
+  - whether raw reported, EIA adjusted, or imputed series are wanted
+  - whether hours should be aligned on local time or on UTC Time at End of Hour
+  - date window and limit
+  warnings:
+  - "The EIA web server answers HTTP range requests with the full 40-50 MB file, which makes DuckDB httpfs fail with `Server sent back more data than expected`; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement). A full-file download takes about 3 seconds."
+  - "One file is one six-month window. `latest` resolves to the newest BALANCE file listed in EIA's own manifest (EIA930_File_List_Meta.csv), currently `<YYYY>_Jul_Dec` or `<YYYY>_Jan_Jun`; pin another window with `SET VARIABLE eia930_release = '2025_Jul_Dec';` or read `odd.eia930.\"2025_Jul_Dec\".balance_hourly` directly."
+  - The current half-year file is appended daily and EIA revises earlier files too (every six-month file carries a recent Last-Modified date), so counts and values can change between sessions; compare direct and facade reads in the same session.
+  - Column names contain spaces and parentheses and must be double-quoted in SQL; two upstream headers carry typos as published ("Net Generation (MW) from Solar witho Integrated Battery Storage (Adjusted)" and a double space in "Net Generation (MW) from Pumped Storage  (Adjusted)").
+  - Sparsely populated columns (several Imputed, storage, and geothermal columns) are entirely empty in some files and then infer as VARCHAR instead of BIGINT; TRY_CAST before arithmetic and do not rely on a fixed type for those columns.
+  - Hour Number is 1-24 hour-ending in local time; use UTC Time at End of Hour for cross-BA alignment. Values are reported by balancing authorities, are preliminary, and include EIA imputation where data were missing.
+  - "Column layout changed twice: files through 2018_Jan_Jun have 19 columns (no fuel-type breakdown), 2018_Jul_Dec through 2024_Jan_Jun have 44 columns with coarser fuel names (`... from Solar`, `... from Wind`, `... from Hydropower and Pumped Storage`), and 2024_Jul_Dec onward has the 65-column layout the columns_hint describes (solar/wind split by integrated battery storage, pumped storage, battery, geothermal). Pick column names per pinned release."
+  - U.S. federal government work in the public domain; EIA asks to be cited as the source and that no EIA endorsement be implied.
+  validations:
+  - id: odd.eia930.latest.balance_hourly
+    description: Compare the first five AECI rows of the EIA-930 2025_Jul_Dec balance file through direct httpfs read_csv_auto with force_download and the ODD facade pinned to the same six-month release.
+    release: latest
+    source_release: 2025_Jul_Dec
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT "Balancing Authority" AS balancing_authority,
+             "Data Date" AS data_date,
+             "Hour Number" AS hour_number,
+             "Demand (MW)" AS demand_mw,
+             "Net Generation (MW)" AS net_generation_mw,
+             "Total Interchange (MW)" AS total_interchange_mw
+      FROM read_csv_auto('https://www.eia.gov/electricity/gridmonitor/sixMonthFiles/EIA930_BALANCE_2025_Jul_Dec.csv')
+      ORDER BY balancing_authority, data_date, hour_number
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SET VARIABLE eia930_release = '2025_Jul_Dec';
+      SELECT "Balancing Authority" AS balancing_authority,
+             "Data Date" AS data_date,
+             "Hour Number" AS hour_number,
+             "Demand (MW)" AS demand_mw,
+             "Net Generation (MW)" AS net_generation_mw,
+             "Total Interchange (MW)" AS total_interchange_mw
+      FROM odd.eia930.latest.balance_hourly
+      ORDER BY balancing_authority, data_date, hour_number
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - balancing_authority
+    - data_date
+    - hour_number
+    limit: 5
+release:
+  latest:
+    method: eia-file-list-csv
+    url: https://www.eia.gov/electricity/gridmonitor/sixMonthFiles/EIA930_File_List_Meta.csv
+    resolve_sql: |
+      SELECT arg_max(YEAR || '_' || MONTHS, YEAR * 10 + PERIOD) AS release
+      FROM read_csv_auto('https://www.eia.gov/electricity/gridmonitor/sixMonthFiles/EIA930_File_List_Meta.csv')
+      WHERE DESCRIPTION = 'BALANCE';
+  pinned:
+    duckdb_setting: eia930_release
+    example: 2025_Jul_Dec
+discovery:
+  namespace: odd.eia930.latest
+  discover_sql: |
+    SELECT 'balance_hourly' AS name,
+           'read_csv_auto' AS reader,
+           'https://www.eia.gov/electricity/gridmonitor/sixMonthFiles/EIA930_BALANCE_{release}.csv' AS path;
