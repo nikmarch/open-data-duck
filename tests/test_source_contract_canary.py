@@ -345,3 +345,33 @@ def test_issue_title_and_body_are_source_table_scoped() -> None:
     body = issue_body(result, report_generated_at="2026-01-01T00:00:00Z")
     assert "`odd.local.latest.rows`" in body
     assert "missing_table" in body
+
+
+def test_configure_gdal_ca_bundle_points_curl_at_first_existing_bundle(tmp_path: Any) -> None:
+    bundle = tmp_path / "ca-certificates.crt"
+    bundle.write_text("dummy", encoding="utf-8")
+    environ: dict[str, str] = {}
+
+    applied = canary.configure_gdal_ca_bundle(
+        environ,
+        candidates=(str(tmp_path / "missing.pem"), str(bundle)),
+    )
+
+    assert applied == str(bundle)
+    assert environ == {"CURL_CA_BUNDLE": str(bundle), "SSL_CERT_FILE": str(bundle)}
+
+
+def test_configure_gdal_ca_bundle_respects_existing_setting(tmp_path: Any) -> None:
+    bundle = tmp_path / "ca-certificates.crt"
+    bundle.write_text("dummy", encoding="utf-8")
+    environ = {"SSL_CERT_FILE": "/custom/cert.pem"}
+
+    assert canary.configure_gdal_ca_bundle(environ, candidates=(str(bundle),)) is None
+    assert environ == {"SSL_CERT_FILE": "/custom/cert.pem"}
+
+
+def test_configure_gdal_ca_bundle_without_bundle_is_noop(tmp_path: Any) -> None:
+    environ: dict[str, str] = {}
+
+    assert canary.configure_gdal_ca_bundle(environ, candidates=(str(tmp_path / "missing.pem"),)) is None
+    assert environ == {}
