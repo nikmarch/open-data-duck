@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -130,6 +131,58 @@ def test_validation_pair_reports_odd_sql_error_with_direct_row_count(monkeypatch
     assert outcome.status == "error"
     assert "odd_sql failed" in outcome.detail
     assert outcome.direct_rows == 1
+
+
+def test_validation_pair_installs_declared_extensions_before_direct_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, str] = {}
+
+    def fake(sql: str, *, install_repository: str | None, timeout_seconds: int) -> list[tuple[Any, ...]]:
+        seen["odd" if "FROM odd." in sql else "direct"] = sql
+        return [(1,)]
+
+    monkeypatch.setattr(gate, "_rows_with_timeout", fake)
+    source = _source(requirements={"duckdb_extensions": ["httpfs", {"name": "zipfs", "repository": "community"}]})
+    outcome = compare_validation_pair(
+        source, "rows", "v", "LOAD httpfs;\nLOAD zipfs;\nSELECT 1 AS id", "SELECT id FROM odd.local.latest.rows",
+        compare="exact", install_repository=None, timeout_seconds=5,
+    )
+    assert outcome.status == "ok"
+    assert [s.strip() for s in seen["direct"].split(";\n")] == [
+        "INSTALL httpfs",
+        "INSTALL zipfs FROM community",
+        "LOAD httpfs",
+        "LOAD zipfs",
+        "SELECT 1 AS id",
+    ]
+    # The facade side installs its own requirements; nothing is injected there.
+    assert "INSTALL httpfs" not in seen["odd"]
+
+
+def test_normalize_direct_sql_without_requirements_is_a_no_op() -> None:
+    sql = "SELECT 1 AS id, 'a' AS name"
+    assert gate.normalize_direct_sql(_source(), sql) == sql
+    assert gate.normalize_direct_sql(_source(requirements={"duckdb_extensions": []}), sql) == sql
+
+
+@pytest.mark.skipif(
+    os.environ.get("ODD_DUCKDB_NETWORK_TESTS") != "1",
+    reason="set ODD_DUCKDB_NETWORK_TESTS=1 to install DuckDB extensions from the remote repository",
+)
+def test_fetch_rows_runs_load_httpfs_direct_sql_on_a_bare_extension_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # Reproduces the CI runner: a fresh extension directory where httpfs was never installed.
+    import duckdb
+
+    real_connect = duckdb.connect
+
+    def connect(database: str, *, config: dict[str, str]) -> Any:
+        return real_connect(database, config={**config, "extension_directory": str(tmp_path)})
+
+    monkeypatch.setattr(duckdb, "connect", connect)
+    source = _source(requirements={"duckdb_extensions": ["httpfs"]})
+    direct_sql = "LOAD httpfs;\nSELECT 1 AS id"
+    with pytest.raises(Exception, match="not found"):
+        gate.fetch_rows(direct_sql, install_repository=None)
+    assert gate.fetch_rows(gate.normalize_direct_sql(source, direct_sql), install_repository=None) == [(1,)]
 
 
 def test_run_gate_skips_metadata_only_and_fails_on_canary_breaking(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
