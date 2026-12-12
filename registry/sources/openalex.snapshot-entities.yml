@@ -1,0 +1,321 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: openalex.snapshot-entities
+name: OpenAlex snapshot entities (works, institutions, sources, topics, publishers, funders)
+status: candidate
+source_type: other
+authority: OpenAlex / OurResearch
+license_url: https://openalex.s3.amazonaws.com/LICENSE.txt
+attribution: OpenAlex / OurResearch snapshot data; cite OpenAlex and the accessed snapshot partition.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: works
+  ref: odd.openalex.latest.works
+  description: OpenAlex work entity records (articles, books, datasets, preprints). One row per scholarly work JSON object in one bounded works snapshot part.
+  columns_hint:
+    id: OpenAlex work URI such as https://openalex.org/W10039426.
+    doi: DOI URL when known; null for many non-journal works.
+    title: Work title.
+    publication_year: Year of publication.
+    publication_date: Publication date.
+    type: OpenAlex work type such as article, book-chapter, dataset, preprint.
+    language: ISO language code when detected.
+    cited_by_count: Total citation count across OpenAlex.
+    open_access: Struct with is_oa, oa_status, oa_url, any_repository_has_fulltext.
+    authorships: Nested list of author, institutions, countries, and author_position per authorship.
+    primary_location: Struct with source, landing_page_url, pdf_url, license, version.
+    primary_topic: Struct with the top-ranked topic and its subfield, field, and domain.
+    topics: Nested list of ranked topics with score and subfield/field/domain structs.
+    referenced_works: List of OpenAlex work URIs this work cites.
+    referenced_works_count: Number of referenced works.
+    abstract_inverted_index: Map from abstract token to positions; reconstruct text with unnest and ordering.
+    is_retracted: Retraction flag.
+    updated_date: Snapshot partition date this record was last updated.
+  ask_for:
+  - entity type
+  - updated_date partition and part number
+  - whether nested authorships/locations/topics should be flattened
+  - limit
+  warnings:
+  - The facade is one fixed works part (updated_date=2026-10-10/part_0072.gz, about 86 MB gzipped, 81,586 rows) until ODD supports parameterized OpenAlex snapshot discovery; it is a smoke sample, not the whole works corpus.
+  - Daily partitions are incremental deltas, not full snapshots; a partition only contains works updated that day and a date may have 160+ parts of several hundred MB each. Never glob all of works.
+  - Works rows are heavily nested; read_json_auto sampling may type sparse struct fields differently between parts, so pin sample_size or maximum_depth in direct reads if types flake.
+  - 'Smoke sample: 81,586 rows, 25 distinct types, publication_year 1400-2026, max cited_by_count 745, 8,493 rows with open_access.is_oa = true, min id https://openalex.org/W10039426.'
+  validations:
+  - id: odd.openalex.latest.works
+    description: Compare a fixed OpenAlex works JSONL part through direct JSON and ODD facade reads.
+    release: latest
+    compare: exact
+    order_by:
+    - row_count
+    limit: 1
+    direct_sql: |
+      LOAD httpfs;
+      SELECT count(*) AS row_count,
+             min(id) AS first_id,
+             max(cited_by_count) AS max_cited_by_count
+      FROM read_json_auto('https://openalex.s3.amazonaws.com/data/jsonl/works/updated_date=2026-10-10/part_0072.gz');
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             min(id) AS first_id,
+             max(cited_by_count) AS max_cited_by_count
+      FROM odd.openalex.latest.works;
+- id: institutions
+  ref: odd.openalex.latest.institutions
+  description: OpenAlex institution entity records (universities, hospitals, companies, government bodies). One row per institution JSON object in the bounded snapshot partition.
+  columns_hint:
+    id: OpenAlex institution URI such as https://openalex.org/I100005738.
+    ror: ROR identifier URL for the institution.
+    display_name: Preferred institution name.
+    country_code: ISO 3166-1 alpha-2 country code.
+    type: Institution type such as education, healthcare, company, government, funder.
+    works_count: Number of works affiliated with the institution.
+    cited_by_count: Total citation count across affiliated works.
+    geo: Struct with city, region, country, latitude, longitude.
+    associated_institutions: Nested list of related institutions with relationship type.
+    lineage: List of OpenAlex institution URIs from this institution up to its root parent.
+    updated_date: Snapshot partition date this record was last updated.
+  ask_for:
+  - entity type
+  - updated_date partition
+  - whether nested geo/associated_institutions should be flattened
+  - limit
+  warnings:
+  - The facade is a fixed institutions partition smoke sample (updated_date=2026-10-14/part_0000.gz, 53,604 rows) until ODD supports parameterized OpenAlex snapshot discovery.
+  - Daily partitions are incremental deltas; the full institution list is the union of all updated_date partitions.
+  - 'Smoke sample: 53,604 rows, 217 distinct country codes, 9 distinct types, max works_count 42,682,843, min id https://openalex.org/I100005738.'
+  validations:
+  - id: odd.openalex.latest.institutions
+    description: Compare a fixed OpenAlex institutions JSONL partition through direct JSON and ODD facade reads.
+    release: latest
+    compare: exact
+    order_by:
+    - row_count
+    limit: 1
+    direct_sql: |
+      LOAD httpfs;
+      SELECT count(*) AS row_count,
+             min(id) AS first_id,
+             max(works_count) AS max_works_count
+      FROM read_json_auto('https://openalex.s3.amazonaws.com/data/jsonl/institutions/updated_date=2026-10-14/part_0000.gz');
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             min(id) AS first_id,
+             max(works_count) AS max_works_count
+      FROM odd.openalex.latest.institutions;
+- id: sources
+  ref: odd.openalex.latest.sources
+  description: OpenAlex source entity records (journals, repositories, conference venues, ebook platforms). One row per publication venue JSON object in the bounded snapshot partition.
+  columns_hint:
+    id: OpenAlex source URI such as https://openalex.org/S1026204619.
+    issn_l: Linking ISSN for the venue.
+    issn: List of ISSNs associated with the venue.
+    display_name: Venue name.
+    host_organization: OpenAlex publisher or institution URI hosting the venue.
+    host_organization_name: Display name of the hosting publisher or institution.
+    type: Venue type such as journal, repository, conference, ebook platform.
+    is_oa: True when the venue is fully open access.
+    is_in_doaj: True when listed in the Directory of Open Access Journals.
+    works_count: Number of works published in the venue.
+    cited_by_count: Total citation count across works in the venue.
+    apc_usd: Article processing charge in USD when known.
+    country_code: ISO 3166-1 alpha-2 country code of the venue.
+    updated_date: Snapshot partition date this record was last updated.
+  ask_for:
+  - entity type
+  - updated_date partition
+  - whether nested ids/topics/counts_by_year should be flattened
+  - limit
+  warnings:
+  - The facade is a fixed sources partition smoke sample (updated_date=2026-10-11/part_0000.gz, 1,984 rows) until ODD supports parameterized OpenAlex snapshot discovery.
+  - Daily sources partitions vary from a dozen rows to tens of thousands; some tiny daily deltas leave sparse struct columns such as apc_prices typed as JSON or NULL by read_json_auto.
+  - 'Smoke sample: 1,984 rows, 5 distinct types, 839 rows with is_oa = true, max works_count 163,300, min id https://openalex.org/S1026204619.'
+  validations:
+  - id: odd.openalex.latest.sources
+    description: Compare a fixed OpenAlex sources JSONL partition through direct JSON and ODD facade reads.
+    release: latest
+    compare: exact
+    order_by:
+    - row_count
+    limit: 1
+    direct_sql: |
+      LOAD httpfs;
+      SELECT count(*) AS row_count,
+             min(id) AS first_id,
+             max(works_count) AS max_works_count
+      FROM read_json_auto('https://openalex.s3.amazonaws.com/data/jsonl/sources/updated_date=2026-10-11/part_0000.gz');
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             min(id) AS first_id,
+             max(works_count) AS max_works_count
+      FROM odd.openalex.latest.sources;
+- id: topics
+  ref: odd.openalex.latest.topics
+  description: OpenAlex topic taxonomy records. One row per topic JSON object; the partition carries the full ~4,400-topic list with its subfield, field, and domain hierarchy.
+  columns_hint:
+    id: OpenAlex topic URI such as https://openalex.org/T10001.
+    display_name: Topic name.
+    description: One-paragraph topic description.
+    keywords: Nested list of keyword id, display_name, score.
+    subfield: Struct with subfield id and display_name.
+    field: Struct with field id and display_name.
+    domain: Struct with domain id and display_name (4 domains total).
+    siblings: Nested list of sibling topics in the same subfield.
+    works_count: Number of works tagged with the topic.
+    cited_by_count: Total citation count across tagged works.
+    updated_date: Snapshot partition date this record was last updated.
+  ask_for:
+  - entity type
+  - updated_date partition
+  - whether nested keywords/siblings should be flattened
+  - limit
+  warnings:
+  - The facade is a fixed topics partition smoke sample (updated_date=2026-10-14/part_0000.gz, 4,375 rows) until ODD supports parameterized OpenAlex snapshot discovery; topics is refreshed as a complete list, so this partition is close to the full taxonomy.
+  - 'Smoke sample: 4,375 rows, 4 domains, 26 fields, 245 subfields, min id https://openalex.org/T10001.'
+  validations:
+  - id: odd.openalex.latest.topics
+    description: Compare a fixed OpenAlex topics JSONL partition through direct JSON and ODD facade reads.
+    release: latest
+    compare: exact
+    order_by:
+    - row_count
+    limit: 1
+    direct_sql: |
+      LOAD httpfs;
+      SELECT count(*) AS row_count,
+             min(id) AS first_id,
+             count(DISTINCT domain.display_name) AS domain_count
+      FROM read_json_auto('https://openalex.s3.amazonaws.com/data/jsonl/topics/updated_date=2026-10-14/part_0000.gz');
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             min(id) AS first_id,
+             count(DISTINCT domain.display_name) AS domain_count
+      FROM odd.openalex.latest.topics;
+- id: publishers
+  ref: odd.openalex.latest.publishers
+  description: OpenAlex publisher entity records. One row per publisher JSON object in the bounded snapshot partition, including parent/child publisher hierarchy.
+  columns_hint:
+    id: OpenAlex publisher URI such as https://openalex.org/P4310310967.
+    display_name: Publisher name.
+    alternate_titles: List of alternate publisher names.
+    country_codes: List of ISO 3166-1 alpha-2 country codes.
+    hierarchy_level: Depth in the publisher hierarchy (0 = root parent).
+    parent_publisher: Struct with parent publisher id and display_name.
+    lineage: List of OpenAlex publisher URIs from this publisher up to its root parent.
+    works_count: Number of works published by the publisher.
+    cited_by_count: Total citation count across published works.
+    updated_date: Snapshot partition date this record was last updated.
+  ask_for:
+  - entity type
+  - updated_date partition
+  - whether nested lineage/parent_publisher/counts_by_year should be flattened
+  - limit
+  warnings:
+  - The facade is a fixed publishers partition smoke sample (updated_date=2026-10-14/part_0000.gz, 6,190 rows) until ODD supports parameterized OpenAlex snapshot discovery.
+  - Daily partitions are incremental deltas; the full publisher list is the union of all updated_date partitions.
+  - 'Smoke sample: 6,190 rows, 4 distinct hierarchy levels, max works_count 24,300,215, min id https://openalex.org/P4310310967.'
+  validations:
+  - id: odd.openalex.latest.publishers
+    description: Compare a fixed OpenAlex publishers JSONL partition through direct JSON and ODD facade reads.
+    release: latest
+    compare: exact
+    order_by:
+    - row_count
+    limit: 1
+    direct_sql: |
+      LOAD httpfs;
+      SELECT count(*) AS row_count,
+             min(id) AS first_id,
+             max(works_count) AS max_works_count
+      FROM read_json_auto('https://openalex.s3.amazonaws.com/data/jsonl/publishers/updated_date=2026-10-14/part_0000.gz');
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             min(id) AS first_id,
+             max(works_count) AS max_works_count
+      FROM odd.openalex.latest.publishers;
+- id: funders
+  ref: odd.openalex.latest.funders
+  description: OpenAlex funder entity records (research funding organizations). One row per funder JSON object in the bounded snapshot partition.
+  columns_hint:
+    id: OpenAlex funder URI such as https://openalex.org/F1002590718.
+    display_name: Funder name.
+    alternate_titles: List of alternate funder names.
+    country_code: ISO 3166-1 alpha-2 country code.
+    description: Short funder description when available.
+    ids: Struct with openalex, ror, wikidata, crossref, doi identifiers.
+    works_count: Number of works acknowledging the funder.
+    cited_by_count: Total citation count across funded works.
+    awards_count: Number of awards/grants linked to the funder.
+    updated_date: Snapshot partition date this record was last updated.
+  ask_for:
+  - entity type
+  - updated_date partition
+  - whether nested ids/roles/counts_by_year should be flattened
+  - limit
+  warnings:
+  - The facade is a fixed funders partition smoke sample (updated_date=2026-10-14/part_0000.gz, 24,036 rows) until ODD supports parameterized OpenAlex snapshot discovery.
+  - Daily partitions are incremental deltas; the full funder list is the union of all updated_date partitions.
+  - 'Smoke sample: 24,036 rows, 150 distinct country codes, max works_count 4,594,495, min id https://openalex.org/F1002590718.'
+  validations:
+  - id: odd.openalex.latest.funders
+    description: Compare a fixed OpenAlex funders JSONL partition through direct JSON and ODD facade reads.
+    release: latest
+    compare: exact
+    order_by:
+    - row_count
+    limit: 1
+    direct_sql: |
+      LOAD httpfs;
+      SELECT count(*) AS row_count,
+             min(id) AS first_id,
+             max(works_count) AS max_works_count
+      FROM read_json_auto('https://openalex.s3.amazonaws.com/data/jsonl/funders/updated_date=2026-10-14/part_0000.gz');
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             min(id) AS first_id,
+             max(works_count) AS max_works_count
+      FROM odd.openalex.latest.funders;
+release:
+  latest:
+    method: static-s3-jsonl-smoke
+    url: https://openalex.s3.amazonaws.com/data/jsonl/
+discovery:
+  namespace: odd.openalex.latest
+  discover_sql: |
+    SELECT 'works' AS name,
+           'read_json_auto' AS reader,
+           'https://openalex.s3.amazonaws.com/data/jsonl/works/updated_date=2026-10-10/part_0072.gz' AS path
+    UNION ALL
+    SELECT 'institutions' AS name,
+           'read_json_auto' AS reader,
+           'https://openalex.s3.amazonaws.com/data/jsonl/institutions/updated_date=2026-10-14/part_0000.gz' AS path
+    UNION ALL
+    SELECT 'sources' AS name,
+           'read_json_auto' AS reader,
+           'https://openalex.s3.amazonaws.com/data/jsonl/sources/updated_date=2026-10-11/part_0000.gz' AS path
+    UNION ALL
+    SELECT 'topics' AS name,
+           'read_json_auto' AS reader,
+           'https://openalex.s3.amazonaws.com/data/jsonl/topics/updated_date=2026-10-14/part_0000.gz' AS path
+    UNION ALL
+    SELECT 'publishers' AS name,
+           'read_json_auto' AS reader,
+           'https://openalex.s3.amazonaws.com/data/jsonl/publishers/updated_date=2026-10-14/part_0000.gz' AS path
+    UNION ALL
+    SELECT 'funders' AS name,
+           'read_json_auto' AS reader,
+           'https://openalex.s3.amazonaws.com/data/jsonl/funders/updated_date=2026-10-14/part_0000.gz' AS path;
