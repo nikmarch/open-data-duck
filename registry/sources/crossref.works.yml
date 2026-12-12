@@ -1,0 +1,99 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: crossref.works
+name: Crossref REST API works metadata
+status: candidate
+source_type: other
+authority: Crossref (not-for-profit DOI registration agency for scholarly publishers)
+license_url: https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-metadata-license-information/
+attribution: Crossref metadata via the Crossref REST API (https://api.crossref.org); identify your tool with a mailto= parameter per Crossref polite-pool etiquette and check per-record license[] before reusing member-deposited abstracts, references, or full-text links.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: works
+  ref: odd.crossref.latest.works
+  description: Crossref /works metadata flattened from the JSON message.items envelope. One row is one DOI-registered scholarly work (journal article, book chapter, preprint, dataset) in a bounded fixed smoke sample of journal articles published on 2026-12-01, with DOI, type, publisher, container title, title, ISSN, citation counts, and landing URL.
+  columns_hint:
+    doi: Digital Object Identifier of the work (Crossref DOI field); the natural key and the join key to odd.openalex.latest.* works-style tables.
+    type: Crossref work type such as journal-article, book-chapter, posted-content, or dataset.
+    publisher: Publisher name as deposited with Crossref.
+    container_title: First container-title entry (journal or book series title); null when the work has no container.
+    title: First title entry of the work.
+    issn: First ISSN entry of the container; null for works without an ISSN.
+    issued_year: Year component of issued.date-parts (publication year, print or online, whichever is earliest).
+    is_referenced_by_count: Number of Crossref-registered works that cite this work.
+    references_count: Number of references deposited for this work.
+    url: Crossref DOI resolver landing URL (https://doi.org/...).
+  ask_for:
+  - publication-date window (from-pub-date / until-pub-date)
+  - work type such as journal-article, book-chapter, posted-content, or dataset
+  - publisher, ISSN, or DOI prefix filter
+  - free-text query terms
+  - rows per page (max 1000) and cursor paging budget beyond the first page
+  - result limit and ordering
+  warnings:
+  - '/works holds roughly 190 million records; always use filter= and rows= on direct reads and never request the unfiltered endpoint.'
+  - The facade is a fixed bounded smoke sample (journal articles published 2026-12-01, rows=100, sorted by published date) until ODD supports parameterized API table arguments; other windows or filters need a direct read.
+  - Hyphenated JSON keys such as container-title and is-referenced-by-count must be double-quoted in direct DuckDB SQL.
+  - The public pool is shared and rate-limited; keep mailto= set so requests route to the polite pool.
+  - Crossref asserts no ownership over bibliographic metadata, but abstracts, references, and full-text links are member-deposited and may carry their own license[] terms; this facade exposes bibliographic fields only.
+  - 'Smoke sample: the fixed query returned 100 rows with 100 distinct DOIs; the first DOI by doi order was 10.1016/j.addicn.2026.100279 (Elsevier BV, Addiction Neuroscience). Late registrations can add rows for a past date, so run both validation sides in the same session.'
+  validations:
+  - id: odd.crossref.latest.works
+    description: Compare the first five Crossref works for journal articles published 2026-12-01 through direct httpfs read_json_auto plus unnest and the ODD flattened facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(message.items) AS i
+        FROM read_json_auto('https://api.crossref.org/works?filter=from-pub-date:2026-12-01,until-pub-date:2026-12-01,type:journal-article&rows=100&sort=published&order=desc&mailto=open-data-duck@users.noreply.github.com')
+      )
+      SELECT i.DOI AS doi,
+             i.type AS type,
+             i.publisher AS publisher,
+             i."container-title"[1] AS container_title,
+             i.title[1] AS title,
+             i.ISSN[1] AS issn,
+             i.issued."date-parts"[1][1] AS issued_year,
+             i."is-referenced-by-count" AS is_referenced_by_count,
+             i."references-count" AS references_count,
+             i.URL AS url
+      FROM raw
+      ORDER BY doi
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT doi, type, publisher, container_title, title, issn, issued_year, is_referenced_by_count, references_count, url
+      FROM odd.crossref.latest.works
+      ORDER BY doi
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - doi
+    limit: 5
+release:
+  latest:
+    method: static-crossref-api-sample
+    url: https://api.crossref.org/works
+discovery:
+  namespace: odd.crossref.latest
+  discover_sql: |
+    SELECT 'works' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(message.items) AS i
+              FROM read_json_auto(''https://api.crossref.org/works?filter=from-pub-date:2026-12-01,until-pub-date:2026-12-01,type:journal-article&rows=100&sort=published&order=desc&mailto=open-data-duck@users.noreply.github.com'')
+            )
+            SELECT i.DOI AS doi,
+                   i.type AS type,
+                   i.publisher AS publisher,
+                   i."container-title"[1] AS container_title,
+                   i.title[1] AS title,
+                   i.ISSN[1] AS issn,
+                   i.issued."date-parts"[1][1] AS issued_year,
+                   i."is-referenced-by-count" AS is_referenced_by_count,
+                   i."references-count" AS references_count,
+                   i.URL AS url
+            FROM raw' AS path;
