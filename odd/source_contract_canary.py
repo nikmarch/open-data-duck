@@ -6,9 +6,11 @@ import multiprocessing as mp
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from queue import Empty
 from typing import Any
 
 from odd.registry_model import Source, load_sources, _mapping_list
@@ -196,17 +198,39 @@ def inspect_table_schema_with_timeout(
     queue: mp.Queue[tuple[str, Any]] = mp.Queue()
     process = mp.Process(target=_inspect_table_schema_worker, args=(sql, setup_sql or [], queue))
     process.start()
-    process.join(timeout_seconds)
-    if process.is_alive():
-        process.terminate()
+    try:
+        status, payload = _wait_for_worker_result(process, queue, timeout_seconds=timeout_seconds)
+    finally:
+        if process.is_alive():
+            process.terminate()
         process.join(5)
-        raise TimeoutError(f"schema inspection timed out after {timeout_seconds}s")
-    if queue.empty():
-        raise RuntimeError("schema inspection worker exited without a result")
-    status, payload = queue.get()
     if status == "ok":
         return [SchemaColumn.from_mapping(column) for column in payload]
     raise RuntimeError(str(payload))
+
+
+def _wait_for_worker_result(
+    process: mp.Process,
+    queue: mp.Queue[tuple[str, Any]],
+    *,
+    timeout_seconds: int,
+) -> tuple[str, Any]:
+    # Drain the queue while the worker is still running. Joining first deadlocks on
+    # wide schemas: the worker cannot exit until its result is flushed through the
+    # queue pipe, and the pipe only drains when the parent reads from it.
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        try:
+            return queue.get(timeout=min(0.25, max(0.0, deadline - time.monotonic())))
+        except Empty:
+            pass
+        if not process.is_alive():
+            try:
+                return queue.get(timeout=1)
+            except Empty as exc:
+                raise RuntimeError("schema inspection worker exited without a result") from exc
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"schema inspection timed out after {timeout_seconds}s")
 
 
 def inspect_table_schema(sql: str, *, setup_sql: list[str] | None = None) -> list[SchemaColumn]:

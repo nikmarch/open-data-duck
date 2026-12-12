@@ -307,6 +307,28 @@ def test_check_table_attaches_odd_catalog_for_installed_extension(monkeypatch) -
     }
 
 
+def test_inspect_table_schema_with_timeout_returns_wide_schema() -> None:
+    # Deeply nested facades (SEC companyfacts) serialize to a result far larger than
+    # the queue pipe buffer; the parent must drain the queue while the worker runs.
+    column_count = 3000
+    sql = "SELECT " + ", ".join(f"1 AS col_{index}" for index in range(column_count))
+
+    columns = canary.inspect_table_schema_with_timeout(sql, setup_sql=[], timeout_seconds=30)
+
+    assert len(columns) == column_count
+    assert columns[0].name == "col_0"
+    assert columns[-1].name == f"col_{column_count - 1}"
+
+
+def test_inspect_table_schema_with_timeout_reports_worker_errors() -> None:
+    try:
+        canary.inspect_table_schema_with_timeout("SELECT * FROM missing_table_for_canary", setup_sql=[], timeout_seconds=30)
+    except RuntimeError as exc:
+        assert "missing_table_for_canary" in str(exc)
+    else:  # pragma: no cover - the assertion above is the test
+        raise AssertionError("expected a RuntimeError from the inspection worker")
+
+
 def test_issue_title_and_body_are_source_table_scoped() -> None:
     result = {
         "source_id": "local.contract",
