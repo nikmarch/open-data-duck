@@ -1,0 +1,127 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: fema.openfema.nfip-claims
+name: FEMA OpenFEMA NFIP Redacted Claims v3
+status: candidate
+source_type: other
+authority: Federal Emergency Management Agency OpenFEMA / Resilience / Federal Insurance Directorate - National Flood Insurance Program
+license_url: https://www.fema.gov/about/openfema/terms-conditions
+attribution: Cite FEMA OpenFEMA, the "NFIP Redacted Claims - v3" dataset (API endpoint https://www.fema.gov/api/open/v3/NfipClaims), and the retrieval date per the OpenFEMA Terms and Conditions citation guidance; do not imply FEMA endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: nfip_claims
+  ref: odd.fema.latest.nfip_claims
+  description: National Flood Insurance Program redacted claim transactions, 1978 to present. One row is one insured property's claim for one flood loss, carrying the policy characteristics at time of loss, building and contents damage and payment amounts, the rated and current flood zone, and county, census-tract, and ZIP geography. The full dataset holds about 2.7 million rows; the facade is a fixed bounded OpenFEMA API CSV sample (Alaska claims with yearOfLoss 2012, 66 rows) until ODD supports parameterized OpenFEMA queries.
+  columns_hint:
+    id: Stable numeric claim identifier assigned by FEMA; use it for ordering and de-duplication.
+    state: Two-letter state or territory abbreviation of the insured property.
+    countyCode: Five-digit county FIPS code kept as text to preserve leading zeros; joins to census county GEOID.
+    censusGeoid: Eleven-digit census tract GEOID kept as text to preserve leading zeros.
+    reportedZipCode: ZIP code reported for the insured property; sniffed as BIGINT in the API CSV, so cast to text and left-pad with zeros before joining to ZCTA codes.
+    reportedCity: Reported city, frequently the literal "Currently Unavailable".
+    latitude: Latitude of the insured property, coarsened to about one decimal place for privacy.
+    longitude: Longitude of the insured property, coarsened to about one decimal place for privacy.
+    yearOfLoss: Calendar year of the flood loss.
+    dateOfLoss: Date of the flood loss, rendered as TIMESTAMP WITH TIME ZONE; cast to DATE for grouping.
+    floodEvent: Named flood event when FEMA designated one, otherwise NULL.
+    causeOfDamage: Integer cause-of-damage code; see the OpenFEMA data dictionary.
+    ratedFloodZone: FIRM flood zone the policy was rated in (A, AE, X, V, C, and so on).
+    floodZoneCurrent: Current FIRM flood zone of the property where known.
+    amountPaidOnBuildingClaim: Dollars paid on the building claim; NULL when no payment was recorded.
+    amountPaidOnContentsClaim: Dollars paid on the contents claim; NULL when no payment was recorded, 0 when a payment was recorded but nothing was paid for contents.
+    amountPaidOnIncreasedCostOfComplianceClaim: Dollars paid on the increased cost of compliance claim; NULL when no payment was recorded.
+    netBuildingPaymentAmount: Net building payment after recoveries.
+    buildingDamageAmount: Adjuster-estimated building damage in dollars.
+    totalBuildingInsuranceCoverage: Building coverage limit in dollars at time of loss.
+    totalContentsInsuranceCoverage: Contents coverage limit in dollars at time of loss.
+    buildingReplacementCost: Building replacement cost estimate in dollars.
+    occupancyType: Integer occupancy code (single family, two-to-four family, other residential, non-residential); see the data dictionary.
+    primaryResidenceIndicator: 1 when the insured property was the policyholder's primary residence.
+    elevatedBuildingIndicator: 1 when the building was elevated.
+    postFIRMConstructionIndicator: 1 when the building was built after the community's initial Flood Insurance Rate Map.
+    originalConstructionDate: Original construction date rendered as TIMESTAMP WITH TIME ZONE.
+    numberOfFloorsInTheInsuredBuilding: Integer floor-count code.
+    waterDepth: Reported depth of flood water in feet.
+    nfipCommunityNumberCurrent: Current NFIP community number of the property.
+    nfipCommunityName: NFIP community name.
+    asOfDate: Date FEMA refreshed the record; moves with each monthly OpenFEMA refresh.
+  ask_for:
+  - state (two-letter abbreviation)
+  - year of loss or date-of-loss window
+  - county FIPS, ZIP, or census tract
+  - rated or current flood zone
+  - named flood event
+  - whether only paid claims are wanted (amountPaidOnBuildingClaim IS NOT NULL)
+  - which amount concept (paid, damage, or coverage)
+  - limit
+  warnings:
+  - The OpenFEMA API returns at most 10,000 rows per request ($top, default 1,000); keep the $filter tight (state plus yearOfLoss) or page with $skip, and always pass a $filter because the bare endpoint has returned HTTP 503.
+  - The facade is a fixed 66-row Alaska yearOfLoss 2012 API CSV sample; the full dataset holds about 2,731,064 claims that are only reachable through additional filtered API requests.
+  - Payment amount fields are NULL (not 0) when no payment was recorded; a paid building claim can carry amountPaidOnContentsClaim = 0.
+  - Keep countyCode and censusGeoid as VARCHAR to preserve leading zeros; reportedZipCode sniffs as BIGINT, so pad it back to five digits before joining to ZCTA codes.
+  - reportedCity is often "Currently Unavailable" and coordinates are coarsened to about one decimal place for privacy; occupancyType, foundationType, obstructionType, causeOfDamage, and the indicator columns are integer codes documented in the OpenFEMA data dictionary.
+  - dateOfLoss, originalConstructionDate, openDate, mostRecentPaymentDate, and asOfDate are TIMESTAMP WITH TIME ZONE in the CSV rendering; cast to DATE for grouping.
+  - FEMA says the dataset is redacted to protect policyholder personally identifiable information, is not an official federal report, and may be revised at each monthly refresh (asOfDate moves); compare direct and facade reads in the same session.
+  - "Smoke sample (2026-12-12): the Alaska 2012 sample returned 66 rows, 66 distinct ids, counties 02170 (31), 02122 (23), 02020 (10), 02090 (1), and one NULL countyCode, max(asOfDate) 2026-11-16; DESCRIBE returned 84 columns in about 1 second."
+  validations:
+  - id: odd.fema.latest.nfip_claims
+    description: Compare the bounded FEMA OpenFEMA NFIP Redacted Claims API CSV sample with the ODD facade for stable claim rows.
+    release: latest
+    source_release: v3
+    compare: exact
+    order_by:
+    - id
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT id,
+             state,
+             countyCode,
+             yearOfLoss,
+             CAST(dateOfLoss AS DATE) AS date_of_loss,
+             ratedFloodZone,
+             floodZoneCurrent,
+             amountPaidOnBuildingClaim,
+             amountPaidOnContentsClaim,
+             totalBuildingInsuranceCoverage
+      FROM read_csv('https://www.fema.gov/api/open/v3/NfipClaims.csv?%24filter=state%20eq%20%27AK%27%20and%20yearOfLoss%20eq%202012&%24orderby=id&%24top=1000', all_varchar = false)
+      ORDER BY id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE fema_nfip_claims_release = 'v3';
+      SELECT id,
+             state,
+             countyCode,
+             yearOfLoss,
+             CAST(dateOfLoss AS DATE) AS date_of_loss,
+             ratedFloodZone,
+             floodZoneCurrent,
+             amountPaidOnBuildingClaim,
+             amountPaidOnContentsClaim,
+             totalBuildingInsuranceCoverage
+      FROM odd.fema.latest.nfip_claims
+      ORDER BY id
+      LIMIT 5;
+release:
+  latest:
+    method: static-openfema-api-csv-sample
+    url: https://www.fema.gov/api/open/v3/NfipClaims.csv?%24filter=state%20eq%20%27AK%27%20and%20yearOfLoss%20eq%202012&%24orderby=id&%24top=1000
+    resolve_sql: |
+      SELECT 'v3' AS release;
+  pinned:
+    duckdb_setting: fema_nfip_claims_release
+    example: v3
+discovery:
+  namespace: odd.fema.latest
+  discover_sql: |
+    SELECT 'nfip_claims' AS name,
+           'read_csv' AS reader,
+           'https://www.fema.gov/api/open/v3/NfipClaims.csv?%24filter=state%20eq%20%27AK%27%20and%20yearOfLoss%20eq%202012&%24orderby=id&%24top=1000' AS path,
+           NULL AS layer,
+           '{"all_varchar":false}' AS reader_options
+    WHERE '{release}' = 'v3';
