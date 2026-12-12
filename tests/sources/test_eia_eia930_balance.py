@@ -51,6 +51,7 @@ def test_eia930_validation_pair_sets_force_download_on_both_sides() -> None:
     table = source["tables"][0]
     validation = table["validations"][0]
 
+    assert "INSTALL httpfs;" in validation["direct_sql"]
     assert "SET force_download = true;" in validation["direct_sql"]
     assert "SET force_download = true;" in validation["odd_sql"]
     warnings = "\n".join(table["warnings"])
@@ -132,4 +133,6 @@ def test_eia930_columns_hint_uses_published_header_names() -> None:
     assert "set variable eia930_release" in warnings
     assert "hour-ending" in warnings
     assert "19 columns" in warnings
+    assert "44 columns" in warnings
+    assert "2024_jul_dec onward" in warnings
     assert "public domain" in warnings
