@@ -37,6 +37,7 @@ def test_noaa_gml_mauna_loa_co2_declares_sql_facade_over_comment_header_csv() ->
     assert validation["compare"] == "exact"
     assert validation["order_by"] == ["year", "month"]
     assert validation["limit"] == 5
+    assert validation["direct_sql"].lstrip().startswith("INSTALL httpfs;\nLOAD httpfs;")
     assert f"read_csv_auto('{CSV_URL}', comment = '#')" in validation["direct_sql"]
     assert '"decimal date" AS decimal_date' in validation["direct_sql"]
     assert f"FROM {TABLE_REF}" in validation["odd_sql"]
