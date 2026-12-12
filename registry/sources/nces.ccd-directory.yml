@@ -1,0 +1,179 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: nces.ccd-directory
+name: NCES Common Core of Data (CCD) public school and district directory files
+status: candidate
+source_type: other
+authority: U.S. Department of Education, National Center for Education Statistics (NCES), Common Core of Data (CCD)
+license_url: https://www.ed.gov/about/ed-offices/oc/notices#copyright
+attribution: Cite "U.S. Department of Education, National Center for Education Statistics, Common Core of Data (CCD)" with the survey directory and school year, for example "Public Elementary/Secondary School Universe Survey Directory, 2024-25 v.1a" or "Local Education Agency Universe Survey Directory, 2024-25 v.1a"; NCES statistical products are U.S. Government works in the public domain and do not imply ED or NCES endorsement.
+requirements:
+  duckdb_extensions:
+  - name: zipfs
+    repository: community
+tables:
+- id: school_directory
+  ref: odd.nces_ccd.x2024x25.school_directory
+  description: CCD Public Elementary/Secondary School Universe Survey Directory, school year 2024-25 v.1a. One row per public school (NCESSCH) with its district (LEAID), names, mailing and location addresses, phone, website, operational status, school type, charter flag and authorizers, grades offered, lowest and highest grade, and level. About 102,178 rows and 65 text columns.
+  columns_hint:
+    SCHOOL_YEAR: School year label; 2024-2025 for every row in this release.
+    NCESSCH: 12-digit NCES school identifier as text with leading zeros; unique per row; the first seven digits are LEAID.
+    LEAID: 7-digit NCES district identifier as text with leading zeros; join key to lea_directory and to every other CCD component.
+    ST_SCHID: State-assigned school identifier.
+    ST_LEAID: State-assigned district identifier.
+    FIPST: Two-digit state FIPS code as text.
+    ST: Two-letter state or jurisdiction postal abbreviation (57 values including DC, BIE, DoDEA, and territories).
+    STATENAME: State or jurisdiction name.
+    SCH_NAME: School name.
+    LEA_NAME: District (local education agency) name.
+    LSTREET1: Physical location street address line 1; prefer L* columns over M* mailing columns for geography.
+    LCITY: Physical location city.
+    LSTATE: Physical location state abbreviation.
+    LZIP: Physical location 5-digit ZIP code as text.
+    MCITY: Mailing address city.
+    MZIP: Mailing address 5-digit ZIP code as text.
+    PHONE: School phone number as text.
+    WEBSITE: School website; NULL for roughly 31,900 schools.
+    SY_STATUS: Start-of-year operational status code.
+    SY_STATUS_TEXT: Start-of-year operational status label (Open, Closed, New, Inactive, Future, Changed Boundary/Agency, Added, Reopened).
+    UPDATED_STATUS_TEXT: Status label after mid-year updates; EFFECTIVE_DATE gives the change date.
+    SCH_TYPE: School type code.
+    SCH_TYPE_TEXT: School type label (Regular School, Alternative School, Special Education School, Career and Technical School).
+    CHARTER_TEXT: Charter school flag label (Yes, No, Not applicable).
+    CHARTAUTH1: Primary charter authorizer identifier; CHARTAUTHN1 holds the authorizer name.
+    G_PK_OFFERED: Yes/No flag for prekindergarten; sibling G_KG_OFFERED through G_12_OFFERED, G_13_OFFERED, G_UG_OFFERED, and G_AE_OFFERED cover the other grades.
+    GSLO: Lowest grade offered as a text code (PK, KG, 01-13, UG, AE, M = missing, N = not applicable); not numeric.
+    GSHI: Highest grade offered as a text code using the same code set as GSLO.
+    LEVEL: School level label (Elementary, Middle, High, Secondary, Prekindergarten, Adult Education, Ungraded, Other, Not reported, Not applicable).
+    IGOFFERED: Flag indicating whether grades offered were imputed.
+  ask_for:
+  - state (ST), district (LEAID or LEA_NAME), or city (LCITY) filter; the file is national so a geographic filter is expected
+  - whether to restrict to SY_STATUS_TEXT = 'Open' (closed, future, and inactive schools are included)
+  - school type, charter, level, or grade-span filters
+  - whether to join lea_directory or other CCD components (membership, staff, lunch eligibility) on LEAID or NCESSCH
+  - limit and ordering
+  warnings:
+  - The facade uses DuckDB community zipfs to read ccd_sch_029_2425_w_1a_073025.csv inside the public 13 MB ZIP over HTTPS; zipfs availability depends on community extension artifacts for the active DuckDB version and platform.
+  - Every column is text (all_varchar); NCESSCH and LEAID carry leading zeros and must stay text, and GSLO/GSHI are grade codes rather than integers.
+  - Directory file only; enrollment, staff, and lunch-eligibility counts live in separate CCD components keyed by NCESSCH, and coordinates live in the separate NCES EDGE geocode files.
+  - Includes closed, future, and inactive schools; filter SY_STATUS_TEXT = 'Open' for the operating universe.
+  - The x2024x25 release is pinned to the 2024-25 v.1a file (_1a_073025); later revisions or school years should be added as new releases rather than redefining this one.
+  - A full-file count or aggregate pulls the whole archive and takes roughly 10-15 seconds.
+  - "Smoke sample: 102,178 schools with 102,178 distinct NCESSCH across 57 states and jurisdictions; Matanuska-Susitna Borough School District (LEAID 0200510) has 8 open charter schools."
+  validations:
+  - id: odd.nces_ccd.x2024x25.school_directory
+    description: Compare the open charter schools of Matanuska-Susitna Borough School District (LEAID 0200510) from the fixed 2024-25 school directory ZIP member through direct zipfs SQL and the ODD facade.
+    release: x2024x25
+    source_release: '2024-25'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT NCESSCH, SCH_NAME, LEAID, LCITY, ST, SCH_TYPE_TEXT, CHARTER_TEXT, GSLO, GSHI, LEVEL
+      FROM read_csv_auto('zip://https://nces.ed.gov/ccd/Data/zip/ccd_sch_029_2425_w_1a_073025.zip/ccd_sch_029_2425_w_1a_073025.csv', header = true, all_varchar = true)
+      WHERE LEAID = '0200510' AND SY_STATUS_TEXT = 'Open' AND CHARTER_TEXT = 'Yes'
+      ORDER BY NCESSCH
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT NCESSCH, SCH_NAME, LEAID, LCITY, ST, SCH_TYPE_TEXT, CHARTER_TEXT, GSLO, GSHI, LEVEL
+      FROM odd.nces_ccd.x2024x25.school_directory
+      WHERE LEAID = '0200510' AND SY_STATUS_TEXT = 'Open' AND CHARTER_TEXT = 'Yes'
+      ORDER BY NCESSCH
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - NCESSCH
+    limit: 10
+- id: lea_directory
+  ref: odd.nces_ccd.x2024x25.lea_directory
+  description: CCD Local Education Agency (school district) Universe Survey Directory, school year 2024-25 v.1a. One row per local education agency (LEAID) with name, state identifiers, mailing and location addresses, phone, website, operational status, agency type, charter-LEA flag, grades offered, lowest and highest grade, level, and the count of operational schools. About 19,630 rows and 58 text columns.
+  columns_hint:
+    SCHOOL_YEAR: School year label; 2024-2025 for every row in this release.
+    LEAID: 7-digit NCES district identifier as text with leading zeros; unique per row; join key to school_directory and other CCD components.
+    ST_LEAID: State-assigned district identifier.
+    LEA_NAME: District (local education agency) name.
+    FIPST: Two-digit state FIPS code as text.
+    ST: Two-letter state or jurisdiction postal abbreviation.
+    STATENAME: State or jurisdiction name.
+    STATE_AGENCY_NO: State education agency number.
+    UNION: Supervisory union identifier when the agency belongs to one.
+    LSTREET1: Physical location street address line 1.
+    LCITY: Physical location city.
+    LSTATE: Physical location state abbreviation.
+    LZIP: Physical location 5-digit ZIP code as text.
+    MCITY: Mailing address city.
+    MZIP: Mailing address 5-digit ZIP code as text.
+    PHONE: Agency phone number as text.
+    WEBSITE: Agency website.
+    SY_STATUS_TEXT: Start-of-year operational status label (Open, Closed, New, Inactive, Future, and others); 19,281 agencies are Open.
+    UPDATED_STATUS_TEXT: Status label after mid-year updates; EFFECTIVE_DATE gives the change date.
+    LEA_TYPE: Agency type code.
+    LEA_TYPE_TEXT: Agency type label (regular public school district, independent charter district, supervisory union, service agency, state or federal operated agency, specialized district, other).
+    OUT_OF_STATE_FLAG: Flag for agencies located outside their reporting state.
+    CHARTER_LEA_TEXT: Charter LEA status label.
+    GSLO: Lowest grade offered as a text code (PK, KG, 01-13, UG, AE, M, N); not numeric.
+    GSHI: Highest grade offered as a text code using the same code set as GSLO.
+    LEVEL: Agency level label.
+    OPERATIONAL_SCHOOLS: Count of operational schools stored as text; TRY_CAST to INTEGER before comparing.
+  ask_for:
+  - state (ST) or district name/identifier filter
+  - whether to include agencies that are not SY_STATUS_TEXT = 'Open'
+  - agency type (regular district, independent charter district, service agency, and so on)
+  - minimum OPERATIONAL_SCHOOLS threshold
+  - limit and ordering
+  warnings:
+  - The facade uses DuckDB community zipfs to read ccd_lea_029_2425_w_1a_073025.csv inside the public ZIP over HTTPS; zipfs availability depends on community extension artifacts for the active DuckDB version and platform.
+  - Every column is text (all_varchar); LEAID carries leading zeros and must stay text, OPERATIONAL_SCHOOLS needs TRY_CAST to INTEGER, and GSLO/GSHI are grade codes rather than integers.
+  - Includes closed, future, and inactive agencies; filter SY_STATUS_TEXT = 'Open' for the operating universe.
+  - The x2024x25 release is pinned to the 2024-25 v.1a file (_1a_073025); later revisions or school years should be added as new releases rather than redefining this one.
+  - "Smoke sample: 19,630 agencies with 19,630 distinct LEAID; Alaska has four open agencies with 30 or more operational schools (Anchorage 94, Matanuska-Susitna 49, Kenai Peninsula 42, Fairbanks North Star 33)."
+  validations:
+  - id: odd.nces_ccd.x2024x25.lea_directory
+    description: Compare open Alaska agencies with at least 30 operational schools from the fixed 2024-25 LEA directory ZIP member through direct zipfs SQL and the ODD facade.
+    release: x2024x25
+    source_release: '2024-25'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT LEAID, LEA_NAME, LCITY, ST, LEA_TYPE_TEXT, GSLO, GSHI, OPERATIONAL_SCHOOLS
+      FROM read_csv_auto('zip://https://nces.ed.gov/ccd/Data/zip/ccd_lea_029_2425_w_1a_073025.zip/ccd_lea_029_2425_w_1a_073025.csv', header = true, all_varchar = true)
+      WHERE ST = 'AK' AND SY_STATUS_TEXT = 'Open' AND TRY_CAST(OPERATIONAL_SCHOOLS AS INTEGER) >= 30
+      ORDER BY LEAID
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT LEAID, LEA_NAME, LCITY, ST, LEA_TYPE_TEXT, GSLO, GSHI, OPERATIONAL_SCHOOLS
+      FROM odd.nces_ccd.x2024x25.lea_directory
+      WHERE ST = 'AK' AND SY_STATUS_TEXT = 'Open' AND TRY_CAST(OPERATIONAL_SCHOOLS AS INTEGER) >= 30
+      ORDER BY LEAID
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - LEAID
+    limit: 10
+release:
+  latest:
+    method: static-ccd-2024-25-universe-directory-zips
+    url: https://nces.ed.gov/ccd/Data/zip/ccd_sch_029_2425_w_1a_073025.zip
+    resolve_sql: |
+      SELECT '2024-25' AS release;
+discovery:
+  namespace: odd.nces_ccd.x2024x25
+  discover_sql: |
+    SELECT 'school_directory' AS name,
+           'read_csv_auto' AS reader,
+           'zip://https://nces.ed.gov/ccd/Data/zip/ccd_sch_029_2425_w_1a_073025.zip/ccd_sch_029_2425_w_1a_073025.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options
+    UNION ALL
+    SELECT 'lea_directory' AS name,
+           'read_csv_auto' AS reader,
+           'zip://https://nces.ed.gov/ccd/Data/zip/ccd_lea_029_2425_w_1a_073025.zip/ccd_lea_029_2425_w_1a_073025.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options;
