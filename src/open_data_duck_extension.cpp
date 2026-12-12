@@ -1601,7 +1601,15 @@ static unique_ptr<TableRef> OpenDataDuckReplacementScan(ClientContext &context, 
 			vector<FunctionArgument> children;
 			children.emplace_back(ConstantExpression::String(ResolveAuthenticatedPath(context, source, table.path)));
 			if (!table.layer.empty() && StringUtil::Lower(table.reader) == "st_read") {
-				children.emplace_back(Identifier("layer"), ConstantExpression::String(table.layer));
+				// Same shape as AppendReaderOptions: the DuckDB v2.0.0 distribution
+				// binder only keeps the `name = expression` comparison form as a named
+				// argument for replacement scans. The explicit FunctionArgument name
+				// constructor bound `layer` positionally and failed as
+				// ST_Read(STRING_LITERAL, STRING_LITERAL).
+				auto layer_option = make_uniq<ComparisonExpression>(ExpressionType::COMPARE_EQUAL,
+				                                                    make_uniq<ColumnRefExpression>(Identifier("layer")),
+				                                                    ConstantExpression::String(table.layer));
+				children.emplace_back(std::move(layer_option));
 			}
 			AppendReaderOptions(source.id, table, children);
 			table_function->function = make_uniq<FunctionExpression>(Identifier(table.reader), std::move(children));
