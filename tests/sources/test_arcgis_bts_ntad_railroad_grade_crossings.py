@@ -95,7 +95,7 @@ def test_bts_ntad_railroad_grade_crossings_declares_bounded_arcgis_facade() -> N
     assert validation["compare"] == "exact"
     assert validation["order_by"] == ["objectid"]
     assert validation["limit"] == 5
-    assert "LOAD httpfs;" in validation["direct_sql"]
+    assert validation["direct_sql"].startswith("INSTALL httpfs;\nLOAD httpfs;\n")
     assert f"read_json('{SAMPLE_URL}')" in validation["direct_sql"]
     assert "returnGeometry=false" in validation["direct_sql"]
     assert "outFields=*" not in validation["direct_sql"]
