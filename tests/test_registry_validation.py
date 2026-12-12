@@ -1865,6 +1865,8 @@ def test_project_bts_transtats_on_time_performance_uses_zipfs_behind_facade() ->
     assert "read_csv_auto('zip://https://transtats.bts.gov/prezip/on_time_reporting_carrier" in validation[
         "direct_sql"
     ].casefold()
+    assert "LOAD open_data_duck;" in validation["odd_sql"]
+    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in validation["odd_sql"]
     assert "FROM odd.bts_transtats.latest.on_time_performance" in validation["odd_sql"]
     assert "FlightDate = DATE '2026-09-09'" in validation["odd_sql"]
     assert "Reporting_Airline = 'DL'" in validation["odd_sql"]
