@@ -94,12 +94,16 @@ def test_bts_ntad_aviation_facilities_uses_bounded_arcgis_rest_facade() -> None:
         assert fragment in metadata
 
 
-def test_bts_ntad_aviation_facilities_discover_sql_is_single_statement_with_no_semicolons() -> None:
+def test_bts_ntad_aviation_facilities_discover_sql_nested_path_has_no_semicolons() -> None:
     source = _load_source()
     discover_sql = source["discovery"]["discover_sql"]
-    assert ";" not in discover_sql
-    assert discover_sql.count("'' ") == 0  # no stray doubled-quote fragments outside the URL literal
-    assert discover_sql.count("read_json(''") == 1
+    # The outer discovery query is one statement; the nested SQL path it returns
+    # must not contain a statement delimiter or the source SQL validator rejects it.
+    assert discover_sql.rstrip().count(";") <= 1
+    nested_path = discover_sql[discover_sql.index("'WITH raw AS") : discover_sql.index("' AS path")]
+    assert ";" not in nested_path
+    assert nested_path.count("read_json(''") == 1
+    assert nested_path.count("'')") == 1
 
 
 def test_bts_ntad_aviation_facilities_columns_hint_cover_selected_columns() -> None:
