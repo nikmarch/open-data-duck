@@ -1,0 +1,87 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: wikimedia.clickstream
+name: Wikimedia Wikipedia Clickstream monthly TSV dumps
+status: candidate
+source_type: other
+authority: Wikimedia Foundation, Analytics / Research
+license_url: https://dumps.wikimedia.org/other/clickstream/readme.html
+attribution: Wikimedia Foundation Analytics, Wikipedia Clickstream (CC0 public domain dedication; attribution appreciated, not required). Cite the wiki, month, and access date.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: clickstream
+  ref: odd.wikimedia.latest.clickstream
+  description: Wikipedia Clickstream monthly (referrer, target) request counts for one wiki. One row is one (prev, curr) pair for one wiki and one month, where prev is either another article title (type link), an internal non-link referrer (type other), or an external bucket such as other-search or other-empty (type external), and n is the aggregated number of requests. Pairs with fewer than 10 requests are dropped upstream.
+  columns_hint:
+    prev: Referrer article title with underscores (Main_Page), or an external bucket other-search, other-empty, other-internal, other-external, other-other; other when the referrer is an internal non-link page.
+    curr: Target article title with underscores instead of spaces.
+    type: link when prev is an article that links to curr, external when prev is an other-* bucket, other when prev is an internal page that does not link to curr.
+    n: Aggregated number of requests for the (prev, curr) pair in the month; pairs below 10 are not published.
+  ask_for:
+  - wiki code (enwiki, dewiki, frwiki, eswiki, jawiki, ruwiki, zhwiki, ... ; the fixed facade sample is ptwiki)
+  - month as YYYY-MM
+  - target (curr) or referrer (prev) article title filter
+  - type filter (link, external, other)
+  - result limit and ordering
+  warnings:
+  - "The facade reads one fixed monthly dump at a time, ptwiki 2026-10 by default; pin another wiki/month with SET VARIABLE wikimedia_clickstream_dump = '<wiki>-<YYYY-MM>' (for example enwiki-2026-10). Browsing all 40 wikis or several months is not parameterized yet."
+  - Files have no header row and contain quote characters in titles; the facade passes delim = tab, header = false, quote = '' and explicit columns. Copy those options in direct reads.
+  - enwiki files are hundreds of MB gzipped (~30M rows) and a full-file ORDER BY scan can take minutes; filter on curr or prev before broad analysis. Smaller wikis (ptwiki, fawiki) read in seconds.
+  - dumps.wikimedia.org rate-limits repeated full-file reads (HTTP 429 Too Many Requests); avoid re-reading the same large file in a tight loop.
+  - Article titles use underscores instead of spaces (Main_Page) and are case-sensitive.
+  - "Smoke sample: ptwiki 2026-10 returned 1,237,992 rows, 3 types, sum(n) 136,614,514, 406,805 distinct target titles; the top pair is other-empty -> Hífen (external) with 885,097 requests."
+  - Wikimedia Analytics datasets are released under the Creative Commons CC0 1.0 dedication; the dumps site terms at https://dumps.wikimedia.org/legal.html still apply.
+  validations:
+  - id: odd.wikimedia.latest.clickstream
+    description: Compare the top five Wikipedia Clickstream pairs for ptwiki 2026-10 through direct httpfs read_csv on the gzipped TSV and the ODD facade.
+    release: latest
+    source_release: ptwiki-2026-10
+    compare: exact
+    order_by:
+    - n
+    - prev
+    - curr
+    limit: 5
+    direct_sql: |
+      LOAD httpfs;
+      SELECT prev, curr, type, n
+      FROM read_csv(
+        'https://dumps.wikimedia.org/other/clickstream/2026-10/clickstream-ptwiki-2026-10.tsv.gz',
+        delim = '\t',
+        header = false,
+        quote = '',
+        columns = {'prev': 'VARCHAR', 'curr': 'VARCHAR', 'type': 'VARCHAR', 'n': 'BIGINT'}
+      )
+      ORDER BY n DESC, prev, curr
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE wikimedia_clickstream_dump = 'ptwiki-2026-10';
+      SELECT prev, curr, type, n
+      FROM odd.wikimedia.latest.clickstream
+      ORDER BY n DESC, prev, curr
+      LIMIT 5;
+release:
+  latest:
+    method: static-monthly-wiki-sample
+    url: https://dumps.wikimedia.org/other/clickstream/
+    resolve_sql: SELECT 'ptwiki-2026-10' AS release;
+  pinned:
+    duckdb_setting: wikimedia_clickstream_dump
+    example: enwiki-2026-10
+discovery:
+  namespace: odd.wikimedia.latest
+  discover_sql: |
+    WITH release AS (
+      SELECT '{release}' AS dump,
+             right('{release}', 7) AS month
+    )
+    SELECT 'clickstream' AS name,
+           'read_csv' AS reader,
+           'https://dumps.wikimedia.org/other/clickstream/' || month || '/clickstream-' || dump || '.tsv.gz' AS path,
+           NULL AS layer,
+           '{"delim":"\t","header":false,"quote":"","columns":{"prev":"VARCHAR","curr":"VARCHAR","type":"VARCHAR","n":"BIGINT"}}' AS reader_options
+    FROM release;
