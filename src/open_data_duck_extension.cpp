@@ -1355,10 +1355,10 @@ static bool IsReaderWithSafeOptions(const string &reader) {
 
 static bool IsSafeReaderOption(const string &option) {
 	static const vector<string> allowed = {"all_varchar",    "auto_detect", "columns",       "compression",
-	                                    "dateformat",     "delim",       "escape",        "header",
-	                                    "ignore_errors",  "max_line_size", "names",        "new_line",
-	                                    "null_padding",   "nullstr",     "quote",         "sample_size",
-	                                    "sep",            "skip",        "timestampformat"};
+	                                    "dateformat",     "delim",       "encoding",      "escape",
+	                                    "header",         "ignore_errors", "max_line_size", "names",
+	                                    "new_line",       "null_padding", "nullstr",      "quote",
+	                                    "sample_size",    "sep",         "skip",          "timestampformat"};
 	for (auto &allowed_option : allowed) {
 		if (option == allowed_option) {
 			return true;
