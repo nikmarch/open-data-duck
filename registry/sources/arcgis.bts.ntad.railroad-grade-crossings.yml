@@ -1,0 +1,118 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: arcgis.bts.ntad.railroad-grade-crossings
+name: BTS NTAD Railroad Grade Crossings (FRA National Highway-Rail Crossing Inventory)
+status: candidate
+source_type: arcgis
+authority: U.S. Department of Transportation Bureau of Transportation Statistics National Transportation Atlas Database, from the Federal Railroad Administration National Highway-Rail Crossing Inventory
+license_url: https://geodata.bts.gov/datasets/usdot::railroad-grade-crossings
+attribution: USDOT/BTS National Transportation Atlas Database (NTAD) Railroad Grade Crossings, derived from the FRA National Highway-Rail Crossing Inventory. U.S. government work, not protected by U.S. copyright, available for unrestricted public use.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: railroad_grade_crossings
+  ref: odd.bts_ntad.latest.railroad_grade_crossings
+  description: Highway-rail crossings from the FRA National Highway-Rail Crossing Inventory as published in the BTS NTAD Railroad Grade Crossings ArcGIS layer. One row is one public or private, at-grade or grade-separated crossing keyed by the 7-character FRA CrossingID, in a bounded REST attribute sample.
+  columns_hint:
+    objectid: ArcGIS Online object identifier for the feature; deterministic ordering key for the bounded sample.
+    crossing_id: 7-character FRA National Highway-Rail Crossing Inventory identifier such as 351464X.
+    state: Two-letter state abbreviation of the crossing.
+    county_name: County name as recorded in the inventory, upper case.
+    city_name: City or place name as recorded in the inventory, upper case.
+    railroad_code: Reporting mark of the operating railroad such as CSX, NS, UP, BNSF, KCS.
+    street: Street or road name at the crossing, often PRIVATE ROAD for private crossings.
+    highway_name: Highway or route designation, or codes such as PVT, LS, CR 96.
+    crossing_type: Public or Private.
+    crossing_position: At Grade, RR Under, or RR Over.
+    warning_device_code: Highest warning device class such as Crossbucks, Stop signs, Flashing lights, Gates; empty for many private crossings.
+    whistle_ban: Whether a train horn (whistle) ban is in effect, Yes, No, or empty when unreported.
+    aadt: Annual average daily highway traffic count as a VARCHAR string; empty when unreported.
+    main_tracks: Number of main tracks at the crossing.
+    latdd: Latitude in decimal degrees.
+    longdd: Longitude in decimal degrees.
+  ask_for:
+  - state, county, or bbox before broadening beyond the validation sample
+  - whether to restrict to public at-grade crossings or include private and grade-separated crossings
+  - railroad reporting mark(s) of interest
+  - whether point geometry is needed; this facade intentionally starts with attributes only because LATDD and LONGDD already give coordinates
+  warnings:
+  - Facade uses a bounded ArcGIS REST JSON sample (first 10 rows by OBJECTID) from the BTS NTAD hosted FeatureServer with returnGeometry=false so queries stay small and deterministic; the full layer has about 242,000 crossings and needs resultOffset pagination before ODD exposes unbounded reads.
+  - Many train-count, AADT, and whistle-ban fields are empty or stale; the inventory is self-reported by railroads and states and the layer is periodically republished.
+  - Crossing accident and incident records are not in this layer; the FRA Safety Data API returns HTTP 403 to DuckDB httpfs and would need a separate source.
+  - "Smoke sample: first 10 hosted rows returned row_count=10, first_objectid=1, last_objectid=10, first_crossing_id=351464X, all state=AL, crossing_types Private,Public on 2026-12-12."
+  validations:
+  - id: odd.bts_ntad.latest.railroad_grade_crossings
+    description: Compare the BTS NTAD Railroad Grade Crossings ArcGIS REST facade with the direct bounded JSON query for a stable hosted crossing sample.
+    release: latest
+    compare: exact
+    order_by:
+    - objectid
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(features) AS feature
+        FROM read_json('https://services.arcgis.com/xOi1kZaI0eWDREZv/arcgis/rest/services/NTAD_Railroad_Grade_Crossings/FeatureServer/0/query?f=json&where=1%3D1&outFields=OBJECTID%2CCrossingID%2CStateAbbreviation%2CCOUNTYNAME%2CCITYNAME%2CRailroadCode%2CSTREET%2CHighwayName%2CCrossingType%2CCrossingPosition%2CWDCODE%2CWhistleBan%2CAnnualAverageDailyTrafficCount%2CNumberOfMainTracks%2CLATDD%2CLONGDD&returnGeometry=false&orderByFields=OBJECTID&resultRecordCount=10')
+      ), railroad_grade_crossings AS (
+        SELECT feature.attributes.OBJECTID AS objectid,
+               feature.attributes.CrossingID AS crossing_id,
+               feature.attributes.StateAbbreviation AS state,
+               feature.attributes.COUNTYNAME AS county_name,
+               feature.attributes.CITYNAME AS city_name,
+               feature.attributes.RailroadCode AS railroad_code,
+               feature.attributes.STREET AS street,
+               feature.attributes.HighwayName AS highway_name,
+               feature.attributes.CrossingType AS crossing_type,
+               feature.attributes.CrossingPosition AS crossing_position,
+               feature.attributes.WDCODE AS warning_device_code,
+               feature.attributes.WhistleBan AS whistle_ban,
+               feature.attributes.AnnualAverageDailyTrafficCount AS aadt,
+               feature.attributes.NumberOfMainTracks AS main_tracks,
+               feature.attributes.LATDD AS latdd,
+               feature.attributes.LONGDD AS longdd
+        FROM raw
+      )
+      SELECT objectid, crossing_id, state, county_name, railroad_code, street, crossing_type, crossing_position, latdd, longdd
+      FROM railroad_grade_crossings
+      ORDER BY objectid
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT objectid, crossing_id, state, county_name, railroad_code, street, crossing_type, crossing_position, latdd, longdd
+      FROM odd.bts_ntad.latest.railroad_grade_crossings
+      ORDER BY objectid
+      LIMIT 5;
+release:
+  latest:
+    method: static-arcgis-rest-query
+    url: https://services.arcgis.com/xOi1kZaI0eWDREZv/arcgis/rest/services/NTAD_Railroad_Grade_Crossings/FeatureServer/0
+discovery:
+  namespace: odd.bts_ntad.latest
+  discover_sql: |
+    SELECT 'railroad_grade_crossings' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(features) AS feature
+              FROM read_json(''https://services.arcgis.com/xOi1kZaI0eWDREZv/arcgis/rest/services/NTAD_Railroad_Grade_Crossings/FeatureServer/0/query?f=json&where=1%3D1&outFields=OBJECTID%2CCrossingID%2CStateAbbreviation%2CCOUNTYNAME%2CCITYNAME%2CRailroadCode%2CSTREET%2CHighwayName%2CCrossingType%2CCrossingPosition%2CWDCODE%2CWhistleBan%2CAnnualAverageDailyTrafficCount%2CNumberOfMainTracks%2CLATDD%2CLONGDD&returnGeometry=false&orderByFields=OBJECTID&resultRecordCount=10'')
+            )
+            SELECT feature.attributes.OBJECTID AS objectid,
+                   feature.attributes.CrossingID AS crossing_id,
+                   feature.attributes.StateAbbreviation AS state,
+                   feature.attributes.COUNTYNAME AS county_name,
+                   feature.attributes.CITYNAME AS city_name,
+                   feature.attributes.RailroadCode AS railroad_code,
+                   feature.attributes.STREET AS street,
+                   feature.attributes.HighwayName AS highway_name,
+                   feature.attributes.CrossingType AS crossing_type,
+                   feature.attributes.CrossingPosition AS crossing_position,
+                   feature.attributes.WDCODE AS warning_device_code,
+                   feature.attributes.WhistleBan AS whistle_ban,
+                   feature.attributes.AnnualAverageDailyTrafficCount AS aadt,
+                   feature.attributes.NumberOfMainTracks AS main_tracks,
+                   feature.attributes.LATDD AS latdd,
+                   feature.attributes.LONGDD AS longdd
+            FROM raw
+            ORDER BY objectid' AS path;
