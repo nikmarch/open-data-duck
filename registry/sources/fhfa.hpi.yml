@@ -1,0 +1,82 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: fhfa.hpi
+name: FHFA House Price Index master CSV (all indexes, 1975-present)
+status: candidate
+source_type: other
+authority: Federal Housing Finance Agency (FHFA), Division of Research and Statistics - FHFA House Price Index (FHFA HPI) Master HPI Data file
+license_url: https://catalog.data.gov/dataset/fhfa-house-price-index
+attribution: "Source: FHFA HPI (index type, flavor, seasonally adjusted or not seasonally adjusted, nominal), Federal Housing Finance Agency, hpi_master.csv accessed <date>. FHFA House Price Index and FHFA HPI are registered trademarks; use them only as attribution and do not imply FHFA endorsement."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: hpi_master
+  ref: odd.fhfa_hpi.latest.hpi_master
+  description: FHFA House Price Index master file covering every published HPI series for the nation, Census divisions, states, metropolitan areas, and state non-metro areas from 1975 to the latest release. One row is one index observation for one FHFA HPI series (index type x flavor x frequency x geography) for one year and one period (month 1-12 or quarter 1-4), carrying the not-seasonally-adjusted and, where published, seasonally-adjusted index value.
+  columns_hint:
+    hpi_type: Index type; traditional is the standard published series, while developmental, distress-free, non-metro, and manufactured are experimental or special-purpose series per FHFA.
+    hpi_flavor: Transaction coverage; purchase-only (FHFA flagship, Enterprise purchase mortgages), all-transactions (adds refinance appraisals), or expanded-data (adds FHA and county-recorder sales).
+    frequency: monthly only for the USA and Census-division purchase-only series; every other series is quarterly.
+    level: Geography class; 'USA or Census Division', 'State', 'MSA', or 'Puerto Rico'.
+    place_name: Human-readable geography name as published by FHFA.
+    place_id: Geography code kept as text; USA, DV_* Census division codes, two-letter state postal codes, or five-digit CBSA/MSAD codes with leading digits preserved.
+    yr: Observation year (1975 onward).
+    period: Month 1-12 for monthly series or quarter 1-4 for quarterly series.
+    index_nsa: Not-seasonally-adjusted index value, nominal, base period = 100 (the base differs per series).
+    index_sa: Seasonally-adjusted index value; NULL for NSA-only series such as all-transactions and non-metro.
+    rstderr: Relative standard error, populated only on expanded-data rows; sniffs as VARCHAR, so cast with TRY_CAST(rstderr AS DOUBLE).
+    note: Suppression or thin-sample note on expanded-data rows; some cells contain a stray tab character.
+  ask_for:
+  - index flavor (purchase-only is the FHFA flagship; all-transactions includes refinance appraisals; expanded-data adds FHA and county-recorder sales)
+  - geography level and place_id (state postal code or five-digit CBSA code)
+  - frequency (monthly exists only for the national and Census-division purchase-only series)
+  - whether seasonally adjusted (index_sa) or not seasonally adjusted (index_nsa) values are wanted
+  - year window
+  - limit
+  warnings:
+  - Always filter on hpi_type, hpi_flavor, frequency, and level or place_id together; the file stacks 16 series families and a bare place_id = 'AK' returns four overlapping series (traditional and non-metro x purchase-only, all-transactions, and expanded-data).
+  - Index values are relative (base period = 100, with a different base per series, for example 1991Q1 for purchase-only and 1980Q1 for all-transactions) and nominal; they are not dollar prices and not inflation-adjusted.
+  - FHFA appends the newest month or quarter to this one master file and the repeat-sales method revises the whole back history each release, so values quoted from two different download dates will not match and there is no pinned historical file.
+  - index_sa is NULL for not-seasonally-adjusted-only series; rstderr needs TRY_CAST(rstderr AS DOUBLE); place_id must stay VARCHAR to preserve CBSA leading digits and DV_* division codes.
+  - The developmental, distress-free, and manufactured-home series are experimental per FHFA.
+  - "Smoke sample (2026-12-12): 187,213 rows, yr 1975-2026, 472 distinct place_id values, 90,424 rows with NULL index_sa, 58,630 expanded-data rows with rstderr; full-file count(*) over httpfs took about 2 seconds."
+  - "Public domain U.S. federal government work (CC0 1.0 on Data.gov record FHFA000000102); FHFA FAQ asks for an attribution such as 'Source: FHFA HPI'. The index names are registered trademarks, so attribute, do not rebrand."
+  validations:
+  - id: odd.fhfa_hpi.latest.hpi_master
+    description: Compare the 2025 quarterly Alaska traditional purchase-only index rows through direct httpfs read_csv and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT hpi_type, hpi_flavor, frequency, level, place_name, place_id, yr, period, index_nsa, index_sa
+      FROM read_csv('https://www.fhfa.gov/hpi/download/monthly/hpi_master.csv', header = true)
+      WHERE hpi_type = 'traditional' AND hpi_flavor = 'purchase-only' AND frequency = 'quarterly'
+        AND level = 'State' AND place_id = 'AK' AND yr = 2025
+      ORDER BY yr, period
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT hpi_type, hpi_flavor, frequency, level, place_name, place_id, yr, period, index_nsa, index_sa
+      FROM odd.fhfa_hpi.latest.hpi_master
+      WHERE hpi_type = 'traditional' AND hpi_flavor = 'purchase-only' AND frequency = 'quarterly'
+        AND level = 'State' AND place_id = 'AK' AND yr = 2025
+      ORDER BY yr, period
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - yr
+    - period
+    limit: 5
+release:
+  latest:
+    method: static-master-csv
+    url: https://www.fhfa.gov/hpi/download/monthly/hpi_master.csv
+discovery:
+  namespace: odd.fhfa_hpi.latest
+  discover_sql: |
+    SELECT 'hpi_master' AS name,
+           'read_csv' AS reader,
+           'https://www.fhfa.gov/hpi/download/monthly/hpi_master.csv' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options;
