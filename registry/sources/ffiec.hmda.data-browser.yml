@@ -1,0 +1,88 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ffiec.hmda.data-browser
+name: FFIEC/CFPB HMDA Data Browser loan-level CSV API
+status: candidate
+source_type: other
+authority: Federal Financial Institutions Examination Council (FFIEC); HMDA platform operated by the Consumer Financial Protection Bureau (CFPB)
+license_url: https://ffiec.cfpb.gov/documentation/
+attribution: FFIEC / CFPB HMDA Data Browser public loan/application register (LAR) data; cite the activity year and the filters used; do not imply FFIEC or CFPB endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: lar
+  ref: odd.ffiec_hmda.latest.lar
+  description: HMDA public loan/application register (LAR) fixed Data Browser CSV smoke sample for Wyoming, activity year 2023, originated loans (action_taken = 1) for home purchase (loan_purpose = 1). One row is one mortgage application or purchased loan reported under Regulation C, with the 99 public LAR fields (lender LEI, census tract, loan type/purpose, action taken, amount, rate, costs, derived applicant demographics, property and underwriting fields, and tract-level census context).
+  columns_hint:
+    activity_year: HMDA activity year the record was reported for (the fixed smoke sample is 2023).
+    lei: Legal Entity Identifier of the reporting financial institution.
+    derived_msa-md: Derived Metropolitan Statistical Area / Metropolitan Division code for the property; the name contains a hyphen and must be double-quoted in SQL.
+    state_code: Two-letter USPS state abbreviation of the property (WY in the fixed sample).
+    county_code: Five-digit state+county FIPS code of the property.
+    census_tract: Eleven-digit census tract code of the property.
+    action_taken: HMDA action taken code; 1 = loan originated (the fixed sample is filtered to 1).
+    loan_type: HMDA loan type code (1 = conventional, 2 = FHA, 3 = VA, 4 = USDA RHS/FSA).
+    loan_purpose: HMDA loan purpose code; 1 = home purchase (the fixed sample is filtered to 1).
+    loan_amount: Loan amount in U.S. dollars, rounded to the nearest 10,000 for privacy, returned as a numeric-looking string such as 115000.0; cast explicitly.
+    interest_rate: Note interest rate as a string; may be NA or Exempt; cast with TRY_CAST.
+    rate_spread: Difference between the APR and the average prime offer rate, as a string; may be NA or Exempt.
+    property_value: Property value relied on in underwriting, rounded for privacy, as a string; may be NA or Exempt.
+    income: Gross annual income in thousands of dollars as a string; may be NA.
+    derived_race: Race of the applicant(s) derived from all reported race fields (for example White, Asian, Race Not Available).
+    derived_ethnicity: Ethnicity of the applicant(s) derived from all reported ethnicity fields.
+    derived_sex: Sex of the applicant(s) derived from the reported sex fields.
+    denial_reason-1: First denial reason code; the name contains a hyphen and must be double-quoted in SQL (10 = not applicable for originated loans).
+  ask_for:
+  - activity year (2018 or later for the current public LAR schema)
+  - state(s), MSA/MD, or county geography
+  - action taken (1 = originated), loan purpose, and loan type filters
+  - whether loan-level records or aggregated counts are the actual goal
+  - whether derived demographic fields are needed for a fair-lending analysis
+  - result limit, ordering, and casting rules for NA/Exempt text
+  warnings:
+  - The Data Browser CSV API requires a geography (states, msamds, counties, or nationwide=true) plus years; nationwide pulls are hundreds of megabytes per year, so always filter by state or MSA and by action taken in direct reads.
+  - Many numeric fields contain the text NA or Exempt; keep all_varchar = true and cast selectively with TRY_CAST.
+  - Column names such as derived_msa-md, denial_reason-1, applicant_race-1, and aus-1 contain hyphens and must be double-quoted in SQL.
+  - Public LAR is modified for privacy; loan_amount and property_value are rounded, income is in thousands, and ages are binned.
+  - The facade is a fixed Data Browser CSV smoke sample for states=WY, years=2023, actions_taken=1, loan_purposes=1 until ODD supports parameterized Data Browser reads; other geographies or years need the matching filters in a direct read.
+  - 'Smoke sample: 6,348 rows, 99 columns, 282 distinct LEIs, 24 counties, 158 census tracts, loan_amount sum 1,987,460,000; the first row by lei, census_tract, loan_amount is LEI 213800M6RMI3YBX62W88, tract 56025000901, loan_amount 115000.0, interest_rate 6.25.'
+  validations:
+  - id: odd.ffiec_hmda.latest.lar
+    description: Compare the first five Wyoming 2023 originated home-purchase LAR rows ordered by lei, census_tract, loan_amount through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT activity_year, lei, state_code, county_code, census_tract, action_taken, loan_type, loan_purpose, loan_amount, interest_rate
+      FROM read_csv_auto(
+        'https://ffiec.cfpb.gov/v2/data-browser-api/view/csv?states=WY&years=2023&actions_taken=1&loan_purposes=1',
+        header = true,
+        all_varchar = true
+      )
+      ORDER BY lei, census_tract, loan_amount
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT activity_year, lei, state_code, county_code, census_tract, action_taken, loan_type, loan_purpose, loan_amount, interest_rate
+      FROM odd.ffiec_hmda.latest.lar
+      ORDER BY lei, census_tract, loan_amount
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - lei
+    - census_tract
+    - loan_amount
+    limit: 5
+release:
+  latest:
+    method: static-data-browser-api-csv-sample
+    url: https://ffiec.cfpb.gov/v2/data-browser-api/view/csv?states=WY&years=2023&actions_taken=1&loan_purposes=1
+discovery:
+  namespace: odd.ffiec_hmda.latest
+  discover_sql: |
+    SELECT 'lar' AS name,
+           'read_csv_auto' AS reader,
+           'https://ffiec.cfpb.gov/v2/data-browser-api/view/csv?states=WY&years=2023&actions_taken=1&loan_purposes=1' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options;
