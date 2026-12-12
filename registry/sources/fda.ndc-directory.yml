@@ -1,0 +1,146 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: fda.ndc-directory
+name: FDA National Drug Code Directory product and package files
+status: candidate
+source_type: other
+authority: U.S. Food and Drug Administration (FDA), Center for Drug Evaluation and Research — National Drug Code (NDC) Directory
+license_url: https://www.fda.gov/about-fda/about-website/website-policies#linking
+attribution: Credit "U.S. FDA National Drug Code Directory (CDER), accessed <date>". FDA data are U.S. Government works in the public domain. State that listing in the NDC Directory does not denote FDA approval or review.
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: product
+  ref: odd.fda_ndc.latest.product
+  description: FDA NDC Directory product file. One row per listed drug product (labeler plus product segment of the NDC) with product type, proprietary and non-proprietary names, dosage form, route, marketing dates and category, application number, labeler, active ingredients and strength, pharmacologic class, DEA schedule, and exclusion flag.
+  columns_hint:
+    PRODUCTID: Product identifier formed from the product NDC and the SPL document id; join key to package.
+    PRODUCTNDC: Labeler-product NDC segment such as 0002-0152.
+    PRODUCTTYPENAME: Product type such as HUMAN PRESCRIPTION DRUG, HUMAN OTC DRUG, or HOMEOPATHIC.
+    PROPRIETARYNAME: Brand or proprietary name.
+    NONPROPRIETARYNAME: Generic or non-proprietary name.
+    DOSAGEFORMNAME: Dosage form such as TABLET or INJECTION, SOLUTION.
+    ROUTENAME: Route of administration; may list several routes separated by semicolons.
+    STARTMARKETINGDATE: Marketing start date as a YYYYMMDD string.
+    ENDMARKETINGDATE: Marketing end date as a YYYYMMDD string; empty while still marketed.
+    MARKETINGCATEGORYNAME: Marketing category such as NDA, ANDA, BLA, or UNAPPROVED DRUG OTHER.
+    APPLICATIONNUMBER: FDA application number when the product is approved under an application.
+    LABELERNAME: Labeler firm name.
+    SUBSTANCENAME: Active ingredient names separated by semicolons.
+    ACTIVE_NUMERATOR_STRENGTH: Active ingredient strengths separated by semicolons, aligned with SUBSTANCENAME.
+    ACTIVE_INGRED_UNIT: Units for ACTIVE_NUMERATOR_STRENGTH, aligned with SUBSTANCENAME.
+    PHARM_CLASSES: Pharmacologic class terms separated by commas.
+    DEASCHEDULE: DEA schedule such as CII when applicable.
+    NDC_EXCLUDE_FLAG: N for included listings; other values mark excluded products.
+    LISTING_RECORD_CERTIFIED_THROUGH: Listing certification date as a YYYYMMDD string.
+  ask_for:
+  - product, labeler, or active ingredient name
+  - product type such as prescription, OTC, or homeopathic
+  - marketing category or application number
+  - whether excluded listings (NDC_EXCLUDE_FLAG <> 'N') should be included
+  - limit
+  warnings:
+  - Listing in the NDC Directory does not denote FDA approval or review of the product.
+  - The archive is regenerated daily, so latest results are not reproducible across days; capture the access date.
+  - "Files are windows-1252 encoded; the facade pins encoding = 'windows-1252' because UTF-8 decoding fails partway through the file."
+  - All columns are read as VARCHAR; dates are YYYYMMDD strings and must be cast explicitly.
+  - product.txt excludes unfinished and compounded products, which FDA publishes in separate files.
+  - Each cold query downloads the roughly 20 MB ndctext.zip archive through DuckDB community zipfs.
+  validations:
+  - id: odd.fda_ndc.latest.product
+    description: Compare the first five NDC Directory product rows ordered by PRODUCTID through direct zipfs CSV SQL and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - PRODUCTID
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT PRODUCTID, PRODUCTNDC, PRODUCTTYPENAME, PROPRIETARYNAME, NONPROPRIETARYNAME, DOSAGEFORMNAME, LABELERNAME, MARKETINGCATEGORYNAME
+      FROM read_csv('zip://https://www.accessdata.fda.gov/cder/ndctext.zip/product.txt',
+                    delim = '\t', quote = '', header = true, encoding = 'windows-1252', all_varchar = true)
+      ORDER BY PRODUCTID
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT PRODUCTID, PRODUCTNDC, PRODUCTTYPENAME, PROPRIETARYNAME, NONPROPRIETARYNAME, DOSAGEFORMNAME, LABELERNAME, MARKETINGCATEGORYNAME
+      FROM odd.fda_ndc.latest.product
+      ORDER BY PRODUCTID
+      LIMIT 5;
+- id: package
+  ref: odd.fda_ndc.latest.package
+  description: FDA NDC Directory package file. One row per package-level NDC (labeler-product-package code) with the package description, marketing dates, exclusion flag, and sample-package flag; joins to product on PRODUCTID.
+  columns_hint:
+    PRODUCTID: Product identifier; join key to product.PRODUCTID.
+    PRODUCTNDC: Labeler-product NDC segment shared with product.
+    NDCPACKAGECODE: Package-level NDC such as 0002-0152-01.
+    PACKAGEDESCRIPTION: Human-readable package description including the package NDC.
+    STARTMARKETINGDATE: Marketing start date as a YYYYMMDD string.
+    ENDMARKETINGDATE: Marketing end date as a YYYYMMDD string; empty while still marketed.
+    NDC_EXCLUDE_FLAG: N for included listings; other values mark excluded packages.
+    SAMPLE_PACKAGE: Y when the package is a sample package.
+  ask_for:
+  - package NDC or product NDC
+  - product filters to apply through a join on PRODUCTID
+  - whether excluded listings or sample packages should be included
+  - limit
+  warnings:
+  - Listing in the NDC Directory does not denote FDA approval or review of the product.
+  - The archive is regenerated daily, so latest results are not reproducible across days; capture the access date.
+  - "Files are windows-1252 encoded; the facade pins encoding = 'windows-1252' to match the product file."
+  - All columns are read as VARCHAR; dates are YYYYMMDD strings and must be cast explicitly.
+  - A few PRODUCTID plus NDCPACKAGECODE pairs repeat across listings; aggregate or deduplicate at the intended grain before joining.
+  - Each cold query downloads the roughly 20 MB ndctext.zip archive through DuckDB community zipfs.
+  validations:
+  - id: odd.fda_ndc.latest.package
+    description: Compare the first five NDC Directory package rows ordered by PRODUCTID and NDCPACKAGECODE through direct zipfs CSV SQL and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - PRODUCTID
+    - NDCPACKAGECODE
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT PRODUCTID, PRODUCTNDC, NDCPACKAGECODE, PACKAGEDESCRIPTION, STARTMARKETINGDATE, ENDMARKETINGDATE, NDC_EXCLUDE_FLAG, SAMPLE_PACKAGE
+      FROM read_csv('zip://https://www.accessdata.fda.gov/cder/ndctext.zip/package.txt',
+                    delim = '\t', quote = '', header = true, encoding = 'windows-1252', all_varchar = true)
+      ORDER BY PRODUCTID, NDCPACKAGECODE
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT PRODUCTID, PRODUCTNDC, NDCPACKAGECODE, PACKAGEDESCRIPTION, STARTMARKETINGDATE, ENDMARKETINGDATE, NDC_EXCLUDE_FLAG, SAMPLE_PACKAGE
+      FROM odd.fda_ndc.latest.package
+      ORDER BY PRODUCTID, NDCPACKAGECODE
+      LIMIT 5;
+release:
+  latest:
+    method: static-daily-ndctext-zip
+    url: https://www.accessdata.fda.gov/cder/ndctext.zip
+discovery:
+  namespace: odd.fda_ndc.latest
+  # The NDC text files are windows-1252 encoded. `encoding` is not a replacement-scan
+  # reader option, so each table is a source-controlled SELECT over read_csv instead.
+  discover_sql: |
+    SELECT 'product' AS name,
+           'sql' AS reader,
+           'SELECT *
+            FROM read_csv(''zip://https://www.accessdata.fda.gov/cder/ndctext.zip/product.txt'',
+                          delim = ''\t'', quote = '''', header = true, encoding = ''windows-1252'', all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'package' AS name,
+           'sql' AS reader,
+           'SELECT *
+            FROM read_csv(''zip://https://www.accessdata.fda.gov/cder/ndctext.zip/package.txt'',
+                          delim = ''\t'', quote = '''', header = true, encoding = ''windows-1252'', all_varchar = true)' AS path;
