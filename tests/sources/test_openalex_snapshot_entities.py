@@ -70,7 +70,8 @@ def test_openalex_snapshot_entities_pin_one_partition_per_table() -> None:
         assert validation["order_by"] == ["row_count"]
         assert validation["limit"] == 1
         assert f"read_json_auto('{url}')" in validation["direct_sql"]
-        assert validation["direct_sql"].startswith("LOAD httpfs;")
+        # The source PR gate runner has no cached httpfs; the direct control must install it.
+        assert validation["direct_sql"].startswith("INSTALL httpfs;\nLOAD httpfs;")
         assert f"FROM {table['ref']}" in validation["odd_sql"]
         assert "LOAD httpfs" not in validation["odd_sql"]
         for sql in (validation["direct_sql"], validation["odd_sql"]):
