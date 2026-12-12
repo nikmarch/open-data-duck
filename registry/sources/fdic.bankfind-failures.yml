@@ -1,0 +1,98 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: fdic.bankfind-failures
+name: FDIC BankFind Suite bank failures API
+status: candidate
+source_type: other
+authority: Federal Deposit Insurance Corporation
+license_url: https://www.fdic.gov/about/website-policies
+attribution: Federal Deposit Insurance Corporation BankFind Suite / FDIC Bank Data API, failures endpoint; cite the selected fields, filters, and access date, and do not imply FDIC endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+release:
+  latest:
+    method: static-bankfind-failures-api-csv-sample
+    url: https://api.fdic.gov/banks/failures
+discovery:
+  namespace: odd.fdic_bankfind.latest
+  discover_sql: |
+    SELECT 'failures' AS name,
+           'sql' AS reader,
+           'SELECT NAME AS name,
+                   CERT AS cert,
+                   CITYST AS city_state,
+                   FAILDATE AS fail_date,
+                   QBFASSET AS assets_thousands,
+                   QBFDEP AS deposits_thousands,
+                   RESTYPE AS resolution_type
+            FROM read_csv_auto(''https://api.fdic.gov/banks/failures?fields=NAME,CERT,CITYST,FAILDATE,QBFASSET,QBFDEP,RESTYPE&sort_by=FAILYR&sort_order=DESC&limit=50&format=csv&download=false'', header = true, all_varchar = true)' AS path;
+tables:
+- id: failures
+  ref: odd.fdic_bankfind.latest.failures
+  description: FDIC BankFind Suite fixed bank failures API smoke sample. One row represents one FDIC-insured institution failure or assistance transaction (the bounded sample holds the 50 most recent by failure year) with the failing bank identity, failure date, resolution type, and total assets and deposits at failure in thousands of dollars.
+  columns_hint:
+    name: Failed institution name as published by FDIC.
+    cert: FDIC certificate number of the failed institution; joins to odd.fdic_bankfind.latest.institutions on cert.
+    city_state: Failed institution headquarters as a single "CITY, ST" text column.
+    fail_date: Failure date as M/D/YYYY text; parse with strptime(fail_date, '%m/%d/%Y').
+    assets_thousands: Total assets at failure in thousands of dollars, exposed as text by the CSV smoke facade.
+    deposits_thousands: Total deposits at failure in thousands of dollars, exposed as text by the CSV smoke facade.
+    resolution_type: FDIC resolution category, FAILURE or ASSISTANCE.
+  ask_for:
+  - failure year range, state, or resolution type filters before writing a broader query
+  - minimum assets or deposits threshold at failure
+  - whether acquiring institution, estimated DIF cost, or charter class fields (BIDNAME, BIDCITY, BIDSTATE, COST, CHCLASS1, SAVR) are needed
+  - whether to join to odd.fdic_bankfind.latest.institutions on cert
+  - result limit, ordering, and pagination budget
+  warnings:
+  - "Validation facade is a small fixed BankFind Suite CSV sample: seven identity/date/amount fields for the 50 most recent failures by FAILYR; it is not yet a general parameterized FDIC failures table."
+  - The full failures endpoint returns about 4,120 rows since 1934 across 33 default fields; bound any broader query with explicit fields, limit, and deterministic ordering.
+  - fail_date is M/D/YYYY text, not a DATE; cast with TRY_CAST(strptime(fail_date, '%m/%d/%Y') AS DATE) before ordering or filtering by date.
+  - Asset and deposit amounts are thousands of dollars as numeric-looking CSV strings; the facade uses all_varchar = true and leaves casting to query authors.
+  - The estimated loss to the Deposit Insurance Fund (COST) is revised periodically by FDIC and is not part of the bounded sample.
+  - New bank failures change the top rows of the sample; run direct and facade comparisons in the same session.
+  - "Smoke sample: row_count=50, newest fail_date=11/27/2026, first_name=UNITED FIDELITY BANK FSB, cert=29566, assets_thousands=5915451 on 2026-12-12."
+  validations:
+  - id: odd.fdic_bankfind.latest.failures
+    description: Compare the bounded FDIC BankFind Suite bank failures API CSV sample with the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT name,
+             cert,
+             city_state,
+             fail_date,
+             assets_thousands,
+             deposits_thousands,
+             resolution_type
+      FROM (
+        SELECT NAME AS name,
+               CERT AS cert,
+               CITYST AS city_state,
+               FAILDATE AS fail_date,
+               QBFASSET AS assets_thousands,
+               QBFDEP AS deposits_thousands,
+               RESTYPE AS resolution_type
+        FROM read_csv_auto('https://api.fdic.gov/banks/failures?fields=NAME,CERT,CITYST,FAILDATE,QBFASSET,QBFDEP,RESTYPE&sort_by=FAILYR&sort_order=DESC&limit=50&format=csv&download=false', header = true, all_varchar = true)
+      )
+      ORDER BY TRY_CAST(strptime(fail_date, '%m/%d/%Y') AS DATE) DESC, cert
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT name,
+             cert,
+             city_state,
+             fail_date,
+             assets_thousands,
+             deposits_thousands,
+             resolution_type
+      FROM odd.fdic_bankfind.latest.failures
+      ORDER BY TRY_CAST(strptime(fail_date, '%m/%d/%Y') AS DATE) DESC, cert
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - fail_date
+    - cert
+    limit: 5
