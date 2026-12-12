@@ -1,0 +1,80 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ecb.exr.exchange-rates
+name: ECB Data Portal euro foreign exchange reference rates (EXR) CSV API
+status: candidate
+source_type: other
+authority: European Central Bank (ECB), Directorate General Statistics — ECB Data Portal
+license_url: https://www.ecb.europa.eu/stats/ecb_statistics/governance_and_quality_framework/html/usage_policy.en.html
+attribution: 'Source: ECB statistics (ECB Data Portal, Exchange Rates dataset EXR). Free reuse, commercial or non-commercial, on condition the source is quoted and the statistics and metadata are not modified; see also https://www.ecb.europa.eu/services/using-our-site/disclaimer/html/index.en.html.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: exchange_rates
+  ref: odd.ecb_exr.latest.exchange_rates
+  description: ECB daily euro foreign exchange reference rates, latest observation per currency, from the ECB Data Portal SDMX REST API in flat CSV (format=csvdata). One row is the latest published ECB reference rate for one currency against the euro, expressed as CURRENCY units per 1 EUR, with its observation date and observation status flag.
+  columns_hint:
+    KEY: Full SDMX series key such as EXR.D.USD.EUR.SP00.A (dataset.FREQ.CURRENCY.CURRENCY_DENOM.EXR_TYPE.EXR_SUFFIX).
+    FREQ: Observation frequency; D (daily) in the facade.
+    CURRENCY: ISO 4217 code of the quoted currency, for example USD.
+    CURRENCY_DENOM: Denominator currency; always EUR in the facade.
+    EXR_TYPE: Exchange rate type; SP00 is the spot reference rate.
+    EXR_SUFFIX: Series variation; A is the average (reference) rate.
+    TIME_PERIOD: Observation date, auto-detected as DATE; differs across rows because discontinued currencies keep their last observation.
+    OBS_VALUE: Reference rate as CURRENCY units per 1 EUR, auto-detected as DOUBLE.
+    OBS_STATUS: SDMX observation status flag; A is normal value.
+    OBS_CONF: Observation confidentiality flag; the CSV value F (free) is auto-detected as BOOLEAN false, so cast or ignore it.
+    TITLE: Human-readable series title such as US dollar/Euro ECB reference exchange rate.
+    TITLE_COMPL: Long series title with the full dimension description.
+    UNIT: Unit of measure, equal to the quoted currency code.
+    DECIMALS: Number of decimals the ECB publishes for the series.
+    SOURCE_AGENCY: Agency code of the compiling source (4F0 is the ECB).
+  ask_for:
+  - currency ISO codes
+  - date window (startPeriod/endPeriod) or lastNObservations count
+  - whether monthly or annual averages (FREQ=M or A) rather than daily spot rates are wanted
+  - whether a EUR conversion of other data is the actual goal
+  warnings:
+  - Rates are ECB reference rates published around 16:00 CET on TARGET business days, not transaction rates; there are no weekend or TARGET holiday observations.
+  - The wildcard key D..EUR.SP00.A includes discontinued currencies (for example ARS last observed 2020-10-30, HRK 2022-12-30, BGN 2025-12-31 after euro adoption), so TIME_PERIOD differs across rows in the latest-observation facade; filter on TIME_PERIOD when only currently quoted currencies are wanted.
+  - The facade is a bounded lastNObservations=1 sample that changes each business day; a full-history pull of D..EUR.SP00.A without lastNObservations is about one million rows, so keep direct reads bounded with startPeriod/endPeriod or lastNObservations.
+  - 'Preserve the ECB attribution ("Source: ECB statistics") and do not present modified statistics or metadata as ECB data.'
+  - 'Smoke sample on 2026-12-11: 44 rows, one per currency, all with CURRENCY_DENOM=EUR, FREQ=D, EXR_TYPE=SP00; 32 auto-detected columns; USD was 1.082 per EUR; the first five rows by CURRENCY were ARS 2020-10-30 91.5953, AUD 1.6561, BGN 2025-12-31 1.9558, BRL 6.2078, CAD 1.5524.'
+  validations:
+  - id: odd.ecb_exr.latest.exchange_rates
+    description: Compare the first five latest ECB euro reference exchange rate rows by CURRENCY through direct httpfs read_csv_auto and the ODD facade; run both sides in the same session because the feed updates each business day.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT KEY, CURRENCY, CURRENCY_DENOM, TIME_PERIOD, OBS_VALUE, OBS_STATUS
+      FROM read_csv_auto(
+        'https://data-api.ecb.europa.eu/service/data/EXR/D..EUR.SP00.A?format=csvdata&lastNObservations=1',
+        header = true
+      )
+      ORDER BY CURRENCY, TIME_PERIOD
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT KEY, CURRENCY, CURRENCY_DENOM, TIME_PERIOD, OBS_VALUE, OBS_STATUS
+      FROM odd.ecb_exr.latest.exchange_rates
+      ORDER BY CURRENCY, TIME_PERIOD
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - CURRENCY
+    - TIME_PERIOD
+    limit: 5
+release:
+  latest:
+    method: static-sdmx-csvdata-api-sample
+    url: https://data-api.ecb.europa.eu/service/data/EXR/D..EUR.SP00.A?format=csvdata&lastNObservations=1
+discovery:
+  namespace: odd.ecb_exr.latest
+  discover_sql: |
+    SELECT 'exchange_rates' AS name,
+           'read_csv_auto' AS reader,
+           'https://data-api.ecb.europa.eu/service/data/EXR/D..EUR.SP00.A?format=csvdata&lastNObservations=1' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options;
