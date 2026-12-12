@@ -1,0 +1,131 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: arcgis.bts.ntad.national-highway-system
+name: BTS NTAD National Highway System ArcGIS FeatureServer
+status: candidate
+source_type: arcgis
+authority: U.S. Department of Transportation, Bureau of Transportation Statistics, National Transportation Atlas Database (data from the Federal Highway Administration National Highway System database)
+license_url: https://geodata.bts.gov/datasets/usdot::national-highway-system
+attribution: USDOT/BTS National Transportation Atlas Database (NTAD), National Highway System, from FHWA. U.S. government work (17 U.S.C. 101), unrestricted public use; FHWA asks that the NHS Version 2025.08.08 metadata entry accompany any redistribution.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: national_highway_system
+  ref: odd.bts_ntad.latest.national_highway_system
+  description: FHWA National Highway System road segment attributes from the BTS NTAD hosted ArcGIS layer. One row is one NHS route segment (ROUTEID plus begin/end milepoint) with state/county FIPS, signed route, local name, NHS component code, functional class, lanes, speed limit, ownership, urban code, AADT and segment miles, in a bounded REST sample.
+  columns_hint:
+    objectid: ArcGIS Online object identifier; deterministic sort key for the bounded sample.
+    version: FHWA NHS database version string, 2025.08.08 in the current layer.
+    year: HPMS data year the attributes were reported for.
+    stfips: State FIPS code as an integer (Alaska is 2, Hawaii is 15).
+    ctfips: County FIPS code within the state as an integer.
+    routeid: HPMS route identifier; segments of one route share a ROUTEID.
+    beginpoint: Begin milepoint of the segment along the route.
+    endpoint: End milepoint of the segment along the route.
+    sign1: Primary signed route label such as I95, U1 or S11 (type letter plus number).
+    signt1: Primary signed route type letter (I Interstate, U U.S., S State).
+    signn1: Primary signed route number as text.
+    lname: Local road name; blank or a single space when FHWA has none, trim before use.
+    nhs: NHS component code, 1 Interstate through 7 non-Interstate STRAHNET/other NHS, per FHWA NHS codes.
+    status: FHWA NHS status code for the segment.
+    fclass: HPMS functional classification code.
+    facilityt: HPMS facility type code.
+    through_lanes: Number of through lanes (HPMS THROUGH_LA).
+    speed_limit: Posted speed limit in mph (HPMS SPEED_LIMI); may be 0 when not reported.
+    ownership: HPMS ownership code.
+    urbancode: HPMS urban area code; 99998 small urban and 99999 rural are sentinels, not places.
+    aadt: Annual average daily traffic, all vehicles; HPMS-reported and may be 0 or missing.
+    aadt_combination_trucks: Combination-truck AADT (HPMS AADT_COM).
+    aadt_single_unit_trucks: Single-unit-truck AADT (HPMS AADT_SINGL).
+    future_aadt: Forecast AADT for future_year (HPMS FUT_AADT).
+    future_year: Forecast year derived from the ArcGIS epoch-millisecond FUT_YEAR date field.
+    miles: Segment length in miles; segments split at attribute changes, so sum per routeid for route length.
+  ask_for:
+  - state or county FIPS, signed route, or bbox before broadening beyond the validation sample
+  - which NHS component codes matter (for example Interstates only, nhs = 1)
+  - whether AADT or truck AADT columns are needed; many values are 0 or missing
+  - whether polyline geometry is needed; this facade intentionally starts with attributes only
+  warnings:
+  - Facade uses a bounded ArcGIS REST JSON sample of the first 10 segments by OBJECTID from the BTS NTAD hosted FeatureServer with returnGeometry=false so queries stay small and deterministic.
+  - The full layer has about 492,005 segments and maxRecordCount=2000, so national reads need resultOffset pagination before ODD should expose unbounded scans.
+  - AADT and speed limit are HPMS-reported and may be 0 or missing; segments are split at attribute changes, so MILES must be summed per route.
+  - Version is pinned by FHWA (2025.08.08) and changes roughly annually; redistribution should keep the FHWA NHS metadata entry per the layer copyright text.
+  - "Smoke sample: first 10 rows returned row_count=10, first objectid=1 (Alaska, routeid 1260000X000, James Dalton Hwy, nhs=7, aadt=140, miles 17.912424), remaining rows Hawaii (stfips 15) on 2026-12-12."
+  validations:
+  - id: odd.bts_ntad.latest.national_highway_system
+    description: Compare the BTS NTAD National Highway System ArcGIS REST facade with the direct bounded JSON query for the first five segments by OBJECTID.
+    release: latest
+    compare: exact
+    order_by:
+    - objectid
+    limit: 5
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(features) AS feature
+        FROM read_json('https://services.arcgis.com/xOi1kZaI0eWDREZv/arcgis/rest/services/NTAD_National_Highway_System/FeatureServer/0/query?f=json&where=1%3D1&outFields=OBJECTID%2CVERSION%2CYEAR%2CSTFIPS%2CCTFIPS%2CROUTEID%2CBEGINPOINT%2CENDPOINT%2CSIGN1%2CSIGNT1%2CSIGNN1%2CLNAME%2CNHS%2CSTATUS%2CFCLASS%2CFACILITYT%2CTHROUGH_LA%2CSPEED_LIMI%2COWNERSHIP%2CURBANCODE%2CAADT%2CAADT_COM%2CAADT_SINGL%2CFUT_AADT%2CFUT_YEAR%2CMILES&returnGeometry=false&orderByFields=OBJECTID&resultRecordCount=10')
+      ), national_highway_system AS (
+        SELECT feature.attributes.OBJECTID AS objectid,
+               feature.attributes.VERSION AS version,
+               feature.attributes.STFIPS AS stfips,
+               feature.attributes.ROUTEID AS routeid,
+               feature.attributes.SIGN1 AS sign1,
+               feature.attributes.LNAME AS lname,
+               feature.attributes.NHS AS nhs,
+               feature.attributes.AADT AS aadt,
+               feature.attributes.MILES AS miles
+        FROM raw
+      )
+      SELECT objectid, version, stfips, routeid, sign1, lname, nhs, aadt, miles
+      FROM national_highway_system
+      ORDER BY objectid
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT objectid, version, stfips, routeid, sign1, lname, nhs, aadt, miles
+      FROM odd.bts_ntad.latest.national_highway_system
+      ORDER BY objectid
+      LIMIT 5;
+release:
+  latest:
+    method: static-arcgis-rest-query
+    url: https://services.arcgis.com/xOi1kZaI0eWDREZv/arcgis/rest/services/NTAD_National_Highway_System/FeatureServer/0
+discovery:
+  namespace: odd.bts_ntad.latest
+  discover_sql: |
+    SELECT 'national_highway_system' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(features) AS feature
+              FROM read_json(''https://services.arcgis.com/xOi1kZaI0eWDREZv/arcgis/rest/services/NTAD_National_Highway_System/FeatureServer/0/query?f=json&where=1%3D1&outFields=OBJECTID%2CVERSION%2CYEAR%2CSTFIPS%2CCTFIPS%2CROUTEID%2CBEGINPOINT%2CENDPOINT%2CSIGN1%2CSIGNT1%2CSIGNN1%2CLNAME%2CNHS%2CSTATUS%2CFCLASS%2CFACILITYT%2CTHROUGH_LA%2CSPEED_LIMI%2COWNERSHIP%2CURBANCODE%2CAADT%2CAADT_COM%2CAADT_SINGL%2CFUT_AADT%2CFUT_YEAR%2CMILES&returnGeometry=false&orderByFields=OBJECTID&resultRecordCount=10'')
+            )
+            SELECT feature.attributes.OBJECTID AS objectid,
+                   feature.attributes.VERSION AS version,
+                   feature.attributes.YEAR AS year,
+                   feature.attributes.STFIPS AS stfips,
+                   feature.attributes.CTFIPS AS ctfips,
+                   feature.attributes.ROUTEID AS routeid,
+                   feature.attributes.BEGINPOINT AS beginpoint,
+                   feature.attributes.ENDPOINT AS endpoint,
+                   feature.attributes.SIGN1 AS sign1,
+                   feature.attributes.SIGNT1 AS signt1,
+                   feature.attributes.SIGNN1 AS signn1,
+                   feature.attributes.LNAME AS lname,
+                   feature.attributes.NHS AS nhs,
+                   feature.attributes.STATUS AS status,
+                   feature.attributes.FCLASS AS fclass,
+                   feature.attributes.FACILITYT AS facilityt,
+                   feature.attributes.THROUGH_LA AS through_lanes,
+                   feature.attributes.SPEED_LIMI AS speed_limit,
+                   feature.attributes.OWNERSHIP AS ownership,
+                   feature.attributes.URBANCODE AS urbancode,
+                   feature.attributes.AADT AS aadt,
+                   feature.attributes.AADT_COM AS aadt_combination_trucks,
+                   feature.attributes.AADT_SINGL AS aadt_single_unit_trucks,
+                   feature.attributes.FUT_AADT AS future_aadt,
+                   year(epoch_ms(feature.attributes.FUT_YEAR)) AS future_year,
+                   feature.attributes.MILES AS miles
+            FROM raw
+            ORDER BY objectid' AS path;
