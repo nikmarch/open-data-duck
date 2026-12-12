@@ -1,0 +1,136 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ourairports.airports-runways
+name: OurAirports public-domain global airports and runways CSVs
+status: candidate
+source_type: other
+authority: OurAirports (David Megginson), community-maintained global airport, runway, and navaid reference data
+license_url: https://ourairports.com/about.html#credits
+attribution: Not legally required (OurAirports releases all data into the public domain), but courteously credit OurAirports / David Megginson and cite the snapshot date; the data is crowd-sourced and is not an official aeronautical publication.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: airports
+  ref: odd.ourairports.latest.airports
+  description: OurAirports global airport list from the daily airports.csv snapshot. One row per airport, heliport, seaplane base, balloonport, or closed field worldwide (about 86,500 rows in December 2026), with the OurAirports id, ICAO-style ident, type, coordinates, country/region, municipality, and IATA/ICAO/GPS/local codes.
+  columns_hint:
+    id: Stable OurAirports integer identifier; runways.airport_ref joins to this column.
+    ident: OurAirports text identifier, usually the ICAO code or a country-prefixed pseudo code such as US-0001.
+    type: One of large_airport, medium_airport, small_airport, heliport, seaplane_base, balloonport, or closed.
+    name: Official or common airport name.
+    latitude_deg: Latitude of the airport reference point in decimal degrees (WGS84).
+    longitude_deg: Longitude of the airport reference point in decimal degrees (WGS84).
+    elevation_ft: Field elevation in feet above mean sea level; null when unknown.
+    continent: Two-letter continent code (AF, AN, AS, EU, NA, OC, SA).
+    iso_country: ISO 3166-1 alpha-2 country code.
+    iso_region: ISO 3166-2 region code such as US-AK.
+    municipality: Primary municipality the airport serves.
+    scheduled_service: Boolean, true when the airport has scheduled commercial service.
+    icao_code: Four-letter ICAO code when assigned.
+    iata_code: Three-letter IATA code when assigned; null for most small fields and heliports.
+    gps_code: GPS/FAA-style code when it differs from the ICAO code.
+    local_code: Local country code, for example the FAA location identifier in the United States.
+  ask_for:
+  - country or ISO region filter
+  - airport type filter (most rows are small airports, heliports, or closed fields)
+  - whether closed fields should be excluded
+  - which code system to join on (ICAO, IATA, GPS, or local code)
+  - limit
+  warnings:
+  - Crowd-sourced reference data; not authoritative for flight operations. Use FAA NASR or official AIPs for operational use.
+  - iata_code is null for most rows; filter on type or scheduled_service before joining to airline schedule data on IATA code.
+  - The snapshot is regenerated daily, so row counts and recently edited rows change; run validation pairs direct and ODD in the same session.
+  - The file is about 16 MB and is read fully on each query; filter early but expect a few seconds per scan.
+  validations:
+  - id: odd.ourairports.latest.airports
+    description: Compare the first five airports by OurAirports id from the daily airports.csv snapshot through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release: daily
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT id, ident, type, name, latitude_deg, longitude_deg, iso_country, iso_region, municipality, iata_code
+      FROM read_csv_auto('https://davidmegginson.github.io/ourairports-data/airports.csv')
+      ORDER BY id
+      LIMIT 5;
+    odd_sql: |
+      SELECT id, ident, type, name, latitude_deg, longitude_deg, iso_country, iso_region, municipality, iata_code
+      FROM odd.ourairports.latest.airports
+      ORDER BY id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - id
+    limit: 5
+- id: runways
+  ref: odd.ourairports.latest.runways
+  description: OurAirports global runway list from the daily runways.csv snapshot. One row per runway (about 50,000 rows in December 2026), keyed to airport_ref (= airports.id) and airport_ident, with length and width in feet, surface, lighting, closed flag, and both runway-end identifiers, coordinates, elevations, and true headings.
+  columns_hint:
+    id: Stable OurAirports integer runway identifier.
+    airport_ref: Integer id of the parent airport; join to airports.id.
+    airport_ident: Text ident of the parent airport; join to airports.ident.
+    length_ft: Runway length in feet; null when unknown.
+    width_ft: Runway width in feet; null when unknown.
+    surface: Free-text surface code such as ASP, CON, GRS, TURF, GRE, or WATER; not normalised.
+    lighted: 1 when the runway is lighted, 0 otherwise.
+    closed: 1 when the runway is closed, 0 otherwise.
+    le_ident: Low-end runway identifier such as 07L.
+    le_latitude_deg: Low-end threshold latitude in decimal degrees; often null for small fields.
+    le_longitude_deg: Low-end threshold longitude in decimal degrees; often null for small fields.
+    le_elevation_ft: Low-end threshold elevation in feet.
+    le_heading_degT: Low-end true heading in degrees.
+    le_displaced_threshold_ft: Low-end displaced threshold length in feet.
+    he_ident: High-end runway identifier such as 25R.
+    he_latitude_deg: High-end threshold latitude in decimal degrees; often null for small fields.
+    he_longitude_deg: High-end threshold longitude in decimal degrees; often null for small fields.
+    he_elevation_ft: High-end threshold elevation in feet.
+    he_heading_degT: High-end true heading in degrees.
+    he_displaced_threshold_ft: High-end displaced threshold length in feet.
+  ask_for:
+  - airport identifier(s) or a bounding box on the runway-end coordinates
+  - whether closed runways should be excluded
+  - minimum length or surface type filter
+  - limit
+  warnings:
+  - surface is free text (ASP, CON, GRS, TURF, ...) and is not normalised; group on upper(surface) and expect long-tail spellings.
+  - Runway-end coordinates, elevations, and headings are frequently null for small fields and heliports.
+  - lighted and closed are 0/1 integers, not booleans.
+  - The snapshot is regenerated daily, so row counts and recently edited rows change; run validation pairs direct and ODD in the same session.
+  validations:
+  - id: odd.ourairports.latest.runways
+    description: Compare the first five runways by OurAirports id from the daily runways.csv snapshot through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release: daily
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT id, airport_ref, airport_ident, length_ft, width_ft, surface, le_ident, he_ident
+      FROM read_csv_auto('https://davidmegginson.github.io/ourairports-data/runways.csv')
+      ORDER BY id
+      LIMIT 5;
+    odd_sql: |
+      SELECT id, airport_ref, airport_ident, length_ft, width_ft, surface, le_ident, he_ident
+      FROM odd.ourairports.latest.runways
+      ORDER BY id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - id
+    limit: 5
+release:
+  latest:
+    method: static-daily-csv-snapshot
+    url: https://davidmegginson.github.io/ourairports-data/airports.csv
+    resolve_sql: |
+      SELECT 'daily' AS release;
+discovery:
+  namespace: odd.ourairports.latest
+  discover_sql: |
+    SELECT 'airports' AS name,
+           'read_csv_auto' AS reader,
+           'https://davidmegginson.github.io/ourairports-data/airports.csv' AS path
+    UNION ALL
+    SELECT 'runways' AS name,
+           'read_csv_auto' AS reader,
+           'https://davidmegginson.github.io/ourairports-data/runways.csv' AS path;
