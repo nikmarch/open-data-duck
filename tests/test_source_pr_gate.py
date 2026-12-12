@@ -12,6 +12,7 @@ from odd.source_pr_gate import (
     changed_source_ids,
     compare_validation_pair,
     format_report,
+    normalize_odd_sql,
     run_gate,
 )
 
@@ -202,3 +203,20 @@ def test_distribution_workflow_gates_source_prs_against_the_pr_artifact() -> Non
     assert '--install-repository "${PWD}/custom-extension-repository"' in text
     assert "--allow-empty" in text
     assert "name: open_data_duck-v2.0.0-extension-linux_amd64" in text
+
+
+def test_normalize_odd_sql_injects_idempotent_catalog_setup_once() -> None:
+    bare = "SELECT a FROM odd.x.latest.t ORDER BY a LIMIT 5;"
+    with_setup = "LOAD open_data_duck;\nATTACH ':memory:' AS odd (TYPE open_data_duck);\nSELECT a FROM odd.x.latest.t ORDER BY a LIMIT 5;"
+    for sql in (bare, with_setup):
+        statements = [s.strip() for s in normalize_odd_sql(sql).split(";\n")]
+        assert statements[0] == "LOAD open_data_duck"
+        assert statements[1] == "ATTACH IF NOT EXISTS ':memory:' AS odd (TYPE open_data_duck)"
+        assert statements[2:] == ["SELECT a FROM odd.x.latest.t ORDER BY a LIMIT 5"]
+
+
+def test_normalize_odd_sql_keeps_real_setup_statements() -> None:
+    sql = "LOAD open_data_duck; SET odd_fred_api_key = 'x'; ATTACH ':memory:' AS odd (TYPE open_data_duck); SELECT 1 FROM odd.a.latest.b"
+    statements = [s.strip() for s in normalize_odd_sql(sql).split(";\n")]
+    assert statements[2] == "SET odd_fred_api_key = 'x'"
+    assert statements[-1] == "SELECT 1 FROM odd.a.latest.b"
