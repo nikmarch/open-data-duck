@@ -1,0 +1,77 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: abs.data-api.cpi
+name: Australian Bureau of Statistics Data API Consumer Price Index dataflow
+status: candidate
+source_type: other
+authority: Australian Bureau of Statistics (ABS), Australian Government
+license_url: https://www.abs.gov.au/website-privacy-copyright-and-disclaimer
+attribution: Based on Australian Bureau of Statistics data (Consumer Price Index, Australia), used under CC BY 4.0; cite the dataflow (ABS,CPI), the selected series codes, and the access date.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: cpi
+  ref: odd.abs.latest.cpi
+  description: ABS Data API (SDMX-REST) Consumer Price Index dataflow fixed CSV sample. One row is one quarterly Australian CPI observation for one measure, one expenditure-class INDEX code, one adjustment type (TSEST), one region, and one TIME_PERIOD such as 2025-Q3. The fixed sample is the All groups CPI index number (MEASURE 1, INDEX 10001), original series (TSEST 10), weighted average of eight capital cities (REGION 50), quarterly from 2024-Q1.
+  columns_hint:
+    DATAFLOW: SDMX dataflow reference including the pinned structure version, for example ABS:CPI(1.1.0).
+    MEASURE: Measure code; 1 = index number, 2 = percentage change from previous period, 3 = percentage change from corresponding quarter of previous year.
+    INDEX: Expenditure class code; 10001 = All groups CPI. Quote the column name ("INDEX") because it is a SQL keyword.
+    TSEST: Time series estimate / adjustment type code; 10 = original, 20 = seasonally adjusted, 30 = trimmed mean.
+    REGION: Region code; 50 = weighted average of eight capital cities, 1-8 = individual capital cities.
+    FREQ: Frequency code; Q = quarterly for this dataflow.
+    TIME_PERIOD: Quarter label such as 2024-Q1; sorts chronologically as text.
+    OBS_VALUE: Observation value typed DOUBLE; an index number for MEASURE 1 or a percentage for MEASURE 2 and 3.
+    UNIT_MEASURE: SDMX unit code; IN = index number, PC = percent.
+    OBS_STATUS: SDMX observation status code; usually empty for published CPI values.
+    DECIMALS: Number of decimal places ABS publishes for the observation.
+    OBS_COMMENT: Free-text observation comment; usually empty.
+  ask_for:
+  - measure (index number, quarterly change, or annual change)
+  - expenditure class INDEX code (10001 = All groups CPI)
+  - region (capital city or weighted average of eight capital cities)
+  - adjustment type TSEST (original, seasonally adjusted, trimmed mean)
+  - period range (startPeriod / endPeriod)
+  - whether the monthly CPI indicator dataflow (CPI_M) is wanted instead of the quarterly CPI dataflow
+  warnings:
+  - Codes are returned, not labels; the API also supports format=csvfilewithlabels in a direct read when labels are preferred.
+  - The dataflow structure version is pinned in the URL (ABS,CPI,1.1.0); ABS changes it when the structure is republished, and the stale 1.0.0 version returns HTTP 404.
+  - The unfiltered key (ABS,CPI,1.1.0/all) returns thousands of rows; keep direct reads keyed on MEASURE.INDEX.TSEST.REGION.FREQ and bounded with startPeriod.
+  - The facade is a fixed sample (All groups CPI index, original series, eight-capital-city weighted average, quarterly from 2024-Q1) until ODD supports parameterized SDMX keys; other series need the matching key in a direct read.
+  - New quarters append to the sample as ABS publishes them, so row counts grow over time; the first rows (2024-Q1 onward) are stable until ABS revises history.
+  - 'Smoke sample: 12 columns, 7 rows for 2024-Q1 .. 2025-Q3; the first five All groups CPI index values are 2024-Q1 137.4, 2024-Q2 138.8, 2024-Q3 139.1, 2024-Q4 139.4, 2025-Q1 140.7.'
+  - Other ABS dataflows (LF labour force, ERP_Q population, RES_DWELL dwellings, ITGS trade) share the same reader and can become sibling tables.
+  validations:
+  - id: odd.abs.latest.cpi
+    description: Compare the first five All groups CPI quarterly observations (eight-capital-city weighted average, original series, from 2024-Q1) through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT DATAFLOW, MEASURE, "INDEX", TSEST, REGION, FREQ, TIME_PERIOD, OBS_VALUE, UNIT_MEASURE
+      FROM read_csv_auto('https://data.api.abs.gov.au/rest/data/ABS,CPI,1.1.0/1.10001.10.50.Q?startPeriod=2024-Q1&format=csvfile', header = true)
+      ORDER BY TIME_PERIOD
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT DATAFLOW, MEASURE, "INDEX", TSEST, REGION, FREQ, TIME_PERIOD, OBS_VALUE, UNIT_MEASURE
+      FROM odd.abs.latest.cpi
+      ORDER BY TIME_PERIOD
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - TIME_PERIOD
+    limit: 5
+release:
+  latest:
+    method: static-sdmx-api-csv-sample
+    url: https://data.api.abs.gov.au/rest/data/ABS,CPI,1.1.0/1.10001.10.50.Q?startPeriod=2024-Q1&format=csvfile
+discovery:
+  namespace: odd.abs.latest
+  discover_sql: |
+    SELECT 'cpi' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.api.abs.gov.au/rest/data/ABS,CPI,1.1.0/1.10001.10.50.Q?startPeriod=2024-Q1&format=csvfile' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options;
