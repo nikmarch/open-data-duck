@@ -1,0 +1,101 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: unhcr.population-statistics
+name: UNHCR Refugee Data Finder population statistics API
+status: candidate
+source_type: other
+authority: UNHCR, the UN Refugee Agency — Refugee Population Statistics Database / Refugee Data Finder
+license_url: https://www.unhcr.org/refugee-statistics/file-download/#subpath=UNHCR_RefugeeDataFinder_Copyright.pdf
+attribution: UNHCR Refugee Data Finder / Refugee Population Statistics Database (https://www.unhcr.org/refugee-statistics/), CC BY 4.0; cite the access date and do not imply UNHCR endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: population
+  ref: odd.unhcr.latest.population
+  description: UNHCR end-of-year population statistics fixed API smoke sample (first page of 100 origin x asylum pairs for 2023). One row is one (year, country of origin, country of asylum) pair with refugees under UNHCR mandate, asylum-seekers, returned refugees, IDPs, returned IDPs, stateless persons, others of concern, other people in need of international protection, and host-community counts.
+  columns_hint:
+    year: Reference year; UNHCR figures are end-of-year stocks (the fixed smoke sample is 2023).
+    coo_iso: ISO3 code of the country of origin.
+    coo_name: UNHCR display name of the country of origin.
+    coa_iso: ISO3 code of the country of asylum.
+    coa_name: UNHCR display name of the country of asylum.
+    refugees: Refugees under UNHCR mandate, cast to BIGINT from the API string value.
+    asylum_seekers: Asylum-seekers with pending claims, cast to BIGINT.
+    returned_refugees: Refugees who returned to their country of origin during the year, cast to BIGINT.
+    idps: Internally displaced persons of concern to UNHCR, cast to BIGINT.
+    returned_idps: IDPs who returned during the year, cast to BIGINT.
+    stateless: Persons under UNHCR's statelessness mandate, cast to BIGINT.
+    ooc: Others of concern to UNHCR, cast to BIGINT.
+    oip: Other people in need of international protection, cast to BIGINT; NULL when the API returns '-' (not applicable).
+    hst: Host-community members of concern, cast to BIGINT.
+  ask_for:
+  - year range (yearFrom/yearTo)
+  - country of origin or country of asylum ISO3 filters, or coo_all/coa_all
+  - which population types are needed
+  - whether paging beyond one page of 100 rows is required (page, maxPages)
+  warnings:
+  - The facade is a fixed smoke sample of page 1 (limit=100) for yearFrom=2023&yearTo=2023 with coo_all=true&coa_all=true until ODD supports parameterized UNHCR paging; other years, filters, or pages need a direct read.
+  - The API returns counts as strings; zeros arrive as the literal '"0"' with embedded quote characters and '-' means not applicable, so the facade strips quotes and uses TRY_CAST to BIGINT (non-numeric values become NULL).
+  - Small values may be suppressed or redacted per UNHCR confidentiality rules.
+  - Figures are end-of-year stocks; mid-year figures and the demographics, asylum-applications, asylum-decisions, solutions, and idmc endpoints are separate and not covered by this table.
+  - 'Smoke sample: page 1 returned 100 rows for coo_iso=AFG across 100 distinct coa_iso values, maxPages=61, refugees sum 6360240, asylum_seekers sum 284530, idps sum 3222397; AFG->AFG idps is 3222397 and AFG->AUS refugees is 4280.'
+  validations:
+  - id: odd.unhcr.latest.population
+    description: Compare the first five 2023 UNHCR population rows ordered by origin and asylum ISO3 codes through direct httpfs read_json_auto SQL and the ODD flattened facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(items) AS r
+        FROM read_json_auto('https://api.unhcr.org/population/v1/population/?limit=100&page=1&yearFrom=2023&yearTo=2023&coo_all=true&coa_all=true')
+      )
+      SELECT r.year AS year,
+             r.coo_iso AS coo_iso,
+             r.coa_iso AS coa_iso,
+             TRY_CAST(replace(CAST(r.refugees AS VARCHAR), '"', '') AS BIGINT) AS refugees,
+             TRY_CAST(replace(CAST(r.asylum_seekers AS VARCHAR), '"', '') AS BIGINT) AS asylum_seekers,
+             TRY_CAST(replace(CAST(r.idps AS VARCHAR), '"', '') AS BIGINT) AS idps
+      FROM raw
+      ORDER BY coo_iso, coa_iso
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, coo_iso, coa_iso, refugees, asylum_seekers, idps
+      FROM odd.unhcr.latest.population
+      ORDER BY coo_iso, coa_iso
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - coo_iso
+    - coa_iso
+    limit: 5
+release:
+  latest:
+    method: static-unhcr-api-json-sample
+    url: https://api.unhcr.org/population/v1/population/?limit=100&page=1&yearFrom=2023&yearTo=2023&coo_all=true&coa_all=true
+discovery:
+  namespace: odd.unhcr.latest
+  discover_sql: |
+    SELECT 'population' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(items) AS r
+              FROM read_json_auto(''https://api.unhcr.org/population/v1/population/?limit=100&page=1&yearFrom=2023&yearTo=2023&coo_all=true&coa_all=true'')
+            )
+            SELECT r.year AS year,
+                   r.coo_iso AS coo_iso,
+                   r.coo_name AS coo_name,
+                   r.coa_iso AS coa_iso,
+                   r.coa_name AS coa_name,
+                   TRY_CAST(replace(CAST(r.refugees AS VARCHAR), ''"'', '''') AS BIGINT) AS refugees,
+                   TRY_CAST(replace(CAST(r.asylum_seekers AS VARCHAR), ''"'', '''') AS BIGINT) AS asylum_seekers,
+                   TRY_CAST(replace(CAST(r.returned_refugees AS VARCHAR), ''"'', '''') AS BIGINT) AS returned_refugees,
+                   TRY_CAST(replace(CAST(r.idps AS VARCHAR), ''"'', '''') AS BIGINT) AS idps,
+                   TRY_CAST(replace(CAST(r.returned_idps AS VARCHAR), ''"'', '''') AS BIGINT) AS returned_idps,
+                   TRY_CAST(replace(CAST(r.stateless AS VARCHAR), ''"'', '''') AS BIGINT) AS stateless,
+                   TRY_CAST(replace(CAST(r.ooc AS VARCHAR), ''"'', '''') AS BIGINT) AS ooc,
+                   TRY_CAST(replace(CAST(r.oip AS VARCHAR), ''"'', '''') AS BIGINT) AS oip,
+                   TRY_CAST(replace(CAST(r.hst AS VARCHAR), ''"'', '''') AS BIGINT) AS hst
+            FROM raw' AS path;
