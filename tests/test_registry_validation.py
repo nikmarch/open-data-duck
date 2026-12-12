@@ -119,6 +119,7 @@ VALID_REGISTRY = {
                             "id": "odd.example.latest.rows",
                             "description": "Compare the ODD facade against the direct reader.",
                             "release": "latest",
+                            "source_release": "2026-01",
                             "direct_sql": "SELECT id FROM read_parquet('https://example.com/data.parquet') ORDER BY id LIMIT 5;",
                             "odd_sql": "SELECT id FROM odd.example.latest.rows ORDER BY id LIMIT 5;",
                             "compare": "exact",
@@ -218,6 +219,9 @@ def test_schema_source_required_fields_are_small_core_without_duckdb() -> None:
     assert "auth" in schema["$defs"]["source"]["properties"]
     assert "description" not in schema["$defs"]["source"]["properties"]
     assert "validations" not in schema["$defs"]["source"]["properties"]
+    validation_properties = schema["$defs"]["validation"]["properties"]
+    assert validation_properties["source_release"]["type"] == "string"
+    assert validation_properties["source_release_floats"]["type"] == "boolean"
     assert "validations" in schema["$defs"]["table"]["properties"]
     assert "schema_org" in schema["$defs"]["table"]["properties"]
     assert "ai_capabilities" in schema["$defs"]["table"]["properties"]
@@ -446,6 +450,58 @@ def test_validate_registry_accepts_quoted_release_ids(tmp_path: Path) -> None:
     validation = registry["sources"][0]["tables"][0]["validations"][0]
     validation["id"] = 'odd.example."2026-10-21.0".rows'
     validation["release"] = "2026-10-21.0"
+    registry_path, schema_path = write_registry(tmp_path, registry)
+
+    errors = validate_registry(registry_path, schema_path)
+
+    assert not errors
+
+
+def test_validate_registry_rejects_ambiguous_dynamic_latest_validation(tmp_path: Path) -> None:
+    registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))
+    registry["sources"][0]["release"] = {
+        "latest": {
+            "method": "fixture-listing",
+            "url": "https://example.com/releases/",
+            "resolve_sql": "SELECT '2026-01' AS release;\n",
+        }
+    }
+    registry["sources"][0]["tables"][0]["validations"][0].pop("source_release")
+    registry_path, schema_path = write_registry(tmp_path, registry)
+
+    errors = validate_registry(registry_path, schema_path)
+
+    assert any("dynamic latest validations must declare source_release" in error.message for error in errors)
+
+
+def test_validate_registry_accepts_dynamic_latest_source_release_metadata(tmp_path: Path) -> None:
+    registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))
+    registry["sources"][0]["release"] = {
+        "latest": {
+            "method": "fixture-listing",
+            "url": "https://example.com/releases/",
+            "resolve_sql": "SELECT '2026-01' AS release;\n",
+        }
+    }
+    registry["sources"][0]["tables"][0]["validations"][0]["source_release"] = "2026-01"
+    registry_path, schema_path = write_registry(tmp_path, registry)
+
+    errors = validate_registry(registry_path, schema_path)
+
+    assert not errors
+
+
+def test_validate_registry_accepts_explicitly_floating_dynamic_latest_validation(tmp_path: Path) -> None:
+    registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))
+    registry["sources"][0]["release"] = {
+        "latest": {
+            "method": "fixture-listing",
+            "url": "https://example.com/releases/",
+            "resolve_sql": "SELECT 'latest' AS release;\n",
+        }
+    }
+    registry["sources"][0]["tables"][0]["validations"][0].pop("source_release")
+    registry["sources"][0]["tables"][0]["validations"][0]["source_release_floats"] = True
     registry_path, schema_path = write_registry(tmp_path, registry)
 
     errors = validate_registry(registry_path, schema_path)
@@ -1035,6 +1091,35 @@ def test_seed_validation_pairs_use_odd_ids_and_direct_sql_contract() -> None:
         assert validation["id"] in validation["odd_sql"], validation["id"]
         assert "odd." not in validation["direct_sql"].casefold(), validation["id"]
         assert validation.get("compare") == "exact", validation["id"]
+
+
+def test_dynamic_latest_validations_declare_concrete_or_floating_source_releases() -> None:
+    registry = load_project_registry()
+    examples = {
+        "date release": ("overture.maps.release", "odd.overturemaps.latest.building", "2026-10-21.0"),
+        "year/month release": (
+            "wikimedia.pageviews",
+            "odd.wikimedia.latest.pageviews_hourly",
+            "2024/2024-01/pageviews-20240101-000000.gz",
+        ),
+        "static non-date release": ("naturalearth.admin0-countries", "odd.naturalearth.latest.countries_110m", "110m"),
+    }
+    validations = {
+        (source["id"], validation["id"]): validation
+        for source in registry["sources"]
+        for table in source["tables"]
+        for validation in table.get("validations", [])
+    }
+
+    for _pattern, key in examples.items():
+        source_id, validation_id, expected_source_release = key
+        validation = validations[(source_id, validation_id)]
+        assert validation["release"] == "latest"
+        assert validation["source_release"] == expected_source_release
+
+    floating = validations[("overture.maps.release", "odd.overturemaps.latest.place")]
+    assert floating["release"] == "latest"
+    assert floating["source_release_floats"] is True
 
 
 def test_known_table_validation_queries_preserve_direct_readers_and_facades() -> None:
@@ -2637,6 +2722,8 @@ def test_render_index_outputs_pretty_text_markdown_and_json(tmp_path: Path) -> N
     assert "Ask for: limit" in markdown
     assert "Warnings: Fixture only." in markdown
     assert "SELECT id FROM odd.example.latest.rows" in markdown
+    assert "release: `latest`" in markdown
+    assert "source_release: `2026-01`" in markdown
     assert '\"source_count\": 1' in json_output
 
 
@@ -2652,6 +2739,8 @@ def test_render_source_detail_includes_table_usage_and_validation_sql(tmp_path: 
     assert "Warnings: Fixture only." in detail
     assert "Columns: id: Stable fixture row id." in detail
     assert "Validation: odd.example.latest.rows" in detail
+    assert "release: latest" in detail
+    assert "source_release: 2026-01" in detail
     assert "SELECT id FROM odd.example.latest.rows" in detail
 
 
@@ -2727,6 +2816,8 @@ def test_render_source_sql_validation_prints_direct_and_odd_pair(tmp_path: Path)
     sql = render_source_sql(source, validation=True, include_install=False)
 
     assert "direct DuckDB control for odd.example.latest.rows" in sql
+    assert "-- release: latest" in sql
+    assert "-- source_release: 2026-01" in sql
     assert "FROM read_parquet" in sql
     assert "ODD facade example for odd.example.latest.rows" in sql
     assert "FROM odd.example.latest.rows" in sql

@@ -69,12 +69,28 @@ def _render_auth_markdown(auth: dict[str, Any]) -> list[str]:
 
 def _render_validation_pair_sql(source: Source, validation_pair: dict[str, Any]) -> str:
     validation_id = str(validation_pair.get("id", source.id))
+    metadata_lines = "".join(f"-- {line}\n" for line in _validation_metadata_lines(validation_pair))
     return (
         f"-- direct DuckDB control for {validation_id}\n"
+        f"{metadata_lines}"
         f"{str(validation_pair['direct_sql']).strip()}\n\n"
         f"-- ODD facade example for {validation_id}\n"
+        f"{metadata_lines}"
         f"{str(validation_pair['odd_sql']).strip()}\n"
     )
+
+
+def _validation_metadata_lines(validation: dict[str, Any]) -> list[str]:
+    lines: list[str] = []
+    release = validation.get("release")
+    if isinstance(release, str) and release.strip():
+        lines.append(f"release: {release}")
+    source_release = validation.get("source_release")
+    if isinstance(source_release, str) and source_release.strip():
+        lines.append(f"source_release: {source_release}")
+    elif validation.get("source_release_floats") is True:
+        lines.append("source_release: intentionally floating")
+    return lines
 
 
 def render_index_text(sources: list[Source]) -> str:
@@ -130,6 +146,8 @@ def render_source_detail(source: Source) -> str:
                 lines.extend(_render_ai_capabilities_text(table["ai_capabilities"], indent="  "))
             for validation in _mapping_list(table.get("validations")):
                 lines.append(f"  Validation: {validation.get('id')}")
+                for metadata_line in _validation_metadata_lines(validation):
+                    lines.append(f"  {metadata_line}")
                 odd_sql = validation.get("odd_sql")
                 if isinstance(odd_sql, str) and odd_sql.strip():
                     lines.append("  ODD SQL:")
@@ -179,6 +197,9 @@ def render_index_markdown(sources: list[Source]) -> str:
                         lines.extend(_render_ai_capabilities_markdown(table["ai_capabilities"], indent="    "))
                     for validation in _mapping_list(table.get("validations")):
                         lines.append(f"    - Validation: `{validation.get('id')}`")
+                        for metadata_line in _validation_metadata_lines(validation):
+                            key, _, value = metadata_line.partition(": ")
+                            lines.append(f"      - {key}: `{value}`")
                         odd_sql = validation.get("odd_sql")
                         if isinstance(odd_sql, str) and odd_sql.strip():
                             lines.append("      ```")
