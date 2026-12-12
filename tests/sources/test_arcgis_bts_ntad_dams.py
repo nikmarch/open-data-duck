@@ -78,6 +78,8 @@ def test_bts_ntad_dams_uses_bounded_arcgis_rest_facade() -> None:
     assert "outFields=*" not in validation["direct_sql"]
     assert "FROM odd.bts_ntad.latest.dams" in validation["odd_sql"]
     assert "read_json" not in validation["odd_sql"]
+    # The gate runs direct_sql on a bare runner, so the control query installs httpfs itself.
+    assert validation["direct_sql"].lstrip().startswith("INSTALL httpfs;\nLOAD httpfs;")
     for sql in (validation["direct_sql"], validation["odd_sql"]):
         assert ", ".join(SELECTED_COLUMNS) in sql
         assert "ORDER BY objectid" in sql
