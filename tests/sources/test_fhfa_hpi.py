@@ -118,6 +118,11 @@ def test_fhfa_hpi_columns_hint_cover_every_master_column() -> None:
 def test_fhfa_hpi_warnings_are_not_split_on_commas() -> None:
     source = _load_source()
     table = source["tables"][0]
+    assert len(table["warnings"]) == 7
+    assert len(table["ask_for"]) == 6
     for item in table["warnings"] + table["ask_for"]:
         assert isinstance(item, str)
-        assert len(item) > 20, item
+        # A YAML inline-list split leaves bare column-name fragments behind.
+        assert item not in {"hpi_flavor", "frequency", "and level or place_id together", "all-transactions"}, item
+    for warning in table["warnings"]:
+        assert len(warning) > 60, warning
