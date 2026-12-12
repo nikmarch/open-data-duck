@@ -1,0 +1,108 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: fhwa.nbi.highway-bridges
+name: FHWA National Bridge Inventory per-state delimited files
+status: candidate
+source_type: other
+authority: U.S. Department of Transportation, Federal Highway Administration, Office of Bridges and Structures (National Bridge and Tunnel Inventory)
+license_url: https://catalog.data.gov/dataset/national-bridge-inventory
+attribution: Attribute the Federal Highway Administration National Bridge Inventory, cite the data year (for example "NBI 2025"), refer to the NBI Recording and Coding Guide (https://doi.org/10.21949/1519105) for item definitions, and do not imply FHWA endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: highway_bridges
+  ref: odd.fhwa_nbi.latest.highway_bridges
+  description: FHWA National Bridge Inventory highway bridge records from one per-state comma-delimited file for one data year. One row is one NBI structure with location, route, ownership, year built, traffic, structure type, dimensions, deck/superstructure/substructure/culvert condition ratings, and the derived BRIDGE_CONDITION (G/F/P) and LOWEST_RATING.
+  columns_hint:
+    STATE_CODE_001: Two-digit state FIPS code as published by FHWA (Alaska is 02 in the fixed smoke sample).
+    STRUCTURE_NUMBER_008: State-assigned structure number; blank/zero padded text, trim before joining.
+    COUNTY_CODE_003: Three-digit county FIPS code within the state.
+    PLACE_CODE_004: Census place code for the bridge location.
+    FEATURES_DESC_006A: Description of the features intersected by the structure.
+    FACILITY_CARRIED_007: Facility (route) carried by the structure.
+    LAT_016: Latitude coded as DDMMSSss text, not decimal degrees.
+    LONG_017: Longitude coded as DDDMMSSss text, not decimal degrees.
+    MAINTENANCE_021: Maintenance responsibility agency code from the Recording and Coding Guide.
+    OWNER_022: Owner agency code from the Recording and Coding Guide.
+    YEAR_BUILT_027: Year the structure was built, as text; cast to INTEGER.
+    ADT_029: Average daily traffic, as text; cast to BIGINT.
+    STRUCTURE_KIND_043A: Kind of material/design code for the main span.
+    STRUCTURE_TYPE_043B: Type of design/construction code for the main span.
+    STRUCTURE_LEN_MT_049: Structure length in meters, as text.
+    DECK_COND_058: Deck condition rating 0-9 or N.
+    SUPERSTRUCTURE_COND_059: Superstructure condition rating 0-9 or N.
+    SUBSTRUCTURE_COND_060: Substructure condition rating 0-9 or N.
+    CULVERT_COND_062: Culvert condition rating 0-9 or N.
+    SCOUR_CRITICAL_113: Scour critical bridges code.
+    BRIDGE_CONDITION: Derived overall condition class G (good), F (fair), or P (poor).
+    LOWEST_RATING: Lowest of the NBI condition ratings used to derive BRIDGE_CONDITION.
+    DECK_AREA: Derived deck area.
+  ask_for:
+  - data year (FHWA publishes annually in June; 2025 is the pinned latest data year)
+  - state or territory postal code (FHWA publishes one file per state, so a nationwide answer is a union over about 53 files)
+  - whether the fixed Alaska smoke sample is enough or another state file must be read directly
+  - which condition items or the derived BRIDGE_CONDITION class are needed
+  - limit
+  warnings:
+  - The default facade is a fixed validation sample pinned to the Alaska 2025 per-state file (AK25.txt); other states and nationwide coverage need the matching per-state file URL or a union over per-state files.
+  - All columns are read as text (all_varchar) because NBI fields are coded and zero/blank padded per the Recording and Coding Guide; cast explicitly before arithmetic or comparison.
+  - "The FHWA delimited files use a single quote as the text qualifier, so the facade passes quote = '' (single quote) to the CSV reader; copy that option in direct reads."
+  - LAT_016 and LONG_017 are coded as DDMMSSss / DDDMMSSss text and need a DMS-to-decimal conversion before mapping.
+  - The per-state files cover highway bridges only; the national all-records bundles are ZIP-only and are not exposed by this facade.
+  - The record format changed in 2018 to support the Pavement and Bridge Condition Performance Measures rule, so columns differ from pre-2018 data years.
+  - U.S. federal government work in the public domain; the 23 U.S.C. 409 notice on FHWA pages is an evidentiary restriction on safety data in damages actions, not a use restriction.
+  validations:
+  - id: odd.fhwa_nbi.latest.highway_bridges
+    description: Compare the first five poor-condition Alaska bridges from the fixed FHWA NBI 2025 AK25.txt file through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2025'
+    direct_sql: |
+      LOAD httpfs;
+      SELECT STATE_CODE_001 AS state_code,
+             trim(STRUCTURE_NUMBER_008) AS structure_number,
+             trim(FACILITY_CARRIED_007) AS facility_carried,
+             CAST(YEAR_BUILT_027 AS INTEGER) AS year_built,
+             CAST(ADT_029 AS BIGINT) AS average_daily_traffic,
+             BRIDGE_CONDITION AS bridge_condition
+      FROM read_csv('https://www.fhwa.dot.gov/bridge/nbi/2025/delimited/AK25.txt', header = true, quote = '''', all_varchar = true)
+      WHERE BRIDGE_CONDITION = 'P'
+      ORDER BY structure_number
+      LIMIT 5;
+    odd_sql: |
+      SELECT STATE_CODE_001 AS state_code,
+             trim(STRUCTURE_NUMBER_008) AS structure_number,
+             trim(FACILITY_CARRIED_007) AS facility_carried,
+             CAST(YEAR_BUILT_027 AS INTEGER) AS year_built,
+             CAST(ADT_029 AS BIGINT) AS average_daily_traffic,
+             BRIDGE_CONDITION AS bridge_condition
+      FROM odd.fhwa_nbi.latest.highway_bridges
+      WHERE BRIDGE_CONDITION = 'P'
+      ORDER BY structure_number
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - structure_number
+    limit: 5
+release:
+  latest:
+    method: static-current-year-csv
+    url: https://www.fhwa.dot.gov/bridge/nbi/2025/delimited/AK25.txt
+    resolve_sql: |
+      SELECT '2025' AS release;
+  pinned:
+    duckdb_setting: fhwa_nbi_data_year
+    example: '2025'
+discovery:
+  namespace: odd.fhwa_nbi.latest
+  discover_sql: |
+    WITH release AS (
+      SELECT '{release}' AS data_year,
+             substr('{release}', 3, 2) AS data_year_short
+    )
+    SELECT 'highway_bridges' AS name,
+           'read_csv' AS reader,
+           'https://www.fhwa.dot.gov/bridge/nbi/' || data_year || '/delimited/AK' || data_year_short || '.txt' AS path,
+           NULL AS layer,
+           '{"header":true,"quote":"''","all_varchar":true}' AS reader_options
+    FROM release;
