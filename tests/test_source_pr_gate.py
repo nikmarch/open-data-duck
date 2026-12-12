@@ -1,0 +1,222 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import odd.source_pr_gate as gate
+from odd.registry_model import Source
+from odd.source_pr_gate import (
+    ValidationOutcome,
+    changed_source_ids,
+    compare_validation_pair,
+    format_report,
+    normalize_odd_sql,
+    run_gate,
+)
+
+REGISTRY = Path("registry/sources.yml")
+WORKFLOW = Path(".github/workflows/MainDistributionPipeline.yml")
+
+
+def _source(**overrides: Any) -> Source:
+    base: dict[str, Any] = dict(
+        id="local.gate",
+        name="Local gate",
+        status="candidate",
+        source_type="other",
+        authority="Local",
+        license_url="https://example.invalid/license",
+        attribution="Local",
+        tables=[
+            {
+                "id": "rows",
+                "ref": "odd.local.latest.rows",
+                "columns_hint": {"id": "x", "name": "y"},
+                "validations": [
+                    {
+                        "id": "odd.local.latest.rows",
+                        "direct_sql": "SELECT 1 AS id, 'a' AS name",
+                        "odd_sql": "SELECT id, name FROM odd.local.latest.rows",
+                        "compare": "exact",
+                    }
+                ],
+            }
+        ],
+        requirements={},
+        auth={},
+        release={},
+        discovery={},
+    )
+    base.update(overrides)
+    return Source(**base)
+
+
+def _fake_rows(mapping: dict[str, list[tuple[Any, ...]]]):
+    def fake(sql: str, *, install_repository: str | None, timeout_seconds: int) -> list[tuple[Any, ...]]:
+        for needle, rows in mapping.items():
+            if needle in sql:
+                return rows
+        raise RuntimeError(f"no fake rows for: {sql}")
+
+    return fake
+
+
+def test_changed_source_ids_maps_registry_files_and_ignores_everything_else() -> None:
+    ids = changed_source_ids(
+        [
+            "registry/sources/fdic.bankfind-institutions.yml",
+            "registry/sources/does-not-exist.yml",
+            "tests/sources/test_fdic.py",
+            "odd/cli.py",
+            "registry/sources.yml",
+        ],
+        REGISTRY,
+    )
+    assert ids == ["fdic.bankfind-institutions"]
+
+
+def test_validation_pair_ok_when_rows_match(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "_rows_with_timeout", _fake_rows({"SELECT 1": [(1, "a")], "FROM odd.": [(1, "a")]}))
+    outcome = compare_validation_pair(
+        _source(), "rows", "odd.local.latest.rows", "SELECT 1 AS id, 'a' AS name", "SELECT id, name FROM odd.local.latest.rows",
+        compare="exact", install_repository=None, timeout_seconds=5,
+    )
+    assert outcome.status == "ok"
+    assert (outcome.direct_rows, outcome.odd_rows) == (1, 1)
+
+
+def test_validation_pair_mismatch_when_facade_differs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "_rows_with_timeout", _fake_rows({"SELECT 1": [(1, "a")], "FROM odd.": [(1, "b")]}))
+    outcome = compare_validation_pair(
+        _source(), "rows", "v", "SELECT 1 AS id, 'a' AS name", "SELECT id, name FROM odd.local.latest.rows",
+        compare="exact", install_repository=None, timeout_seconds=5,
+    )
+    assert outcome.status == "mismatch"
+    assert "row 0 differs" in outcome.detail
+
+
+def test_validation_pair_rejects_zero_rows_on_both_sides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "_rows_with_timeout", _fake_rows({"SELECT 1": [], "FROM odd.": []}))
+    outcome = compare_validation_pair(
+        _source(), "rows", "v", "SELECT 1 AS id", "SELECT id FROM odd.local.latest.rows",
+        compare="exact", install_repository=None, timeout_seconds=5,
+    )
+    assert outcome.status == "mismatch"
+    assert "zero rows" in outcome.detail
+
+
+def test_validation_pair_set_compare_ignores_order_and_strings_types(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "_rows_with_timeout", _fake_rows({"SELECT 1": [(2, "b"), (1, "a")], "FROM odd.": [("1", "a"), ("2", "b")]}))
+    outcome = compare_validation_pair(
+        _source(), "rows", "v", "SELECT 1 AS id", "SELECT id FROM odd.local.latest.rows",
+        compare="set", install_repository=None, timeout_seconds=5,
+    )
+    assert outcome.status == "ok"
+
+
+def test_validation_pair_reports_odd_sql_error_with_direct_row_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake(sql: str, *, install_repository: str | None, timeout_seconds: int) -> list[tuple[Any, ...]]:
+        if "FROM odd." in sql:
+            raise RuntimeError("Catalog Error: schema does not exist")
+        return [(1, "a")]
+
+    monkeypatch.setattr(gate, "_rows_with_timeout", fake)
+    outcome = compare_validation_pair(
+        _source(), "rows", "v", "SELECT 1 AS id", "SELECT id FROM odd.local.latest.rows",
+        compare="exact", install_repository=None, timeout_seconds=5,
+    )
+    assert outcome.status == "error"
+    assert "odd_sql failed" in outcome.detail
+    assert outcome.direct_rows == 1
+
+
+def test_run_gate_skips_metadata_only_and_fails_on_canary_breaking(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    sources = [_source(), _source(id="local.meta", status="metadata-only", tables=[{"id": "t", "description": "d"}])]
+    monkeypatch.setattr(gate, "load_sources", lambda path: sources)
+    monkeypatch.setattr(gate, "_rows_with_timeout", _fake_rows({"SELECT 1": [(1, "a")], "FROM odd.": [(1, "a")]}))
+
+    class FakeResult:
+        def to_dict(self) -> dict[str, Any]:
+            return {
+                "source_id": "local.gate",
+                "table_ref": "odd.local.latest.rows",
+                "status": "breaking",
+                "issues": [{"severity": "breaking", "classification": "missing-column", "message": "missing expected column: name"}],
+            }
+
+    monkeypatch.setattr(gate, "check_source", lambda source, **kwargs: [FakeResult()])
+    report = run_gate(tmp_path / "sources.yml", ["local.gate", "local.meta"])
+
+    assert [v.status for v in report.validations] == ["ok"]
+    assert report.canary_breaking
+    assert not report.passed
+    text = format_report(report)
+    assert text.startswith("Source PR gate: FAIL")
+    assert "missing expected column: name" in text
+
+
+def test_run_gate_passes_when_validations_and_canary_agree(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(gate, "load_sources", lambda path: [_source()])
+    monkeypatch.setattr(gate, "_rows_with_timeout", _fake_rows({"SELECT 1": [(1, "a")], "FROM odd.": [(1, "a")]}))
+
+    class OkResult:
+        def to_dict(self) -> dict[str, Any]:
+            return {"source_id": "local.gate", "table_ref": "odd.local.latest.rows", "status": "ok", "issues": []}
+
+    monkeypatch.setattr(gate, "check_source", lambda source, **kwargs: [OkResult()])
+    report = run_gate(tmp_path / "sources.yml", ["local.gate"])
+    assert report.passed
+    assert report.to_dict()["summary"] == {
+        "validations": 1,
+        "validation_ok": 1,
+        "validation_skipped": 0,
+        "validation_failed": 0,
+        "canary_checked": 1,
+        "canary_breaking": 0,
+    }
+
+
+def test_run_gate_rejects_unknown_source_id(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(gate, "load_sources", lambda path: [_source()])
+    with pytest.raises(ValueError, match="unknown source ids: nope"):
+        run_gate(tmp_path / "sources.yml", ["nope"])
+
+
+def test_auth_required_source_without_key_is_skipped_not_failed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("ODD_GATE_TEST_KEY", raising=False)
+    source = _source(auth={"required": True, "env_var": "ODD_GATE_TEST_KEY"})
+    monkeypatch.setattr(gate, "load_sources", lambda path: [source])
+    report = run_gate(tmp_path / "sources.yml", ["local.gate"], skip_canary=True)
+    assert [v.status for v in report.validations] == ["skipped"]
+    assert report.passed
+
+
+def test_distribution_workflow_gates_source_prs_against_the_pr_artifact() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "source-pr-gate:" in text
+    assert "needs: duckdb-stable-build" in text
+    assert "if: github.event_name == 'pull_request'" in text
+    assert "scripts/source_pr_gate.py" in text
+    assert '--base "origin/${BASE_REF}"' in text
+    assert '--install-repository "${PWD}/custom-extension-repository"' in text
+    assert "--allow-empty" in text
+    assert "name: open_data_duck-v2.0.0-extension-linux_amd64" in text
+
+
+def test_normalize_odd_sql_injects_idempotent_catalog_setup_once() -> None:
+    bare = "SELECT a FROM odd.x.latest.t ORDER BY a LIMIT 5;"
+    with_setup = "LOAD open_data_duck;\nATTACH ':memory:' AS odd (TYPE open_data_duck);\nSELECT a FROM odd.x.latest.t ORDER BY a LIMIT 5;"
+    for sql in (bare, with_setup):
+        statements = [s.strip() for s in normalize_odd_sql(sql).split(";\n")]
+        assert statements[0] == "LOAD open_data_duck"
+        assert statements[1] == "ATTACH IF NOT EXISTS ':memory:' AS odd (TYPE open_data_duck)"
+        assert statements[2:] == ["SELECT a FROM odd.x.latest.t ORDER BY a LIMIT 5"]
+
+
+def test_normalize_odd_sql_keeps_real_setup_statements() -> None:
+    sql = "LOAD open_data_duck; SET odd_fred_api_key = 'x'; ATTACH ':memory:' AS odd (TYPE open_data_duck); SELECT 1 FROM odd.a.latest.b"
+    statements = [s.strip() for s in normalize_odd_sql(sql).split(";\n")]
+    assert statements[2] == "SET odd_fred_api_key = 'x'"
+    assert statements[-1] == "SELECT 1 FROM odd.a.latest.b"

@@ -59,3 +59,23 @@ That weekly job should run each table's validation pair as a real query:
 - use stricter timeouts and sharding than the daily schema job
 
 Keep this weekly check separate from the daily schema canary. A slow provider or broad scan should not hide the cheap signal that a table no longer binds or a column disappeared.
+
+## Pre-merge gate for source PRs
+
+The daily canary only sees `main` after merge. Source PRs get the same probe before merge from
+`scripts/source_pr_gate.py`, run by the `Source PR gate` job in the Main Extension Distribution
+Pipeline against the `open_data_duck` binary built from the PR itself:
+
+- every table-level validation pair is executed: `direct_sql` and `odd_sql` must return the same
+  rows (`compare: exact | set | count`; zero rows on both sides is a failure, not a pass);
+- the canary schema probe (`SELECT * FROM <table ref> LIMIT 0` vs `columns_hint`) must report no
+  breaking issue for the changed sources.
+
+Only sources whose `registry/sources/<id>.yml` changed in the PR are gated; `metadata-only`,
+`connector-blocked`, and auth-required sources without a key are skipped. A PR that touches no
+registry source passes trivially. Run it locally the same way:
+
+```
+uv run python scripts/source_pr_gate.py --source <source-id> \
+  --install-repository <dir with v2.0.0/<platform>/open_data_duck.duckdb_extension.gz>
+```
