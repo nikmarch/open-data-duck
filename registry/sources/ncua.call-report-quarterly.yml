@@ -1,0 +1,95 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ncua.call-report-quarterly
+name: NCUA credit union quarterly call report data ZIPs
+status: candidate
+source_type: other
+authority: National Credit Union Administration (NCUA), Call Report Quarterly Data
+license_url: https://ncua.gov/about/open-government
+attribution: National Credit Union Administration, Call Report Quarterly Data; cite the cycle date of the selected quarterly archive and do not imply NCUA endorsement.
+requirements:
+  duckdb_extensions:
+  - name: zipfs
+    repository: community
+tables:
+- id: credit_unions
+  ref: odd.ncua_call_report.latest.credit_unions
+  description: NCUA 5300 Call Report credit union master file (FOICU.txt) for one quarterly cycle date. One row is one federally insured credit union that filed a Call Report for the cycle, with charter number, name, city/state, charter state, county and congressional district codes, NCUA region, year opened, peer group, and minority depository institution flag.
+  columns_hint:
+    CU_NUMBER: NCUA charter number; the credit union key within a cycle and the join key to the FS220 financial statement schedules in the same ZIP.
+    CYCLE_DATE: Quarter-end cycle date as M/D/YYYY H:MM:SS text (9/30/2024 0:00:00 in the pinned archive); parse with strptime before date math.
+    JOIN_NUMBER: NCUA join number used to link a credit union across charter changes and mergers.
+    RSSD: Federal Reserve RSSD identifier; join key to FDIC and Federal Reserve institution tables.
+    CU_TYPE: Credit union type code.
+    CU_NAME: Credit union name as filed.
+    CITY: Main office city as filed; letter case varies.
+    STATE: Main office state postal abbreviation.
+    CharterState: State of charter; differs from STATE for some multi-state or relocated institutions.
+    STATE_CODE: Numeric state code for the main office.
+    ZIP_CODE: Main office ZIP code as text.
+    COUNTY_CODE: County code for the main office; trailing spaces are present in the raw text.
+    CONG_DIST: Congressional district code for the main office.
+    REGION: NCUA region code; codes carry trailing spaces (for example '2 '), so TRIM before comparing.
+    YEAR_OPENED: Year the credit union was chartered, as text.
+    TOM_CODE: Type of membership code; codes carry trailing spaces, so TRIM before comparing.
+    LIMITED_INC: Low-income designation flag.
+    Peer_Group: NCUA asset-size peer group 1 (smallest) through 6 (largest), as text.
+    Quarter_Flag: Quarterly filing flag published by NCUA.
+    IsMDI: Minority depository institution flag, 1 or 0 as text.
+    INSURED_DATE: Date NCUSIF share insurance began, as M/D/YYYY H:MM:SS text.
+  ask_for:
+  - cycle quarter (the facade pins 2024-09); other quarters need a direct read of that quarter's ZIP
+  - state, charter state, county, or congressional district filter
+  - peer group or asset-size band
+  - whether FS220 financial statement account codes are needed and which ones (decode with the cycle's own Acct-Desc.txt)
+  - whether to join FDIC or Federal Reserve identifiers via RSSD
+  - result limit and ordering
+  warnings:
+  - NCUA publishes one ZIP archive per quarter-end cycle; this facade pins latest to call-report-data-2024-09.zip and reads the FOICU.txt member through DuckDB community zipfs. Do not union many quarters by default.
+  - All columns are read as VARCHAR. CYCLE_DATE, ISSUE_DATE, and INSURED_DATE are M/D/YYYY H:MM:SS text; YEAR_OPENED, Peer_Group, and IsMDI are numeric-looking text. Cast explicitly.
+  - Code columns such as REGION, TOM_CODE, and COUNTY_CODE carry trailing spaces in the raw file; TRIM before comparing or grouping.
+  - Only the credit union master file is exposed. FS220 financial statement schedules are in the same ZIP but are hundreds of account-code columns wide and their meaning changes across years; use the cycle's own Acct-Desc.txt and add them as a separate table deliberately.
+  - NCUA may republish a closed cycle with corrections; record the archive date when citing counts.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  - 'Smoke sample: the 2024-09 FOICU.txt member returned 4,596 rows x 27 columns across 54 state codes; the first charter numbers are 1 MORRIS SHEPPARD TEXARKANA (TX), 6 THE NEW ORLEANS FIREMEN''S (LA), and 12 FRANKLIN TRUST (CT).'
+  validations:
+  - id: odd.ncua_call_report.latest.credit_unions
+    description: Compare the first five credit unions by charter number from the fixed 2024-09 NCUA call report FOICU.txt ZIP member through direct zipfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release: '2024-09'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT CU_NUMBER AS cu_number, CU_NAME AS cu_name, CITY AS city, STATE AS state, CYCLE_DATE AS cycle_date, YEAR_OPENED AS year_opened, Peer_Group AS peer_group
+      FROM read_csv_auto(
+        'zip://https://ncua.gov/files/publications/analysis/call-report-data-2024-09.zip/FOICU.txt',
+        header = true,
+        all_varchar = true
+      )
+      ORDER BY TRY_CAST(cu_number AS INTEGER)
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT CU_NUMBER AS cu_number, CU_NAME AS cu_name, CITY AS city, STATE AS state, CYCLE_DATE AS cycle_date, YEAR_OPENED AS year_opened, Peer_Group AS peer_group
+      FROM odd.ncua_call_report.latest.credit_unions
+      ORDER BY TRY_CAST(cu_number AS INTEGER)
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - cu_number
+    limit: 5
+release:
+  latest:
+    method: static-zip-member
+    url: https://ncua.gov/files/publications/analysis/call-report-data-2024-09.zip
+discovery:
+  namespace: odd.ncua_call_report.latest
+  discover_sql: |
+    SELECT 'credit_unions' AS name,
+           'read_csv_auto' AS reader,
+           'zip://https://ncua.gov/files/publications/analysis/call-report-data-2024-09.zip/FOICU.txt' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options;
