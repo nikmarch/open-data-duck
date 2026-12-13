@@ -1,0 +1,232 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: hrsa.hpsa
+name: HRSA Health Professional Shortage Areas (HPSA) primary care, dental, and mental health CSVs
+status: candidate
+source_type: other
+authority: U.S. Health Resources and Services Administration (HRSA), Bureau of Health Workforce, Division of Policy and Shortage Designation (HHS), the statutory HPSA designating agency under 42 U.S.C. 254e; files served by the HRSA Data Warehouse (data.hrsa.gov)
+license_url: https://data.hrsa.gov/data/download
+attribution: Health Professional Shortage Areas, HRSA Data Warehouse, U.S. Health Resources and Services Administration (data.hrsa.gov), accessed <date>. U.S. federal government work; HRSA cannot verify altered or reprocessed data and does not endorse derived results.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: primary_care_hpsa
+  ref: odd.hrsa.latest.primary_care_hpsa
+  description: HRSA primary care Health Professional Shortage Area components. One row is one component (county, census tract, county subdivision, or facility) of one primary care HPSA; one hpsa_id spans one or more rows. Includes designated, proposed-for-withdrawal, and withdrawn designations. The 2026-12-13 file has 81,289 rows over 18,021 HPSA ids, 22,406 rows Designated.
+  columns_hint: &hpsa_columns_hint
+    hpsa_id: HPSA id (VARCHAR, may contain letters); repeats once per component row.
+    hpsa_name: HPSA name, such as a county, service area, or facility name.
+    designation_type: Geographic HPSA, High Needs Geographic HPSA, HPSA Population, Federally Qualified Health Center, Rural Health Clinic, Indian Health Service/Tribal, Correctional Facility, and similar.
+    hpsa_status: Designated, Proposed For Withdrawal, or Withdrawn.
+    hpsa_score: INTEGER priority score (0-25 for primary care and mental health, 0-26 for dental); higher means greater need and drives National Health Service Corps placement.
+    designation_date: DATE the HPSA was designated.
+    designation_last_update_date: DATE the designation was last updated.
+    withdrawn_date: DATE the HPSA was withdrawn; NULL when not withdrawn.
+    hpsa_fte: DOUBLE full-time-equivalent providers counted in the HPSA.
+    designation_population: DOUBLE population used for the designation.
+    pct_population_below_poverty: DOUBLE percent of the designation population below 100% of the federal poverty level.
+    formal_ratio: Population-to-provider ratio as text such as 3794:1.
+    hpsa_shortage: DOUBLE number of FTE providers needed to remove the shortage.
+    rural_status: Rural, Non-Rural, Partially Rural, or Unknown.
+    latitude: DOUBLE facility latitude; NULL for geographic components.
+    longitude: DOUBLE facility longitude; NULL for geographic components.
+    state: Two-letter state or territory code of the component.
+    county_fips: Five-digit state+county FIPS code as text with leading zeros; XXXXX when unknown. Join key to county sources such as Census SAIPE and SAHIE.
+    county_name: County name with state, such as Nome Census Area, AK.
+    component_type: Component type such as Single County, Census Tract, County Subdivision, or Unknown.
+    component_name: Component name (county, tract, subdivision, or facility).
+    component_source_id: Facility source id for facility components; NULL for geographic components.
+  ask_for:
+  - discipline (primary care, dental health, or mental health table)
+  - whether to include withdrawn designations or only current ones
+  - state code or five-digit county FIPS
+  warnings: &hpsa_warnings
+  - "Run `SET force_download = true;` first. data.hrsa.gov is load-balanced and its ETag differs between backends, so ranged httpfs reads fail with an ETag changed error; the validation odd_sql shows the exact statement."
+  - "Most rows are withdrawn history. For current shortage areas filter `hpsa_status IN ('Designated', 'Proposed For Withdrawal')`."
+  - Count HPSAs with count(DISTINCT hpsa_id), not count(*); geographic HPSAs repeat once per county, tract, or subdivision component.
+  - "`latest` is the only release. HRSA rebuilds the file daily with no versioned archive, so scores, FTE, population, and row counts drift from day to day."
+  - Each full read downloads the whole CSV (about 50 MB for primary care, smaller for dental and mental health) and takes a few seconds.
+  - county_fips, state_fips, and state hold XX or XXXXX placeholders for components HRSA could not place in a county.
+  - U.S. federal government work; HRSA cannot verify altered or reprocessed data, so cite HRSA and describe any transformation.
+  validations:
+  - id: odd.hrsa.latest.primary_care_hpsa
+    description: Compare two Alaska tribal clinic primary care HPSAs through direct httpfs read_csv with force_download and the ODD facade, on stable identity columns only.
+    release: latest
+    source_release: daily
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT "HPSA ID" AS hpsa_id,
+             "HPSA Name" AS hpsa_name,
+             "Designation Type" AS designation_type,
+             "Common State Abbreviation" AS state,
+             "Common State County FIPS Code" AS county_fips,
+             strptime("HPSA Designation Date", '%m/%d/%Y')::DATE AS designation_date
+      FROM read_csv('https://data.hrsa.gov/DataDownload/DD_Files/BCD_HPSA_FCT_DET_PC.csv',
+                    delim = ',', quote = '"', header = true, null_padding = true, strict_mode = false, all_varchar = true)
+      WHERE "HPSA ID" IN ('1021015700', '1021038044')
+      ORDER BY hpsa_id
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT hpsa_id, hpsa_name, designation_type, state, county_fips, designation_date
+      FROM odd.hrsa.latest.primary_care_hpsa
+      WHERE hpsa_id IN ('1021015700', '1021038044')
+      ORDER BY hpsa_id
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - hpsa_id
+    limit: 2
+- id: dental_health_hpsa
+  ref: odd.hrsa.latest.dental_health_hpsa
+  description: HRSA dental health Health Professional Shortage Area components. One row is one component (county, census tract, county subdivision, or facility) of one dental HPSA; one hpsa_id spans one or more rows. Includes designated, proposed-for-withdrawal, and withdrawn designations. The 2026-12-13 file has 47,978 rows over 13,543 HPSA ids.
+  columns_hint: *hpsa_columns_hint
+  ask_for:
+  - whether to include withdrawn designations or only current ones
+  - state code or five-digit county FIPS
+  warnings: *hpsa_warnings
+  validations:
+  - id: odd.hrsa.latest.dental_health_hpsa
+    description: Compare two Alaska tribal clinic dental HPSAs through direct httpfs read_csv with force_download and the ODD facade, on stable identity columns only.
+    release: latest
+    source_release: daily
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT "HPSA ID" AS hpsa_id,
+             "HPSA Name" AS hpsa_name,
+             "Designation Type" AS designation_type,
+             "Common State Abbreviation" AS state,
+             "Common State County FIPS Code" AS county_fips,
+             strptime("HPSA Designation Date", '%m/%d/%Y')::DATE AS designation_date
+      FROM read_csv('https://data.hrsa.gov/DataDownload/DD_Files/BCD_HPSA_FCT_DET_DH.csv',
+                    delim = ',', quote = '"', header = true, null_padding = true, strict_mode = false, all_varchar = true)
+      WHERE "HPSA ID" IN ('6029990250', '602999024E')
+      ORDER BY hpsa_id
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT hpsa_id, hpsa_name, designation_type, state, county_fips, designation_date
+      FROM odd.hrsa.latest.dental_health_hpsa
+      WHERE hpsa_id IN ('6029990250', '602999024E')
+      ORDER BY hpsa_id
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - hpsa_id
+    limit: 2
+- id: mental_health_hpsa
+  ref: odd.hrsa.latest.mental_health_hpsa
+  description: HRSA mental health Health Professional Shortage Area components. One row is one component (county, census tract, county subdivision, or facility) of one mental health HPSA; one hpsa_id spans one or more rows. Includes designated, proposed-for-withdrawal, and withdrawn designations. The 2026-12-13 file has 42,682 rows over 11,690 HPSA ids.
+  columns_hint: *hpsa_columns_hint
+  ask_for:
+  - whether to include withdrawn designations or only current ones
+  - state code or five-digit county FIPS
+  warnings: *hpsa_warnings
+  validations:
+  - id: odd.hrsa.latest.mental_health_hpsa
+    description: Compare two Alaska tribal clinic mental health HPSAs through direct httpfs read_csv with force_download and the ODD facade, on stable identity columns only.
+    release: latest
+    source_release: daily
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT "HPSA ID" AS hpsa_id,
+             "HPSA Name" AS hpsa_name,
+             "Designation Type" AS designation_type,
+             "Common State Abbreviation" AS state,
+             "Common State County FIPS Code" AS county_fips,
+             strptime("HPSA Designation Date", '%m/%d/%Y')::DATE AS designation_date
+      FROM read_csv('https://data.hrsa.gov/DataDownload/DD_Files/BCD_HPSA_FCT_DET_MH.csv',
+                    delim = ',', quote = '"', header = true, null_padding = true, strict_mode = false, all_varchar = true)
+      WHERE "HPSA ID" IN ('7029990270', '702999026I')
+      ORDER BY hpsa_id
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT hpsa_id, hpsa_name, designation_type, state, county_fips, designation_date
+      FROM odd.hrsa.latest.mental_health_hpsa
+      WHERE hpsa_id IN ('7029990270', '702999026I')
+      ORDER BY hpsa_id
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - hpsa_id
+    limit: 2
+release:
+  latest:
+    method: static-daily-csv-snapshot
+    url: https://data.hrsa.gov/DataDownload/DD_Files/BCD_HPSA_FCT_DET_PC.csv
+    resolve_sql: |
+      SELECT 'daily' AS release;
+discovery:
+  namespace: odd.hrsa.latest
+  discover_sql: |
+    WITH files(name, code, extra_columns) AS (
+      VALUES ('primary_care_hpsa', 'PC', 'TRY_CAST(trim(pc_mcta_score) AS INTEGER) AS pc_mcta_score,'),
+             ('dental_health_hpsa', 'DH', ''),
+             ('mental_health_hpsa', 'MH', '')
+    )
+    SELECT name,
+           'sql' AS reader,
+           'SELECT hpsa_id,
+                   hpsa_name,
+                   designation_type,
+                   hpsa_discipline_class,
+                   hpsa_status,
+                   hpsa_status_code,
+                   hpsa_type_code,
+                   TRY_CAST(hpsa_score AS INTEGER) AS hpsa_score,
+                   ' || extra_columns || '
+                   try_strptime(hpsa_designation_date, ''%m/%d/%Y'')::DATE AS designation_date,
+                   try_strptime(hpsa_designation_last_update_date, ''%m/%d/%Y'')::DATE AS designation_last_update_date,
+                   try_strptime(withdrawn_date, ''%m/%d/%Y'')::DATE AS withdrawn_date,
+                   TRY_CAST(hpsa_fte AS DOUBLE) AS hpsa_fte,
+                   TRY_CAST(hpsa_designation_population AS DOUBLE) AS designation_population,
+                   TRY_CAST(of_population_below_100_poverty AS DOUBLE) AS pct_population_below_poverty,
+                   hpsa_formal_ratio AS formal_ratio,
+                   hpsa_provider_ratio_goal AS provider_ratio_goal,
+                   TRY_CAST(hpsa_shortage AS DOUBLE) AS hpsa_shortage,
+                   TRY_CAST(hpsa_degree_of_shortage AS DOUBLE) AS degree_of_shortage,
+                   TRY_CAST(hpsa_estimated_served_population AS BIGINT) AS estimated_served_population,
+                   TRY_CAST(hpsa_estimated_underserved_population AS BIGINT) AS estimated_underserved_population,
+                   hpsa_population_type AS population_type,
+                   hpsa_designation_population_type_description AS designation_population_type,
+                   metropolitan_indicator,
+                   rural_status,
+                   TRY_CAST(latitude AS DOUBLE) AS latitude,
+                   TRY_CAST(longitude AS DOUBLE) AS longitude,
+                   primary_state_abbreviation AS primary_state,
+                   common_state_abbreviation AS state,
+                   common_state_fips_code AS state_fips,
+                   common_state_county_fips_code AS county_fips,
+                   common_county_name AS county_name,
+                   common_region_name AS hhs_region,
+                   hpsa_geography_identification_number AS geography_id,
+                   hpsa_component_type_description AS component_type,
+                   hpsa_component_name AS component_name,
+                   hpsa_component_source_identification_number AS component_source_id,
+                   bhcmis_organization_identification_number AS bhcmis_organization_id,
+                   hpsa_address AS address,
+                   hpsa_city AS city,
+                   hpsa_postal_code AS postal_code,
+                   us_mexico_border_county_indicator,
+                   us_mexico_border_100_kilometer_indicator,
+                   try_strptime(data_warehouse_record_create_date, ''%m/%d/%Y'')::DATE AS warehouse_record_date
+            FROM read_csv(''https://data.hrsa.gov/DataDownload/DD_Files/BCD_HPSA_FCT_DET_' || code || '.csv'',
+                          delim = '','', quote = ''"'', header = true, null_padding = true, strict_mode = false,
+                          all_varchar = true, normalize_names = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM files
