@@ -1,0 +1,96 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: medicaid.nadac
+name: Medicaid NADAC (National Average Drug Acquisition Cost) weekly CSV
+status: candidate
+source_type: dcat
+authority: Centers for Medicare & Medicaid Services (CMS), Medicaid.gov; National Average Drug Acquisition Cost survey conducted for CMS by Myers and Stauffer
+license_url: https://www.usa.gov/publicdomain/label/1.0/
+attribution: Centers for Medicare & Medicaid Services, NADAC (National Average Drug Acquisition Cost) <year>, data.medicaid.gov, accessed <date>. Cite the calendar-year dataset and do not imply CMS endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: nadac
+  ref: odd.medicaid_nadac.latest.nadac
+  description: NADAC per-unit retail pharmacy drug acquisition cost for the newest calendar-year dataset on data.medicaid.gov. One row is one 11-digit NDC's NADAC price as published in one weekly file (As of Date), with the Effective Date the price took effect. The yearly file stacks every weekly publication, so the same NDC and price repeat across As of Date values; NDC plus As of Date is unique.
+  columns_hint:
+    NDC Description: Drug name, strength, and dosage form such as TRULICITY 0.75 MG/0.5 ML PEN.
+    NDC: VARCHAR 11-digit National Drug Code with leading zeros preserved; join key to FDA NDC sources after normalizing their dashed 10-digit codes.
+    NADAC Per Unit: DOUBLE NADAC price in US dollars per Pricing Unit, not per package.
+    Effective Date: DATE the NADAC price took effect.
+    Pricing Unit: Unit the price applies to, one of EA (each), ML (milliliter), or GM (gram).
+    Pharmacy Type Indicator: Pharmacy survey type; C/I (chain and independent) in current files.
+    OTC: Y for over-the-counter drugs, N for prescription drugs.
+    Explanation Code: Comma separated CMS NADAC explanation codes such as 1 or 1, 5 describing how the rate was derived.
+    Classification for Rate Setting: B (brand), G (generic), B-ANDA (brand approved under an ANDA), or B-BIO (biosimilar brand).
+    Corresponding Generic Drug NADAC Per Unit: DOUBLE generic NADAC per unit for brand rows with a generic equivalent; NULL otherwise.
+    Corresponding Generic Drug Effective Date: DATE the corresponding generic NADAC took effect; NULL otherwise.
+    As of Date: DATE of the weekly NADAC publication that carried this row.
+  ask_for:
+  - NDC (11 digits, leading zeros) or NDC Description search text
+  - latest price only (max As of Date) or weekly price history
+  - brand versus generic (Classification for Rate Setting)
+  - prescription versus over-the-counter (OTC)
+  warnings:
+  - Filter by NDC or NDC Description and pick As of Date deliberately; without it every weekly publication returns its own row for the same NDC and price.
+  - Prices are dollars per Pricing Unit (EA, ML, or GM), not per package; multiply by package quantity yourself.
+  - latest resolves the newest calendar-year NADAC dataset through the data.medicaid.gov DKAN metastore because the file is re-published weekly under a new date-stamped name. In early January the newest year may only hold one or two weekly publications.
+  - Prior years (2013 onward) are separate datasets and are not exposed by this facade yet.
+  - The yearly file is about 128 MB and about 1.5 million rows; a full scan downloads the whole CSV and takes several seconds.
+  - "Smoke sample (2026 dataset, As of Date 2026-12-09): 1,479,271 rows, 33,399 distinct NDC, As of Date 2026-01-07 to 2026-12-09, Effective Date 2025-01-01 to 2026-12-09."
+  validations:
+  - id: odd.medicaid_nadac.latest.nadac
+    description: Compare the five most recent weekly NADAC rows for one Trulicity pen NDC through the metastore-resolved direct CSV read and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET VARIABLE medicaid_nadac_csv_url = (
+        SELECT d.data.downloadURL
+        FROM (SELECT title, unnest(distribution) AS d
+              FROM read_json('https://data.medicaid.gov/api/1/metastore/schemas/dataset/items?show-reference-ids=true')
+              WHERE title LIKE 'NADAC (National Average Drug Acquisition Cost) 20%')
+        WHERE d.data.downloadURL IS NOT NULL
+        ORDER BY title DESC
+        LIMIT 1
+      );
+      SELECT "NDC Description", NDC, "NADAC Per Unit", "Effective Date", "Pricing Unit", "As of Date"
+      FROM read_csv(
+        getvariable('medicaid_nadac_csv_url'),
+        header = true,
+        columns = {'NDC Description': 'VARCHAR', 'NDC': 'VARCHAR', 'NADAC Per Unit': 'DOUBLE', 'Effective Date': 'DATE', 'Pricing Unit': 'VARCHAR', 'Pharmacy Type Indicator': 'VARCHAR', 'OTC': 'VARCHAR', 'Explanation Code': 'VARCHAR', 'Classification for Rate Setting': 'VARCHAR', 'Corresponding Generic Drug NADAC Per Unit': 'DOUBLE', 'Corresponding Generic Drug Effective Date': 'DATE', 'As of Date': 'DATE'}
+      )
+      WHERE NDC = '00002143380'
+      ORDER BY "As of Date" DESC
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "NDC Description", NDC, "NADAC Per Unit", "Effective Date", "Pricing Unit", "As of Date"
+      FROM odd.medicaid_nadac.latest.nadac
+      WHERE NDC = '00002143380'
+      ORDER BY "As of Date" DESC
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - As of Date
+    limit: 5
+release:
+  latest:
+    method: dkan-metastore-latest-csv
+    url: https://data.medicaid.gov/api/1/metastore/schemas/dataset/items?show-reference-ids=true
+discovery:
+  namespace: odd.medicaid_nadac.latest
+  discover_sql: |
+    SELECT 'nadac' AS name,
+           'read_csv' AS reader,
+           d.data.downloadURL AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"NDC Description":"VARCHAR","NDC":"VARCHAR","NADAC Per Unit":"DOUBLE","Effective Date":"DATE","Pricing Unit":"VARCHAR","Pharmacy Type Indicator":"VARCHAR","OTC":"VARCHAR","Explanation Code":"VARCHAR","Classification for Rate Setting":"VARCHAR","Corresponding Generic Drug NADAC Per Unit":"DOUBLE","Corresponding Generic Drug Effective Date":"DATE","As of Date":"DATE"}}' AS reader_options
+    FROM (SELECT title, unnest(distribution) AS d
+          FROM read_json('https://data.medicaid.gov/api/1/metastore/schemas/dataset/items?show-reference-ids=true')
+          WHERE title LIKE 'NADAC (National Average Drug Acquisition Cost) 20%')
+    WHERE d.data.downloadURL IS NOT NULL
+    ORDER BY title DESC
+    LIMIT 1
