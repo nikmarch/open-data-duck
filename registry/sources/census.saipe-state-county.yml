@@ -1,0 +1,157 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: census.saipe-state-county
+name: Census Small Area Income and Poverty Estimates (SAIPE) state and county estimates
+status: candidate
+source_type: other
+authority: U.S. Census Bureau, Small Area Income and Poverty Estimates (SAIPE) Program
+license_url: https://www.census.gov/data/developers/about/terms-of-service.html
+attribution: U.S. Census Bureau, Small Area Income and Poverty Estimates (SAIPE), <year> state and county estimates (est<yy>all.txt); model-based estimates, not survey tabulations. U.S. federal government work in the public domain; do not imply Census Bureau endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: state_county_estimates
+  ref: odd.census_saipe.latest.state_county_estimates
+  description: SAIPE poverty and median household income estimates for one estimate year, parsed from the fixed-width national est<yy>all.txt file. One row is one geography (the United States, one state, or one county) with poverty counts and rates for all ages, ages 0-17, related children ages 5-17 in families, and ages under 5 (US and state rows only), plus median household income, each with 90% confidence interval bounds. The 2025 file has 3,196 rows (1 US + 51 states + 3,144 counties).
+  columns_hint:
+    estimate_year: SAIPE estimate (reference) year of the file, as text, for example '2025'.
+    state_fips: Two-digit state FIPS code kept as text; '00' on the United States row.
+    county_fips: Three-digit county FIPS code kept as text, zero-padded from the space-padded source field; '000' on US and state rows.
+    geoid: Five-digit state_fips || county_fips GEOID that joins census.cartographic.county-boundaries and census.popest-county-totals.
+    geography_level: us, state, or county, derived from the FIPS codes.
+    name: United States, state, or county name.
+    state_abbr: Two-letter postal state abbreviation; US on the national row.
+    poverty_all_ages: Estimated people of all ages in poverty (BIGINT) with poverty_all_ages_ci_lower and poverty_all_ages_ci_upper 90% confidence bounds.
+    poverty_pct_all_ages: Estimated percent of people of all ages in poverty (DOUBLE) with poverty_pct_all_ages_ci_lower and poverty_pct_all_ages_ci_upper.
+    poverty_age_0_17: Estimated people age 0-17 in poverty; poverty_pct_age_0_17 is the percent; both carry _ci_lower/_ci_upper bounds.
+    poverty_related_5_17: Estimated related children age 5-17 in families in poverty; poverty_pct_related_5_17 is the percent; both carry _ci_lower/_ci_upper bounds.
+    median_household_income: Estimated median household income in nominal dollars of the estimate year (BIGINT) with median_household_income_ci_lower and median_household_income_ci_upper.
+    poverty_under_5: Estimated people under age 5 in poverty; poverty_pct_under_5 is the percent; both carry _ci_lower/_ci_upper bounds. NULL on county rows.
+    file_tag: Source file name and creation date tag, for example est25all.txt 20NOV2026.
+  ask_for:
+  - estimate year (latest resolves to the newest published year; SET VARIABLE census_saipe_year = '<YYYY>' pins another)
+  - state FIPS, county FIPS, or five-digit GEOID
+  - geography level (US, state, or county rows)
+  - which measure (poverty count, poverty rate, child poverty, related children 5-17, under 5, or median household income)
+  - whether 90% confidence intervals are needed for comparisons
+  warnings:
+  - The source is a fixed-width text file; ODD reads each record as one VARCHAR line (delim chr(1), quote disabled) and slices the documented 1-based positions behind the facade. Positions follow the published record layout and have been stable since at least the 2005 file; verify the layout before relying on much older years.
+  - Always filter on geography_level (or county_fips <> '000'); the file mixes the US row, 51 state rows, and county rows, so an unfiltered sum double counts.
+  - Under-5 poverty columns are only published for US and state rows and are NULL on county rows.
+  - Model-based estimates with 90% confidence intervals; do not rank or compare counties without checking the CI bounds.
+  - Dollar values are nominal for each estimate year; adjust for inflation before comparing median household income across years.
+  - Missing values are published as '.' (for example Kalawao County, HI) and become NULL.
+  - Release lags the reference year by about two years and lands around December; latest is the highest year directory under datasets/, so a just-created year directory without its state-and-county file breaks latest until it is published (pin the prior year meanwhile).
+  - 'Smoke sample: 2025 file has 3,196 rows; Alaska state row has 74,624 people in poverty (10.4%) and median household income 98,430.'
+  validations:
+  - id: odd.census_saipe.latest.state_county_estimates
+    description: Compare the first five Alaska rows (state row plus the first four boroughs/census areas by county FIPS) in the 2025 SAIPE file through a direct fixed-width read_csv parse and the ODD facade.
+    release: latest
+    source_release: '2025'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT substr(line, 1, 2) AS state_fips,
+             lpad(trim(substr(line, 4, 3)), 3, '0') AS county_fips,
+             trim(substr(line, 194, 45)) AS name,
+             trim(substr(line, 240, 2)) AS state_abbr,
+             TRY_CAST(trim(substr(line, 8, 8)) AS BIGINT) AS poverty_all_ages,
+             TRY_CAST(trim(substr(line, 35, 4)) AS DOUBLE) AS poverty_pct_all_ages,
+             TRY_CAST(trim(substr(line, 134, 6)) AS BIGINT) AS median_household_income
+      FROM read_csv('https://www2.census.gov/programs-surveys/saipe/datasets/2025/2025-state-and-county/est25all.txt',
+                    header = false, delim = chr(1), quote = '', columns = {'line': 'VARCHAR'})
+      WHERE substr(line, 1, 2) = '02'
+      ORDER BY county_fips
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT state_fips, county_fips, name, state_abbr, poverty_all_ages, poverty_pct_all_ages, median_household_income
+      FROM odd.census_saipe.latest.state_county_estimates
+      WHERE state_fips = '02'
+      ORDER BY county_fips
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - county_fips
+    limit: 5
+release:
+  latest:
+    method: html-listing
+    url: https://www2.census.gov/programs-surveys/saipe/datasets/
+    resolve_sql: |
+      SELECT max(regexp_extract(m, '([0-9]{4})', 1)) AS release
+      FROM (
+        SELECT unnest(regexp_extract_all(content, 'href="[0-9]{4}/"')) AS m
+        FROM read_text('https://www2.census.gov/programs-surveys/saipe/datasets/')
+      );
+  pinned:
+    duckdb_setting: census_saipe_year
+    example: '2025'
+discovery:
+  namespace: odd.census_saipe.latest
+  discover_sql: |
+    WITH release AS (SELECT '{release}' AS year)
+    SELECT 'state_county_estimates' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT line
+              FROM read_csv(''https://www2.census.gov/programs-surveys/saipe/datasets/' || year || '/' || year || '-state-and-county/est' || right(year, 2) || 'all.txt'',
+                            header = false, delim = chr(1), quote = '''', columns = {''line'': ''VARCHAR''})
+            ),
+            parsed AS (
+              SELECT ''' || year || ''' AS estimate_year,
+                substr(line, 1, 2) AS state_fips,
+                lpad(trim(substr(line, 4, 3)), 3, ''0'') AS county_fips,
+                trim(substr(line, 194, 45)) AS name,
+                trim(substr(line, 240, 2)) AS state_abbr,
+                TRY_CAST(trim(substr(line, 8, 8)) AS BIGINT) AS poverty_all_ages,
+                TRY_CAST(trim(substr(line, 17, 8)) AS BIGINT) AS poverty_all_ages_ci_lower,
+                TRY_CAST(trim(substr(line, 26, 8)) AS BIGINT) AS poverty_all_ages_ci_upper,
+                TRY_CAST(trim(substr(line, 35, 4)) AS DOUBLE) AS poverty_pct_all_ages,
+                TRY_CAST(trim(substr(line, 40, 4)) AS DOUBLE) AS poverty_pct_all_ages_ci_lower,
+                TRY_CAST(trim(substr(line, 45, 4)) AS DOUBLE) AS poverty_pct_all_ages_ci_upper,
+                TRY_CAST(trim(substr(line, 50, 8)) AS BIGINT) AS poverty_age_0_17,
+                TRY_CAST(trim(substr(line, 59, 8)) AS BIGINT) AS poverty_age_0_17_ci_lower,
+                TRY_CAST(trim(substr(line, 68, 8)) AS BIGINT) AS poverty_age_0_17_ci_upper,
+                TRY_CAST(trim(substr(line, 77, 4)) AS DOUBLE) AS poverty_pct_age_0_17,
+                TRY_CAST(trim(substr(line, 82, 4)) AS DOUBLE) AS poverty_pct_age_0_17_ci_lower,
+                TRY_CAST(trim(substr(line, 87, 4)) AS DOUBLE) AS poverty_pct_age_0_17_ci_upper,
+                TRY_CAST(trim(substr(line, 92, 8)) AS BIGINT) AS poverty_related_5_17,
+                TRY_CAST(trim(substr(line, 101, 8)) AS BIGINT) AS poverty_related_5_17_ci_lower,
+                TRY_CAST(trim(substr(line, 110, 8)) AS BIGINT) AS poverty_related_5_17_ci_upper,
+                TRY_CAST(trim(substr(line, 119, 4)) AS DOUBLE) AS poverty_pct_related_5_17,
+                TRY_CAST(trim(substr(line, 124, 4)) AS DOUBLE) AS poverty_pct_related_5_17_ci_lower,
+                TRY_CAST(trim(substr(line, 129, 4)) AS DOUBLE) AS poverty_pct_related_5_17_ci_upper,
+                TRY_CAST(trim(substr(line, 134, 6)) AS BIGINT) AS median_household_income,
+                TRY_CAST(trim(substr(line, 141, 6)) AS BIGINT) AS median_household_income_ci_lower,
+                TRY_CAST(trim(substr(line, 148, 6)) AS BIGINT) AS median_household_income_ci_upper,
+                TRY_CAST(trim(substr(line, 155, 7)) AS BIGINT) AS poverty_under_5,
+                TRY_CAST(trim(substr(line, 163, 7)) AS BIGINT) AS poverty_under_5_ci_lower,
+                TRY_CAST(trim(substr(line, 171, 7)) AS BIGINT) AS poverty_under_5_ci_upper,
+                TRY_CAST(trim(substr(line, 179, 4)) AS DOUBLE) AS poverty_pct_under_5,
+                TRY_CAST(trim(substr(line, 184, 4)) AS DOUBLE) AS poverty_pct_under_5_ci_lower,
+                TRY_CAST(trim(substr(line, 189, 4)) AS DOUBLE) AS poverty_pct_under_5_ci_upper,
+                trim(substr(line, 243, 22)) AS file_tag
+              FROM raw
+              WHERE length(trim(line)) > 0
+            )
+            SELECT estimate_year, state_fips, county_fips,
+              state_fips || county_fips AS geoid,
+              CASE WHEN state_fips = ''00'' THEN ''us'' WHEN county_fips = ''000'' THEN ''state'' ELSE ''county'' END AS geography_level,
+              name, state_abbr,
+              poverty_all_ages, poverty_all_ages_ci_lower, poverty_all_ages_ci_upper,
+              poverty_pct_all_ages, poverty_pct_all_ages_ci_lower, poverty_pct_all_ages_ci_upper,
+              poverty_age_0_17, poverty_age_0_17_ci_lower, poverty_age_0_17_ci_upper,
+              poverty_pct_age_0_17, poverty_pct_age_0_17_ci_lower, poverty_pct_age_0_17_ci_upper,
+              poverty_related_5_17, poverty_related_5_17_ci_lower, poverty_related_5_17_ci_upper,
+              poverty_pct_related_5_17, poverty_pct_related_5_17_ci_lower, poverty_pct_related_5_17_ci_upper,
+              median_household_income, median_household_income_ci_lower, median_household_income_ci_upper,
+              poverty_under_5, poverty_under_5_ci_lower, poverty_under_5_ci_upper,
+              poverty_pct_under_5, poverty_pct_under_5_ci_lower, poverty_pct_under_5_ci_upper,
+              file_tag
+            FROM parsed' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM release;
