@@ -1,0 +1,132 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ea.flood-monitoring
+name: Environment Agency real-time flood-monitoring API stations and latest readings CSV (England)
+status: candidate
+source_type: other
+authority: Environment Agency (England), Real-time flood-monitoring API (Beta)
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: this uses Environment Agency flood and river level data from the real-time data API (Beta)
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: stations
+  ref: odd.ea_flood_monitoring.latest.stations
+  description: Live Environment Agency monitoring station list filtered to level stations (parameter=level). One row is one active station measure set for river, tidal, or groundwater level in England, with location, river, catchment, and the URIs of its measures. About 4,251 rows.
+  columns_hint:
+    '@id': Station URI such as http://environment.data.gov.uk/flood-monitoring/id/stations/E19031; unique per row.
+    stationReference: Station reference and join key such as E19031; not strictly unique (a few references appear on more than one row).
+    notation: Station notation, usually equal to stationReference.
+    label: Station name.
+    riverName: River name.
+    catchmentName: Catchment name such as Cam and Ely Ouse (Including South Level).
+    town: Nearest town.
+    RLOIid: River Levels on the Internet station id.
+    wiskiID: Environment Agency WISKI hydrometric id.
+    status: Station status URI.
+    lat: VARCHAR latitude; multi-sensor stations carry pipe-joined values, so use TRY_CAST(lat AS DOUBLE) for mapping.
+    long: VARCHAR longitude; same pipe-joined caveat as lat.
+    easting: VARCHAR British National Grid easting; may be pipe-joined.
+    northing: VARCHAR British National Grid northing; may be pipe-joined.
+    gridReference: Ordnance Survey grid reference.
+    measures: Pipe-joined measure URI(s); the measure id embeds the station reference and parameter.
+    parameter: Measured parameter such as level.
+    parameterName: Human readable parameter name such as Water Level.
+    qualifier: Measure qualifier such as Stage, Downstream Stage, or Groundwater.
+    period: Measurement period in seconds, usually 900.
+    unitName: Unit of measure such as mASD or m.
+    dateOpened: Date the station opened.
+    datumOffset: DOUBLE station datum offset.
+    stageScale: URI of the stage scale details.
+    downstageScale: URI of the downstream stage scale details.
+  ask_for:
+  - catchment, river, or town
+  - station reference
+  - parameter (level is the facade filter; flow, rainfall, and wind stations need the raw API)
+  warnings:
+  - Live API with no versioned archive; station rows change occasionally and both sides of a validation must run in the same session.
+  - The facade URL is filtered to parameter=level and uses _limit=10000 because the API default page size truncates the list.
+  - lat, long, easting, and northing sniff as VARCHAR because a few multi-sensor stations carry pipe-joined values; TRY_CAST them to DOUBLE for mapping.
+  - England only; Wales is Natural Resources Wales and Scotland is SEPA.
+  - "Smoke sample: 4,251 rows, 4,251 distinct @id, 4,243 distinct stationReference on 2026-12-13."
+  validations:
+  - id: odd.ea_flood_monitoring.latest.stations
+    description: Compare the first five level stations in the Cam and Ely Ouse catchment through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT stationReference, label, riverName, catchmentName, town, lat, long
+      FROM read_csv_auto('https://environment.data.gov.uk/flood-monitoring/id/stations.csv?parameter=level&_limit=10000')
+      WHERE catchmentName = 'Cam and Ely Ouse (Including South Level)'
+      ORDER BY stationReference
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT stationReference, label, riverName, catchmentName, town, lat, long
+      FROM odd.ea_flood_monitoring.latest.stations
+      WHERE catchmentName = 'Cam and Ely Ouse (Including South Level)'
+      ORDER BY stationReference
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - stationReference
+    limit: 5
+- id: latest_readings
+  ref: odd.ea_flood_monitoring.latest.latest_readings
+  description: Live latest reading for every measure (readings.csv?latest). One row is the most recent value for one measure (station x parameter x qualifier x period x unit). About 5,415 rows.
+  columns_hint:
+    dateTime: TIMESTAMP WITH TIME ZONE of the reading; clients without pytz should CAST(dateTime AS VARCHAR).
+    measure: VARCHAR measure URI; the station reference is embedded, for example .../measures/E19031-level-stage-i-15_min-mASD.
+    value: DOUBLE reading value in the measure unit.
+  ask_for:
+  - station reference(s) or measure type
+  warnings:
+  - Live data refreshed every 15 minutes; two reads minutes apart differ, so validations compare measure identifiers only.
+  - Some stale measures have readings weeks old; filter on dateTime when freshness matters.
+  - Historical readings need /data/readings.csv?since=... or the daily archive https://environment.data.gov.uk/flood-monitoring/archive/readings-full-YYYY-MM-DD.csv, which this facade does not expose.
+  - "Smoke sample: 5,415 rows, 5,415 distinct measure on 2026-12-13."
+  validations:
+  - id: odd.ea_flood_monitoring.latest.latest_readings
+    description: Compare latest-reading measure ids for station E19031 through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT measure
+      FROM read_csv_auto('https://environment.data.gov.uk/flood-monitoring/data/readings.csv?latest')
+      WHERE measure LIKE '%/E19031-level-%'
+      ORDER BY measure
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT measure
+      FROM odd.ea_flood_monitoring.latest.latest_readings
+      WHERE measure LIKE '%/E19031-level-%'
+      ORDER BY measure
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - measure
+    limit: 5
+release:
+  latest:
+    method: live-api-csv
+    url: https://environment.data.gov.uk/flood-monitoring/doc/reference
+discovery:
+  namespace: odd.ea_flood_monitoring.latest
+  discover_sql: |
+    SELECT 'stations' AS name,
+           'read_csv_auto' AS reader,
+           'https://environment.data.gov.uk/flood-monitoring/id/stations.csv?parameter=level&_limit=10000' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'latest_readings' AS name,
+           'read_csv_auto' AS reader,
+           'https://environment.data.gov.uk/flood-monitoring/data/readings.csv?latest' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
