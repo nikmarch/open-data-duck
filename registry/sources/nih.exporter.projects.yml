@@ -1,0 +1,105 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: nih.exporter.projects
+name: NIH RePORTER ExPORTER funded projects yearly CSV ZIPs
+status: candidate
+source_type: other
+authority: National Institutes of Health (NIH), Office of Extramural Research, RePORT / RePORTER ExPORTER bulk project files
+license_url: https://www.nih.gov/web-policies-notices
+attribution: Cite "National Institutes of Health, RePORTER ExPORTER project files" with the fiscal year, file name (for example RePORTER_PRJ_C_FY2024.zip), and access date. U.S. federal government work; do not imply NIH endorsement.
+requirements:
+  duckdb_extensions:
+  - name: zipfs
+    repository: community
+tables:
+- id: projects
+  ref: odd.nih_exporter.x2024.projects
+  description: NIH RePORTER ExPORTER funded projects for fiscal year 2024 (RePORTER_PRJ_C_FY2024.csv). One row per NIH extramural grant or award application funded in the fiscal year, including competing and non-competing awards, Type 3 supplements, and subprojects, with institute, activity code, organization, principal investigators, project dates, and costs.
+  columns_hint:
+    APPLICATION_ID: Unique application identifier; one row per APPLICATION_ID.
+    ACTIVITY: NIH activity code such as R01, U54, or F31.
+    ADMINISTERING_IC: Two-letter code of the administering NIH institute or center, such as GM or CA.
+    APPLICATION_TYPE: Application type code (1 new, 2 competing renewal, 3 supplement, 5 non-competing continuation, and others).
+    CORE_PROJECT_NUM: Project number shared across fiscal years and subprojects; join key to ExPORTER publication link tables.
+    FULL_PROJECT_NUM: Full project number including type, activity, IC, serial, support year, and suffix.
+    FUNDING_ICs: Semicolon-packed list of funding institutes with amounts, such as NIGMS:250000.
+    FUNDING_MECHANISM: Funding mechanism category such as Research Projects or SBIR/STTR.
+    FY: Fiscal year of the award as text.
+    IC_NAME: Full name of the administering institute or center.
+    NIH_SPENDING_CATS: Semicolon-separated NIH Research, Condition, and Disease Categorization (RCDC) spending categories.
+    ORG_NAME: Awardee organization name.
+    ORG_CITY: Awardee organization city.
+    ORG_STATE: Two-letter awardee organization state code.
+    ORG_COUNTRY: Awardee organization country.
+    ORG_ZIPCODE: Awardee organization ZIP code as text.
+    PI_IDS: Semicolon-separated principal investigator profile ids; contact PI is marked.
+    PI_NAMEs: Semicolon-separated principal investigator names.
+    PROGRAM_OFFICER_NAME: NIH program officer name.
+    PROJECT_TITLE: Project title.
+    PROJECT_START: Project period start date as text (MM/DD/YYYY).
+    PROJECT_END: Project period end date as text (MM/DD/YYYY).
+    SUBPROJECT_ID: Subproject identifier; NULL for parent awards.
+    DIRECT_COST_AMT: Direct cost for the budget period as text; TRY_CAST to BIGINT.
+    INDIRECT_COST_AMT: Indirect cost for the budget period as text; TRY_CAST to BIGINT.
+    TOTAL_COST: Total cost for parent awards as text; TRY_CAST to BIGINT.
+    TOTAL_COST_SUB_PROJECT: Total cost for subproject rows as text; TRY_CAST to BIGINT.
+  ask_for:
+  - fiscal year (this facade pins FY2024 as x2024)
+  - administering institute (IC), activity code, or funding mechanism
+  - organization, state, city, or principal investigator filters
+  - whether costs are needed and whether to count parent awards, subprojects, or both
+  - limit
+  warnings:
+  - The facade reads the ~67 MB FY2024 ZIP (about 211 MB of CSV, 83,314 rows, 66,582 distinct CORE_PROJECT_NUM) through DuckDB community zipfs over HTTPS on every query; filter early and avoid repeated scans.
+  - The download URL https://reporter.nih.gov/exporter/projects/download/2024 has no .zip suffix and redirects to a tokenized public.era.nih.gov docservice link. The facade appends a dummy query string ?format=.zip so zipfs can locate the archive boundary; this is an observed workaround, not documented NIH or zipfs behavior. Do not hardcode the tokenized redirect URL.
+  - The facade reads every column as text (all_varchar = true); cast cost and date columns with TRY_CAST or strptime. Cost columns are blank for some rows, such as VA records and subprojects.
+  - Do not double count costs. Use TOTAL_COST for parent awards and TOTAL_COST_SUB_PROJECT for subprojects, or filter SUBPROJECT_ID IS NULL.
+  - "One header contains a space: quote it as \"OPPORTUNITY NUMBER\"."
+  - PI_IDS, PI_NAMEs, FUNDING_ICs, and NIH_SPENDING_CATS are semicolon-packed lists; split them with string_split before counting people or institutes.
+  - The x2024 release is pinned to the closed FY2024 file. The current fiscal year file returns 404 until published and in-year files are refreshed weekly, so later years should be added as new releases rather than redefining this one.
+  - Abstracts, publications, publication link tables, patents, and clinical studies are sibling ExPORTER files and are not part of this table.
+  validations:
+  - id: odd.nih_exporter.x2024.projects
+    description: Compare FY2024 Alaska award counts and total cost by administering institute through direct zipfs SQL and the ODD facade.
+    release: x2024
+    source_release: '2024'
+    direct_sql: |
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT ADMINISTERING_IC, COUNT(*) AS awards, SUM(TRY_CAST(TOTAL_COST AS BIGINT)) AS total_cost
+      FROM read_csv('zip://https://reporter.nih.gov/exporter/projects/download/2024?format=.zip/RePORTER_PRJ_C_FY2024.csv', header = true, all_varchar = true)
+      WHERE ORG_STATE = 'AK'
+      GROUP BY ADMINISTERING_IC
+      ORDER BY awards DESC, ADMINISTERING_IC
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ADMINISTERING_IC, COUNT(*) AS awards, SUM(TRY_CAST(TOTAL_COST AS BIGINT)) AS total_cost
+      FROM odd.nih_exporter.x2024.projects
+      WHERE ORG_STATE = 'AK'
+      GROUP BY ADMINISTERING_IC
+      ORDER BY awards DESC, ADMINISTERING_IC
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - awards DESC
+    - ADMINISTERING_IC
+    limit: 5
+release:
+  latest:
+    method: static-nih-exporter-projects-fy-zip
+    url: https://reporter.nih.gov/exporter/projects/download/2024
+discovery:
+  namespace: odd.nih_exporter.x2024
+  # The download endpoint has no .zip suffix, so zipfs cannot find the archive
+  # boundary; the dummy ?format=.zip query string fixes that and is ignored by
+  # the server, which still 302s to the tokenized docservice ZIP.
+  discover_sql: |
+    SELECT 'projects' AS name,
+           'read_csv' AS reader,
+           'zip://https://reporter.nih.gov/exporter/projects/download/2024?format=.zip/RePORTER_PRJ_C_FY2024.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options;
