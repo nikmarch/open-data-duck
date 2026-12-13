@@ -1,0 +1,101 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: insee.sirene.unite-legale
+name: INSEE Sirene StockUniteLegale monthly Parquet
+status: candidate
+source_type: parquet
+authority: Institut national de la statistique et des études économiques (INSEE), Base Sirene des entreprises et de leurs établissements, published on data.gouv.fr
+license_url: https://www.etalab.gouv.fr/licence-ouverte-open-licence
+attribution: "Source: INSEE, Base Sirene des entreprises et de leurs établissements (StockUniteLegale, <month YYYY>), Licence Ouverte v2.0. Cite the monthly stock release used and do not attempt to restore identity fields blanked for partial-diffusion units."
+requirements:
+  duckdb_extensions:
+  - httpfs
+release:
+  latest:
+    method: data-gouv-dataset-api-resource
+    url: https://www.data.gouv.fr/api/1/datasets/base-sirene-des-entreprises-et-de-leurs-etablissements-siren-siret/
+    resolve_sql: |
+      SELECT regexp_extract(r.url, '/([0-9]+-[0-9]+)/stock-stockunitelegale-parquet[.]parquet$', 1) AS release
+      FROM (SELECT unnest(resources) AS r
+            FROM read_json_auto('https://www.data.gouv.fr/api/1/datasets/base-sirene-des-entreprises-et-de-leurs-etablissements-siren-siret/'))
+      WHERE r.format = 'parquet'
+        AND r.title LIKE 'Sirene : Fichier StockUniteLegale -%'
+      LIMIT 1;
+  pinned:
+    duckdb_setting: insee_sirene_release
+    example: 20261201-075253
+discovery:
+  namespace: odd.insee_sirene.latest
+  discover_sql: |
+    SELECT 'unite_legale' AS name,
+           'read_parquet' AS reader,
+           'https://static.data.gouv.fr/resources/base-sirene-des-entreprises-et-de-leurs-etablissements-siren-siret/{release}/stock-stockunitelegale-parquet.parquet' AS path;
+tables:
+- id: unite_legale
+  ref: odd.insee_sirene.latest.unite_legale
+  description: INSEE Sirene monthly stock of French legal units. One row is one legal unit (company, association, public body, or sole trader) identified by its 9-digit SIREN, with its current state as of the monthly stock release.
+  columns_hint:
+    siren: 9-digit SIREN legal-unit identifier; keep as text because of leading zeros.
+    statutDiffusionUniteLegale: Diffusion status, O for open or P for partial diffusion with identity fields blanked.
+    dateCreationUniteLegale: Legal-unit creation date.
+    denominationUniteLegale: Legal name for companies and other legal persons.
+    nomUniteLegale: Surname for sole traders; blank for partial-diffusion units.
+    prenom1UniteLegale: First given name for sole traders; blank for partial-diffusion units.
+    categorieJuridiqueUniteLegale: INSEE legal-form code such as 5599 SA or 5710 SAS.
+    activitePrincipaleUniteLegale: Main activity code in NAF rev. 2 such as 70.10Z.
+    nomenclatureActivitePrincipaleUniteLegale: Activity nomenclature version for the main activity code.
+    trancheEffectifsUniteLegale: Headcount band code.
+    categorieEntreprise: Enterprise size category such as PME, ETI, or GE.
+    etatAdministratifUniteLegale: Administrative state, A for active or C for ceased.
+    dateDebut: Start date of the current legal-unit period.
+    dateDernierTraitementUniteLegale: Timestamp of the last INSEE processing of the unit.
+    nicSiegeUniteLegale: Head-office NIC; SIRET is siren concatenated with this NIC.
+    economieSocialeSolidaireUniteLegale: Social and solidarity economy flag.
+    caractereEmployeurUniteLegale: Employer flag.
+  ask_for:
+  - SIREN values or a legal-name pattern
+  - NAF activity codes
+  - INSEE legal-form codes
+  - active or ceased units
+  - creation-date window
+  - limit
+  warnings:
+  - "Large file: about 30 million rows and 720 MB; always filter on siren, NAF code, legal form, or state instead of scanning SELECT * without a predicate."
+  - Legal-name LIKE searches scan every row group and take noticeably longer than SIREN lookups.
+  - Units with statutDiffusionUniteLegale = 'P' have personal identity fields blanked by law; do not attempt re-identification.
+  - Legal-form, headcount-band, and NAF codes need INSEE code lists to be human-readable.
+  - The latest release resolves the monthly timestamped resource URL from the data.gouv.fr dataset API; pin insee_sirene_release to reproduce a specific monthly stock.
+  - Sibling Sirene stocks (etablissement, historique, liens_succession) are not exposed by this source yet.
+  validations:
+  - id: odd.insee_sirene.latest.unite_legale
+    description: Compare long-lived French legal units by SIREN through the direct data.gouv.fr Parquet resource and the ODD facade.
+    release: latest
+    source_release: 20261201-075253
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET VARIABLE sirene_ul_url = (
+        SELECT r.url
+        FROM (SELECT unnest(resources) AS r
+              FROM read_json_auto('https://www.data.gouv.fr/api/1/datasets/base-sirene-des-entreprises-et-de-leurs-etablissements-siren-siret/'))
+        WHERE r.format = 'parquet'
+          AND r.title LIKE 'Sirene : Fichier StockUniteLegale -%'
+        LIMIT 1
+      );
+      SELECT siren, denominationUniteLegale, categorieJuridiqueUniteLegale, activitePrincipaleUniteLegale, etatAdministratifUniteLegale, dateCreationUniteLegale
+      FROM read_parquet(getvariable('sirene_ul_url'))
+      WHERE siren IN ('552032534', '542051180', '552120222')
+      ORDER BY siren
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT siren, denominationUniteLegale, categorieJuridiqueUniteLegale, activitePrincipaleUniteLegale, etatAdministratifUniteLegale, dateCreationUniteLegale
+      FROM odd.insee_sirene.latest.unite_legale
+      WHERE siren IN ('552032534', '542051180', '552120222')
+      ORDER BY siren
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - siren
+    limit: 5
