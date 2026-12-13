@@ -1,0 +1,111 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ban.adresses
+name: Base Adresse Nationale (BAN) per-département address CSV (France)
+status: candidate
+source_type: other
+authority: Base Adresse Nationale (BAN), French national address register co-governed by IGN and DINUM/Etalab (ANCT), published at adresse.data.gouv.fr
+license_url: https://www.etalab.gouv.fr/licence-ouverte-open-licence
+attribution: "Source: Base Adresse Nationale (BAN), adresse.data.gouv.fr, Licence Ouverte / Open Licence v2.0. Cite the extraction date of the latest/ file you read."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: adresses_75
+  ref: odd.ban.latest.adresses_75
+  description: Current BAN address points for département 75 (Paris), read from the daily rebuilt adresses-75.csv.gz file. One row is one French postal address point (house number plus optional bis/ter suffix on a named street or lieu-dit) with WGS84 and Lambert-93 coordinates and its cadastral parcel links. About 152,628 rows.
+  columns_hint:
+    id: Interoperable address key (cle_interop) shaped <code_insee>_<voie>_<numero>[_<rep>], for example 75101_8249_00041. Nearly but not strictly unique (a handful of duplicate keys exist upstream).
+    id_fantoir: FANTOIR street identifier.
+    numero: INTEGER house number.
+    rep: Number suffix such as bis, ter, a, b; NULL when absent.
+    nom_voie: Street or lieu-dit name, for example Rue de Rivoli.
+    code_postal: VARCHAR five-character postcode; kept as text to preserve leading zeros in other départements.
+    code_insee: VARCHAR five-character INSEE commune code (Paris arrondissements are 75101 to 75120); kept as text because Corsica uses 2A/2B.
+    nom_commune: Commune name, for example Paris 1er Arrondissement.
+    code_insee_ancienne_commune: INSEE code of the former commune when the commune merged; usually NULL.
+    nom_ancienne_commune: Former commune name; usually NULL.
+    x: DOUBLE easting in Lambert-93 (EPSG 2154) for metropolitan France.
+    y: DOUBLE northing in Lambert-93 (EPSG 2154) for metropolitan France.
+    lon: DOUBLE WGS84 longitude.
+    lat: DOUBLE WGS84 latitude.
+    type_position: Position type such as entrée, bâtiment, segment, parcelle.
+    alias: Alternative street name.
+    nom_ld: Lieu-dit name.
+    libelle_acheminement: Postal routing label (commune name in upper case).
+    nom_afnor: AFNOR-normalized upper-case street name.
+    source_position: Producer of the position, for example commune or cadastre.
+    source_nom_voie: Producer of the street name.
+    certification_commune: INTEGER 1 when the commune certified the address, else 0.
+    cad_parcelles: Pipe separated cadastral parcel identifiers linked to the address.
+  ask_for:
+  - commune INSEE code (code_insee) or postcode (code_postal)
+  - street name (nom_voie) and optionally house number (numero)
+  - whether WGS84 lon/lat, Lambert-93 x/y, or the cadastral parcel link is needed
+  - "département: this facade covers only Paris (75); other départements need the matching adresses-<dep>.csv.gz file read directly"
+  warnings:
+  - This facade is bounded to the Paris département file (adresses-75.csv.gz, about 6.4 MB gzipped). Other départements and the national adresses-france.csv.gz (about 949 MB gzipped, about 26 M rows) are not exposed as facades yet.
+  - Gzip prevents range pruning, so every query downloads the whole département file; filters do not reduce transfer.
+  - The latest/ path is rebuilt daily with no pinned snapshots; rows and coordinates can drift between runs, so both sides of a validation must run in the same session.
+  - The facade reads the upstream CSV as all_varchar and casts numero, x, y, lon, lat, and certification_commune with TRY_CAST, keeping code_postal and code_insee as text so leading zeros and Corsica 2A/2B codes survive.
+  - Addresses are not personal data, but joining BAN to DVF property transactions triggers the DVF re-identification restriction; keep that warning on any join example.
+  - "Smoke sample: 152,628 rows, 152,625 distinct id, 21 distinct code_postal, 20 distinct code_insee on 2026-12-13."
+  validations:
+  - id: odd.ban.latest.adresses_75
+    description: Compare the first five Rue de Rivoli addresses in postcode 75001 through direct httpfs read_csv and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT id, TRY_CAST(numero AS INTEGER) AS numero, rep, nom_voie, code_postal, nom_commune, TRY_CAST(lon AS DOUBLE) AS lon, TRY_CAST(lat AS DOUBLE) AS lat
+      FROM read_csv('https://adresse.data.gouv.fr/data/ban/adresses/latest/csv/adresses-75.csv.gz', delim = ';', header = true, all_varchar = true)
+      WHERE code_postal = '75001' AND nom_voie = 'Rue de Rivoli'
+      ORDER BY id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id, numero, rep, nom_voie, code_postal, nom_commune, lon, lat
+      FROM odd.ban.latest.adresses_75
+      WHERE code_postal = '75001' AND nom_voie = 'Rue de Rivoli'
+      ORDER BY id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - id
+    limit: 5
+release:
+  latest:
+    method: static-csv
+    url: https://adresse.data.gouv.fr/data/ban/adresses/latest/csv/adresses-75.csv.gz
+discovery:
+  namespace: odd.ban.latest
+  discover_sql: |
+    SELECT 'adresses_75' AS name,
+           'sql' AS reader,
+           'SELECT id,
+                   id_fantoir,
+                   TRY_CAST(numero AS INTEGER) AS numero,
+                   rep,
+                   nom_voie,
+                   code_postal,
+                   code_insee,
+                   nom_commune,
+                   code_insee_ancienne_commune,
+                   nom_ancienne_commune,
+                   TRY_CAST(x AS DOUBLE) AS x,
+                   TRY_CAST(y AS DOUBLE) AS y,
+                   TRY_CAST(lon AS DOUBLE) AS lon,
+                   TRY_CAST(lat AS DOUBLE) AS lat,
+                   type_position,
+                   alias,
+                   nom_ld,
+                   libelle_acheminement,
+                   nom_afnor,
+                   source_position,
+                   source_nom_voie,
+                   TRY_CAST(certification_commune AS INTEGER) AS certification_commune,
+                   cad_parcelles
+            FROM read_csv(''https://adresse.data.gouv.fr/data/ban/adresses/latest/csv/adresses-75.csv.gz'', delim = chr(59), header = true, all_varchar = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
