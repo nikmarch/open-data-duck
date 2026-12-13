@@ -1,0 +1,123 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cso.pxstat
+name: CSO Ireland PxStat CSV cubes (Consumer Price Index CPM02, Population Estimates PEA01)
+status: candidate
+source_type: other
+authority: Central Statistics Office Ireland (CSO) — PxStat open data dissemination database (data.cso.ie)
+license_url: https://www.cso.ie/en/aboutus/whoweare/copyrightpolicy/
+attribution: 'Source: Central Statistics Office Ireland, PxStat table <id> (CPM02 or PEA01), licensed under Creative Commons Attribution 4.0 (CC BY 4.0). The CSO logo is not covered by the licence.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: cpi
+  ref: odd.cso_pxstat.latest.cpi
+  description: CSO PxStat cube CPM02 (Consumer Price Index, All items) as CSV from the PxStat RESTful ReadDataset API. One row is one monthly All-items CPI value for Ireland on one base reference period; 13 rebased series cover 1922-01 to the latest published month (16,367 rows on 2026-12-13).
+  columns_hint:
+    STATISTIC: PxStat statistic code; always CPM02 in this table.
+    STATISTIC Label: Human-readable statistic label (Consumer Price Index).
+    TLIST(M1): Month as a YYYYMM BIGINT, for example 202611; use it for ordering and range filters.
+    Month: Month label such as '2026 November'.
+    C02071V02502: CSO-internal base reference period code; '013' is Base December 2023=100.
+    Selected Base Reference Period: Human-readable base period label such as 'Base December 2023=100'.
+    UNIT: Unit label, 'Base = 100'.
+    VALUE: CPI index value as DOUBLE; NULL where a base period does not cover that month.
+  ask_for:
+  - base reference period (default C02071V02502 = '013', Base December 2023=100)
+  - month range as YYYYMM values of TLIST(M1)
+  warnings:
+  - Column names contain spaces and parentheses and CSO-internal dimension codes such as C02071V02502; double-quote them in SQL.
+  - Each base reference period is a separate series; always filter C02071V02502 to one base before comparing or charting values.
+  - Older base periods have NULL VALUE for recent months.
+  - The cube is updated in place monthly on the CSO release calendar; the facade always reads the current cube with no pinned vintage.
+  - The PxStat API answers HEAD with content-length 0 and ignores Range, so every read downloads the full cube; cold reads have taken from 1 s to over 80 s.
+  - 'Smoke sample on 2026-12-13: 16,367 rows and 8 columns; base 013 values were 106.7 (2026-07), 107.4, 107.6, 108.4 and 108.1 (2026-11).'
+  validations:
+  - id: odd.cso_pxstat.latest.cpi
+    description: Compare five monthly All-items CPI values on base December 2023=100 through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "STATISTIC", "TLIST(M1)", "Month", "C02071V02502", "Selected Base Reference Period", "UNIT", "VALUE"
+      FROM read_csv_auto('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/CPM02/CSV/1.0/en', header = true)
+      WHERE "C02071V02502" = '013' AND "TLIST(M1)" BETWEEN 202607 AND 202611
+      ORDER BY "TLIST(M1)"
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "STATISTIC", "TLIST(M1)", "Month", "C02071V02502", "Selected Base Reference Period", "UNIT", "VALUE"
+      FROM odd.cso_pxstat.latest.cpi
+      WHERE "C02071V02502" = '013' AND "TLIST(M1)" BETWEEN 202607 AND 202611
+      ORDER BY "TLIST(M1)"
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - TLIST(M1)
+    limit: 5
+- id: population_estimates
+  ref: odd.cso_pxstat.latest.population_estimates
+  description: CSO PxStat cube PEA01 (Population Estimates, Persons in April) as CSV from the PxStat RESTful ReadDataset API. One row is the estimated population of Ireland in April of one year for one age group and sex, in thousands, from 1950 to the latest year (6,237 rows on 2026-12-13).
+  columns_hint:
+    STATISTIC: PxStat statistic code; PEA01 for population estimates.
+    STATISTIC Label: Human-readable statistic label.
+    TLIST(A1): Year as BIGINT; use it for ordering and range filters.
+    Year: Year label, auto-detected as BIGINT.
+    C02076V02508: CSO-internal age group code; '-' means All ages.
+    Age Group: Human-readable age group such as 'All ages' or '0 - 4 years'.
+    C02199V02655: CSO-internal sex code; '-' both sexes, '1' male, '2' female.
+    Sex: Human-readable sex label such as 'Both sexes'.
+    UNIT: Unit label, 'Thousand'.
+    VALUE: Estimated persons in thousands as DOUBLE.
+  ask_for:
+  - year range as TLIST(A1) values
+  - age group (C02076V02508, '-' for all ages)
+  - sex (C02199V02655, '-' both, '1' male, '2' female)
+  warnings:
+  - Age groups overlap (single bands plus aggregates such as 0 - 14, 15 - 24 and 65 years and over); never sum across Age Group without choosing a non-overlapping set, and filter C02076V02508 = '-' for totals.
+  - VALUE is in thousands of persons, not persons.
+  - Estimates can be revised after a census (next Census 2027), so historical values may change in place.
+  - Column names contain spaces and parentheses and CSO-internal dimension codes; double-quote them in SQL.
+  - 'Smoke sample on 2026-12-13: 6,237 rows and 10 columns; all ages both sexes was 5184.0 (2022), 5281.6, 5380.3, 5458.6 and 5525.6 (2026) thousand.'
+  validations:
+  - id: odd.cso_pxstat.latest.population_estimates
+    description: Compare five yearly all-ages both-sexes population estimates through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "TLIST(A1)", "Age Group", "Sex", "UNIT", "VALUE"
+      FROM read_csv_auto('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PEA01/CSV/1.0/en', header = true)
+      WHERE "STATISTIC" = 'PEA01' AND "C02076V02508" = '-' AND "C02199V02655" = '-' AND "TLIST(A1)" BETWEEN 2022 AND 2026
+      ORDER BY "TLIST(A1)"
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "TLIST(A1)", "Age Group", "Sex", "UNIT", "VALUE"
+      FROM odd.cso_pxstat.latest.population_estimates
+      WHERE "STATISTIC" = 'PEA01' AND "C02076V02508" = '-' AND "C02199V02655" = '-' AND "TLIST(A1)" BETWEEN 2022 AND 2026
+      ORDER BY "TLIST(A1)"
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - TLIST(A1)
+    limit: 5
+release:
+  latest:
+    method: static-pxstat-restful-csv
+    url: https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/CPM02/CSV/1.0/en
+discovery:
+  namespace: odd.cso_pxstat.latest
+  discover_sql: |
+    SELECT 'cpi' AS name,
+           'read_csv_auto' AS reader,
+           'https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/CPM02/CSV/1.0/en' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options
+    UNION ALL
+    SELECT 'population_estimates' AS name,
+           'read_csv_auto' AS reader,
+           'https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PEA01/CSV/1.0/en' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options
