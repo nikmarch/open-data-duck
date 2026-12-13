@@ -1,0 +1,111 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: usgs.uswtdb.wind-turbines
+name: USGS United States Wind Turbine Database (USWTDB) versioned CSV ZIP
+status: candidate
+source_type: other
+authority: U.S. Geological Survey (USGS) Energy Resources Program, with Lawrence Berkeley National Laboratory (LBNL) and the American Clean Power Association (ACP)
+license_url: https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits
+attribution: >-
+  Cite "Hoen, B.D., Diffendorfer, J.E., Rand, J.T., Kramer, L.A., Garrity, C.P., and Hunt, H.E., 2018,
+  United States Wind Turbine Database (version pulled, for example v9.1, September 28, 2026): U.S. Geological Survey,
+  American Clean Power Association, and Lawrence Berkeley National Laboratory data release, https://doi.org/10.5066/F7TX3DN0";
+  USGS data releases are U.S. Government works in the public domain; cite the version resolved by release.latest
+  and do not imply USGS endorsement.
+requirements:
+  duckdb_extensions:
+  - name: zipfs
+    repository: community
+tables:
+- id: wind_turbines
+  ref: odd.usgs_uswtdb.latest.wind_turbines
+  description: United States Wind Turbine Database (USWTDB), current public release (v9.1, 2026-09-28 at the time of writing). One row per utility-scale wind turbine in the United States, Puerto Rico, Guam, and federal offshore leases, located to within about 10 m by imagery verification, with its project name and project-level attributes (year online, turbine count, capacity) plus turbine make, model, and dimensions. About 77,839 rows and 28 typed columns; case_id is unique.
+  columns_hint:
+    case_id: Unique USWTDB turbine identifier (BIGINT); stable across releases except where the CHANGELOG lists a reissue.
+    faa_ors: FAA Digital Obstacle File identifier.
+    faa_asn: FAA Obstruction Evaluation Aeronautical Study Number; NULL for about 3,556 turbines.
+    usgs_pr_id: Legacy USGS project identifier.
+    eia_id: EIA-860 plant identifier (BIGINT); NULL for about 5,051 turbines; join key to EIA plant data and to the USPVDB solar_pv_projects table for hybrid sites.
+    t_state: Turbine state postal abbreviation; offshore turbines carry the literal string 'NA' rather than NULL.
+    t_county: Turbine county name; NULL for offshore turbines.
+    t_fips: Five-digit county FIPS code as text with leading zeros.
+    p_name: Project name; small unidentified sites appear as 'unknown <County>'.
+    p_year: Year the project came online (BIGINT); NULL for about 842 turbines.
+    p_tnum: Number of turbines in the project, repeated on every turbine row.
+    p_cap: Project capacity in MW (DOUBLE), repeated on every turbine row; never sum it across turbines.
+    t_manu: Turbine manufacturer; NULL for about 4,866 turbines.
+    t_model: Turbine model.
+    t_cap: Turbine rated capacity in kW (BIGINT); NULL for about 5,056 turbines.
+    t_hh: Hub height in meters.
+    t_rd: Rotor diameter in meters.
+    t_rsa: Rotor swept area in square meters.
+    t_ttlh: Total height from ground to blade tip in meters.
+    t_retrofit: 1 when the turbine was partially repowered, else 0.
+    t_retro_yr: Year of the partial repower.
+    t_offshore: 1 for offshore turbines (129 rows in v9.1), else 0.
+    t_conf_atr: Attribute confidence from 1 (low) to 3 (high); about 67,710 rows at 3.
+    t_conf_loc: Location confidence from 1 (low) to 3 (high); about 77,124 rows at 3.
+    t_img_date: Date of the imagery used to verify the location (DATE).
+    t_img_src: Imagery source used for verification.
+    xlong: WGS84 longitude (DOUBLE); build points with ST_Point(xlong, ylat) when spatial is loaded.
+    ylat: WGS84 latitude (DOUBLE).
+  ask_for:
+  - state (t_state), county (t_county or t_fips), or project name (p_name) filter; the file is national so a filter is expected
+  - whether to include offshore turbines (t_offshore = 1, t_state = 'NA') and low-confidence records (t_conf_atr or t_conf_loc below 3)
+  - year range (p_year), manufacturer or model, or capacity thresholds (t_cap in kW versus p_cap in MW)
+  - whether to aggregate to project level (GROUP BY p_name) or join EIA-860 plant data on eia_id
+  - limit and ordering
+  warnings:
+  - The facade uses DuckDB community zipfs to read the single .csv member of the public 1.7 MB uswtdbCSV.zip over HTTPS; zipfs availability depends on community extension artifacts for the active DuckDB version and platform.
+  - The ZIP URL is stable but USGS replaces the archive in place on each quarterly release and the CSV member name embeds the version (uswtdb_V9_1_20260928.csv); the facade globs *.csv and release.latest reads the version out of the member name, so cite the resolved release with results or pin one with SET VARIABLE usgs_uswtdb_release.
+  - case_id values can be retired or reissued between releases; the CHANGELOG.txt inside the ZIP lists them.
+  - t_cap is kW and p_cap is MW; p_cap is repeated on every turbine row of a project, so sum t_cap or take max(p_cap) per p_name for project totals, never sum(p_cap).
+  - About 5,000 turbines, mostly 'unknown <County>' projects, have no manufacturer, model, or capacity, and p_year is NULL for about 842 rows.
+  - Offshore turbines have t_state = 'NA' as a literal string and no county.
+  - A PostgREST JSON API (https://energy.usgs.gov/api/uswtdb/v1/turbines) and an ArcGIS FeatureServer also exist but are paged or intermittently unavailable; the ZIP is the bulk path.
+  - "Smoke sample (v9.1): 77,839 turbines with 77,839 distinct case_id across 48 t_state values, project years 1982-2026, 129 offshore turbines; Texas has 19,943 turbines (43.9 GW of t_cap), Iowa 6,514, Oklahoma 5,849; Fire Island Project near Anchorage, AK is 11 GE 1.6-82.5 turbines from 2012."
+  validations:
+  - id: odd.usgs_uswtdb.latest.wind_turbines
+    description: Compare the Fire Island Project turbines in Alaska from the USWTDB CSV ZIP member through direct zipfs SQL and the ODD facade.
+    release: latest
+    source_release: v9_1
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT case_id, p_name, p_year, t_manu, t_model, t_cap, t_hh, t_rd, t_county, t_state, xlong, ylat
+      FROM read_csv_auto('zip://https://energy.usgs.gov/uswtdb/assets/data/uswtdbCSV.zip/*.csv', header = true)
+      WHERE t_state = 'AK' AND p_name = 'Fire Island Project'
+      ORDER BY case_id
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT case_id, p_name, p_year, t_manu, t_model, t_cap, t_hh, t_rd, t_county, t_state, xlong, ylat
+      FROM odd.usgs_uswtdb.latest.wind_turbines
+      WHERE t_state = 'AK' AND p_name = 'Fire Island Project'
+      ORDER BY case_id
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - case_id
+    limit: 20
+release:
+  latest:
+    method: usgs-zip-member-name
+    url: https://energy.usgs.gov/uswtdb/assets/data/uswtdbCSV.zip
+    resolve_sql: |
+      SELECT lower(max(regexp_extract(file, 'uswtdb_([Vv][0-9]+_[0-9]+)_[0-9]{8}\.csv$', 1))) AS release
+      FROM glob('zip://https://energy.usgs.gov/uswtdb/assets/data/uswtdbCSV.zip/*.csv');
+  pinned:
+    duckdb_setting: usgs_uswtdb_release
+    example: v9_1
+discovery:
+  namespace: odd.usgs_uswtdb.latest
+  discover_sql: |
+    SELECT 'wind_turbines' AS name,
+           'read_csv_auto' AS reader,
+           'zip://https://energy.usgs.gov/uswtdb/assets/data/uswtdbCSV.zip/*.csv' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options;

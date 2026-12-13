@@ -1,0 +1,106 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: usgs.uspvdb.solar-pv-projects
+name: USGS United States Large-Scale Solar Photovoltaic Database (USPVDB) versioned CSV ZIP
+status: candidate
+source_type: other
+authority: U.S. Geological Survey (USGS) Energy Resources Program, with Lawrence Berkeley National Laboratory (LBNL)
+license_url: https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits
+attribution: >-
+  Cite "Fujita, K.S., Ancona, Z.H., Kramer, L.A., Straka, M., Gautreau, T.E., Garrity, C.P., Robson, D.,
+  Diffendorfer, J.E., and Hoen, B., 2023, United States Large-Scale Solar Photovoltaic Database (version pulled,
+  for example v4.0, April 2026): U.S. Geological Survey and Lawrence Berkeley National Laboratory data release,
+  https://doi.org/10.5066/P9IA3TUS"; USGS data releases are U.S. Government works in the public domain;
+  cite the version resolved by release.latest and do not imply USGS endorsement.
+requirements:
+  duckdb_extensions:
+  - name: zipfs
+    repository: community
+tables:
+- id: solar_pv_projects
+  ref: odd.usgs_uspvdb.latest.solar_pv_projects
+  description: United States Large-Scale Solar Photovoltaic Database (USPVDB), current public release (v4.0, 2026-04-14 at the time of writing). One row per ground-mounted large-scale (at least 1 MW DC) solar photovoltaic facility in the United States, digitized from imagery and attributed with EIA-860 plant data, land-type classification, tracking, storage, and agrivoltaic flags. About 6,611 rows and 26 typed columns; case_id is unique and eia_id is never NULL.
+  columns_hint:
+    case_id: Unique USPVDB facility identifier (BIGINT).
+    multi_poly: Flag set when the facility footprint is made of multiple polygons.
+    eia_id: EIA-860 plant identifier (BIGINT); never NULL in v4.0; join key to EIA plant data and to the USWTDB wind_turbines table for hybrid sites.
+    p_state: Facility state postal abbreviation (50 values).
+    p_county: Facility county name.
+    ylat: WGS84 latitude of the footprint centroid (DOUBLE).
+    xlong: WGS84 longitude of the footprint centroid (DOUBLE).
+    p_area: Footprint area in square meters (BIGINT).
+    p_img_date: Imagery date as a YYYYMMDD integer (BIGINT), not a DATE.
+    p_dig_conf: Digitizing confidence from 1 (low) to 4 (high).
+    p_name: EIA plant name.
+    p_year: Year the facility came online (BIGINT).
+    p_pwr_reg: EIA power region or balancing authority (54 distinct values).
+    p_tech_pri: Primary PV technology (for example c-Si, thin-film).
+    p_tech_sec: Secondary PV technology when present.
+    p_sys_type: PV system type.
+    p_axis: "Tracking type: 'fixed-tilt' (3,109), 'single-axis' (3,146), 'dual-axis' (49), comma-separated mixes (23), or NULL (284)."
+    p_azimuth: Panel azimuth in degrees.
+    p_tilt: Panel tilt in degrees.
+    p_battery: "Set to 'batteries' for the 375 facilities with co-located storage, else NULL."
+    p_cap_ac: Capacity in MW AC (DOUBLE).
+    p_cap_dc: Capacity in MW DC (DOUBLE).
+    p_type: "Land type: 'greenfield' (6,332), 'landfill' (104), 'landfill named' (67), 'PCSC' (53), 'superfund' (38), 'RCRA' (11), 'AML' (6)."
+    p_agrivolt: "Either 'non-agrivoltaic' (most rows) or a comma-separated list of 'es' (ecosystem services), 'grazing', 'crop'."
+    p_comm: Free-text comments.
+    p_zscore: Footprint-area z-score used for quality assurance (DOUBLE).
+  ask_for:
+  - state (p_state), county (p_county), power region (p_pwr_reg), or EIA plant id (eia_id) filter; the file is national so a filter is expected
+  - capacity thresholds and whether AC (p_cap_ac) or DC (p_cap_dc) capacity is wanted
+  - land type (p_type), tracking (p_axis), storage (p_battery), or agrivoltaic (p_agrivolt) filters
+  - year range (p_year) and whether to join EIA-860 plant data or the USWTDB wind_turbines table on eia_id
+  - limit and ordering
+  warnings:
+  - The facade uses DuckDB community zipfs to read the single .csv member of the public 0.4 MB uspvdbCSV.zip over HTTPS; zipfs availability depends on community extension artifacts for the active DuckDB version and platform.
+  - The ZIP URL is stable but USGS replaces the archive in place on each release and the CSV member name embeds the version (uspvdb_v4_0_20260414.csv); the facade globs *.csv and release.latest reads the version out of the member name, so cite the resolved release with results or pin one with SET VARIABLE usgs_uspvdb_release.
+  - Only ground-mounted facilities of at least 1 MW DC are included; rooftop and small distributed PV are out of scope by design.
+  - p_img_date is a YYYYMMDD integer rather than a DATE; p_axis and p_agrivolt are comma-separated multi-value strings; p_battery is NULL rather than 'none' for facilities without storage.
+  - "Smoke sample (v4.0): 6,611 facilities with 6,611 distinct case_id across 50 states, project years 1985-2025, 131,573 MW AC and 162,802 MW DC in total; California has 893 facilities (22,881 MW AC), North Carolina 760, New York 637; Alaska has exactly two, Kotzebue Hybrid (2020, 1.7 MW AC) and Houston Solar in Matanuska-Susitna (2023, 6.0 MW AC)."
+  validations:
+  - id: odd.usgs_uspvdb.latest.solar_pv_projects
+    description: Compare the two Alaska facilities from the USPVDB CSV ZIP member through direct zipfs SQL and the ODD facade.
+    release: latest
+    source_release: v4_0
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT case_id, eia_id, p_name, p_year, p_cap_ac, p_cap_dc, p_type, p_axis, p_county, p_state, xlong, ylat
+      FROM read_csv_auto('zip://https://energy.usgs.gov/uspvdb/assets/data/uspvdbCSV.zip/*.csv', header = true)
+      WHERE p_state = 'AK'
+      ORDER BY case_id
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT case_id, eia_id, p_name, p_year, p_cap_ac, p_cap_dc, p_type, p_axis, p_county, p_state, xlong, ylat
+      FROM odd.usgs_uspvdb.latest.solar_pv_projects
+      WHERE p_state = 'AK'
+      ORDER BY case_id
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - case_id
+    limit: 10
+release:
+  latest:
+    method: usgs-zip-member-name
+    url: https://energy.usgs.gov/uspvdb/assets/data/uspvdbCSV.zip
+    resolve_sql: |
+      SELECT lower(max(regexp_extract(file, 'uspvdb_([Vv][0-9]+_[0-9]+)_[0-9]{8}\.csv$', 1))) AS release
+      FROM glob('zip://https://energy.usgs.gov/uspvdb/assets/data/uspvdbCSV.zip/*.csv');
+  pinned:
+    duckdb_setting: usgs_uspvdb_release
+    example: v4_0
+discovery:
+  namespace: odd.usgs_uspvdb.latest
+  discover_sql: |
+    SELECT 'solar_pv_projects' AS name,
+           'read_csv_auto' AS reader,
+           'zip://https://energy.usgs.gov/uspvdb/assets/data/uspvdbCSV.zip/*.csv' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options;
