@@ -1,0 +1,86 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: fta.ntd.monthly-ridership
+name: FTA National Transit Database Complete Monthly Ridership (with Adjustments and Estimates)
+status: candidate
+source_type: socrata
+authority: U.S. Department of Transportation, Federal Transit Administration (FTA), National Transit Database (NTD) Monthly Module, published on data.transportation.gov
+license_url: https://www.usa.gov/government-works
+attribution: Federal Transit Administration, National Transit Database Monthly Module (adjusted), data.transportation.gov dataset 8bui-9xvu; Socrata metadata declares Public Domain U.S. Government; cite the access date because FTA appends and revises months; do not imply agency endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: monthly_ridership
+  ref: odd.fta_ntd.latest.monthly_ridership
+  description: FTA NTD adjusted monthly ridership and service supplied for a fixed June 2025 sample month. One row is one transit agency (ntd_id) x mode x type of service x month, with unlinked passenger trips (upt), vehicle revenue miles (vrm), vehicle revenue hours (vrh), and vehicles operated in maximum service (voms).
+  columns_hint:
+    ntd_id: Five-digit NTD reporter id as text; keep as text because leading zeros matter ('00001' is King County).
+    legacy_ntd_id: Older four-digit NTD id as text when assigned.
+    agency: Transit agency name.
+    mode_type_of_service_status: Status of the agency/mode/type-of-service combination, for example Active or Inactive.
+    reporter_type: NTD reporter type, for example Full Reporter or Reduced Reporter.
+    uace_cd: Census urban area code (UACE) of the agency's primary urbanized area, as text.
+    uza_name: Census urbanized area name, for example 'Seattle--Tacoma, WA'.
+    mode: NTD mode code, for example MB bus, HR heavy rail, LR light rail, CR commuter rail, DR demand response, FB ferryboat, CB commuter bus, RB bus rapid transit.
+    tos: Type of service code; DO directly operated, PT purchased transportation, TX taxi, TN transportation network company.
+    _3_mode: Three-way mode grouping; Bus, Rail, Ferry, or Other.
+    date: First day of the reported month as Socrata floating timestamp text, for example '2025-06-01T00:00:00.000'.
+    upt: Unlinked passenger trips for the month as text; TRY_CAST to BIGINT before arithmetic.
+    vrm: Vehicle revenue miles for the month as text; TRY_CAST to BIGINT.
+    vrh: Vehicle revenue hours for the month as text; TRY_CAST to BIGINT.
+    voms: Vehicles operated in maximum service for the month as text; TRY_CAST to BIGINT.
+    agency_mode_tos_date: Composite key of ntd_id, mode, tos, status, reporter type, UACE code, and month; unique per row.
+    state: Two-letter state or territory code of the agency.
+    fta_region: FTA region number (1-10) as text.
+  ask_for:
+  - transit agency by ntd_id or agency name
+  - state or urbanized area (uza_name or uace_cd)
+  - mode and type of service (tos)
+  - month range or whether the fixed June 2025 sample month is sufficient
+  - which metric is needed (upt, vrm, vrh, or voms)
+  - result limit and ordering
+  warnings:
+  - The facade is a fixed Socrata SODA CSV sample for date='2025-06-01T00:00:00.000' (all reporting agencies) with selected columns, $order=ntd_id,mode,tos, and a 50000-row cap until ODD supports parameterized Socrata paging; other months or agencies need the matching $where in a direct read.
+  - The full asset is about 375000 rows from 2002-01 to the latest month; keep direct reads bounded with $where, $order, and $limit, and page with $offset beyond 50000 rows.
+  - All fields are read as text with all_varchar because default sniffing turns ntd_id into BIGINT and drops leading zeros ('00001' becomes 1); TRY_CAST upt, vrm, vrh, and voms before arithmetic.
+  - Values are FTA-adjusted; FTA fills late or missing reports with estimates and revises history, so a past month can change between accesses; null metrics mean late reporting.
+  - Coverage is NTD Full Reporters plus some Reduced Reporters; small agencies that file annually only are absent.
+  - Socrata $select=count(*) cannot be used through DuckDB httpfs because '*' is rejected in URLs; use count(ntd_id) for SODA aggregates.
+  - 'Smoke sample: date=2025-06-01 returned row_count=1308, agencies=520, states=51, upt_sum=642701188, voms_sum=97068 on 2026-12-13.'
+  validations:
+  - id: odd.fta_ntd.latest.monthly_ridership
+    description: Compare the FTA NTD monthly ridership Socrata facade with the direct bounded SODA CSV recipe for MTA New York City Transit in the fixed June 2025 sample month.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT ntd_id, agency, mode, tos, date, upt, vrm, vrh, voms
+      FROM read_csv_auto('https://data.transportation.gov/resource/8bui-9xvu.csv?$select=ntd_id,legacy_ntd_id,agency,mode_type_of_service_status,reporter_type,uace_cd,uza_name,mode,tos,_3_mode,date,upt,vrm,vrh,voms,agency_mode_tos_date,state,fta_region&$where=date=%272025-06-01T00:00:00.000%27&$order=ntd_id,mode,tos&$limit=50000', header = true, all_varchar = true)
+      WHERE ntd_id = '20008' AND date = '2025-06-01T00:00:00.000'
+      ORDER BY mode, tos
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ntd_id, agency, mode, tos, date, upt, vrm, vrh, voms
+      FROM odd.fta_ntd.latest.monthly_ridership
+      WHERE ntd_id = '20008' AND date = '2025-06-01T00:00:00.000'
+      ORDER BY mode, tos
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - mode
+    - tos
+    limit: 10
+release:
+  latest:
+    method: static-soda-export
+    url: https://data.transportation.gov/resource/8bui-9xvu.csv
+discovery:
+  namespace: odd.fta_ntd.latest
+  discover_sql: |
+    SELECT 'monthly_ridership' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.transportation.gov/resource/8bui-9xvu.csv?$select=ntd_id,legacy_ntd_id,agency,mode_type_of_service_status,reporter_type,uace_cd,uza_name,mode,tos,_3_mode,date,upt,vrm,vrh,voms,agency_mode_tos_date,state,fta_region&$where=date=%272025-06-01T00:00:00.000%27&$order=ntd_id,mode,tos&$limit=50000' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options;
