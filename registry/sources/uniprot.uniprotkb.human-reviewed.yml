@@ -1,0 +1,73 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: uniprot.uniprotkb.human-reviewed
+name: UniProtKB REST TSV human reviewed (Swiss-Prot) proteins
+status: candidate
+source_type: other
+authority: UniProt Consortium (EMBL-EBI, SIB Swiss Institute of Bioinformatics, Protein Information Resource), UniProtKB REST API
+license_url: https://www.uniprot.org/help/license
+attribution: UniProt Consortium, UniProt - the Universal Protein Knowledgebase, https://www.uniprot.org (CC BY 4.0). Cite the UniProt release (X-UniProt-Release response header, for example 2026_04) and see https://www.uniprot.org/help/publications.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: human_reviewed_proteins
+  ref: odd.uniprot.latest.human_reviewed_proteins
+  description: Current UniProtKB reviewed (Swiss-Prot) entries for Homo sapiens (NCBI taxon 9606), streamed as TSV from the keyless UniProt REST API. One row is one manually curated human protein entry with its accession, entry name, gene names, protein names, organism taxon id, sequence length, and review status. About 20,429 rows.
+  columns_hint:
+    Entry: UniProtKB primary accession such as P04637; unique per row. Quote the column name.
+    Entry Name: UniProtKB entry name (mnemonic) such as P53_HUMAN. Quote the column name.
+    Gene Names: Space-delimited gene names with the primary gene symbol first, for example "TP53 P53"; NULL when no gene name is assigned. Use string_split("Gene Names", ' ') to search all names.
+    Protein names: Recommended protein name followed by parenthetical alternative names, EC numbers, and short names.
+    Organism (ID): BIGINT NCBI taxonomy id; always 9606 (human) in this facade.
+    Length: BIGINT canonical sequence length in amino acids.
+    Reviewed: Review status label; always reviewed in this facade.
+  ask_for:
+  - UniProt accession, gene symbol, or protein name to look up
+  - whether other organisms (NCBI taxon id) or unreviewed TrEMBL entries are needed, which require a direct REST read
+  - extra return fields (GO terms, EC numbers, cross-references, sequence) that need a direct REST read with fields=
+  - limit and ordering
+  warnings:
+  - The facade is a fixed bounded query (reviewed:true AND organism_id:9606 with seven return fields) until ODD supports parameterized API tables; other organisms, TrEMBL entries, or extra fields need a direct read of rest.uniprot.org with a different query or fields parameter.
+  - Never stream the whole of UniProtKB (more than 250 million TrEMBL entries); always bound direct REST reads with organism, reviewed, or other query filters.
+  - Column headers are UniProt display labels chosen by the fields= parameter (Entry, Entry Name, Organism (ID)) and contain spaces and parentheses, so quote them in SQL.
+  - Each facade scan streams about 20,000 rows from the UniProt /stream endpoint; a cold read took 20-25 seconds in testing. Avoid repeated full scans and respect UniProt rate limits.
+  - UniProt publishes a new release about every eight weeks; content and row counts drift between releases and the release id is only exposed in the X-UniProt-Release response header.
+  - CC BY 4.0 requires attribution in outputs. UniProt notes some data may be covered by patents or other rights, and entries are not medical advice.
+  - "Smoke sample: 20,429 rows, 20,429 distinct Entry, Length 2 to 34,350, all Reviewed = reviewed (UniProt release 2026_04, 2026-12-13)."
+  validations:
+  - id: odd.uniprot.latest.human_reviewed_proteins
+    description: Compare the TP53 tumor suppressor entry (P04637) through a narrow direct UniProt REST TSV search and the ODD facade over the human Swiss-Prot stream.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT "Entry", "Entry Name", "Gene Names", "Organism (ID)", "Length", "Reviewed"
+      FROM read_csv('https://rest.uniprot.org/uniprotkb/search?query=reviewed:true+AND+organism_id:9606+AND+gene_exact:TP53&format=tsv&fields=accession,id,gene_names,protein_name,organism_id,length,reviewed&size=10', delim = '\t', header = true)
+      WHERE "Entry" = 'P04637'
+      ORDER BY "Entry"
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "Entry", "Entry Name", "Gene Names", "Organism (ID)", "Length", "Reviewed"
+      FROM odd.uniprot.latest.human_reviewed_proteins
+      WHERE "Entry" = 'P04637'
+      ORDER BY "Entry"
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - Entry
+    limit: 5
+release:
+  latest:
+    method: static-rest-api-tsv-stream
+    url: https://rest.uniprot.org/uniprotkb/stream?query=reviewed:true+AND+organism_id:9606&format=tsv&fields=accession,id,gene_names,protein_name,organism_id,length,reviewed
+discovery:
+  namespace: odd.uniprot.latest
+  discover_sql: |
+    SELECT 'human_reviewed_proteins' AS name,
+           'read_csv' AS reader,
+           'https://rest.uniprot.org/uniprotkb/stream?query=reviewed:true+AND+organism_id:9606&format=tsv&fields=accession,id,gene_names,protein_name,organism_id,length,reviewed' AS path,
+           NULL AS layer,
+           '{"delim":"\t","header":true,"columns":{"Entry":"VARCHAR","Entry Name":"VARCHAR","Gene Names":"VARCHAR","Protein names":"VARCHAR","Organism (ID)":"BIGINT","Length":"BIGINT","Reviewed":"VARCHAR"}}' AS reader_options;
