@@ -1,0 +1,248 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: eia.opendata.bulk
+name: EIA Open Data bulk series files (natural gas, petroleum, SEDS)
+status: candidate
+source_type: other
+authority: U.S. Energy Information Administration (EIA), U.S. Department of Energy — Open Data bulk download files
+license_url: https://www.eia.gov/about/copyrights_reuse.php
+attribution: "Cite \"Source: U.S. Energy Information Administration (<publication date>)\" as EIA asks. EIA data are U.S. Government works in the public domain; series whose copyright field is not None belong to the named third-party copyright holder."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: natural_gas_series
+  ref: odd.eia_bulk.latest.natural_gas_series
+  description: EIA natural gas bulk file (NG.zip / NG.txt). One row is one EIA natural gas time series (about 16,000 series) with its metadata and the whole observation history in a nested data array. Category-tree rows in the same file are filtered out with series_id IS NOT NULL.
+  columns_hint:
+    series_id: EIA APIv1 series id made of the dataset prefix, the series code, and a frequency suffix (.A, .Q, .M, .W, .D), for example NG.N9070US2.M (U.S. dry natural gas production, monthly).
+    name: Series title including geography and frequency.
+    description: Longer series description.
+    units: Unit of measure such as Million Cubic Feet or Dollars per Thousand Cubic Feet.
+    unitsshort: Short unit label such as MMcf.
+    f: "Frequency code: A annual, Q quarterly, M monthly, W weekly, D daily."
+    geography: EIA geography code such as USA or USA-TX; missing on some series.
+    geography2: Secondary geography code for flows between two areas; missing on most series.
+    iso3166: ISO 3166 code for the geography such as USA or USA-TX; missing on some series.
+    copyright: The string None for public-domain EIA series; otherwise the third-party copyright holder such as Thomson-Reuters.
+    source: Publishing source, normally EIA and the underlying survey or program.
+    start: First period as a string in the frequency's format (YYYY, YYYYQn, YYYYMM, or YYYYMMDD).
+    end: Last period as a string in the same format as start.
+    last_updated: ISO 8601 timestamp string of the series' last EIA update.
+    data: Full observation history as JSON[] of [period, value] pairs, newest first; value can be null.
+  ask_for:
+  - series id or a name keyword (for example Henry Hub or Dry Natural Gas Production)
+  - frequency (A, Q, M, W, D)
+  - geography or iso3166 code
+  - time window, applied to the period string after unnest(data)
+  - whether third-party series (copyright <> 'None') may be included
+  - limit
+  warnings:
+  - Each cold query downloads the whole NG.zip archive (about 4.6 MB) through DuckDB community zipfs.
+  - EIA rewrites the bulk ZIPs in place (https://www.eia.gov/opendata/bulk/manifest.txt carries last_updated per dataset), so latest results change between days; record the access date or the manifest last_updated.
+  - The facade pins read_json columns because category-tree rows in the same file carry different keys; auto-detection is fragile.
+  - "data is JSON[] of [period, value] pairs, newest first. Values can be null and periods are strings whose format depends on f (YYYY, YYYYQn, YYYYMM, YYYYMMDD). For a long observations table use unnest(data) AS d with d->>0 AS period and TRY_CAST(d->>1 AS DOUBLE) AS value."
+  - start, end, and last_updated are VARCHAR strings and must be cast explicitly; end is a reserved word and must be double-quoted.
+  - "Four natural gas series (for example NG.RNGWHHD.M, Henry Hub spot price) have copyright = 'Thomson-Reuters' and are not public domain. Filter copyright = 'None' for public-domain data."
+  - These are EIA APIv1-era bulk files with v1 series ids; EIA could retire them in favour of the key-gated v2 API, in which case reads fail.
+  validations:
+  - id: odd.eia_bulk.latest.natural_gas_series
+    description: Compare the first five public-domain natural gas series rows ordered by series_id through direct zipfs read_json SQL and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - series_id
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT series_id, name, units, f, start, "end", last_updated
+      FROM read_json('zip://https://www.eia.gov/opendata/bulk/NG.zip/NG.txt',
+                     format = 'newline_delimited',
+                     columns = {series_id: 'VARCHAR', name: 'VARCHAR', units: 'VARCHAR', f: 'VARCHAR',
+                                copyright: 'VARCHAR', start: 'VARCHAR', "end": 'VARCHAR', last_updated: 'VARCHAR'})
+      WHERE series_id IS NOT NULL AND copyright = 'None'
+      ORDER BY series_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT series_id, name, units, f, start, "end", last_updated
+      FROM odd.eia_bulk.latest.natural_gas_series
+      WHERE copyright = 'None'
+      ORDER BY series_id
+      LIMIT 5;
+- id: petroleum_series
+  ref: odd.eia_bulk.latest.petroleum_series
+  description: EIA petroleum and other liquid fuels bulk file (PET.zip / PET.txt). One row is one EIA petroleum time series (about 181,000 series, including weekly retail gasoline and diesel prices) with its metadata and the whole observation history in a nested data array. Category-tree rows in the same file are filtered out with series_id IS NOT NULL.
+  columns_hint:
+    series_id: EIA APIv1 series id made of the dataset prefix, the series code, and a frequency suffix, for example PET.EMM_EPM0_PTE_NUS_DPG.W (U.S. all-grades retail gasoline, weekly).
+    name: Series title including geography and frequency.
+    description: Longer series description.
+    units: Unit of measure such as Dollars per Gallon or Thousand Barrels per Day.
+    unitsshort: Short unit label such as $/gal or MBBL/D.
+    f: "Frequency code: A annual, M monthly, W weekly, D daily, and 4 for four-week averages."
+    geography: EIA geography code such as USA or USA-TX; missing on some series.
+    geography2: Secondary geography code for flows between two areas; missing on many series.
+    iso3166: ISO 3166 code for the geography such as USA or USA-TX; missing on some series.
+    copyright: The string None for public-domain EIA series; otherwise the third-party copyright holder such as Thomson-Reuters.
+    source: Publishing source, normally EIA and the underlying survey or program.
+    start: First period as a string in the frequency's format (YYYY, YYYYMM, or YYYYMMDD).
+    end: Last period as a string in the same format as start.
+    last_updated: ISO 8601 timestamp string of the series' last EIA update.
+    data: Full observation history as JSON[] of [period, value] pairs, newest first; value can be null.
+  ask_for:
+  - series id or a name keyword (for example Retail Gasoline or Crude Oil Production)
+  - frequency (A, M, W, D, 4)
+  - geography or iso3166 code
+  - time window, applied to the period string after unnest(data)
+  - whether third-party series (copyright <> 'None') may be included
+  - limit
+  warnings:
+  - Each cold query downloads the whole PET.zip archive (about 56 MB) through DuckDB community zipfs and parses about 195,000 JSON lines (about 20 seconds); filter narrowly and keep result sets small.
+  - EIA rewrites the bulk ZIPs in place (https://www.eia.gov/opendata/bulk/manifest.txt carries last_updated per dataset), so latest results change between days; record the access date or the manifest last_updated.
+  - The facade pins read_json columns because category-tree rows in the same file carry different keys; auto-detection is fragile.
+  - "data is JSON[] of [period, value] pairs, newest first. Values can be null and periods are strings whose format depends on f (YYYY, YYYYMM, YYYYMMDD). For a long observations table use unnest(data) AS d with d->>0 AS period and TRY_CAST(d->>1 AS DOUBLE) AS value."
+  - start, end, and last_updated are VARCHAR strings and must be cast explicitly; end is a reserved word and must be double-quoted.
+  - "32 petroleum series (spot prices) have copyright = 'Thomson-Reuters' and are not public domain. Filter copyright = 'None' for public-domain data."
+  - These are EIA APIv1-era bulk files with v1 series ids; EIA could retire them in favour of the key-gated v2 API, in which case reads fail.
+  validations:
+  - id: odd.eia_bulk.latest.petroleum_series
+    description: Compare the first five public-domain petroleum series rows ordered by series_id through direct zipfs read_json SQL and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - series_id
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT series_id, name, units, f, start, "end", last_updated
+      FROM read_json('zip://https://www.eia.gov/opendata/bulk/PET.zip/PET.txt',
+                     format = 'newline_delimited',
+                     columns = {series_id: 'VARCHAR', name: 'VARCHAR', units: 'VARCHAR', f: 'VARCHAR',
+                                copyright: 'VARCHAR', start: 'VARCHAR', "end": 'VARCHAR', last_updated: 'VARCHAR'})
+      WHERE series_id IS NOT NULL AND copyright = 'None'
+      ORDER BY series_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT series_id, name, units, f, start, "end", last_updated
+      FROM odd.eia_bulk.latest.petroleum_series
+      WHERE copyright = 'None'
+      ORDER BY series_id
+      LIMIT 5;
+- id: seds_series
+  ref: odd.eia_bulk.latest.seds_series
+  description: EIA State Energy Data System bulk file (SEDS.zip / SEDS.txt). One row is one annual SEDS series for one state or the U.S. (about 48,000 series covering energy production, consumption, prices, and expenditures) with its metadata and the whole observation history in a nested data array. Category-tree rows in the same file are filtered out with series_id IS NOT NULL.
+  columns_hint:
+    series_id: EIA APIv1 series id made of the dataset prefix, the SEDS measure code, the state, and the frequency suffix, for example SEDS.TETCB.TX.A.
+    name: Series title including the state and frequency.
+    description: Longer series description.
+    units: Unit of measure such as Billion Btu or Million Dollars.
+    f: Frequency code; always A (annual) in SEDS.
+    geography: EIA geography code such as USA or USA-TX; missing on a few series.
+    iso3166: ISO 3166 code for the geography such as USA or USA-TX; missing on a few series.
+    geoset_id: SEDS geography-set id shared by the same measure across states.
+    copyright: The string None for every SEDS series.
+    source: Publishing source, EIA State Energy Data System.
+    start: First year as a YYYY string.
+    end: Last year as a YYYY string.
+    last_updated: ISO 8601 timestamp string of the series' last EIA update.
+    data: Full observation history as JSON[] of [year, value] pairs, newest first; value can be null.
+  ask_for:
+  - SEDS measure code or a name keyword (for example Total Energy Consumption)
+  - state or iso3166 code
+  - year window, applied to the period string after unnest(data)
+  - limit
+  warnings:
+  - Each cold query downloads the whole SEDS.zip archive (about 9.5 MB) through DuckDB community zipfs.
+  - SEDS is revised about once a year; EIA rewrites the bulk ZIP in place (https://www.eia.gov/opendata/bulk/manifest.txt carries last_updated), so record the access date or the manifest last_updated.
+  - The facade pins read_json columns because category-tree rows in the same file carry different keys; SEDS rows have geoset_id and no unitsshort or geography2.
+  - "data is JSON[] of [year, value] pairs, newest first. Values can be null and periods are YYYY strings. For a long observations table use unnest(data) AS d with d->>0 AS period and TRY_CAST(d->>1 AS DOUBLE) AS value."
+  - start, end, and last_updated are VARCHAR strings and must be cast explicitly; end is a reserved word and must be double-quoted.
+  - These are EIA APIv1-era bulk files with v1 series ids; EIA could retire them in favour of the key-gated v2 API, in which case reads fail.
+  validations:
+  - id: odd.eia_bulk.latest.seds_series
+    description: Compare the first five SEDS series rows ordered by series_id through direct zipfs read_json SQL and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - series_id
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT series_id, name, units, f, start, "end", last_updated
+      FROM read_json('zip://https://www.eia.gov/opendata/bulk/SEDS.zip/SEDS.txt',
+                     format = 'newline_delimited',
+                     columns = {series_id: 'VARCHAR', name: 'VARCHAR', units: 'VARCHAR', f: 'VARCHAR',
+                                copyright: 'VARCHAR', start: 'VARCHAR', "end": 'VARCHAR', last_updated: 'VARCHAR'})
+      WHERE series_id IS NOT NULL AND copyright = 'None'
+      ORDER BY series_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT series_id, name, units, f, start, "end", last_updated
+      FROM odd.eia_bulk.latest.seds_series
+      WHERE copyright = 'None'
+      ORDER BY series_id
+      LIMIT 5;
+release:
+  latest:
+    method: static-inplace-bulk-zip
+    url: https://www.eia.gov/opendata/bulk/manifest.txt
+discovery:
+  namespace: odd.eia_bulk.latest
+  # read_json needs pinned columns because category-tree rows carry different
+  # keys, and the facade drops those rows, so each table is a source-controlled
+  # SELECT over read_json instead of a replacement-scan reader.
+  discover_sql: |
+    SELECT 'natural_gas_series' AS name,
+           'sql' AS reader,
+           'SELECT series_id, name, description, units, unitsshort, f, geography, geography2, iso3166,
+                   copyright, source, start, "end", last_updated, data
+            FROM read_json(''zip://https://www.eia.gov/opendata/bulk/NG.zip/NG.txt'',
+                           format = ''newline_delimited'',
+                           columns = {series_id: ''VARCHAR'', name: ''VARCHAR'', description: ''VARCHAR'',
+                                      units: ''VARCHAR'', unitsshort: ''VARCHAR'', f: ''VARCHAR'',
+                                      geography: ''VARCHAR'', geography2: ''VARCHAR'', iso3166: ''VARCHAR'',
+                                      copyright: ''VARCHAR'', source: ''VARCHAR'', start: ''VARCHAR'',
+                                      "end": ''VARCHAR'', last_updated: ''VARCHAR'', data: ''JSON[]''})
+            WHERE series_id IS NOT NULL' AS path
+    UNION ALL
+    SELECT 'petroleum_series' AS name,
+           'sql' AS reader,
+           'SELECT series_id, name, description, units, unitsshort, f, geography, geography2, iso3166,
+                   copyright, source, start, "end", last_updated, data
+            FROM read_json(''zip://https://www.eia.gov/opendata/bulk/PET.zip/PET.txt'',
+                           format = ''newline_delimited'',
+                           columns = {series_id: ''VARCHAR'', name: ''VARCHAR'', description: ''VARCHAR'',
+                                      units: ''VARCHAR'', unitsshort: ''VARCHAR'', f: ''VARCHAR'',
+                                      geography: ''VARCHAR'', geography2: ''VARCHAR'', iso3166: ''VARCHAR'',
+                                      copyright: ''VARCHAR'', source: ''VARCHAR'', start: ''VARCHAR'',
+                                      "end": ''VARCHAR'', last_updated: ''VARCHAR'', data: ''JSON[]''})
+            WHERE series_id IS NOT NULL' AS path
+    UNION ALL
+    SELECT 'seds_series' AS name,
+           'sql' AS reader,
+           'SELECT series_id, name, description, units, f, geography, iso3166, geoset_id,
+                   copyright, source, start, "end", last_updated, data
+            FROM read_json(''zip://https://www.eia.gov/opendata/bulk/SEDS.zip/SEDS.txt'',
+                           format = ''newline_delimited'',
+                           columns = {series_id: ''VARCHAR'', name: ''VARCHAR'', description: ''VARCHAR'',
+                                      units: ''VARCHAR'', f: ''VARCHAR'', geography: ''VARCHAR'',
+                                      iso3166: ''VARCHAR'', geoset_id: ''VARCHAR'', copyright: ''VARCHAR'',
+                                      source: ''VARCHAR'', start: ''VARCHAR'', "end": ''VARCHAR'',
+                                      last_updated: ''VARCHAR'', data: ''JSON[]''})
+            WHERE series_id IS NOT NULL' AS path;
