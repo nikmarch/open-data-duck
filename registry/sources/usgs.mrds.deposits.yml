@@ -1,0 +1,97 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: usgs.mrds.deposits
+name: USGS Mineral Resources Data System (MRDS) mineral sites CSV ZIP
+status: candidate
+source_type: other
+authority: U.S. Geological Survey (USGS) Mineral Resources Program — Mineral Resources Data System (MRDS), served by USGS Mineral Resources Online Spatial Data (mrdata.usgs.gov)
+license_url: https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits
+attribution: >-
+  Cite "U.S. Geological Survey, 2005, Mineral Resources Data System: U.S. Geological Survey, Reston, Virginia,
+  https://mrdata.usgs.gov/mrds/, accessed <date>". USGS-authored data are U.S. Government works in the public domain;
+  do not imply USGS endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: deposits
+  ref: odd.usgs_mrds.latest.deposits
+  description: USGS Mineral Resources Data System (MRDS), the legacy national and partly global compilation of mineral sites that merged the former U.S. Bureau of Mines MAS/MILS and USGS RIMS databases. One row per mineral site record (mine, prospect, occurrence, plant, or deposit) with location, commodities, development status, deposit geology, and production years. About 304,632 rows and 46 columns; dep_id is unique.
+  columns_hint:
+    dep_id: Stable MRDS record identifier (BIGINT); unique per row.
+    url: USGS record page for the site.
+    mrds_id: MRDS record identifier text.
+    mas_id: Former U.S. Bureau of Mines MAS/MILS identifier; NULL for non-MAS records.
+    site_name: Site name; free text and may contain doubled spaces.
+    latitude: WGS84 latitude (DOUBLE); build points with ST_Point(longitude, latitude) when spatial is loaded.
+    longitude: WGS84 longitude (DOUBLE).
+    region: World region name.
+    country: Country name, for example United States; about 166 distinct values.
+    state: State or province full name, for example Nevada; not a postal code or FIPS code.
+    county: County full name, for example Humboldt; not a FIPS code.
+    com_type: M for metallic, N for non-metallic, B for both.
+    commod1: Primary commodities as a comma-separated free-text list, for example 'Gold, Silver, Tungsten'.
+    commod2: Secondary commodities as a comma-separated free-text list.
+    commod3: Tertiary commodities as a comma-separated free-text list.
+    oper_type: Operation type such as Surface or Underground.
+    dev_stat: Development status - Past Producer, Occurrence, Producer, Prospect, Unknown, or Plant.
+    model: Deposit model name.
+    yr_fst_prd: First production year (BIGINT).
+    yr_lst_prd: Last production year (BIGINT).
+    disc_yr: Discovery year (BIGINT).
+    score: Record data-quality score from A (best) to E; most rows are D.
+  ask_for:
+  - country, state, or county name filter, or a latitude/longitude bbox; the file is global so a filter is expected
+  - commodity to match (for example Gold, Copper, Lithium, Rare-earth) and whether to search commod2 and commod3 as well as commod1
+  - development status (dev_stat) such as Producer or Past Producer versus Prospect or Occurrence
+  - minimum data-quality score (score A through E)
+  - limit and ordering
+  warnings:
+  - The facade uses DuckDB community zipfs to read the mrds.csv member of the public 25.8 MB mrds-csv.zip over HTTPS; each cold query downloads the archive, and zipfs availability depends on community extension artifacts for the active DuckDB version and platform.
+  - MRDS is a legacy database that USGS largely stopped updating around 2011; do not treat it as a current inventory of active mines, and cite the access date with results.
+  - Commodity columns are free-text comma-separated lists; match with LIKE '%Lithium%' or string_split, not equality.
+  - Many records are prospects, occurrences, or unknown-status sites rather than mines; filter dev_stat for producing sites.
+  - Coordinate accuracy and attribute completeness vary by record; use the score column (A best, E worst) to filter low-quality rows.
+  - state and county are full names, not postal abbreviations or FIPS codes; join to Census boundaries spatially or by name.
+  - Coverage outside the United States is partial (about 266,599 of 304,632 rows are United States).
+  - "Smoke sample (2026-12-13): 304,632 rows with 304,632 distinct dep_id; dev_stat Past Producer 128,823, Occurrence 67,526, Producer 42,879, Prospect 35,587, Unknown 26,809, Plant 3,008; Alaska has 12,965 records."
+  validations:
+  - id: odd.usgs_mrds.latest.deposits
+    description: Compare the first five Nevada sites whose primary commodity list starts with Gold through direct zipfs CSV SQL and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT dep_id, site_name, state, county, latitude, longitude, commod1, dev_stat
+      FROM read_csv_auto('zip://https://mrdata.usgs.gov/mrds/mrds-csv.zip/mrds.csv', header = true)
+      WHERE state = 'Nevada' AND commod1 LIKE 'Gold%'
+      ORDER BY dep_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT dep_id, site_name, state, county, latitude, longitude, commod1, dev_stat
+      FROM odd.usgs_mrds.latest.deposits
+      WHERE state = 'Nevada' AND commod1 LIKE 'Gold%'
+      ORDER BY dep_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - dep_id
+    limit: 5
+release:
+  latest:
+    method: static-mrds-csv-zip
+    url: https://mrdata.usgs.gov/mrds/mrds-csv.zip
+discovery:
+  namespace: odd.usgs_mrds.latest
+  discover_sql: |
+    SELECT 'deposits' AS name,
+           'read_csv_auto' AS reader,
+           'zip://https://mrdata.usgs.gov/mrds/mrds-csv.zip/mrds.csv' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options;
