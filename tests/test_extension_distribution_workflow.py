@@ -117,3 +117,27 @@ def test_readme_describes_unsigned_extension_artifacts() -> None:
     assert "draft=false" in readme
     assert "update_existing=true" in readme
     assert "one-copy-paste install block" in readme
+
+
+CI_WORKFLOW = Path(".github/workflows/ci.yml")
+SQLLOGICTEST_WORKFLOW = Path(".github/workflows/extension-sqllogictest.yml")
+
+
+def test_ci_runs_pytest_in_parallel_and_cancels_stale_pr_runs() -> None:
+    workflow = CI_WORKFLOW.read_text(encoding="utf-8")
+
+    assert "uv run pytest -n auto" in workflow
+    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in workflow
+
+
+def test_sqllogictest_skips_source_only_pull_requests() -> None:
+    workflow = SQLLOGICTEST_WORKFLOW.read_text(encoding="utf-8")
+    pull_request = workflow.split("  push:", 1)[0]
+
+    assert '"!registry/sources/**"' in pull_request
+    assert '"!test/sql/sources/**"' in pull_request
+    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in workflow
+
+
+def test_distribution_build_skips_disk_cleanup() -> None:
+    assert "run_disk_clean_step: false" in WORKFLOW.read_text(encoding="utf-8")
