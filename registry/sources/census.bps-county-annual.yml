@@ -1,0 +1,102 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: census.bps-county-annual
+name: Census Building Permits Survey county annual files
+status: candidate
+source_type: other
+authority: U.S. Census Bureau, Economic Indicators Division, Building Permits Survey (BPS)
+license_url: https://www.census.gov/data/developers/about/terms-of-service.html
+attribution: U.S. Census Bureau, Building Permits Survey, county annual data <year> (co<yyyy>a.txt); includes imputed values for non-reporting permit-issuing places.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: county_annual
+  ref: odd.census_bps.latest.county_annual
+  description: Census Building Permits Survey county annual file. One row per county (permit-issuing places aggregated) for one year, with new privately-owned residential buildings, housing units, and construction value authorized by building permits, split by structure size (1 unit, 2 units, 3-4 units, 5+ units), both imputed (estimates including non-reporters) and reported-only.
+  columns_hint:
+    survey_date: Survey year as text, for example '2025'.
+    state_fips: Two-digit state FIPS code kept as text to preserve leading zeros.
+    county_fips: Three-digit county FIPS code kept as text; state_fips || county_fips is the five-digit county GEOID that joins census.cartographic.county-boundaries and census.popest-county-totals.
+    region_code: Census region code (1-4).
+    division_code: Census division code (1-9).
+    county_name: County name right-padded with spaces upstream; use trim(county_name).
+    bldgs_1_unit: Imputed buildings authorized in single-unit structures; bldgs_2_units, bldgs_3_4_units, and bldgs_5plus_units follow the same pattern.
+    units_1_unit: Imputed housing units authorized in single-unit structures; units_2_units, units_3_4_units, and units_5plus_units follow the same pattern.
+    value_1_unit: Imputed construction value in nominal dollars for single-unit structures; value_2_units, value_3_4_units, and value_5plus_units follow the same pattern.
+    bldgs_1_unit_rep: Reported-only counterpart of bldgs_1_unit that excludes imputation for non-reporters; every bldgs_, units_, and value_ column has a _rep twin.
+  ask_for:
+  - survey year or latest
+  - state and county FIPS filters
+  - structure-size band (1 unit, 2 units, 3-4 units, 5+ units)
+  - imputed estimates or reported-only (_rep) columns
+  - buildings, housing units, or construction value
+  warnings:
+  - The upstream header spans two merged rows plus a blank line; ODD skips them and assigns the 30 column names positionally behind the facade.
+  - value_* columns are nominal dollars, not thousands.
+  - Counties with no permit-issuing places are absent (3,029 of about 3,144 counties in 2025); treat a missing county as not covered, not as zero permits.
+  - The annual file is revised with the following year's data; monthly co<yyyy><mm>c.txt and year-to-date y files are preliminary and are not exposed here.
+  - Older pinned years may use a different layout; the facade column list is verified on the 2024 and 2025 files.
+  - 'Smoke sample: co2025a.txt has 3,029 rows across 51 state FIPS codes and 1,431,616 imputed housing units authorized across all structure sizes.'
+  validations:
+  - id: odd.census_bps.latest.county_annual
+    description: Compare the first five Alaska counties in the 2025 BPS county annual file through direct httpfs read_csv with explicit columns and the ODD facade.
+    release: latest
+    source_release: '2025'
+    direct_sql: |
+      LOAD httpfs;
+      SELECT survey_date, state_fips, county_fips, trim(county_name) AS county_name,
+             units_1_unit, units_5plus_units, value_1_unit
+      FROM read_csv(
+        'https://www2.census.gov/econ/bps/County/co2025a.txt',
+        skip = 3,
+        header = false,
+        columns = {
+          'survey_date': 'VARCHAR', 'state_fips': 'VARCHAR', 'county_fips': 'VARCHAR',
+          'region_code': 'VARCHAR', 'division_code': 'VARCHAR', 'county_name': 'VARCHAR',
+          'bldgs_1_unit': 'BIGINT', 'units_1_unit': 'BIGINT', 'value_1_unit': 'BIGINT',
+          'bldgs_2_units': 'BIGINT', 'units_2_units': 'BIGINT', 'value_2_units': 'BIGINT',
+          'bldgs_3_4_units': 'BIGINT', 'units_3_4_units': 'BIGINT', 'value_3_4_units': 'BIGINT',
+          'bldgs_5plus_units': 'BIGINT', 'units_5plus_units': 'BIGINT', 'value_5plus_units': 'BIGINT',
+          'bldgs_1_unit_rep': 'BIGINT', 'units_1_unit_rep': 'BIGINT', 'value_1_unit_rep': 'BIGINT',
+          'bldgs_2_units_rep': 'BIGINT', 'units_2_units_rep': 'BIGINT', 'value_2_units_rep': 'BIGINT',
+          'bldgs_3_4_units_rep': 'BIGINT', 'units_3_4_units_rep': 'BIGINT', 'value_3_4_units_rep': 'BIGINT',
+          'bldgs_5plus_units_rep': 'BIGINT', 'units_5plus_units_rep': 'BIGINT', 'value_5plus_units_rep': 'BIGINT'
+        }
+      )
+      WHERE state_fips = '02'
+      ORDER BY county_fips
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE census_bps_year = '2025';
+      SELECT survey_date, state_fips, county_fips, trim(county_name) AS county_name,
+             units_1_unit, units_5plus_units, value_1_unit
+      FROM odd.census_bps.latest.county_annual
+      WHERE state_fips = '02'
+      ORDER BY county_fips
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - county_fips
+    limit: 5
+release:
+  latest:
+    method: html-listing
+    url: https://www2.census.gov/econ/bps/County/
+    resolve_sql: |
+      SELECT max(regexp_extract(m, 'co([0-9]{4})a\.txt', 1)) AS release
+      FROM (SELECT unnest(regexp_extract_all(content, 'co[0-9]{4}a\.txt')) AS m
+            FROM read_text('https://www2.census.gov/econ/bps/County/'))
+  pinned:
+    duckdb_setting: census_bps_year
+    example: '2025'
+discovery:
+  namespace: odd.census_bps.latest
+  discover_sql: |
+    SELECT 'county_annual' AS name,
+           'read_csv' AS reader,
+           'https://www2.census.gov/econ/bps/County/co{release}a.txt' AS path,
+           NULL AS layer,
+           '{"skip":3,"header":false,"columns":{"survey_date":"VARCHAR","state_fips":"VARCHAR","county_fips":"VARCHAR","region_code":"VARCHAR","division_code":"VARCHAR","county_name":"VARCHAR","bldgs_1_unit":"BIGINT","units_1_unit":"BIGINT","value_1_unit":"BIGINT","bldgs_2_units":"BIGINT","units_2_units":"BIGINT","value_2_units":"BIGINT","bldgs_3_4_units":"BIGINT","units_3_4_units":"BIGINT","value_3_4_units":"BIGINT","bldgs_5plus_units":"BIGINT","units_5plus_units":"BIGINT","value_5plus_units":"BIGINT","bldgs_1_unit_rep":"BIGINT","units_1_unit_rep":"BIGINT","value_1_unit_rep":"BIGINT","bldgs_2_units_rep":"BIGINT","units_2_units_rep":"BIGINT","value_2_units_rep":"BIGINT","bldgs_3_4_units_rep":"BIGINT","units_3_4_units_rep":"BIGINT","value_3_4_units_rep":"BIGINT","bldgs_5plus_units_rep":"BIGINT","units_5plus_units_rep":"BIGINT","value_5plus_units_rep":"BIGINT"}}' AS reader_options;
