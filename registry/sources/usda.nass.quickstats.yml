@@ -1,0 +1,446 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: usda.nass.quickstats
+name: USDA NASS Quick Stats bulk files (crops, animals and products, economics, demographics, environmental)
+status: candidate
+source_type: other
+authority: U.S. Department of Agriculture, National Agricultural Statistics Service (NASS), Quick Stats database bulk downloads at www.nass.usda.gov/datasets
+license_url: https://catalog.data.gov/dataset/quick-stats-agricultural-database
+attribution: "Source: USDA National Agricultural Statistics Service, Quick Stats database (bulk file qs.<sector>_<YYYYMMDD>.txt.gz), accessed <date>. U.S. federal government work (CC0 on data.gov); no NASS endorsement implied."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: crops
+  ref: odd.nass_quickstats.latest.crops
+  description: Quick Stats crops sector. One row is one published NASS crop statistic (commodity, statistic category, unit, domain category, geography, year, reference period, SURVEY or CENSUS), about 24 million rows covering 278 commodities from 1866 to current forecasts.
+  columns_hint:
+    SOURCE_DESC: SURVEY or CENSUS (Census of Agriculture).
+    COMMODITY_DESC: Commodity name such as CORN or SOYBEANS.
+    STATISTICCAT_DESC: Statistic category such as YIELD, PRODUCTION, AREA HARVESTED.
+    UNIT_DESC: Unit of VALUE such as BU / ACRE or ACRES.
+    SHORT_DESC: Canonical series label, for example `CORN, GRAIN - YIELD, MEASURED IN BU / ACRE`.
+    DOMAINCAT_DESC: Domain category breakdown; `NOT SPECIFIED` is the headline total.
+    AGG_LEVEL_DESC: NATIONAL, STATE, COUNTY, AGRICULTURAL DISTRICT, REGION, WATERSHED, and so on.
+    STATE_FIPS_CODE: Two-digit state FIPS; with COUNTY_CODE it forms the Census county FIPS.
+    STATE_ALPHA: Two-letter state code (US for national rows).
+    COUNTY_CODE: Three-digit county FIPS within the state.
+    YEAR: Year as text.
+    REFERENCE_PERIOD_DESC: "YEAR, a month, a week, or a forecast label such as `YEAR - AUG FORECAST`."
+    VALUE: Published value as text with thousands separators and suppression codes.
+    CV_%: Coefficient of variation as text when published.
+  ask_for:
+  - commodity or exact SHORT_DESC series label
+  - geography level (AGG_LEVEL_DESC) and state or county
+  - years
+  - SURVEY or CENSUS (SOURCE_DESC)
+  - reference period (annual YEAR, monthly, weekly, or forecast)
+  warnings:
+  - The crops file is about 1.1 GB compressed and a full scan downloads all of it (minutes even on a fast link); always filter and prefer the smaller environmental table for exploration.
+  - "VALUE is text with thousands separators (`23,340`) and NASS suppression codes such as `(D)` withheld, `(Z)` less than half a unit, `(NA)`, `(X)` and `(S)`; use TRY_CAST(replace(VALUE, ',', '') AS DOUBLE)."
+  - The same SHORT_DESC repeats across DOMAINCAT_DESC, REFERENCE_PERIOD_DESC and SOURCE_DESC; filter all three to avoid double counting.
+  - Every column is read as VARCHAR (all_varchar) and the files are latin-1 encoded; ODD applies both reader options.
+  - NASS rebuilds the files every weekday and deletes the previous date-stamped file, so `latest` resolves the current build date from www.nass.usda.gov/datasets and older pinned releases return HTTP 404.
+  - The keyless bulk files are used here; the separate Quick Stats API needs a key and is not used.
+  validations:
+  - id: odd.nass_quickstats.latest.crops
+    description: Compare the first three rows (sorted) of a 1000-row file-order prefix of the current Quick Stats crops bulk file through direct httpfs read_csv (build date resolved from the datasets page) and the ODD facade. Reading only a prefix keeps the check to a few seconds.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET VARIABLE nass_quickstats_build = (
+        SELECT max(regexp_extract(m, 'qs\.crops_([0-9]{8})\.txt\.gz', 1))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'qs\.crops_[0-9]{8}\.txt\.gz')) AS m
+          FROM read_text('https://www.nass.usda.gov/datasets')
+        )
+      );
+      SELECT SOURCE_DESC AS source_desc,
+             SHORT_DESC AS short_desc,
+             AGG_LEVEL_DESC AS agg_level_desc,
+             STATE_ALPHA AS state_alpha,
+             YEAR AS year,
+             REFERENCE_PERIOD_DESC AS reference_period_desc,
+             VALUE AS value
+      FROM (
+        SELECT *
+        FROM read_csv(
+          'https://www.nass.usda.gov/sites/default/files/datasets/qs.crops_' || getvariable('nass_quickstats_build') || '.txt.gz',
+          delim = '\t',
+          header = true,
+          all_varchar = true,
+          encoding = 'latin-1'
+        )
+        LIMIT 1000
+      )
+      ORDER BY source_desc, short_desc, agg_level_desc, state_alpha, year, reference_period_desc, value
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT SOURCE_DESC AS source_desc,
+             SHORT_DESC AS short_desc,
+             AGG_LEVEL_DESC AS agg_level_desc,
+             STATE_ALPHA AS state_alpha,
+             YEAR AS year,
+             REFERENCE_PERIOD_DESC AS reference_period_desc,
+             VALUE AS value
+      FROM (
+        SELECT *
+        FROM odd.nass_quickstats.latest.crops
+        LIMIT 1000
+      )
+      ORDER BY source_desc, short_desc, agg_level_desc, state_alpha, year, reference_period_desc, value
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - source_desc
+    - short_desc
+    - agg_level_desc
+    - state_alpha
+    - year
+    - reference_period_desc
+    - value
+    limit: 3
+- id: animals_products
+  ref: odd.nass_quickstats.latest.animals_products
+  description: Quick Stats animals and products sector. One row is one published NASS livestock, poultry, dairy or aquaculture statistic (inventory, slaughter, production, prices) by commodity, statistic, unit, domain, geography, year and reference period.
+  columns_hint:
+    COMMODITY_DESC: Commodity name such as CATTLE, HOGS or MILK.
+    SHORT_DESC: Canonical series label.
+    AGG_LEVEL_DESC: Geography level.
+    STATE_ALPHA: Two-letter state code.
+    YEAR: Year as text.
+    REFERENCE_PERIOD_DESC: Reference period label.
+    VALUE: Published value as text with thousands separators and suppression codes.
+  ask_for:
+  - commodity or SHORT_DESC
+  - geography level and state or county
+  - years
+  warnings:
+  - The file is about 465 MB compressed; always filter.
+  - VALUE is text with thousands separators and suppression codes; TRY_CAST after removing commas.
+  - Older date-stamped releases are deleted upstream every weekday.
+  validations:
+  - id: odd.nass_quickstats.latest.animals_products
+    description: Compare the first three rows (sorted) of a 1000-row file-order prefix of the current Quick Stats animals and products bulk file through direct httpfs read_csv (build date resolved from the datasets page) and the ODD facade. Reading only a prefix keeps the check to a few seconds.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET VARIABLE nass_quickstats_build = (
+        SELECT max(regexp_extract(m, 'qs\.animals_products_([0-9]{8})\.txt\.gz', 1))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'qs\.animals_products_[0-9]{8}\.txt\.gz')) AS m
+          FROM read_text('https://www.nass.usda.gov/datasets')
+        )
+      );
+      SELECT SOURCE_DESC AS source_desc,
+             SHORT_DESC AS short_desc,
+             AGG_LEVEL_DESC AS agg_level_desc,
+             STATE_ALPHA AS state_alpha,
+             YEAR AS year,
+             REFERENCE_PERIOD_DESC AS reference_period_desc,
+             VALUE AS value
+      FROM (
+        SELECT *
+        FROM read_csv(
+          'https://www.nass.usda.gov/sites/default/files/datasets/qs.animals_products_' || getvariable('nass_quickstats_build') || '.txt.gz',
+          delim = '\t',
+          header = true,
+          all_varchar = true,
+          encoding = 'latin-1'
+        )
+        LIMIT 1000
+      )
+      ORDER BY source_desc, short_desc, agg_level_desc, state_alpha, year, reference_period_desc, value
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT SOURCE_DESC AS source_desc,
+             SHORT_DESC AS short_desc,
+             AGG_LEVEL_DESC AS agg_level_desc,
+             STATE_ALPHA AS state_alpha,
+             YEAR AS year,
+             REFERENCE_PERIOD_DESC AS reference_period_desc,
+             VALUE AS value
+      FROM (
+        SELECT *
+        FROM odd.nass_quickstats.latest.animals_products
+        LIMIT 1000
+      )
+      ORDER BY source_desc, short_desc, agg_level_desc, state_alpha, year, reference_period_desc, value
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - source_desc
+    - short_desc
+    - agg_level_desc
+    - state_alpha
+    - year
+    - reference_period_desc
+    - value
+    limit: 3
+- id: economics
+  ref: odd.nass_quickstats.latest.economics
+  description: Quick Stats economics sector. One row is one published NASS economic statistic (prices received and paid, farm income and expenses, land values, labor) by commodity, statistic, unit, domain, geography, year and reference period.
+  columns_hint:
+    COMMODITY_DESC: Commodity or economic item such as AG LAND or LABOR.
+    SHORT_DESC: Canonical series label.
+    AGG_LEVEL_DESC: Geography level.
+    STATE_ALPHA: Two-letter state code.
+    YEAR: Year as text.
+    VALUE: Published value as text with thousands separators and suppression codes.
+  ask_for:
+  - economic item or SHORT_DESC
+  - geography level and state
+  - years
+  warnings:
+  - The file is about 585 MB compressed; always filter.
+  - VALUE is text with thousands separators and suppression codes; TRY_CAST after removing commas.
+  - Older date-stamped releases are deleted upstream every weekday.
+  validations:
+  - id: odd.nass_quickstats.latest.economics
+    description: Compare the first three rows (sorted) of a 1000-row file-order prefix of the current Quick Stats economics bulk file through direct httpfs read_csv (build date resolved from the datasets page) and the ODD facade. Reading only a prefix keeps the check to a few seconds.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET VARIABLE nass_quickstats_build = (
+        SELECT max(regexp_extract(m, 'qs\.economics_([0-9]{8})\.txt\.gz', 1))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'qs\.economics_[0-9]{8}\.txt\.gz')) AS m
+          FROM read_text('https://www.nass.usda.gov/datasets')
+        )
+      );
+      SELECT SOURCE_DESC AS source_desc,
+             SHORT_DESC AS short_desc,
+             AGG_LEVEL_DESC AS agg_level_desc,
+             STATE_ALPHA AS state_alpha,
+             YEAR AS year,
+             REFERENCE_PERIOD_DESC AS reference_period_desc,
+             VALUE AS value
+      FROM (
+        SELECT *
+        FROM read_csv(
+          'https://www.nass.usda.gov/sites/default/files/datasets/qs.economics_' || getvariable('nass_quickstats_build') || '.txt.gz',
+          delim = '\t',
+          header = true,
+          all_varchar = true,
+          encoding = 'latin-1'
+        )
+        LIMIT 1000
+      )
+      ORDER BY source_desc, short_desc, agg_level_desc, state_alpha, year, reference_period_desc, value
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT SOURCE_DESC AS source_desc,
+             SHORT_DESC AS short_desc,
+             AGG_LEVEL_DESC AS agg_level_desc,
+             STATE_ALPHA AS state_alpha,
+             YEAR AS year,
+             REFERENCE_PERIOD_DESC AS reference_period_desc,
+             VALUE AS value
+      FROM (
+        SELECT *
+        FROM odd.nass_quickstats.latest.economics
+        LIMIT 1000
+      )
+      ORDER BY source_desc, short_desc, agg_level_desc, state_alpha, year, reference_period_desc, value
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - source_desc
+    - short_desc
+    - agg_level_desc
+    - state_alpha
+    - year
+    - reference_period_desc
+    - value
+    limit: 3
+- id: demographics
+  ref: odd.nass_quickstats.latest.demographics
+  description: Quick Stats demographics sector. One row is one published NASS producer or operator characteristic statistic, mostly from the Census of Agriculture, by statistic, domain, geography and year.
+  columns_hint:
+    SOURCE_DESC: SURVEY or CENSUS; most rows are CENSUS.
+    SHORT_DESC: Canonical series label.
+    AGG_LEVEL_DESC: Geography level.
+    STATE_ALPHA: Two-letter state code.
+    YEAR: Year as text (Census years such as 2017 and 2022).
+    VALUE: Published value as text with thousands separators and suppression codes.
+  ask_for:
+  - producer characteristic or SHORT_DESC
+  - geography level and state or county
+  - Census year
+  warnings:
+  - The file is about 470 MB compressed; always filter.
+  - VALUE is text with thousands separators and suppression codes; TRY_CAST after removing commas.
+  - Older date-stamped releases are deleted upstream every weekday.
+  validations:
+  - id: odd.nass_quickstats.latest.demographics
+    description: Compare the first three rows (sorted) of a 1000-row file-order prefix of the current Quick Stats demographics bulk file through direct httpfs read_csv (build date resolved from the datasets page) and the ODD facade. Reading only a prefix keeps the check to a few seconds.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET VARIABLE nass_quickstats_build = (
+        SELECT max(regexp_extract(m, 'qs\.demographics_([0-9]{8})\.txt\.gz', 1))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'qs\.demographics_[0-9]{8}\.txt\.gz')) AS m
+          FROM read_text('https://www.nass.usda.gov/datasets')
+        )
+      );
+      SELECT SOURCE_DESC AS source_desc,
+             SHORT_DESC AS short_desc,
+             AGG_LEVEL_DESC AS agg_level_desc,
+             STATE_ALPHA AS state_alpha,
+             YEAR AS year,
+             REFERENCE_PERIOD_DESC AS reference_period_desc,
+             VALUE AS value
+      FROM (
+        SELECT *
+        FROM read_csv(
+          'https://www.nass.usda.gov/sites/default/files/datasets/qs.demographics_' || getvariable('nass_quickstats_build') || '.txt.gz',
+          delim = '\t',
+          header = true,
+          all_varchar = true,
+          encoding = 'latin-1'
+        )
+        LIMIT 1000
+      )
+      ORDER BY source_desc, short_desc, agg_level_desc, state_alpha, year, reference_period_desc, value
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT SOURCE_DESC AS source_desc,
+             SHORT_DESC AS short_desc,
+             AGG_LEVEL_DESC AS agg_level_desc,
+             STATE_ALPHA AS state_alpha,
+             YEAR AS year,
+             REFERENCE_PERIOD_DESC AS reference_period_desc,
+             VALUE AS value
+      FROM (
+        SELECT *
+        FROM odd.nass_quickstats.latest.demographics
+        LIMIT 1000
+      )
+      ORDER BY source_desc, short_desc, agg_level_desc, state_alpha, year, reference_period_desc, value
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - source_desc
+    - short_desc
+    - agg_level_desc
+    - state_alpha
+    - year
+    - reference_period_desc
+    - value
+    limit: 3
+- id: environmental
+  ref: odd.nass_quickstats.latest.environmental
+  description: Quick Stats environmental sector. One row is one published NASS chemical use, fertilizer, irrigation or conservation practice statistic by commodity, statistic, domain category, geography (national, state, region, county, watershed), year and reference period; about 1.8 million rows.
+  columns_hint:
+    SOURCE_DESC: SURVEY or CENSUS.
+    COMMODITY_DESC: Commodity such as AG LAND or CORN.
+    SHORT_DESC: Canonical series label.
+    DOMAIN_DESC: Domain such as CHEMICAL or FERTILIZER.
+    DOMAINCAT_DESC: "Domain category such as `FERTILIZER: (TOTAL)` or a named chemical with its PC code."
+    AGG_LEVEL_DESC: NATIONAL, STATE, REGION, COUNTY or WATERSHED.
+    STATE_ALPHA: Two-letter state code (US for national rows).
+    WATERSHED_CODE: Hydrologic unit code for watershed rows.
+    YEAR: Year as text.
+    VALUE: Published value as text with thousands separators and suppression codes.
+  ask_for:
+  - commodity or SHORT_DESC
+  - chemical, fertilizer or practice (DOMAIN_DESC / DOMAINCAT_DESC)
+  - geography level and state
+  - years
+  warnings:
+  - The smallest Quick Stats file (about 76 MB compressed); a full scan takes roughly 10 to 20 seconds.
+  - "VALUE is text with thousands separators and suppression codes such as `(D)`; TRY_CAST after removing commas."
+  - Older date-stamped releases are deleted upstream every weekday, so this validation floats on the current build.
+  validations:
+  - id: odd.nass_quickstats.latest.environmental
+    description: Compare the first four 2023 national AG LAND environmental rows from the current Quick Stats environmental bulk file through direct httpfs read_csv (build date resolved from the datasets page) and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET VARIABLE nass_quickstats_build = (
+        SELECT max(regexp_extract(m, 'qs\.environmental_([0-9]{8})\.txt\.gz', 1))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'qs\.environmental_[0-9]{8}\.txt\.gz')) AS m
+          FROM read_text('https://www.nass.usda.gov/datasets')
+        )
+      );
+      SELECT YEAR AS year,
+             STATE_ALPHA AS state_alpha,
+             SHORT_DESC AS short_desc,
+             DOMAINCAT_DESC AS domaincat_desc,
+             VALUE AS value
+      FROM read_csv(
+        'https://www.nass.usda.gov/sites/default/files/datasets/qs.environmental_' || getvariable('nass_quickstats_build') || '.txt.gz',
+        delim = '\t',
+        header = true,
+        all_varchar = true,
+        encoding = 'latin-1'
+      )
+      WHERE AGG_LEVEL_DESC = 'NATIONAL' AND YEAR = '2023' AND COMMODITY_DESC = 'AG LAND'
+      ORDER BY short_desc, domaincat_desc
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT YEAR AS year,
+             STATE_ALPHA AS state_alpha,
+             SHORT_DESC AS short_desc,
+             DOMAINCAT_DESC AS domaincat_desc,
+             VALUE AS value
+      FROM odd.nass_quickstats.latest.environmental
+      WHERE AGG_LEVEL_DESC = 'NATIONAL' AND YEAR = '2023' AND COMMODITY_DESC = 'AG LAND'
+      ORDER BY short_desc, domaincat_desc
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - short_desc
+    - domaincat_desc
+    limit: 4
+release:
+  latest:
+    method: html-listing
+    url: https://www.nass.usda.gov/datasets
+    resolve_sql: |
+      SELECT max(build_date) AS release
+      FROM (
+        SELECT regexp_extract(m, '_([0-9]{8})\.txt\.gz', 1) AS build_date,
+               count(DISTINCT regexp_extract(m, 'qs\.([a-z_]+)_[0-9]{8}', 1)) AS sectors
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'qs\.(crops|animals_products|economics|demographics|environmental)_[0-9]{8}\.txt\.gz')) AS m
+          FROM read_text('https://www.nass.usda.gov/datasets')
+        )
+        GROUP BY build_date
+      )
+      WHERE sectors = 5
+  pinned:
+    duckdb_setting: nass_quickstats_release
+    example: '20261212'
+discovery:
+  namespace: odd.nass_quickstats.latest
+  discover_sql: |
+    SELECT sector AS name,
+           'read_csv' AS reader,
+           'https://www.nass.usda.gov/sites/default/files/datasets/qs.' || sector || '_{release}.txt.gz' AS path,
+           NULL AS layer,
+           '{"delim":"\t","header":true,"all_varchar":true,"encoding":"latin-1"}' AS reader_options
+    FROM (VALUES ('crops'), ('animals_products'), ('economics'), ('demographics'), ('environmental')) AS sectors(sector)
+    ORDER BY name
