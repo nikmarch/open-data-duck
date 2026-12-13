@@ -258,6 +258,17 @@ def test_distribution_workflow_gates_source_prs_against_the_pr_artifact() -> Non
     assert "name: open_data_duck-v2.0.0-extension-linux_amd64" in text
 
 
+def test_source_workflows_expose_ca_bundle_for_rdf_extension_libcurl() -> None:
+    link = "sudo ln -sf /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt"
+    for workflow, run_marker in (
+        (WORKFLOW, "scripts/source_pr_gate.py"),
+        (Path(".github/workflows/source-contract-canary.yml"), "scripts/source_contract_canary.py"),
+    ):
+        text = workflow.read_text(encoding="utf-8")
+        assert link in text, workflow
+        assert text.index(link) < text.index(run_marker), workflow
+
+
 def test_normalize_odd_sql_injects_idempotent_catalog_setup_once() -> None:
     bare = "SELECT a FROM odd.x.latest.t ORDER BY a LIMIT 5;"
     with_setup = "LOAD open_data_duck;\nATTACH ':memory:' AS odd (TYPE open_data_duck);\nSELECT a FROM odd.x.latest.t ORDER BY a LIMIT 5;"
