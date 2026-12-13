@@ -1,0 +1,354 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: faa.aircraft-registry
+name: FAA Civil Aviation Registry Releasable Aircraft Database
+status: candidate
+source_type: other
+authority: U.S. Federal Aviation Administration (FAA), Civil Aviation Registry (AFS-750), Oklahoma City — Releasable Aircraft Database
+license_url: https://www.faa.gov/licenses_certificates/aircraft_certification/aircraft_registry/releasable_aircraft_download
+attribution: Federal Aviation Administration, Civil Aviation Registry, Releasable Aircraft Database, retrieved <date>, https://registry.faa.gov/database/ReleasableAircraft.zip; U.S. Government work in the public domain; do not imply FAA endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: aircraft
+  ref: odd.faa_aircraft_registry.latest.aircraft
+  description: Current U.S. civil aircraft registrations from the FAA MASTER file. One row is one currently registered aircraft (N-number) with serial number, aircraft and engine model codes, year built, registrant type, name and address, certificate dates, airworthiness classification, status, and Mode S transponder codes.
+  columns_hint:
+    n_number: Registration number without the leading N (N1A is stored as `1A`); the row key.
+    serial_number: Manufacturer serial number.
+    mfr_mdl_code: Aircraft manufacturer/model/series code; joins aircraft_reference.code.
+    eng_mfr_mdl: Engine manufacturer/model code; joins engine_reference.code.
+    year_mfr: Year manufactured as a string; blank when unknown.
+    type_registrant: 1 individual, 2 partnership, 3 corporation, 4 co-owned, 5 government, 7 LLC, 8 non-citizen corporation, 9 non-citizen co-owned.
+    name: Registrant name.
+    state: Registrant mailing-address state code.
+    county: Registrant county FIPS-style code.
+    cert_issue_date: Certificate issue date as a YYYYMMDD string.
+    last_action_date: Last registry action date as a YYYYMMDD string.
+    expiration_date: Registration expiration date as a YYYYMMDD string.
+    type_aircraft: Aircraft type code (for example 4 fixed-wing single-engine, 6 rotorcraft, 9 gyroplane).
+    type_engine: Engine type code.
+    status_code: Registration status code (V valid, and other FAA status letters).
+    mode_s_code: Mode S transponder code in octal.
+    mode_s_code_hex: ICAO 24-bit aircraft address in hex; the join key to ADS-B flight-tracking data.
+    unique_id: FAA unique identification number for the aircraft record.
+  ask_for:
+  - N-number(s) without the leading N, or Mode S hex code(s)
+  - registrant state or county
+  - manufacturer/model (join aircraft_reference on mfr_mdl_code = code)
+  - registrant type (individual, corporation, government, LLC)
+  - whether deregistered aircraft should be included (see deregistered_aircraft)
+  warnings:
+  - "registry.faa.gov answers DuckDB's HTTP HEAD probe with HTTP 503; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement). Each cold query downloads the full ~73 MB ZIP, which takes a few seconds."
+  - The ZIP has an unversioned URL and is refreshed daily by the FAA, so latest results change between days; record the retrieval date.
+  - Every column is VARCHAR and trimmed by the facade because the upstream files are fixed-width padded CSV; N-numbers, ZIP codes, and model codes keep leading zeros and letters.
+  - Dates are YYYYMMDD strings and blank when unknown; cast explicitly with strptime.
+  - Contains names and addresses of individual owners (type_registrant = '1'). They are public under 49 U.S.C. 44114 and FAA withholds opted-out owners before release, but avoid showcasing private individuals in examples.
+  - U.S. Government work in the public domain; cite the FAA Civil Aviation Registry and do not imply FAA endorsement.
+  validations:
+  - id: odd.faa_aircraft_registry.latest.aircraft
+    description: Compare the N1A Goodyear airship registration through direct zipfs CSV SQL with force_download and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - n_number
+    limit: 1
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET force_download = true;
+      SELECT trim("N-NUMBER") AS n_number,
+             trim("YEAR MFR") AS year_mfr,
+             trim("MFR MDL CODE") AS mfr_mdl_code,
+             trim("MODE S CODE HEX") AS mode_s_code_hex,
+             trim("STATE") AS state
+      FROM read_csv('zip://https://registry.faa.gov/database/ReleasableAircraft.zip/MASTER.txt', header = true, all_varchar = true)
+      WHERE trim("N-NUMBER") = '1A'
+      ORDER BY n_number
+      LIMIT 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT n_number, year_mfr, mfr_mdl_code, mode_s_code_hex, state
+      FROM odd.faa_aircraft_registry.latest.aircraft
+      WHERE n_number = '1A'
+      ORDER BY n_number
+      LIMIT 1;
+- id: aircraft_reference
+  ref: odd.faa_aircraft_registry.latest.aircraft_reference
+  description: FAA aircraft reference file (ACFTREF). One row is one aircraft manufacturer/model/series code with manufacturer name, model, aircraft and engine type, category, builder certification, engine and seat counts, weight class, cruising speed, and type-certificate data.
+  columns_hint:
+    code: Manufacturer/model/series code; joins aircraft.mfr_mdl_code and deregistered_aircraft.mfr_mdl_code.
+    mfr: Manufacturer name.
+    model: Model name.
+    type_acft: Aircraft type code.
+    type_eng: Engine type code.
+    ac_cat: Aircraft category code (1 land, 2 sea, 3 amphibian).
+    build_cert_ind: Builder certification code (0 type certificated, 1 not type certificated, 2 light sport).
+    no_eng: Number of engines.
+    no_seats: Number of seats.
+    ac_weight: Weight class (CLASS 1 up to 12,499 lb through CLASS 4 UAV up to 55 lb).
+    speed: Cruising speed in miles per hour; 0 when not reported.
+    tc_data_sheet: Type certificate data sheet number.
+    tc_data_holder: Type certificate holder.
+  ask_for:
+  - manufacturer or model name
+  - aircraft type, category, or weight class
+  - whether to join to aircraft or deregistered_aircraft
+  warnings:
+  - "Same HEAD-blocked ZIP as aircraft: run `SET force_download = true;` first."
+  - Every column is VARCHAR and trimmed; numeric-looking fields such as no_seats and speed keep leading zeros until cast.
+  validations:
+  - id: odd.faa_aircraft_registry.latest.aircraft_reference
+    description: Compare the ZLT Zeppelin LZ NO7-101 model code used by N1A through direct zipfs CSV SQL with force_download and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - code
+    limit: 1
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET force_download = true;
+      SELECT trim("CODE") AS code,
+             trim("MFR") AS mfr,
+             trim("MODEL") AS model,
+             trim("NO-SEATS") AS no_seats,
+             trim("AC-WEIGHT") AS ac_weight
+      FROM read_csv('zip://https://registry.faa.gov/database/ReleasableAircraft.zip/ACFTREF.txt', header = true, all_varchar = true)
+      WHERE trim("CODE") = '9980002'
+      ORDER BY code
+      LIMIT 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT code, mfr, model, no_seats, ac_weight
+      FROM odd.faa_aircraft_registry.latest.aircraft_reference
+      WHERE code = '9980002'
+      ORDER BY code
+      LIMIT 1;
+- id: engine_reference
+  ref: odd.faa_aircraft_registry.latest.engine_reference
+  description: FAA engine reference file (ENGINE). One row is one engine manufacturer/model code with manufacturer, model, engine type, horsepower, and thrust.
+  columns_hint:
+    code: Engine manufacturer/model code; joins aircraft.eng_mfr_mdl and deregistered_aircraft.eng_mfr_mdl.
+    mfr: Engine manufacturer name.
+    model: Engine model name.
+    type: Engine type code (for example 1 reciprocating, 2 turbo-prop, 4 turbo-jet, 5 turbo-fan).
+    horsepower: Horsepower for piston and turboprop engines, zero-padded.
+    thrust: Pounds of thrust for jet engines, zero-padded.
+  ask_for:
+  - engine manufacturer or model
+  - engine type
+  warnings:
+  - "Same HEAD-blocked ZIP as aircraft: run `SET force_download = true;` first."
+  - Every column is VARCHAR and trimmed; horsepower and thrust are zero-padded strings until cast.
+  validations:
+  - id: odd.faa_aircraft_registry.latest.engine_reference
+    description: Compare the Lycoming IO-360-C1G6 engine code used by N1A through direct zipfs CSV SQL with force_download and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - code
+    limit: 1
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET force_download = true;
+      SELECT trim("CODE") AS code,
+             trim("MFR") AS mfr,
+             trim("MODEL") AS model,
+             trim("HORSEPOWER") AS horsepower
+      FROM read_csv('zip://https://registry.faa.gov/database/ReleasableAircraft.zip/ENGINE.txt', header = true, all_varchar = true)
+      WHERE trim("CODE") = '41838'
+      ORDER BY code
+      LIMIT 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT code, mfr, model, horsepower
+      FROM odd.faa_aircraft_registry.latest.engine_reference
+      WHERE code = '41838'
+      ORDER BY code
+      LIMIT 1;
+- id: deregistered_aircraft
+  ref: odd.faa_aircraft_registry.latest.deregistered_aircraft
+  description: FAA deregistered aircraft file (DEREG). One row is one deregistration event for an N-number, with the last registrant, mailing and physical addresses, model and engine codes, cancel date, export country, and Mode S codes; an N-number can appear many times across decades.
+  columns_hint:
+    n_number: Registration number without the leading N; not unique in this table.
+    serial_number: Manufacturer serial number.
+    mfr_mdl_code: Aircraft manufacturer/model/series code; joins aircraft_reference.code.
+    status_code: Registration status code at cancellation.
+    name: Last registrant name.
+    cancel_date: Deregistration date as a YYYYMMDD string.
+    exp_country: Export destination country when the aircraft was exported.
+    mode_s_code_hex: ICAO 24-bit aircraft address in hex.
+  ask_for:
+  - N-number(s) without the leading N, or Mode S hex code(s)
+  - cancel-date range
+  - whether exported aircraft only (exp_country not blank)
+  warnings:
+  - "Same HEAD-blocked ZIP as aircraft: run `SET force_download = true;` first."
+  - An N-number can be deregistered and reissued several times, so join on n_number plus serial_number or filter by cancel_date.
+  - Contains names and addresses of past individual owners; avoid showcasing private individuals in examples.
+  - Every column is VARCHAR and trimmed; dates are YYYYMMDD strings.
+  validations:
+  - id: odd.faa_aircraft_registry.latest.deregistered_aircraft
+    description: Compare the two historical N1A Goodyear deregistrations (1979 and 2014) through direct zipfs CSV SQL with force_download and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - cancel_date
+    limit: 2
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET force_download = true;
+      SELECT trim("N-NUMBER") AS n_number,
+             trim("CANCEL-DATE") AS cancel_date,
+             trim("NAME") AS name
+      FROM read_csv('zip://https://registry.faa.gov/database/ReleasableAircraft.zip/DEREG.txt', header = true, all_varchar = true)
+      WHERE trim("N-NUMBER") = '1A'
+        AND trim("CANCEL-DATE") < '20150101'
+      ORDER BY cancel_date
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT n_number, cancel_date, name
+      FROM odd.faa_aircraft_registry.latest.deregistered_aircraft
+      WHERE n_number = '1A'
+        AND cancel_date < '20150101'
+      ORDER BY cancel_date
+      LIMIT 2;
+release:
+  latest:
+    method: static-daily-releasable-aircraft-zip
+    url: https://registry.faa.gov/database/ReleasableAircraft.zip
+discovery:
+  namespace: odd.faa_aircraft_registry.latest
+  # Members are fixed-width padded CSV with header names containing spaces and
+  # hyphens, so each table is a source-controlled SELECT that trims every field
+  # and renames columns to snake_case.
+  discover_sql: |
+    SELECT 'aircraft' AS name,
+           'sql' AS reader,
+           'SELECT trim("N-NUMBER") AS n_number,
+                   trim("SERIAL NUMBER") AS serial_number,
+                   trim("MFR MDL CODE") AS mfr_mdl_code,
+                   trim("ENG MFR MDL") AS eng_mfr_mdl,
+                   trim("YEAR MFR") AS year_mfr,
+                   trim("TYPE REGISTRANT") AS type_registrant,
+                   trim("NAME") AS name,
+                   trim("STREET") AS street,
+                   trim("STREET2") AS street2,
+                   trim("CITY") AS city,
+                   trim("STATE") AS state,
+                   trim("ZIP CODE") AS zip_code,
+                   trim("REGION") AS region,
+                   trim("COUNTY") AS county,
+                   trim("COUNTRY") AS country,
+                   trim("LAST ACTION DATE") AS last_action_date,
+                   trim("CERT ISSUE DATE") AS cert_issue_date,
+                   trim("CERTIFICATION") AS certification,
+                   trim("TYPE AIRCRAFT") AS type_aircraft,
+                   trim("TYPE ENGINE") AS type_engine,
+                   trim("STATUS CODE") AS status_code,
+                   trim("MODE S CODE") AS mode_s_code,
+                   trim("FRACT OWNER") AS fract_owner,
+                   trim("AIR WORTH DATE") AS air_worth_date,
+                   trim("OTHER NAMES(1)") AS other_names_1,
+                   trim("OTHER NAMES(2)") AS other_names_2,
+                   trim("OTHER NAMES(3)") AS other_names_3,
+                   trim("OTHER NAMES(4)") AS other_names_4,
+                   trim("OTHER NAMES(5)") AS other_names_5,
+                   trim("EXPIRATION DATE") AS expiration_date,
+                   trim("UNIQUE ID") AS unique_id,
+                   trim("KIT MFR") AS kit_mfr,
+                   trim("KIT MODEL") AS kit_model,
+                   trim("MODE S CODE HEX") AS mode_s_code_hex
+            FROM read_csv(''zip://https://registry.faa.gov/database/ReleasableAircraft.zip/MASTER.txt'', header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'aircraft_reference' AS name,
+           'sql' AS reader,
+           'SELECT trim("CODE") AS code,
+                   trim("MFR") AS mfr,
+                   trim("MODEL") AS model,
+                   trim("TYPE-ACFT") AS type_acft,
+                   trim("TYPE-ENG") AS type_eng,
+                   trim("AC-CAT") AS ac_cat,
+                   trim("BUILD-CERT-IND") AS build_cert_ind,
+                   trim("NO-ENG") AS no_eng,
+                   trim("NO-SEATS") AS no_seats,
+                   trim("AC-WEIGHT") AS ac_weight,
+                   trim("SPEED") AS speed,
+                   trim("TC-DATA-SHEET") AS tc_data_sheet,
+                   trim("TC-DATA-HOLDER") AS tc_data_holder
+            FROM read_csv(''zip://https://registry.faa.gov/database/ReleasableAircraft.zip/ACFTREF.txt'', header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'engine_reference' AS name,
+           'sql' AS reader,
+           'SELECT trim("CODE") AS code,
+                   trim("MFR") AS mfr,
+                   trim("MODEL") AS model,
+                   trim("TYPE") AS type,
+                   trim("HORSEPOWER") AS horsepower,
+                   trim("THRUST") AS thrust
+            FROM read_csv(''zip://https://registry.faa.gov/database/ReleasableAircraft.zip/ENGINE.txt'', header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'deregistered_aircraft' AS name,
+           'sql' AS reader,
+           'SELECT trim("N-NUMBER") AS n_number,
+                   trim("SERIAL-NUMBER") AS serial_number,
+                   trim("MFR-MDL-CODE") AS mfr_mdl_code,
+                   trim("STATUS-CODE") AS status_code,
+                   trim("NAME") AS name,
+                   trim("STREET-MAIL") AS street_mail,
+                   trim("STREET2-MAIL") AS street2_mail,
+                   trim("CITY-MAIL") AS city_mail,
+                   trim("STATE-ABBREV-MAIL") AS state_abbrev_mail,
+                   trim("ZIP-CODE-MAIL") AS zip_code_mail,
+                   trim("ENG-MFR-MDL") AS eng_mfr_mdl,
+                   trim("YEAR-MFR") AS year_mfr,
+                   trim("CERTIFICATION") AS certification,
+                   trim("REGION") AS region,
+                   trim("COUNTY-MAIL") AS county_mail,
+                   trim("COUNTRY-MAIL") AS country_mail,
+                   trim("AIR-WORTH-DATE") AS air_worth_date,
+                   trim("CANCEL-DATE") AS cancel_date,
+                   trim("MODE-S-CODE") AS mode_s_code,
+                   trim("INDICATOR-GROUP") AS indicator_group,
+                   trim("EXP-COUNTRY") AS exp_country,
+                   trim("LAST-ACT-DATE") AS last_act_date,
+                   trim("CERT-ISSUE-DATE") AS cert_issue_date,
+                   trim("STREET-PHYSICAL") AS street_physical,
+                   trim("STREET2-PHYSICAL") AS street2_physical,
+                   trim("CITY-PHYSICAL") AS city_physical,
+                   trim("STATE-ABBREV-PHYSICAL") AS state_abbrev_physical,
+                   trim("ZIP-CODE-PHYSICAL") AS zip_code_physical,
+                   trim("COUNTY-PHYSICAL") AS county_physical,
+                   trim("COUNTRY-PHYSICAL") AS country_physical,
+                   trim("OTHER-NAMES(1)") AS other_names_1,
+                   trim("OTHER-NAMES(2)") AS other_names_2,
+                   trim("OTHER-NAMES(3)") AS other_names_3,
+                   trim("OTHER-NAMES(4)") AS other_names_4,
+                   trim("OTHER-NAMES(5)") AS other_names_5,
+                   trim("KIT MFR") AS kit_mfr,
+                   trim("KIT MODEL") AS kit_model,
+                   trim("MODE S CODE HEX") AS mode_s_code_hex
+            FROM read_csv(''zip://https://registry.faa.gov/database/ReleasableAircraft.zip/DEREG.txt'', header = true, all_varchar = true)' AS path;
