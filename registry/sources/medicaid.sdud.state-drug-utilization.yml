@@ -1,0 +1,107 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: medicaid.sdud.state-drug-utilization
+name: Medicaid State Drug Utilization Data (SDUD)
+status: candidate
+source_type: dcat
+authority: Centers for Medicare & Medicaid Services (CMS), Medicaid.gov — State Drug Utilization Data reported by states under the Medicaid Drug Rebate Program
+license_url: https://www.usa.gov/publicdomain/label/1.0/
+attribution: Credit "Centers for Medicare & Medicaid Services, State Drug Utilization Data <year>, data.medicaid.gov, accessed <date>". U.S. Government work in the public domain; do not imply CMS endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: state_drug_utilization
+  ref: odd.medicaid_sdud.x2025.state_drug_utilization
+  description: Medicaid State Drug Utilization Data for calendar year 2025. One row per state, NDC, quarter, and utilization type (FFSU fee-for-service or MCOU managed care) with units, prescriptions, and amounts reimbursed for covered outpatient drugs.
+  columns_hint:
+    Utilization Type: FFSU for fee-for-service or MCOU for managed care organization utilization.
+    State: Two-letter state code; XX is the national total row and must be excluded when summing states.
+    NDC: 11-digit National Drug Code without dashes, kept as text to preserve leading zeros.
+    Labeler Code: First NDC segment (labeler), zero-padded text.
+    Product Code: Middle NDC segment (product), zero-padded text.
+    Package Size: Last NDC segment (package), zero-padded text.
+    Year: Calendar year as text.
+    Quarter: Calendar quarter 1 to 4 as text.
+    Suppression Used: true when counts and amounts are suppressed (fewer than 11 prescriptions) and therefore NULL.
+    Product Name: Drug product name as reported, often truncated and right-padded with spaces.
+    Units Reimbursed: Zero-padded decimal text such as 00000000218.000; TRY_CAST to DOUBLE before arithmetic.
+    Number of Prescriptions: Zero-padded integer text; TRY_CAST to BIGINT before arithmetic.
+    Total Amount Reimbursed: Zero-padded dollar text, pre-rebate; TRY_CAST to DOUBLE before arithmetic.
+    Medicaid Amount Reimbursed: Medicaid share of the reimbursed amount as zero-padded dollar text.
+    Non Medicaid Amount Reimbursed: Non-Medicaid share (for example third-party payers) as zero-padded dollar text.
+  ask_for:
+  - state code or codes
+  - NDC or product name
+  - quarter
+  - FFSU fee-for-service versus MCOU managed care
+  - whether to exclude the XX national total rows
+  - limit
+  warnings:
+  - The 2025 file is roughly 510 MB of CSV with about 5.3 million rows and no row-group pruning; even filtered queries scan the whole file (about 15 to 20 seconds). Always filter on State and NDC or Product Name.
+  - "The facade pins quote = '\"' and all_varchar = true: without an explicit quote the CSV sniffer fails on product names containing commas, and numeric columns are zero-padded text."
+  - Rows with Suppression Used = true have NULL units, prescriptions, and amounts (fewer than 11 prescriptions).
+  - State = 'XX' is the national total; exclude it when summing states.
+  - Amounts are reimbursed amounts before manufacturer rebates.
+  - CMS reissues the file with a new updatedMMDDYYYY file name when states resubmit; the facade resolves the current 2025 download URL from the data.medicaid.gov DKAN metastore at query time, so values can change after a reissue.
+  - Product Name values are truncated and right-padded with spaces; use trim() or join on NDC instead of exact name matches.
+  validations:
+  - id: odd.medicaid_sdud.x2025.state_drug_utilization
+    description: Compare five Alaska rows for NDC 00002143380 (Trulicity) through the direct metastore-resolved CSV read and the ODD facade.
+    release: x2025
+    source_release: '2025'
+    compare: exact
+    order_by:
+    - Utilization Type
+    - Quarter
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET VARIABLE medicaid_sdud_2025_csv_url = (
+        SELECT dist.data.downloadURL
+        FROM (
+          SELECT unnest(distribution) AS dist
+          FROM read_json('https://data.medicaid.gov/api/1/metastore/schemas/dataset/items/158a1baa-5506-400a-8ec3-97756f0b0536?show-reference-ids=true')
+          WHERE title = 'State Drug Utilization Data 2025'
+        )
+        WHERE lower(dist.data.format) = 'csv'
+          AND dist.data.downloadURL LIKE 'https://download.medicaid.gov/data/sdud2025%'
+      );
+      SELECT "Utilization Type", State, NDC, Year, Quarter, "Product Name", "Units Reimbursed", "Number of Prescriptions", "Total Amount Reimbursed"
+      FROM read_csv(getvariable('medicaid_sdud_2025_csv_url'), header = true, quote = '"', all_varchar = true)
+      WHERE State = 'AK' AND NDC = '00002143380'
+      ORDER BY "Utilization Type", Quarter
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "Utilization Type", State, NDC, Year, Quarter, "Product Name", "Units Reimbursed", "Number of Prescriptions", "Total Amount Reimbursed"
+      FROM odd.medicaid_sdud.x2025.state_drug_utilization
+      WHERE State = 'AK' AND NDC = '00002143380'
+      ORDER BY "Utilization Type", Quarter
+      LIMIT 5;
+release:
+  latest:
+    method: dkan-metastore-dataset-csv
+    url: https://data.medicaid.gov/api/1/metastore/schemas/dataset/items/158a1baa-5506-400a-8ec3-97756f0b0536?show-reference-ids=true
+discovery:
+  namespace: odd.medicaid_sdud.x2025
+  # The 2025 dataset id is stable, but its CSV file name carries an
+  # updatedMMDDYYYY stamp that changes on reissue, so the URL is resolved from
+  # the DKAN metastore record. quote must be explicit: the sniffer picks no quote
+  # character and fails on product names such as "ZEMPLAR, 5".
+  discover_sql: |
+    SELECT 'state_drug_utilization' AS name,
+           'read_csv' AS reader,
+           dist.data.downloadURL AS path,
+           NULL AS layer,
+           '{"header":true,"quote":"\"","all_varchar":true}' AS reader_options
+    FROM (
+      SELECT unnest(distribution) AS dist
+      FROM read_json('https://data.medicaid.gov/api/1/metastore/schemas/dataset/items/158a1baa-5506-400a-8ec3-97756f0b0536?show-reference-ids=true')
+      WHERE title = 'State Drug Utilization Data 2025'
+    )
+    WHERE lower(dist.data.format) = 'csv'
+      AND dist.data.downloadURL LIKE 'https://download.medicaid.gov/data/sdud2025%'
+    LIMIT 1;
