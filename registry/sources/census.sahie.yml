@@ -1,0 +1,100 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: census.sahie
+name: Census Small Area Health Insurance Estimates (SAHIE) state and county CSV ZIPs
+status: candidate
+source_type: other
+authority: U.S. Census Bureau, Small Area Health Insurance Estimates (SAHIE) Program
+license_url: https://www.census.gov/data/developers/about/terms-of-service.html
+attribution: U.S. Census Bureau, Small Area Health Insurance Estimates (SAHIE) Program, 2024 (sahie_2024.csv); model-based estimates with 90 percent margins of error. U.S. federal government work, public domain.
+requirements:
+  duckdb_extensions:
+  - name: zipfs
+    repository: community
+tables:
+- id: estimates
+  ref: odd.census_sahie.latest.estimates
+  description: SAHIE model-based health insurance coverage estimates. One row per geography (state geocat = '40' or county geocat = '50') x age category x race category x sex x income-to-poverty category for one year, with insured/uninsured counts, percentages, and 90 percent margins of error.
+  columns_hint:
+    year: Estimate year as text, for example '2024'.
+    version: Release version; blank except for 2013, which has Original and Updated versions.
+    statefips: Two-digit state FIPS code kept as text.
+    countyfips: Three-digit county FIPS code kept as text; '000' on state rows. statefips || countyfips is the five-digit county GEOID.
+    geocat: Geography category; '40' is a state row and '50' is a county row.
+    agecat: "Age category: 0 under 65, 1 18-64, 2 40-64, 3 50-64, 4 under 19, 5 21-64, 6 21-29."
+    racecat: "Race/Hispanic-origin category: 0 all races; 1-7 race/ethnicity groups exist only on state rows."
+    sexcat: "Sex category: 0 both sexes, 1 male, 2 female."
+    iprcat: "Income-to-poverty category: 0 all incomes, 1 <=200%, 2 <=250%, 3 <=138%, 4 <=400%, 5 138%-400% of poverty."
+    NIPR: Number of people in the demographic group for the income category.
+    nipr_moe: 90 percent margin of error for NIPR.
+    NUI: Number uninsured.
+    nui_moe: 90 percent margin of error for NUI.
+    NIC: Number insured.
+    nic_moe: 90 percent margin of error for NIC.
+    PCTUI: Percent uninsured in the demographic group for the income category.
+    pctui_moe: 90 percent margin of error for PCTUI.
+    PCTIC: Percent insured in the demographic group for the income category.
+    pctic_moe: 90 percent margin of error for PCTIC.
+    PCTELIG: Percent uninsured in the demographic group for all income levels.
+    pctelig_moe: 90 percent margin of error for PCTELIG.
+    PCTLIIC: Percent insured in the demographic group for all income levels.
+    pctliic_moe: 90 percent margin of error for PCTLIIC.
+    state_name: State name, right-padded with spaces.
+    county_name: County name, right-padded with spaces; blank on state rows.
+  ask_for:
+  - year (the facade currently exposes 2024 only)
+  - state or county FIPS filters, and whether to use state (geocat = '40') or county (geocat = '50') rows
+  - demographic cut; default all-zero categories (agecat, racecat, sexcat, iprcat = '0') for the total under-65 population
+  - measure such as NUI, NIC, PCTUI, or PCTIC and whether to report margins of error
+  warnings:
+  - Every column is read as VARCHAR (all_varchar = true) and numeric/name values are space-padded; trim() and cast before comparing or aggregating.
+  - The facade is pinned to the 2024 file (sahie-2024-csv.zip, member sahie_2024.csv) as latest; earlier annual files 2008-2023 exist but are not exposed yet.
+  - The CSV starts with an ~85-line text preamble; ODD skips 85 lines for the 2024 file. The header offset differs by year (84 lines in 2023), so a new release needs a new verified skip value.
+  - A trailing comma on every line produces an empty extra column named column25; ignore it.
+  - For totals filter agecat = '0' AND racecat = '0' AND sexcat = '0' AND iprcat = '0'; otherwise demographic rows are double counted. 2024 has 3,144 county total rows.
+  - Race categories 1-7 are published only for state rows.
+  - Kalawao County, HI (15-005) values should be treated as missing; MOEs of zero mean less than 1 for counts and less than 0.1 for percentages.
+  - "Read cost: the facade streams the full 11.4 MB ZIP through community zipfs on every query (about 20-26 seconds for 402,786 rows)."
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  validations:
+  - id: odd.census_sahie.latest.estimates
+    description: Compare the first five Alaska county under-65 totals in the 2024 SAHIE CSV through direct zipfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2024'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT trim(statefips) AS statefips, trim(countyfips) AS countyfips, trim(county_name) AS county_name,
+             trim(NIPR) AS nipr, trim(NUI) AS nui, trim(PCTUI) AS pctui, trim(pctui_moe) AS pctui_moe
+      FROM read_csv('zip://https://www2.census.gov/programs-surveys/sahie/datasets/time-series/estimates-acs/sahie-2024-csv.zip/sahie_2024.csv',
+                    skip = 85, header = true, all_varchar = true)
+      WHERE trim(statefips) = '02' AND trim(geocat) = '50'
+        AND agecat = '0' AND racecat = '0' AND sexcat = '0' AND iprcat = '0'
+      ORDER BY countyfips
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT trim(statefips) AS statefips, trim(countyfips) AS countyfips, trim(county_name) AS county_name,
+             trim(NIPR) AS nipr, trim(NUI) AS nui, trim(PCTUI) AS pctui, trim(pctui_moe) AS pctui_moe
+      FROM odd.census_sahie.latest.estimates
+      WHERE trim(statefips) = '02' AND trim(geocat) = '50'
+        AND agecat = '0' AND racecat = '0' AND sexcat = '0' AND iprcat = '0'
+      ORDER BY countyfips
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - countyfips
+    limit: 5
+release:
+  latest:
+    method: static-zip-member
+    url: https://www2.census.gov/programs-surveys/sahie/datasets/time-series/estimates-acs/sahie-2024-csv.zip
+discovery:
+  namespace: odd.census_sahie.latest
+  discover_sql: |
+    SELECT 'estimates' AS name,
+           'read_csv' AS reader,
+           'zip://https://www2.census.gov/programs-surveys/sahie/datasets/time-series/estimates-acs/sahie-2024-csv.zip/sahie_2024.csv' AS path,
+           NULL AS layer,
+           '{"skip":85,"header":true,"all_varchar":true}' AS reader_options;
