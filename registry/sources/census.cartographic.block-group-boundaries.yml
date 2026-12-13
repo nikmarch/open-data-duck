@@ -1,0 +1,88 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: census.cartographic.block-group-boundaries
+name: U.S. Census cartographic block group boundary files
+status: candidate
+source_type: other
+authority: U.S. Census Bureau Geography Program
+license_url: https://www.census.gov/data/developers/about/terms-of-service.html
+attribution: U.S. Census Bureau Geography Program, Cartographic Boundary Files; cite
+  the selected year, Census Block Groups, and 1:500,000 scale, and do not imply Census
+  Bureau endorsement.
+requirements:
+  duckdb_extensions:
+  - spatial
+tables:
+- id: block_groups
+  ref: odd.census_cartographic_block_group_boundaries.latest.block_groups
+  description: Generalized U.S. census block group polygons at 500k scale for all
+    states, DC, and Puerto Rico. One row per census block group, the smallest geography
+    with ACS 5-year estimates.
+  columns_hint:
+    GEOID: Twelve-character block group GEOID (STATEFP 2 + COUNTYFP 3 + TRACTCE 6
+      + BLKGRPCE 1); joins ACS block group tables and rolls up to tracts by its first
+      11 characters.
+    STATEFP: Two-digit state FIPS code.
+    COUNTYFP: Three-digit county FIPS code.
+    TRACTCE: Six-digit census tract code.
+    BLKGRPCE: One-digit block group number within the tract.
+    NAMELSAD: Legal/statistical name such as Block Group 1.
+    ALAND: Land area in square meters.
+    AWATER: Water area in square meters.
+    geom: Generalized polygon or multipolygon geometry in NAD83 (EPSG:4269).
+  ask_for:
+  - boundary year
+  - state filter (STATEFP) and ideally county (COUNTYFP)
+  - tract or block group GEOID
+  - whether geometry is needed
+  warnings:
+  - Generalized for thematic mapping, not legal or survey boundaries.
+  - Geometry is NAD83 (EPSG:4269).
+  - "Large national file: about 97 MB zip and 242k polygons. Always filter on STATEFP and ideally COUNTYFP."
+  - Even filtered reads scan the zipped shapefile over HTTP; expect tens of seconds per query.
+  - Block groups change only at the decennial census (2020 vintage until about 2030).
+  validations:
+  - id: odd.census_cartographic_block_group_boundaries.latest.block_groups
+    description: Compare the block group facade with the direct zipped shapefile recipe
+      for one District of Columbia tract.
+    release: latest
+    source_release: '2025'
+    compare: exact
+    order_by:
+    - GEOID
+    limit: 5
+    direct_sql: |
+      LOAD spatial;
+      SELECT GEOID, NAMELSAD, STATEFP, COUNTYFP, TRACTCE, BLKGRPCE, ALAND
+      FROM ST_Read('/vsizip/vsicurl/https://www2.census.gov/geo/tiger/GENZ2025/shp/cb_2025_us_bg_500k.zip/cb_2025_us_bg_500k.shp')
+      WHERE STATEFP = '11' AND COUNTYFP = '001' AND TRACTCE = '000102'
+      ORDER BY GEOID
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE census_cartographic_block_group_year = '2025';
+      SELECT GEOID, NAMELSAD, STATEFP, COUNTYFP, TRACTCE, BLKGRPCE, ALAND
+      FROM odd.census_cartographic_block_group_boundaries.latest.block_groups
+      WHERE STATEFP = '11' AND COUNTYFP = '001' AND TRACTCE = '000102'
+      ORDER BY GEOID
+      LIMIT 5;
+release:
+  latest:
+    method: html-listing
+    url: https://www2.census.gov/geo/tiger/
+    resolve_sql: |
+      SELECT max(regexp_extract(m, 'GENZ([0-9]{4})', 1)) AS release
+      FROM (
+        SELECT unnest(regexp_extract_all(content, 'GENZ[0-9]{4}')) AS m
+        FROM read_text('https://www2.census.gov/geo/tiger/')
+      );
+  pinned:
+    duckdb_setting: census_cartographic_block_group_year
+    example: '2025'
+discovery:
+  namespace: odd.census_cartographic_block_group_boundaries.latest
+  discover_sql: |
+    SELECT 'block_groups' AS name,
+           'st_read' AS reader,
+           '/vsizip/vsicurl/https://www2.census.gov/geo/tiger/GENZ{release}/shp/cb_{release}_us_bg_500k.zip/cb_{release}_us_bg_500k.shp' AS path;
