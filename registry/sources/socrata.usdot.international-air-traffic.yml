@@ -1,0 +1,97 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: socrata.usdot.international-air-traffic
+name: USDOT U.S. International Air Passenger and Freight Statistics (T-100 International Segments)
+status: candidate
+source_type: socrata
+authority: U.S. Department of Transportation, Office of the Assistant Secretary for Aviation and International Affairs, derived from BTS T-100 Segment data reported by U.S. and foreign air carriers, published on data.transportation.gov
+license_url: https://www.usa.gov/government-works
+attribution: U.S. DOT Office of the Assistant Secretary for Aviation and International Affairs, U.S. International Air Passenger and Freight Statistics (T-100), data.transportation.gov (udzf-9fvh); public domain U.S. Government work; cite the access date because the asset is refreshed quarterly; do not imply agency endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: international_air_traffic
+  ref: odd.usdot_aviation.latest.international_air_traffic
+  description: USDOT international nonstop commercial air traffic for a fixed July 2024 sample. One row per month x U.S. gateway airport x foreign gateway airport x carrier x measure type (Passengers, Freight, Departures, or Seats), with scheduled, charter, and total values for that measure.
+  columns_hint:
+    data_dte: First day of the data month as a timestamp string, for example 2024-07-01T00:00:00.000.
+    year: Data year as text.
+    month: Data month (1-12) as text without zero padding.
+    usg_apt_id: DOT-assigned U.S. gateway airport ID as text; stable across airport code changes.
+    usg_apt: U.S. gateway airport code, usually IATA, FAA code when no IATA code exists.
+    usg_wac: DOT World Area Code of the U.S. gateway airport as text.
+    fg_apt_id: DOT-assigned foreign gateway airport ID as text.
+    fg_apt: Foreign gateway airport code, usually IATA, FAA code when no IATA code exists.
+    fg_wac: DOT World Area Code of the foreign gateway airport as text.
+    airlineid: DOT-assigned airline ID as text.
+    carrier: Carrier code, IATA when available, otherwise ICAO or FAA.
+    carriergroup: "'1' for U.S. carriers, '0' for foreign carriers."
+    type: Measure type of the row; one of Passengers, Freight, Departures, or Seats. Always filter or group by it.
+    scheduled: Measure value flown by scheduled service, as text; TRY_CAST to BIGINT.
+    charter: Measure value flown by charter operations, as text; TRY_CAST to BIGINT.
+    total: scheduled plus charter, as text; TRY_CAST to BIGINT. Freight is in tons (excluding mail).
+    primary_key: Unique row key concatenating date, airports, airline, and the first letter of type.
+  ask_for:
+  - measure type (Passengers, Freight, Departures, or Seats), because summing across types is meaningless
+  - year and month window
+  - U.S. gateway airport (usg_apt) and/or foreign gateway airport (fg_apt) or world area code
+  - carrier code or U.S. versus foreign carrier group
+  - scheduled versus charter versus total and the result limit
+  warnings:
+  - Every row carries exactly one measure; always filter or GROUP BY type before summing scheduled, charter, or total.
+  - Freight values are tons of freight excluding mail; the Socrata metadata omits the unit, but the December 2024 Freight total (1,093,047) matches DOT's published December 2024 freight-ton figure exactly.
+  - Rows are nonstop gateway-to-gateway segments flown by U.S. and foreign carriers, not origin-destination itineraries; international segments only, no domestic T-100 traffic.
+  - All fields are read as text with all_varchar; TRY_CAST year, month, scheduled, charter, and total before arithmetic or numeric ordering.
+  - The full udzf-9fvh asset is about 3.6 million rows from 1990-01 onward, refreshed roughly quarterly with about a six-month lag; keep direct reads bounded with $where on year and month plus $limit, and record the access date.
+  - The facade is a fixed Socrata SODA CSV sample for year=2024 AND month=7 (all gateway pairs and all four measure types) with $order=primary_key and a 50000-row cap until ODD supports parameterized Socrata paging; other months need the matching $where in a direct read.
+  - "Smoke sample: July 2024 returned row_count=11451, distinct_keys=11451, us_gateways=217, foreign_gateways=422, carriers=221, passengers_total=25417882, seats_total=29207298, departures_total=166039, freight_tons_total=1033884 on 2026-12-13."
+  validations:
+  - id: odd.usdot_aviation.latest.international_air_traffic
+    description: Compare the USDOT international air traffic Socrata facade with the direct bounded SODA CSV recipe for the fixed July 2024 sample.
+    release: latest
+    compare: exact
+    order_by:
+    - row_count
+    limit: 1
+    direct_sql: |
+      LOAD httpfs;
+      SELECT count(*) AS row_count,
+             count(DISTINCT primary_key) AS distinct_keys,
+             count(DISTINCT usg_apt) AS us_gateways,
+             count(DISTINCT fg_apt) AS foreign_gateways,
+             count(DISTINCT carrier) AS carriers,
+             sum(TRY_CAST(total AS BIGINT)) FILTER (WHERE type = 'Passengers') AS passengers_total,
+             sum(TRY_CAST(total AS BIGINT)) FILTER (WHERE type = 'Seats') AS seats_total,
+             sum(TRY_CAST(total AS BIGINT)) FILTER (WHERE type = 'Departures') AS departures_total,
+             sum(TRY_CAST(total AS BIGINT)) FILTER (WHERE type = 'Freight') AS freight_tons_total
+      FROM read_csv_auto(
+        'https://data.transportation.gov/resource/udzf-9fvh.csv?$select=data_dte,year,month,usg_apt_id,usg_apt,usg_wac,fg_apt_id,fg_apt,fg_wac,airlineid,carrier,carriergroup,type,scheduled,charter,total,primary_key&$where=year=2024%20AND%20month=7&$order=primary_key&$limit=50000',
+        header = true,
+        all_varchar = true
+      );
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             count(DISTINCT primary_key) AS distinct_keys,
+             count(DISTINCT usg_apt) AS us_gateways,
+             count(DISTINCT fg_apt) AS foreign_gateways,
+             count(DISTINCT carrier) AS carriers,
+             sum(TRY_CAST(total AS BIGINT)) FILTER (WHERE type = 'Passengers') AS passengers_total,
+             sum(TRY_CAST(total AS BIGINT)) FILTER (WHERE type = 'Seats') AS seats_total,
+             sum(TRY_CAST(total AS BIGINT)) FILTER (WHERE type = 'Departures') AS departures_total,
+             sum(TRY_CAST(total AS BIGINT)) FILTER (WHERE type = 'Freight') AS freight_tons_total
+      FROM odd.usdot_aviation.latest.international_air_traffic;
+release:
+  latest:
+    method: static-soda-export
+    url: https://data.transportation.gov/resource/udzf-9fvh.csv
+discovery:
+  namespace: odd.usdot_aviation.latest
+  discover_sql: |
+    SELECT 'international_air_traffic' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.transportation.gov/resource/udzf-9fvh.csv?$select=data_dte,year,month,usg_apt_id,usg_apt,usg_wac,fg_apt_id,fg_apt,fg_wac,airlineid,carrier,carriergroup,type,scheduled,charter,total,primary_key&$where=year=2024%20AND%20month=7&$order=primary_key&$limit=50000' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options;
