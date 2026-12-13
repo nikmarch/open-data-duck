@@ -1,0 +1,113 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: epa.tri.basic-data-files
+name: EPA Toxics Release Inventory (TRI) Basic Data Files per-year CSV
+status: candidate
+source_type: other
+authority: U.S. Environmental Protection Agency (EPA), Toxics Release Inventory (TRI) Program, served through EPA Envirofacts (data.epa.gov/efservice)
+license_url: https://edg.epa.gov/EPA_Data_License.html
+attribution: U.S. Environmental Protection Agency, Toxics Release Inventory (TRI) Basic Data Files, reporting year <YYYY>, https://www.epa.gov/toxics-release-inventory-tri-program; TRI quantities are facility self-reported estimates, not exposure or risk measures; do not imply EPA endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: basic_releases
+  ref: odd.epa_tri.latest.basic_releases
+  description: TRI Basic Data File for one reporting year and one geography (national `US` or a two-letter state/territory code). One row is one TRI Form R or Form A submission, meaning one facility (TRIFD) reporting one chemical for one reporting year, with facility location and industry, chemical classification flags, on-site releases by medium, off-site transfers, and production-related waste totals (127 columns).
+  columns_hint:
+    1. YEAR: TRI reporting year (BIGINT).
+    2. TRIFD: TRI facility id, 15 characters such as 99752RDDGP90MIL.
+    3. FRS ID: EPA Facility Registry Service id; join key to other EPA program data.
+    4. FACILITY NAME: Facility name as reported.
+    6. CITY: Facility city.
+    7. COUNTY: Facility county name.
+    8. ST: Two-letter state or territory code.
+    9. ZIP: Facility ZIP code; inferred as BIGINT in some files and VARCHAR in others, so leading zeros can be lost.
+    12. LATITUDE: Facility latitude in decimal degrees.
+    13. LONGITUDE: Facility longitude in decimal degrees.
+    17. STANDARD PARENT CO NAME: EPA-standardized corporate parent name; use it rather than the raw parent name for grouping.
+    21. FEDERAL FACILITY: Whether the facility is a federal facility.
+    23. INDUSTRY SECTOR: TRI industry sector name.
+    30. PRIMARY NAICS: Primary NAICS code of the facility.
+    37. CHEMICAL: Chemical or chemical-category name; upstream names carry double spaces (for example `Lead  And Lead Compounds`).
+    39. TRI CHEMICAL/COMPOUND ID: TRI chemical or compound category id.
+    40. CAS#: CAS registry number when the chemical has one.
+    43. CLASSIFICATION: TRI, PBT, or Dioxin classification.
+    46. CARCINOGEN: Whether the chemical is an OSHA carcinogen.
+    48. PFAS: Whether the chemical is a PFAS.
+    50. FORM TYPE: R (full Form R) or A (Form A low-volume certification, no quantities).
+    51. UNIT OF MEASURE: Pounds, or Grams for dioxin and dioxin-like compounds.
+    53. 5.2 - STACK AIR: On-site stack or point-source air emissions.
+    54. 5.3 - WATER: On-site discharges to water bodies.
+    66. ON-SITE RELEASE TOTAL: Total on-site releases across all media.
+    89. OFF-SITE RELEASE TOTAL: Total quantity transferred off-site for release or disposal.
+    108. TOTAL RELEASES: On-site plus off-site releases.
+    120. PRODUCTION WSTE (8.1-8.7): Production-related waste managed (releases, energy recovery, recycling, treatment).
+  ask_for:
+  - reporting year (files exist from 1987; the facade default is the newest registry-recorded year)
+  - national (`US`) or a two-letter state/territory code; national files are 60+ MB and slow to download, so prefer a state for exploration
+  - chemical(s) by name, CAS#, or flag (PFAS, CARCINOGEN, PBT)
+  - facility, standardized parent company, industry sector, or NAICS filter
+  - "which quantity: on-site release total, total releases, a single medium such as stack air or water, or production-related waste"
+  warnings:
+  - "data.epa.gov answers DuckDB's HTTP HEAD probe with HTTP 500 and ignores range requests; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement)."
+  - "A release id is `<YYYY>_<GEO>`, for example `2024_AK` or `2025_US`. `latest` is the registry-recorded newest national file (currently `2025_US`); pick a year and geography with `SET VARIABLE epa_tri_release = '2024_AK';` or read `odd.epa_tri.\"2024_AK\".basic_releases` directly."
+  - National files are 60+ MB and EPA serves them slowly (the 2025 national file took about 75 seconds to read); a state file reads in about a second.
+  - Never sum quantities across units; dioxin and dioxin-like compounds are reported in grams while every other chemical is in pounds (column `51. UNIT OF MEASURE`).
+  - Release quantities are facility self-reported estimates under EPCRA Section 313. They are not exposure or risk, and reporting thresholds and the chemical list change across years, so long-term trends need a consistent chemical and industry core.
+  - The newest reporting year is preliminary and is revised; older years are also updated in place when facilities revise submissions, so counts and values can change between sessions.
+  - Column names are numbered and contain spaces and punctuation (for example `"66. ON-SITE RELEASE TOTAL"`) and must be double-quoted in SQL exactly as published.
+  - Form A rows certify low volume and carry no release quantities; quantity columns are 0 or empty for them.
+  - Column types are inferred per file, so a few columns (for example `9. ZIP`) are BIGINT in one file and VARCHAR in another; TRY_CAST or cast to VARCHAR before joining.
+  - EPA data is a U.S. Government work in the public domain; cite EPA TRI and do not imply EPA endorsement.
+  validations:
+  - id: odd.epa_tri.latest.basic_releases
+    description: Compare the five largest on-site release rows of the 2024 Alaska TRI Basic Data File through direct httpfs read_csv with force_download and the ODD facade pinned to the same year and state.
+    release: latest
+    source_release: 2024_AK
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT "2. TRIFD" AS trifd,
+             "4. FACILITY NAME" AS facility_name,
+             "37. CHEMICAL" AS chemical,
+             "51. UNIT OF MEASURE" AS unit,
+             "66. ON-SITE RELEASE TOTAL" AS on_site_release_total
+      FROM read_csv_auto('https://data.epa.gov/efservice/downloads/tri/mv_tri_basic_download/2024_AK/csv')
+      ORDER BY on_site_release_total DESC, trifd, chemical
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SET VARIABLE epa_tri_release = '2024_AK';
+      SELECT "2. TRIFD" AS trifd,
+             "4. FACILITY NAME" AS facility_name,
+             "37. CHEMICAL" AS chemical,
+             "51. UNIT OF MEASURE" AS unit,
+             "66. ON-SITE RELEASE TOTAL" AS on_site_release_total
+      FROM odd.epa_tri.latest.basic_releases
+      ORDER BY on_site_release_total DESC, trifd, chemical
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - on_site_release_total DESC
+    - trifd
+    - chemical
+    limit: 5
+release:
+  latest:
+    method: static-reporting-year-national-csv
+    url: https://data.epa.gov/efservice/downloads/tri/mv_tri_basic_download/2025_US/csv
+    resolve_sql: |
+      SELECT '2025_US' AS release;
+  pinned:
+    duckdb_setting: epa_tri_release
+    example: 2024_AK
+discovery:
+  namespace: odd.epa_tri.latest
+  discover_sql: |
+    SELECT 'basic_releases' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.epa.gov/efservice/downloads/tri/mv_tri_basic_download/{release}/csv' AS path;
