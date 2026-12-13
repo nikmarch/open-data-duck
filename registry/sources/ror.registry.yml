@@ -1,0 +1,116 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ror.registry
+name: Research Organization Registry (ROR) data dump
+status: candidate
+source_type: other
+authority: Research Organization Registry (ROR), a community-led registry operated by California Digital Library, Crossref, and DataCite
+license_url: https://creativecommons.org/publicdomain/zero/1.0/
+attribution: >-
+  Attribution is not required (CC0 1.0). Suggested citation: "Source: Research Organization Registry (ROR) data dump
+  <version>, <date>, doi:10.5281/zenodo.<record id>", using the Zenodo record resolved by release.latest
+  (for example v2.16, 2026-11-19, doi:10.5281/zenodo.24378467).
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: organizations
+  ref: odd.ror.latest.organizations
+  description: ROR data dump flattened CSV, read from the CSV member of the Zenodo release ZIP. One row per research organization (university, funder, hospital, facility, company, government body, archive, nonprofit, or other) with its ROR id, display name, status, types, location, links, external ids, and relationships. About 152,297 rows (148,516 active) and 35 columns in v2.16 (2026-11-19).
+  columns_hint:
+    id: ROR identifier as a full URL such as https://ror.org/01db6h964; the join key for OpenAlex institutions and Crossref/DataCite affiliations.
+    status: Record status, one of active, inactive, or withdrawn.
+    types: "Organization types joined with '; ' such as education, funder, healthcare, company, archive, nonprofit, government, facility, or other."
+    established: Year the organization was established (BIGINT); NULL when unknown.
+    names.types.ror_display: Display name; the column name contains dots and must be double-quoted.
+    names.types.label: "Labels in other languages, '; '-joined, each formatted as <lang>: <name>."
+    names.types.alias: "Aliases joined with '; '."
+    names.types.acronym: "Acronyms joined with '; '."
+    ror_display_lang: Language code of the display name where known.
+    domains: "Web domains joined with '; '."
+    links.type.website: Organization website URL.
+    links.type.wikipedia: Wikipedia URL.
+    locations.geonames_id: GeoNames id of the primary location (BIGINT); joins GeoNames data.
+    locations.geonames_details.country_code: ISO 3166-1 alpha-2 country code.
+    locations.geonames_details.country_name: Country name.
+    locations.geonames_details.country_subdivision_code: First-level subdivision code where known.
+    locations.geonames_details.country_subdivision_name: First-level subdivision name where known.
+    locations.geonames_details.name: City or place name.
+    locations.geonames_details.lat: Location latitude (DOUBLE).
+    locations.geonames_details.lng: Location longitude (DOUBLE).
+    external_ids.type.fundref.preferred: Preferred Crossref Funder Registry id; sniffed as BIGINT, so cast to VARCHAR before joining Crossref funder DOIs.
+    external_ids.type.grid.preferred: Preferred GRID id such as grid.14013.37.
+    external_ids.type.isni.preferred: Preferred ISNI id.
+    external_ids.type.wikidata.preferred: Preferred Wikidata QID.
+    relationships: "Related organizations as '; '-joined text of <type>: <ROR id> pairs (parent, child, related, predecessor, successor)."
+    admin.created.date: Date the ROR record was created (DATE).
+    admin.last_modified.date: Date the ROR record was last modified (DATE).
+  ask_for:
+  - country code ("locations.geonames_details.country_code") or city filter
+  - organization type such as education, funder, or healthcare (types LIKE '%education%')
+  - status (active, inactive, or withdrawn); most analyses want active only
+  - name keyword against "names.types.ror_display", labels, aliases, or acronyms
+  - external id type for joins (GRID, ISNI, Wikidata, or FundRef) or the ROR id itself
+  - whether to pin a specific Zenodo release record with SET VARIABLE ror_release
+  - limit
+  warnings:
+  - Column names contain dots (for example "names.types.ror_display" and "locations.geonames_details.country_code"); always double-quote them.
+  - Multi-valued fields (types, labels, aliases, acronyms, domains, external id lists, relationships) are '; '-joined strings; split with string_split(col, '; ') before matching individual values.
+  - The facade uses DuckDB community zipfs to read the CSV member of the roughly 40 MB Zenodo ZIP; every cold query re-reads the archive, which took about 100 to 160 seconds per query in the smoke. Cache results into a local table for repeated analysis.
+  - release.latest resolves the newest record in the Zenodo community ror-data (roughly monthly) and the record id and ZIP file name change each release, so latest results drift; cite the resolved record id or pin one with SET VARIABLE ror_release.
+  - external_ids.type.fundref.preferred is sniffed as BIGINT; cast it to VARCHAR before joining Crossref funder ids.
+  - The same ZIP also holds the full nested JSON dump; this facade exposes only the flattened CSV, so nested name/relationship structure is collapsed into text.
+  - The public ROR REST API (api.ror.org) is paged at 20 rows and rejects HEAD requests, so the data dump is the bulk path.
+  validations:
+  - id: odd.ror.latest.organizations
+    description: Compare active Icelandic education organizations from the pinned v2.16 ROR CSV through direct zipfs SQL and the ODD facade.
+    release: latest
+    source_release: '24378467'
+    compare: exact
+    order_by:
+    - id
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT id, "names.types.ror_display", status, established, "locations.geonames_details.country_code", types
+      FROM read_csv('zip://https://zenodo.org/records/24378467/files/v2.16-2026-11-19-ror-data.zip/v2.16-2026-11-19-ror-data.csv', header = true)
+      WHERE "locations.geonames_details.country_code" = 'IS' AND status = 'active' AND types LIKE '%education%'
+      ORDER BY id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE ror_release = '24378467';
+      SELECT id, "names.types.ror_display", status, established, "locations.geonames_details.country_code", types
+      FROM odd.ror.latest.organizations
+      WHERE "locations.geonames_details.country_code" = 'IS' AND status = 'active' AND types LIKE '%education%'
+      ORDER BY id
+      LIMIT 5;
+release:
+  latest:
+    method: zenodo-community-newest-record
+    url: https://zenodo.org/communities/ror-data
+    resolve_sql: |
+      SELECT CAST(hits.hits[1].id AS VARCHAR) AS release
+      FROM read_json_auto('https://zenodo.org/api/communities/ror-data/records?sort=newest&size=1');
+  pinned:
+    duckdb_setting: ror_release
+    example: '24378467'
+discovery:
+  namespace: odd.ror.latest
+  # The release is a Zenodo record id; the ZIP name embeds the ROR version and date
+  # (v2.16-2026-11-19-ror-data.zip), so read it from the record's file list. zipfs needs
+  # the /records/<id>/files/<key> download URL, not the /api/.../content URL.
+  discover_sql: |
+    SELECT 'organizations' AS name,
+           'read_csv' AS reader,
+           'zip://https://zenodo.org/records/{release}/files/' || f.key || '/' || regexp_replace(f.key, '\.zip$', '.csv') AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options
+    FROM (SELECT unnest(files) AS f FROM read_json_auto('https://zenodo.org/api/records/{release}'))
+    WHERE f.key LIKE '%-ror-data.zip';
