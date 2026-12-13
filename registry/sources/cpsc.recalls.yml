@@ -1,0 +1,116 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cpsc.recalls
+name: CPSC consumer product recalls REST API JSON
+status: candidate
+source_type: other
+authority: U.S. Consumer Product Safety Commission (CPSC), Recalls REST web services on SaferProducts.gov
+license_url: https://www.usa.gov/government-works
+attribution: U.S. Consumer Product Safety Commission, Recalls API (saferproducts.gov), accessed <date>. U.S. federal government work in the public domain; do not imply CPSC endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: recalls
+  ref: odd.cpsc_recalls.latest.recalls
+  description: CPSC consumer product recall announcements from the official Recalls API. One row is one recall announcement (RecallNumber) with nested products, hazards, remedies, injuries text, companies, countries, UPCs, and images. The facade is a fixed closed-month validation sample (recalls dated 2026-11-01 through 2026-12-01, 35 rows) with a pinned schema.
+  columns_hint:
+    RecallID: BIGINT internal CPSC recall identifier.
+    RecallNumber: VARCHAR public CPSC recall number such as 27065; unique per row.
+    RecallDate: TIMESTAMP recall announcement date (time part is always midnight).
+    Title: Recall headline as published on cpsc.gov.
+    Description: Free-text description of the recalled product.
+    URL: cpsc.gov recall announcement page.
+    ConsumerContact: Free-text consumer contact instructions.
+    LastPublishDate: TIMESTAMP when CPSC last edited the recall text.
+    Products: STRUCT(Name, Description, Model, Type, CategoryID, NumberOfUnits)[]; NumberOfUnits is free text such as About 12,000. Use unnest(Products) for one row per product.
+    Hazards: STRUCT(Name, HazardType, HazardTypeID)[].
+    Remedies: STRUCT(Name)[] remedy text such as Refund or Repair.
+    RemedyOptions: STRUCT(Option)[] normalized remedy options.
+    Injuries: STRUCT(Name)[] free-text injury and incident summaries.
+    Manufacturers: STRUCT(Name, CompanyID)[]; Retailers, Importers, and Distributors share this shape.
+    ManufacturerCountries: STRUCT(Country)[] manufacturing countries.
+    ProductUPCs: STRUCT(UPC)[] product UPC codes; often empty.
+    Images: STRUCT(URL, Caption)[] product image URLs on cpsc.gov.
+    Inconjunctions: STRUCT(URL)[] related joint recall URLs such as Health Canada notices.
+    SoldAtLabel: VARCHAR; NULL in every 2026 recall sampled.
+  ask_for:
+  - recall date window (RecallDateStart and RecallDateEnd)
+  - product name or keyword
+  - recall title keyword or manufacturer
+  - hazard type
+  - limit and ordering
+  warnings:
+  - This facade is a fixed closed-month validation sample (RecallDateStart=2026-11-01, RecallDateEnd=2026-12-01) until ODD supports parameterized table arguments; query the API directly for other windows.
+  - "The API reports server failures as HTTP 200 with a single fake row (RecallID 0, NULL RecallNumber, Title starting with Error retrieving Recalls). The facade raises an error instead of returning that row; retry later."
+  - The upstream API is flaky. Some date windows (for example RecallDateEnd=2026-11-30 or the unfiltered full history) intermittently return the error row, and slow uncached windows can take about 15 seconds.
+  - Always pass a date window or product filter in direct reads; the unfiltered call pulls the full history since 1973 (about 28 MB).
+  - The facade pins an explicit schema because read_json_auto infers NULL and JSON[] types for the error row and for sparse columns such as SoldAtLabel and ProductUPCs.
+  - CPSC can still edit recall text after publication (see LastPublishDate); compare stable scalar columns.
+  validations:
+  - id: odd.cpsc_recalls.latest.recalls
+    description: Compare the first five November 2026 CPSC recalls through direct httpfs read_json_auto and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT RecallID, RecallNumber, RecallDate, Title, len(Products) AS n_products, len(Hazards) AS n_hazards
+      FROM read_json_auto('https://www.saferproducts.gov/RestWebServices/Recall?format=json&RecallDateStart=2026-11-01&RecallDateEnd=2026-12-01')
+      WHERE RecallDate >= TIMESTAMP '2026-11-01' AND RecallDate < TIMESTAMP '2026-12-01'
+      ORDER BY RecallNumber
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT RecallID, RecallNumber, RecallDate, Title, len(Products) AS n_products, len(Hazards) AS n_hazards
+      FROM odd.cpsc_recalls.latest.recalls
+      WHERE RecallDate >= TIMESTAMP '2026-11-01' AND RecallDate < TIMESTAMP '2026-12-01'
+      ORDER BY RecallNumber
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - RecallNumber
+    limit: 5
+release:
+  latest:
+    method: static-cpsc-recalls-api-sample
+    url: https://www.saferproducts.gov/RestWebServices/Recall?format=json&RecallDateStart=2026-11-01&RecallDateEnd=2026-12-01
+discovery:
+  namespace: odd.cpsc_recalls.latest
+  discover_sql: |
+    SELECT 'recalls' AS name,
+           'sql' AS reader,
+           'SELECT *
+            FROM read_json(''https://www.saferproducts.gov/RestWebServices/Recall?format=json&RecallDateStart=2026-11-01&RecallDateEnd=2026-12-01'',
+                           format = ''array'',
+                           columns = {
+                             RecallID: ''BIGINT'',
+                             RecallNumber: ''VARCHAR'',
+                             RecallDate: ''TIMESTAMP'',
+                             Description: ''VARCHAR'',
+                             URL: ''VARCHAR'',
+                             Title: ''VARCHAR'',
+                             ConsumerContact: ''VARCHAR'',
+                             LastPublishDate: ''TIMESTAMP'',
+                             Products: ''STRUCT(Name VARCHAR, Description VARCHAR, Model VARCHAR, Type VARCHAR, CategoryID VARCHAR, NumberOfUnits VARCHAR)[]'',
+                             Inconjunctions: ''STRUCT(URL VARCHAR)[]'',
+                             Images: ''STRUCT(URL VARCHAR, Caption VARCHAR)[]'',
+                             Injuries: ''STRUCT(Name VARCHAR)[]'',
+                             Manufacturers: ''STRUCT(Name VARCHAR, CompanyID VARCHAR)[]'',
+                             Retailers: ''STRUCT(Name VARCHAR, CompanyID VARCHAR)[]'',
+                             Importers: ''STRUCT(Name VARCHAR, CompanyID VARCHAR)[]'',
+                             Distributors: ''STRUCT(Name VARCHAR, CompanyID VARCHAR)[]'',
+                             SoldAtLabel: ''VARCHAR'',
+                             ManufacturerCountries: ''STRUCT(Country VARCHAR)[]'',
+                             ProductUPCs: ''STRUCT(UPC VARCHAR)[]'',
+                             Hazards: ''STRUCT(Name VARCHAR, HazardType VARCHAR, HazardTypeID VARCHAR)[]'',
+                             Remedies: ''STRUCT(Name VARCHAR)[]'',
+                             RemedyOptions: ''STRUCT(Option VARCHAR)[]''
+                           })
+            WHERE CASE
+                    WHEN RecallID = 0 AND RecallNumber IS NULL
+                      THEN error(''CPSC Recalls API returned an error row instead of recalls: '' || coalesce(Title, ''''))
+                    ELSE true
+                  END' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
