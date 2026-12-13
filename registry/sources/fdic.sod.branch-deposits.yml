@@ -1,0 +1,109 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: fdic.sod.branch-deposits
+name: FDIC Summary of Deposits (SOD) branch deposits API
+status: candidate
+source_type: other
+authority: Federal Deposit Insurance Corporation
+license_url: https://www.fdic.gov/about/website-policies
+attribution: Federal Deposit Insurance Corporation, Summary of Deposits (SOD) via BankFind Suite / FDIC Bank Data API sod endpoint; cite the survey year, filters, and access date, and do not imply FDIC endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+release:
+  latest:
+    method: static-bankfind-sod-api-csv-sample
+    url: https://api.fdic.gov/banks/sod
+discovery:
+  namespace: odd.fdic_bankfind.latest
+  discover_sql: |
+    SELECT 'branch_deposits' AS name,
+           'sql' AS reader,
+           'SELECT YEAR AS year,
+                   CERT AS cert,
+                   NAMEFULL AS name_full,
+                   BRNUM AS branch_number,
+                   NAMEBR AS branch_name,
+                   UNINUMBR AS unique_branch_number,
+                   CITYBR AS city,
+                   STALPBR AS state,
+                   ZIPBR AS zip,
+                   SIMS_LATITUDE AS latitude,
+                   SIMS_LONGITUDE AS longitude,
+                   DEPSUMBR AS deposits_thousands
+            FROM read_csv_auto(''https://api.fdic.gov/banks/sod?filters=YEAR%3A2025%20AND%20STALPBR%3AAK&fields=YEAR,CERT,NAMEFULL,BRNUM,NAMEBR,UNINUMBR,CITYBR,STALPBR,ZIPBR,SIMS_LATITUDE,SIMS_LONGITUDE,DEPSUMBR&sort_by=DEPSUMBR&sort_order=DESC&limit=500&format=csv&download=false'', header = true, all_varchar = true)' AS path;
+tables:
+- id: branch_deposits
+  ref: odd.fdic_bankfind.latest.branch_deposits
+  description: FDIC Summary of Deposits (SOD) fixed branch deposits API smoke sample. One row represents one FDIC-insured bank branch office (including the main office, branch_number 0) and its total deposits as of June 30 of the survey year; the bounded sample holds every Alaska branch in the 2025 survey.
+  columns_hint:
+    year: Survey year; deposits are as of June 30 of this year.
+    cert: FDIC certificate number of the institution; joins to odd.fdic_bankfind.latest.institutions on cert.
+    name_full: Institution name as published by FDIC.
+    branch_number: Branch number within the institution; 0 is the main office.
+    branch_name: Branch office name.
+    unique_branch_number: FDIC unique branch number (UNINUMBR), a stable branch id across survey years.
+    city: Branch city.
+    state: Branch state abbreviation.
+    zip: Branch ZIP code as text.
+    latitude: Branch latitude (SIMS_LATITUDE), text in the CSV facade; can be null for some branches.
+    longitude: Branch longitude (SIMS_LONGITUDE), text in the CSV facade; can be null for some branches.
+    deposits_thousands: Branch total deposits in thousands of dollars, exposed as text by the CSV smoke facade.
+  ask_for:
+  - survey year (1994 to present; deposits as of June 30)
+  - state, city, ZIP, or cert filters before writing a broader query
+  - whether coordinates, unique branch ids, or other SOD fields are needed
+  - whether to join to odd.fdic_bankfind.latest.institutions on cert
+  - result limit, ordering, and pagination budget
+  warnings:
+  - "Validation facade is a small fixed BankFind Suite SOD CSV sample: twelve identity/location/deposit fields for YEAR 2025 and STALPBR AK; it is not yet a general parameterized FDIC Summary of Deposits table."
+  - Always filter by YEAR and usually by state or cert; one unfiltered survey year is about 76,097 branch rows and the API paginates with limit and offset (at most 10,000 rows per call).
+  - BankFind filter values are case-sensitive; use uppercase state codes such as STALPBR:AK.
+  - Deposits are thousands of dollars and are booked-branch figures; large banks may book most deposits at a single branch, so branch deposits are not a measure of local branch activity.
+  - Numeric-looking CSV fields use all_varchar = true in the facade; cast with TRY_CAST in queries.
+  - The 2025 survey is final; the next survey year publishes around September, so pin YEAR for stable results.
+  - "Smoke sample: row_count=113, distinct cert=7, YEAR=2025, STALPBR=AK, first branch=Wells Fargo Bank, National Association / Northern Lights & C Street Branch / cert 3511 / branch_number 3610 / deposits_thousands=2814976 on 2026-12-13."
+  validations:
+  - id: odd.fdic_bankfind.latest.branch_deposits
+    description: Compare the bounded FDIC Summary of Deposits API CSV sample with the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT name_full,
+             branch_name,
+             cert,
+             branch_number,
+             city,
+             state,
+             deposits_thousands
+      FROM (
+        SELECT NAMEFULL AS name_full,
+               NAMEBR AS branch_name,
+               CERT AS cert,
+               BRNUM AS branch_number,
+               CITYBR AS city,
+               STALPBR AS state,
+               DEPSUMBR AS deposits_thousands
+        FROM read_csv_auto('https://api.fdic.gov/banks/sod?filters=YEAR%3A2025%20AND%20STALPBR%3AAK&fields=YEAR,CERT,NAMEFULL,BRNUM,NAMEBR,UNINUMBR,CITYBR,STALPBR,ZIPBR,SIMS_LATITUDE,SIMS_LONGITUDE,DEPSUMBR&sort_by=DEPSUMBR&sort_order=DESC&limit=500&format=csv&download=false', header = true, all_varchar = true)
+      )
+      ORDER BY TRY_CAST(deposits_thousands AS BIGINT) DESC, cert, branch_number
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT name_full,
+             branch_name,
+             cert,
+             branch_number,
+             city,
+             state,
+             deposits_thousands
+      FROM odd.fdic_bankfind.latest.branch_deposits
+      ORDER BY TRY_CAST(deposits_thousands AS BIGINT) DESC, cert, branch_number
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - deposits_thousands
+    - cert
+    - branch_number
+    limit: 5

@@ -113,4 +113,8 @@ def test_fdic_bankfind_sources_share_namespace_with_distinct_tables() -> None:
     namespaces = {source["discovery"]["namespace"] for source in fdic_sources}
     assert namespaces == {"odd.fdic_bankfind.latest"}
     refs = sorted(table["ref"] for source in fdic_sources for table in source["tables"])
-    assert refs == ["odd.fdic_bankfind.latest.failures", "odd.fdic_bankfind.latest.institutions"]
+    assert refs == [
+        "odd.fdic_bankfind.latest.branch_deposits",
+        "odd.fdic_bankfind.latest.failures",
+        "odd.fdic_bankfind.latest.institutions",
+    ]
