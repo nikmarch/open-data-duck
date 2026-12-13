@@ -1,0 +1,148 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: usgs-epa.wqp.water-quality
+name: Water Quality Portal (USGS/EPA/NWQMC) station and result CSV web services
+status: candidate
+source_type: other
+authority: Water Quality Portal, a cooperative service of the U.S. Geological Survey, U.S. EPA Office of Water, and the National Water Quality Monitoring Council (aggregates USGS NWIS and EPA WQX/STORET)
+license_url: https://edg.epa.gov/EPA_Data_License.html
+attribution: National Water Quality Monitoring Council, <YYYY>, Water Quality Portal, accessed <date>, <query URL>, https://doi.org/10.5066/P9QRKUVJ
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: stations
+  ref: odd.wqp.latest.stations
+  description: Water Quality Portal monitoring locations for a fixed District of Columbia smoke query (statecode=US:11). One row is one water-quality monitoring location (stream, lake, well, estuary, outfall, ...) from USGS NWIS or EPA STORET/WQX. Upstream WQP column names are kept as-is.
+  columns_hint:
+    OrganizationIdentifier: Data-owning organization code such as USGS-MD or DOEE.
+    OrganizationFormalName: Data-owning organization full name.
+    MonitoringLocationIdentifier: Site id such as USGS-01646500 or DOEE-ANA01; joins to results, and to usgs.nwis site numbers after stripping the USGS- prefix.
+    MonitoringLocationName: Site name.
+    MonitoringLocationTypeName: Site type such as Stream, Well, Lake, or River/Stream.
+    HUCEightDigitCode: Eight-digit hydrologic unit code (text, keeps leading zeros).
+    LatitudeMeasure: DOUBLE latitude in decimal degrees.
+    LongitudeMeasure: DOUBLE longitude in decimal degrees.
+    HorizontalCoordinateReferenceSystemDatumName: Horizontal datum of the coordinates such as NAD83 or WGS84.
+    StateCode: State FIPS code sniffed as BIGINT; cast and zero-pad (lpad(StateCode::VARCHAR, 2, '0')) for FIPS joins.
+    CountyCode: County FIPS code.
+    AquiferName: Aquifer name for wells, often NULL.
+    WellDepthMeasure/MeasureValue: DOUBLE well depth; the column name contains a slash and must be double-quoted.
+    ProviderName: Upstream system, NWIS or STORET.
+  ask_for:
+  - state (statecode=US:<fips>), county, HUC, or bounding box
+  - site type (stream, well, lake, ...)
+  - organization or provider (NWIS or STORET)
+  - limit
+  warnings:
+  - "Fixed smoke facade: the table is the District of Columbia (statecode=US:11) Station/search query only. State, county, HUC, and bbox filters belong in ask_for until parameterized table arguments exist; for other areas read the WQP Station/search CSV URL directly with a bounded filter."
+  - Never issue an unfiltered national Station/search query (millions of sites); WQP can time out server-side on large requests.
+  - Column names containing a slash (for example "WellDepthMeasure/MeasureValue") must be double-quoted in SQL.
+  - StateCode is sniffed as BIGINT and loses leading zeros; cast and zero-pad before FIPS joins.
+  - Live service (NWIS refreshed daily, WQX weekly); counts drift, so run direct and facade comparisons in the same session.
+  - Pinned to the legacy /data/ WQP endpoints; WQP is migrating toward WQX3 profiles, so watch for deprecation notices.
+  - "Smoke sample: 1,091 DC sites (NWIS 207, STORET 884), 37 columns on 2026-12-13."
+  validations:
+  - id: odd.wqp.latest.stations
+    description: Compare the first five DC well monitoring locations through direct httpfs read_csv on the WQP Station/search endpoint and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT OrganizationIdentifier, MonitoringLocationIdentifier, MonitoringLocationName,
+             MonitoringLocationTypeName, LatitudeMeasure, LongitudeMeasure, ProviderName
+      FROM read_csv('https://www.waterqualitydata.us/data/Station/search?statecode=US%3A11&mimeType=csv&zip=no')
+      WHERE MonitoringLocationTypeName = 'Well'
+      ORDER BY MonitoringLocationIdentifier
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT OrganizationIdentifier, MonitoringLocationIdentifier, MonitoringLocationName,
+             MonitoringLocationTypeName, LatitudeMeasure, LongitudeMeasure, ProviderName
+      FROM odd.wqp.latest.stations
+      WHERE MonitoringLocationTypeName = 'Well'
+      ORDER BY MonitoringLocationIdentifier
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - MonitoringLocationIdentifier
+    limit: 5
+- id: results
+  ref: odd.wqp.latest.results
+  description: Water Quality Portal analytical results for a fixed smoke query (District of Columbia, characteristicName=pH, January 2023). One row is one analytical result, one characteristic for one sample activity at one site and date. All columns are VARCHAR (all_varchar) and upstream WQP column names are kept as-is.
+  columns_hint:
+    OrganizationIdentifier: Data-owning organization code.
+    ActivityIdentifier: Sample activity id, unique per activity; one activity can carry several results.
+    MonitoringLocationIdentifier: Site id; joins to odd.wqp.latest.stations.
+    ActivityStartDate: Sample date as YYYY-MM-DD text; cast with TRY_CAST(ActivityStartDate AS DATE).
+    ActivityStartTime/Time: Sample local time text; the column name contains a slash and must be double-quoted.
+    ActivityStartTime/TimeZoneCode: Time zone code of the sample time.
+    ActivityMediaName: Sampled medium such as Water.
+    CharacteristicName: Measured characteristic such as pH, Nitrate, or Temperature, water.
+    ResultSampleFractionText: Fraction such as Total or Dissolved.
+    ResultMeasureValue: Result value as text; mixes numbers and markers such as *Non-detect, so use TRY_CAST(ResultMeasureValue AS DOUBLE).
+    ResultMeasure/MeasureUnitCode: Unit of the result value per row (for example mg/l, deg C, std units).
+    ResultDetectionConditionText: Detection condition such as Not Detected; check before treating values as measured.
+    ResultStatusIdentifier: Result status such as Final, Accepted, or Preliminary.
+    USGSPCode: USGS parameter code for NWIS results.
+    ProviderName: Upstream system, NWIS or STORET.
+  ask_for:
+  - site id(s), or state/county/HUC
+  - characteristicName (for example pH, Nitrate, Phosphorus, Temperature, water)
+  - date range (startDateLo/startDateHi as MM-DD-YYYY)
+  - sample fraction and units
+  - whether non-detects and preliminary results should be kept
+  - limit
+  warnings:
+  - "Fixed smoke facade: the table is the DC pH January 2023 Result/search query only. Geography, characteristic, and date range belong in ask_for until parameterized table arguments exist; for other queries read the WQP Result/search CSV URL directly with all_varchar = true."
+  - Always bound Result/search by characteristic, date range, and geography; nationally there are hundreds of millions of results.
+  - All columns are VARCHAR. ResultMeasureValue mixes numbers and text markers; use TRY_CAST(ResultMeasureValue AS DOUBLE) and check ResultDetectionConditionText for non-detects.
+  - Units vary per row; filter or convert on "ResultMeasure/MeasureUnitCode" before aggregating.
+  - Data quality varies across the 900+ contributing organizations; results can be revised after publication.
+  - Column names containing a slash must be double-quoted in SQL.
+  - "Smoke sample: 45 results (NWIS 1, STORET 44), 63 columns, first row DOEE-ANA01 2023-01-09 pH 7.43 on 2026-12-13."
+  validations:
+  - id: odd.wqp.latest.results
+    description: Compare the first five DC pH results from January 2023 through direct httpfs read_csv on the WQP Result/search endpoint and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT MonitoringLocationIdentifier, ActivityIdentifier, ActivityStartDate, CharacteristicName,
+             ResultMeasureValue, "ResultMeasure/MeasureUnitCode", ResultStatusIdentifier, ProviderName
+      FROM read_csv('https://www.waterqualitydata.us/data/Result/search?statecode=US%3A11&characteristicName=pH&startDateLo=01-01-2023&startDateHi=01-31-2023&mimeType=csv&zip=no', all_varchar = true)
+      ORDER BY MonitoringLocationIdentifier, ActivityStartDate, ActivityIdentifier
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT MonitoringLocationIdentifier, ActivityIdentifier, ActivityStartDate, CharacteristicName,
+             ResultMeasureValue, "ResultMeasure/MeasureUnitCode", ResultStatusIdentifier, ProviderName
+      FROM odd.wqp.latest.results
+      ORDER BY MonitoringLocationIdentifier, ActivityStartDate, ActivityIdentifier
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - MonitoringLocationIdentifier
+    - ActivityStartDate
+    - ActivityIdentifier
+    limit: 5
+release:
+  latest:
+    method: live-api-smoke
+    url: https://www.waterqualitydata.us/data/Station/search?statecode=US%3A11&mimeType=csv&zip=no
+discovery:
+  namespace: odd.wqp.latest
+  discover_sql: |
+    SELECT 'stations' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_csv(''https://www.waterqualitydata.us/data/Station/search?statecode=US%3A11&mimeType=csv&zip=no'')' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'results' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_csv(''https://www.waterqualitydata.us/data/Result/search?statecode=US%3A11&characteristicName=pH&startDateLo=01-01-2023&startDateHi=01-31-2023&mimeType=csv&zip=no'', all_varchar = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
