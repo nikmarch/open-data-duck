@@ -1,0 +1,120 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: mobilitydata.mobility-database.feeds
+name: MobilityData Mobility Database global GTFS, GTFS-Realtime, and GBFS feed catalog CSV
+status: candidate
+source_type: other
+authority: MobilityData IO (non-profit steward of the GTFS and GBFS specifications), Mobility Database catalog
+license_url: https://creativecommons.org/publicdomain/zero/1.0/legalcode
+attribution: Mobility Database feed catalog, MobilityData (CC0 1.0), feeds_v2.csv. CC0 covers the catalog metadata only; each referenced transit or bikeshare feed is subject to its own provider's terms.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: feeds
+  ref: odd.mobilitydata_mobility_database.latest.feeds
+  description: Current Mobility Database catalog export (feeds_v2.csv). One row is one catalogued feed (a static GTFS schedule, a GTFS-Realtime endpoint, or a GBFS bikeshare/scooter system) with its location, provider, download URL, authentication requirements, license URL, bounding box, and lifecycle status. Dotted upstream column names are renamed to snake_case. About 8,137 rows across 99 country codes.
+  columns_hint:
+    id: Mobility Database feed identifier such as mdb-1330 (GTFS and GTFS-Realtime) or gbfs-<system> (GBFS); unique per row.
+    data_type: Feed family, one of gtfs, gtfs_rt, or gbfs.
+    entity_type: Pipe separated GTFS-Realtime entity types such as vp (vehicle positions), tu (trip updates), sa (service alerts), or tu|vp; NULL for gtfs and gbfs rows.
+    country_code: ISO 3166-1 alpha-2 country code (upstream location.country_code).
+    subdivision_name: State, province, or region name such as Washington (upstream location.subdivision_name).
+    municipality: City or municipality name (upstream location.municipality).
+    provider: Transit agency or operator name.
+    is_official: BOOLEAN flag that the feed is published or endorsed by the provider itself.
+    name: Optional feed name distinguishing several feeds of one provider.
+    note: Free-text catalog note.
+    static_reference: For gtfs_rt rows, the mdb id of the related static GTFS feed.
+    direct_download: Direct download URL of the feed (upstream urls.direct_download).
+    authentication_type: INTEGER authentication requirement (upstream urls.authentication_type); 0 = none, 1 = API key in query parameter, 2 = API key in HTTP header.
+    authentication_info: URL explaining how to obtain credentials when authentication_type is not 0.
+    api_key_parameter_name: Query parameter or header name carrying the API key.
+    latest_url: Mobility Database hosted copy of the latest static GTFS dataset (upstream urls.latest).
+    license_url: Provider license or terms URL for the feed itself (upstream urls.license); often NULL and never implies CC0.
+    bbox_min_lat: DOUBLE minimum latitude of the feed bounding box (upstream location.bounding_box.minimum_latitude).
+    bbox_max_lat: DOUBLE maximum latitude of the feed bounding box.
+    bbox_min_lon: DOUBLE minimum longitude of the feed bounding box.
+    bbox_max_lon: DOUBLE maximum longitude of the feed bounding box.
+    bbox_extracted_on: TIMESTAMP WITH TIME ZONE when the bounding box was extracted from the dataset.
+    status: Lifecycle status, one of active, inactive, deprecated, future, or development.
+    features: Pipe separated GTFS feature names detected in the dataset.
+    redirect_id: Replacement mdb id when a deprecated feed redirects to a newer feed.
+    redirect_comment: Note explaining the redirect.
+  ask_for:
+  - data type (gtfs, gtfs_rt, or gbfs)
+  - country_code, subdivision_name, or municipality filter
+  - status filter (default active)
+  - whether to exclude feeds that need credentials (authentication_type <> 0)
+  - limit and ordering
+  warnings:
+  - The CSV is the live catalog regenerated daily with no versioned archive; results drift and both sides of a validation must run in the same session.
+  - CC0 covers only this catalog metadata. The referenced GTFS, GTFS-Realtime, and GBFS feeds are NOT CC0 and carry each provider's own terms; license_url is often NULL.
+  - ODD does not fetch the referenced feed archives or endpoints; direct_download and latest_url are plain URLs.
+  - The facade renames dotted upstream columns (location.country_code, urls.direct_download, location.bounding_box.*) to snake_case and casts with TRY_CAST over all_varchar input so the schema stays stable when daily content changes.
+  - The upstream feed_contact_email column is intentionally not exposed by the facade; read the raw CSV directly if contact data is truly needed.
+  - Each row carries one location; feeds that cover several locations may be flattened to the first one.
+  - Small table (about 3 MB); a full scan is safe.
+  - "Smoke sample: 8,137 rows, 8,137 distinct id, 99 distinct country_code; gtfs 2,965 active, gtfs_rt 1,916 active, gbfs 1,278 active on 2026-12-13."
+  validations:
+  - id: odd.mobilitydata_mobility_database.latest.feeds
+    description: Compare the first five active static GTFS feeds in Washington State, US, through direct httpfs read_csv and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT id, data_type, "location.country_code" AS country_code, "location.subdivision_name" AS subdivision_name, provider, "urls.direct_download" AS direct_download, "urls.license" AS license_url, status
+      FROM read_csv('https://files.mobilitydatabase.org/feeds_v2.csv', header = true, all_varchar = true)
+      WHERE data_type = 'gtfs' AND "location.country_code" = 'US' AND "location.subdivision_name" = 'Washington' AND status = 'active'
+      ORDER BY id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id, data_type, country_code, subdivision_name, provider, direct_download, license_url, status
+      FROM odd.mobilitydata_mobility_database.latest.feeds
+      WHERE data_type = 'gtfs' AND country_code = 'US' AND subdivision_name = 'Washington' AND status = 'active'
+      ORDER BY id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - id
+    limit: 5
+release:
+  latest:
+    method: static-csv
+    url: https://files.mobilitydatabase.org/feeds_v2.csv
+discovery:
+  namespace: odd.mobilitydata_mobility_database.latest
+  discover_sql: |
+    SELECT 'feeds' AS name,
+           'sql' AS reader,
+           'SELECT id,
+                   data_type,
+                   entity_type,
+                   "location.country_code" AS country_code,
+                   "location.subdivision_name" AS subdivision_name,
+                   "location.municipality" AS municipality,
+                   provider,
+                   TRY_CAST(is_official AS BOOLEAN) AS is_official,
+                   name,
+                   note,
+                   static_reference,
+                   "urls.direct_download" AS direct_download,
+                   TRY_CAST("urls.authentication_type" AS INTEGER) AS authentication_type,
+                   "urls.authentication_info" AS authentication_info,
+                   "urls.api_key_parameter_name" AS api_key_parameter_name,
+                   "urls.latest" AS latest_url,
+                   "urls.license" AS license_url,
+                   TRY_CAST("location.bounding_box.minimum_latitude" AS DOUBLE) AS bbox_min_lat,
+                   TRY_CAST("location.bounding_box.maximum_latitude" AS DOUBLE) AS bbox_max_lat,
+                   TRY_CAST("location.bounding_box.minimum_longitude" AS DOUBLE) AS bbox_min_lon,
+                   TRY_CAST("location.bounding_box.maximum_longitude" AS DOUBLE) AS bbox_max_lon,
+                   TRY_CAST("location.bounding_box.extracted_on" AS TIMESTAMPTZ) AS bbox_extracted_on,
+                   status,
+                   features,
+                   "redirect.id" AS redirect_id,
+                   "redirect.comment" AS redirect_comment
+            FROM read_csv(''https://files.mobilitydatabase.org/feeds_v2.csv'', header = true, all_varchar = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
