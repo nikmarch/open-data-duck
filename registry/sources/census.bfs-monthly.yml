@@ -1,0 +1,86 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: census.bfs-monthly
+name: Census Business Formation Statistics (BFS) monthly CSV
+status: candidate
+source_type: other
+authority: U.S. Census Bureau, Economic Indicators Division - Business Formation Statistics (BFS) monthly release file bfs_monthly.csv
+license_url: https://www.census.gov/data/developers/about/terms-of-service.html
+attribution: "U.S. Census Bureau, Business Formation Statistics, monthly release <release date> (bfs_monthly.csv). Cite the release date because BFS history is revised each release."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: bfs_monthly
+  ref: odd.census_bfs.latest.bfs_monthly
+  description: Census Business Formation Statistics monthly file of new business applications (IRS EIN filings) and projected employer business formations. One row is one BFS series (series) x adjustment (sa) x NAICS sector x geography (geo) x year, with the twelve monthly values in wide columns jan through dec.
+  columns_hint:
+    sa: "Adjustment: A = seasonally adjusted, U = not seasonally adjusted. The BF_DUR4Q and BF_DUR8Q duration series are published unadjusted (U) only."
+    naics_sector: "TOTAL for all industries, NAICS11 through NAICS81 two-digit sectors, combined sectors NAICSMNF (manufacturing), NAICSRET (retail trade), NAICSTW (transportation and warehousing), and NONAICS (no NAICS code assigned). Sector detail is published only for geo = 'US'; every other geography has TOTAL only."
+    series: "BA_BA business applications, BA_HBA high-propensity applications, BA_WBA high-propensity applications with planned wages, BA_CBA high-propensity applications from corporations, BF_BF4Q / BF_BF8Q employer business formations within 4 / 8 quarters, BF_PBF4Q / BF_PBF8Q projected formations, BF_SBF4Q / BF_SBF8Q spliced actual plus projected formations, BF_DUR4Q / BF_DUR8Q average duration in quarters from application to formation."
+    geo: "US national total, Census regions NO (Northeast), MW (Midwest), SO (South), WE (West), two-letter postal codes for the 50 states and DC, and PR."
+    year: Calendar year of the monthly values (2004 onward).
+    jan: January value; all twelve month columns jan through dec sniff as VARCHAR, so cast with TRY_CAST(jan AS DOUBLE).
+    feb: February value as VARCHAR.
+    mar: March value as VARCHAR.
+    apr: April value as VARCHAR.
+    may: May value as VARCHAR.
+    jun: June value as VARCHAR.
+    jul: July value as VARCHAR.
+    aug: August value as VARCHAR.
+    sep: September value as VARCHAR.
+    oct: October value as VARCHAR.
+    nov: November value as VARCHAR.
+    dec: "December value as VARCHAR; future months of the current year are NULL and some cells carry the non-numeric codes D or NA."
+  ask_for:
+  - series (BA_BA business applications is the headline series; BF_SBF4Q gives actual plus projected employer formations)
+  - seasonally adjusted (sa = 'A') or not seasonally adjusted (sa = 'U')
+  - geography (US, region code, or state postal code)
+  - NAICS sector (only available for geo = 'US'; use TOTAL elsewhere)
+  - year range
+  - limit
+  warnings:
+  - Always filter on series, sa, naics_sector, and geo together; the file stacks 12 series x 2 adjustments x 21 sectors x 57 geographies, so a bare geo = 'AK' returns many overlapping rows.
+  - The file is wide with one column per month; use UNPIVOT on jan through dec to build a monthly time series.
+  - Month columns are VARCHAR because cells can be NULL (future months of the current year) or hold the non-numeric codes D and NA; use TRY_CAST(... AS DOUBLE) before arithmetic.
+  - Census rewrites this single file every monthly release and revises history, so values quoted from two different download dates will not match and there is no pinned historical file.
+  - Business formation series (BF_BF4Q and BF_BF8Q) end earlier than the application series because they wait on payroll records; the projected (PBF) and spliced (SBF) series fill the recent months with model projections.
+  - "Smoke sample (2026-12-13): 37,345 rows, years 2004-2026, 12 series, 57 geographies, 21 NAICS sectors; the host is Cloudflare-fronted and ignores range requests, so DuckDB downloads the whole ~3 MB file on every scan."
+  - "Public domain U.S. federal government work; follow the Census Bureau terms of service and cite the BFS release date."
+  validations:
+  - id: odd.census_bfs.latest.bfs_monthly
+    description: Compare seasonally adjusted Alaska total business applications for 2020-2024 through direct httpfs read_csv and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT sa, naics_sector, series, geo, year, jan, feb, mar
+      FROM read_csv('https://www.census.gov/econ/bfs/csv/bfs_monthly.csv', header = true)
+      WHERE sa = 'A' AND naics_sector = 'TOTAL' AND series = 'BA_BA' AND geo = 'AK'
+        AND year BETWEEN 2020 AND 2024
+      ORDER BY year
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT sa, naics_sector, series, geo, year, jan, feb, mar
+      FROM odd.census_bfs.latest.bfs_monthly
+      WHERE sa = 'A' AND naics_sector = 'TOTAL' AND series = 'BA_BA' AND geo = 'AK'
+        AND year BETWEEN 2020 AND 2024
+      ORDER BY year
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - year
+    limit: 5
+release:
+  latest:
+    method: static-monthly-csv
+    url: https://www.census.gov/econ/bfs/csv/bfs_monthly.csv
+discovery:
+  namespace: odd.census_bfs.latest
+  discover_sql: |
+    SELECT 'bfs_monthly' AS name,
+           'read_csv' AS reader,
+           'https://www.census.gov/econ/bfs/csv/bfs_monthly.csv' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options;
