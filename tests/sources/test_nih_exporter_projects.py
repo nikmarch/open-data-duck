@@ -54,6 +54,9 @@ def test_nih_exporter_projects_validation_pair_matches_issue() -> None:
     assert validation["order_by"] == ["awards DESC", "ADMINISTERING_IC"]
     assert validation["limit"] == 5
     assert f"read_csv('{ZIP_PATH}', header = true, all_varchar = true)" in validation["direct_sql"]
+    # The gate only auto-installs declared requirements (zipfs), so the control
+    # query must install httpfs itself before loading it on a fresh runner.
+    assert "INSTALL httpfs;\nLOAD httpfs;" in validation["direct_sql"]
     assert f"FROM {TABLE_REF}" in validation["odd_sql"]
     assert "reporter.nih.gov" not in validation["odd_sql"]
     for sql_field in ("direct_sql", "odd_sql"):
