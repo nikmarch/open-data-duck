@@ -1,0 +1,89 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: worldbank.wgi.governance-estimates
+name: World Bank Worldwide Governance Indicators (WGI) via Indicators API v2
+status: candidate
+source_type: other
+authority: World Bank Group, Development Economics Data Group; Worldwide Governance Indicators (Kaufmann and Kraay), served by the World Bank Indicators API v2 as source=3
+license_url: https://datacatalog.worldbank.org/search/dataset/0038026/Worldwide-Governance-Indicators
+attribution: Kaufmann, D. and A. Kraay, Worldwide Governance Indicators, 2026 Update (www.govindicators.org), World Bank, CC BY 4.0. WGI are perception-based composite estimates; do not imply World Bank endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: governance_estimates
+  ref: odd.worldbank_wgi.latest.governance_estimates
+  description: Worldwide Governance Indicators observations from the World Bank Indicators API v2 (source=3). One row is one country, one WGI indicator, and one year, in a bounded sample of the six governance estimates (.EST) for Germany, Kenya, and the United States in 2022-2023.
+  columns_hint:
+    country_code: ISO3 economy code from countryiso3code, for example DEU; aggregates use World Bank region/income codes.
+    country_name: World Bank economy name from country.value, for example Germany.
+    indicator_id: "WGI indicator id GOV_WGI_<dim>.<stat>; dim is VA voice and accountability, PV political stability, GE government effectiveness, RQ regulatory quality, RL rule of law, CC control of corruption."
+    indicator_name: World Bank indicator label from indicator.value, for example Government Effectiveness - Governance estimate (approx. -2.5 to +2.5).
+    year: Observation year cast from the API date string to INTEGER.
+    value: Indicator value as DOUBLE; .EST is roughly -2.5 to +2.5, .SC is a 0-100 score, NULL where not estimated.
+    obs_status: API observation status flag; usually an empty string.
+    decimal_places: API decimal field cast to INTEGER, the number of display decimals.
+  ask_for:
+  - countries as ISO3 codes (or all) before broadening beyond the validation sample
+  - governance dimension(s) VA, PV, GE, RQ, RL, or CC
+  - statistic needed, estimate (.EST), 0-100 score (.SC), confidence bounds (.SC_LB and .SC_UB), standard error (.SE), or number of sources (.SR)
+  - year range
+  warnings:
+  - Facade is a fixed bounded API sample of the six .EST indicators for DEU, KEN, and USA in 2022-2023 (36 rows); broader pulls need a different API URL with the real inputs from ask_for.
+  - Values are perception-based composite estimates with margins of error; compare countries only when the .SC_LB/.SC_UB confidence intervals do not overlap.
+  - The 2026 release recalculated history back to 1996 and introduced the 0-100 score, so values differ from pre-2026 WGI downloads.
+  - WGI was biennial for 1996, 1998, and 2000 and annual from 2002.
+  - "API pagination: per_page defaults to 50; set per_page large enough (a single indicator for all economies in one year is 216 rows including aggregates)."
+  - The API returns a two-element JSON envelope (paging object plus observation array); the facade keeps only the observation array and flattens it.
+  - "Smoke sample: GOV_WGI_GE.EST returned DEU 2022 1.7126055, KEN 2023 -0.1940689, USA 2023 1.2911161 with API lastupdated 2026-09-25 on 2026-12-13."
+  validations:
+  - id: odd.worldbank_wgi.latest.governance_estimates
+    description: Compare the WGI facade with a direct World Bank Indicators API v2 read for Government Effectiveness estimates of Germany, Kenya, and the United States in 2022-2023.
+    release: latest
+    compare: exact
+    order_by:
+    - country_code
+    - year
+    limit: 10
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT r->>'countryiso3code' AS country_code, r->'country'->>'value' AS country_name, r->'indicator'->>'id' AS indicator_id, CAST(r->>'date' AS INTEGER) AS year, CAST(r->>'value' AS DOUBLE) AS value
+      FROM (
+        SELECT unnest(from_json(json, '["JSON"]')) AS r
+        FROM read_json_auto('https://api.worldbank.org/v2/country/USA;DEU;KEN/indicator/GOV_WGI_GE.EST?source=3&format=json&date=2022:2023&per_page=100')
+        WHERE json_type(json) = 'ARRAY'
+      )
+      ORDER BY country_code, year
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT country_code, country_name, indicator_id, year, value
+      FROM odd.worldbank_wgi.latest.governance_estimates
+      WHERE indicator_id = 'GOV_WGI_GE.EST' AND country_code IN ('DEU', 'KEN', 'USA') AND year BETWEEN 2022 AND 2023
+      ORDER BY country_code, year
+      LIMIT 10;
+release:
+  latest:
+    method: static-api-query
+    url: https://api.worldbank.org/v2/sources/3/indicators?format=json
+discovery:
+  namespace: odd.worldbank_wgi.latest
+  discover_sql: |
+    SELECT 'governance_estimates' AS name,
+           'sql' AS reader,
+           'SELECT r->>''countryiso3code'' AS country_code,
+                   r->''country''->>''value'' AS country_name,
+                   r->''indicator''->>''id'' AS indicator_id,
+                   r->''indicator''->>''value'' AS indicator_name,
+                   CAST(r->>''date'' AS INTEGER) AS year,
+                   CAST(r->>''value'' AS DOUBLE) AS value,
+                   r->>''obs_status'' AS obs_status,
+                   CAST(r->>''decimal'' AS INTEGER) AS decimal_places
+            FROM (
+              SELECT unnest(from_json(json, ''["JSON"]'')) AS r
+              FROM read_json_auto(''https://api.worldbank.org/v2/country/DEU%3BKEN%3BUSA/indicator/GOV_WGI_VA.EST%3BGOV_WGI_PV.EST%3BGOV_WGI_GE.EST%3BGOV_WGI_RQ.EST%3BGOV_WGI_RL.EST%3BGOV_WGI_CC.EST?source=3&format=json&date=2022:2023&per_page=1000'')
+              WHERE json_type(json) = ''ARRAY''
+            )
+            ORDER BY indicator_id, country_code, year' AS path;
