@@ -1,0 +1,84 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: usaspending.agencies
+name: USAspending.gov top-tier agency budgetary resources API
+status: candidate
+source_type: other
+authority: U.S. Department of the Treasury, Bureau of the Fiscal Service (USAspending.gov, DATA Act official source of federal spending)
+license_url: https://www.usa.gov/government-works
+attribution: USAspending.gov, U.S. Department of the Treasury, Bureau of the Fiscal Service, /api/v2/references/toptier_agencies/; cite the access date because figures change as agencies submit DATA Act files.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: toptier_agencies
+  ref: odd.usaspending.latest.toptier_agencies
+  description: Current USAspending.gov top-tier agency list read from the public references API. One row is one federal top-tier agency (cabinet department or independent agency) with its current fiscal-year-to-date budget authority, obligations, outlays, and share of total federal budget authority.
+  columns_hint:
+    agency_id: BIGINT USAspending internal agency id.
+    toptier_code: VARCHAR 3- or 4-digit CGAC/FREC agency code such as 075 (HHS); keep as text because leading zeros matter. Unique per row.
+    abbreviation: Agency abbreviation such as TREAS, HHS, or DOD; may be empty for small agencies.
+    agency_name: Full agency name such as Department of Health and Human Services.
+    congressional_justification_url: Link to the agency congressional budget justification; NULL for some agencies.
+    active_fy: VARCHAR fiscal year the amounts cover, such as 2026.
+    active_fq: VARCHAR latest fiscal quarter with submitted data (1-4).
+    outlay_amount: DOUBLE fiscal-year-to-date outlays in U.S. dollars.
+    obligated_amount: DOUBLE fiscal-year-to-date obligations in U.S. dollars.
+    budget_authority_amount: DOUBLE fiscal-year budget authority in U.S. dollars.
+    current_total_budget_authority_amount: DOUBLE total federal budget authority for the active fiscal year; the same value on every row.
+    percentage_of_total_budget_authority: DOUBLE fraction (0-1) of total federal budget authority, not a 0-100 percent.
+    agency_slug: URL slug used on usaspending.gov agency profile pages.
+  ask_for:
+  - agency name, abbreviation, or toptier_code
+  - metric (budget authority, obligations, or outlays)
+  - limit
+  warnings:
+  - Current fiscal year to date only (active_fy and active_fq); this is not a historical series and amounts drift as agencies submit DATA Act files, so both sides of a validation must run in the same session.
+  - percentage_of_total_budget_authority is a fraction between 0 and 1, not a percent.
+  - Small table (111 rows on 2026-12-13); a full scan is safe.
+  - Per-agency fiscal-year history (/api/v2/agency/<toptier_code>/budgetary_resources/) is parameterized by agency code and award-level search endpoints are POST-only; both are out of scope for this facade.
+  - 'Smoke sample: 111 rows, 111 distinct toptier_code, active_fy 2026, active_fq 4 on 2026-12-13; HHS 075 held 0.249 of total budget authority.'
+  validations:
+  - id: odd.usaspending.latest.toptier_agencies
+    description: Compare Treasury, HHS, and DOD rows through direct httpfs read_json_auto + unnest and the ODD flattened facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT r.toptier_code AS toptier_code,
+             r.abbreviation AS abbreviation,
+             r.agency_name AS agency_name,
+             r.active_fy AS active_fy,
+             r.budget_authority_amount AS budget_authority_amount,
+             r.obligated_amount AS obligated_amount,
+             r.outlay_amount AS outlay_amount,
+             r.percentage_of_total_budget_authority AS percentage_of_total_budget_authority
+      FROM (
+        SELECT unnest(results) AS r
+        FROM read_json_auto('https://api.usaspending.gov/api/v2/references/toptier_agencies/')
+      )
+      WHERE r.toptier_code IN ('020', '075', '097')
+      ORDER BY r.toptier_code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT toptier_code, abbreviation, agency_name, active_fy, budget_authority_amount, obligated_amount, outlay_amount, percentage_of_total_budget_authority
+      FROM odd.usaspending.latest.toptier_agencies
+      WHERE toptier_code IN ('020', '075', '097')
+      ORDER BY toptier_code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - toptier_code
+    limit: 5
+release:
+  latest:
+    method: static-usaspending-api
+    url: https://api.usaspending.gov/api/v2/references/toptier_agencies/
+discovery:
+  namespace: odd.usaspending.latest
+  discover_sql: |
+    SELECT 'toptier_agencies' AS name,
+           'sql' AS reader,
+           'SELECT unnest(results, recursive := true)
+            FROM read_json_auto(''https://api.usaspending.gov/api/v2/references/toptier_agencies/'')' AS path;
