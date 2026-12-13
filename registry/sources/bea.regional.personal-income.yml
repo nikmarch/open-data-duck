@@ -1,0 +1,196 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: bea.regional.personal-income
+name: BEA Regional Economic Accounts county and state personal income CSV ZIPs
+status: candidate
+source_type: other
+authority: U.S. Bureau of Economic Analysis (BEA), U.S. Department of Commerce, Regional Economic Accounts
+license_url: https://www.bea.gov/help/guidelines-for-citing-bea
+attribution: "Source: U.S. Bureau of Economic Analysis, Regional Economic Accounts (CAINC/SAINC tables), accessed <date>. U.S. federal government work in the public domain; do not imply BEA endorsement."
+requirements:
+  duckdb_extensions:
+  - name: zipfs
+    repository: community
+tables:
+- id: county_personal_income_summary
+  ref: odd.bea_regional.latest.county_personal_income_summary
+  description: BEA CAINC1 county personal income summary. One row per geography (county or county-equivalent, state, BEA region, or the U.S.) and line code, where line 1 is personal income in thousands of dollars, line 2 is population, and line 3 is per-capita personal income in dollars; one text column per year from 1969 through 2025.
+  columns_hint:
+    geo_fips: Five-digit BEA GeoFIPS code kept as text; 00000 is the United States, SS000 a state, 9X000 a BEA region, and SSCCC a county.
+    geo_name: Geography name; county names carry a state suffix such as "Matanuska-Susitna Borough, AK".
+    region: BEA region code (1-8); blank on the United States row.
+    table_name: BEA table name (CAINC1).
+    line_code: BEA line code cast to INTEGER (1 personal income, 2 population, 3 per-capita personal income).
+    industry_classification: Industry classification code; "..." for these all-industry income lines.
+    description: Line description; trailing markers such as 1/ point to BEA footnotes.
+    unit: Unit for the year columns, such as Thousands of dollars, Number of persons, or Dollars.
+    "1969": Annual value for 1969 as text; one column per year continues through "2025".
+    "2025": Annual value for 2025 as text; may be (NA) or another BEA footnote code.
+  ask_for:
+  - geography (state or county FIPS, or name)
+  - measure line code (1 personal income, 2 population, 3 per-capita personal income)
+  - years
+  warnings:
+  - BEA ships these files as ZIP archives that are overwritten in place at each release; ODD reads the CAINC1__ALL_AREAS_1969_2025.csv member with DuckDB community zipfs behind the facade.
+  - latest is pinned to the December 2, 2026 county release (statistics through 2025). The member file name embeds the year span and changes each annual release, so the facade must be updated when BEA publishes 2026 statistics.
+  - Year columns are text because BEA mixes numbers with codes such as (NA), (D) suppressed, and (L); use TRY_CAST before arithmetic.
+  - Prior years are revised at every release, so values for older years can change between ODD versions.
+  - Some Virginia independent cities are combined with surrounding counties under BEA-specific FIPS codes (51901 and up), so geo_fips does not match Census county GEOIDs one to one.
+  - The facade trims the space-padded GeoFIPS and text columns and drops the four footer note rows at the end of each BEA CSV.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  - "Smoke sample: 9627 rows, 3209 distinct geo_fips, 102 (NA) values in the 2025 column."
+  validations:
+  - id: odd.bea_regional.latest.county_personal_income_summary
+    description: Compare 2025 per-capita personal income for the U.S., Alaska, and Matanuska-Susitna Borough through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release: '2025'
+    direct_sql: |
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT trim(GeoFIPS) AS geo_fips, trim(GeoName) AS geo_name, TRY_CAST(trim(LineCode) AS INTEGER) AS line_code, "2025"
+      FROM read_csv(
+        'zip://https://apps.bea.gov/regional/zip/CAINC1.zip/CAINC1__ALL_AREAS_1969_2025.csv',
+        header = true, delim = ',', quote = '"', all_varchar = true, encoding = 'latin-1', null_padding = true
+      )
+      WHERE trim(GeoFIPS) IN ('00000', '02000', '02170')
+        AND trim(LineCode) = '3'
+      ORDER BY geo_fips;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo_fips, geo_name, line_code, "2025"
+      FROM odd.bea_regional.latest.county_personal_income_summary
+      WHERE geo_fips IN ('00000', '02000', '02170')
+        AND line_code = 3
+      ORDER BY geo_fips;
+    compare: exact
+    order_by:
+    - geo_fips
+    limit: 3
+- id: county_personal_income_components
+  ref: odd.bea_regional.latest.county_personal_income_components
+  description: BEA CAINC4 county personal income by major component. One row per geography and line code for 20 income lines (personal income, nonfarm and farm income, population, per-capita income, earnings by place of work, social insurance contributions, residence adjustment, dividends interest and rent, transfer receipts, wages and salaries, supplements, and proprietors' income); one text column per year from 1969 through 2025.
+  columns_hint:
+    geo_fips: Five-digit BEA GeoFIPS code kept as text; 00000 is the United States, SS000 a state, 9X000 a BEA region, and SSCCC a county.
+    geo_name: Geography name.
+    table_name: BEA table name (CAINC4).
+    line_code: BEA line code cast to INTEGER, for example 10 personal income, 46 dividends interest and rent, 47 personal current transfer receipts, 50 wages and salaries.
+    description: Line description; prefixes such as "Plus:" or "Less:" show how components add up to personal income.
+    unit: Unit for the year columns; dollar lines are thousands of dollars.
+    "1969": Annual value for 1969 as text; one column per year continues through "2025".
+    "2025": Annual value for 2025 as text; may be (NA) or another BEA footnote code.
+  ask_for:
+  - geography (state or county FIPS, or name)
+  - component line code
+  - years
+  warnings:
+  - ODD reads the CAINC4__ALL_AREAS_1969_2025.csv member of the 21.7 MB CAINC4.zip with zipfs; latest is pinned to the December 2, 2026 county release and must be updated when the year span changes.
+  - Year columns are text because BEA mixes numbers with codes such as (NA), (D) suppressed, and (L); the 2025 column alone has 680 (NA) values. Use TRY_CAST before arithmetic.
+  - Prior years are revised at every release; BEA-specific Virginia combined-area FIPS codes (51901 and up) do not match Census county GEOIDs.
+  - This table has income components only; employment by industry is in other BEA tables (CAEMP25N) that are not part of this facade.
+  - "Smoke sample: 64180 rows, 20 line codes, 3209 distinct geo_fips."
+  validations:
+  - id: odd.bea_regional.latest.county_personal_income_components
+    description: Compare 2025 Matanuska-Susitna Borough income components through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release: '2025'
+    direct_sql: |
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT trim(GeoFIPS) AS geo_fips, TRY_CAST(trim(LineCode) AS INTEGER) AS line_code, trim(Description) AS description, "2025"
+      FROM read_csv(
+        'zip://https://apps.bea.gov/regional/zip/CAINC4.zip/CAINC4__ALL_AREAS_1969_2025.csv',
+        header = true, delim = ',', quote = '"', all_varchar = true, encoding = 'latin-1', null_padding = true
+      )
+      WHERE trim(GeoFIPS) = '02170'
+        AND trim(LineCode) IN ('10', '46', '47', '50')
+      ORDER BY line_code;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo_fips, line_code, description, "2025"
+      FROM odd.bea_regional.latest.county_personal_income_components
+      WHERE geo_fips = '02170'
+        AND line_code IN (10, 46, 47, 50)
+      ORDER BY line_code;
+    compare: exact
+    order_by:
+    - line_code
+    limit: 4
+- id: state_personal_income_summary
+  ref: odd.bea_regional.latest.state_personal_income_summary
+  description: BEA SAINC1 state annual personal income summary. One row per state, BEA region, or the U.S. and line code, where line 1 is personal income in millions of dollars, line 2 is population, and line 3 is per-capita personal income in dollars; one text column per year from 1929 through 2025.
+  columns_hint:
+    geo_fips: Five-digit BEA GeoFIPS code kept as text; 00000 is the United States, SS000 a state, and 9X000 a BEA region.
+    geo_name: State or region name; an asterisk (for example "Alaska *") points to a BEA footnote.
+    table_name: BEA table name (SAINC1).
+    line_code: BEA line code cast to INTEGER (1 personal income, 2 population, 3 per-capita personal income).
+    unit: Unit for the year columns; state personal income is in millions of dollars, unlike the county tables.
+    "1929": Annual value for 1929 as text; one column per year continues through "2025".
+    "2025": Annual value for 2025 as text.
+  ask_for:
+  - state(s)
+  - measure line code (1 personal income, 2 population, 3 per-capita personal income)
+  - years
+  warnings:
+  - ODD reads only the SAINC1__ALL_AREAS_1929_2025.csv member of the 17.6 MB multi-table SAINC.zip archive with zipfs; latest is pinned to the September 30, 2026 state release and must be updated when the year span changes.
+  - State personal income (line 1) is in millions of dollars, while the county CAINC tables use thousands of dollars.
+  - Year columns are text and early years can be (NA) (for example Alaska in 1929), so use TRY_CAST before arithmetic.
+  - Prior years are revised at every release.
+  - "Smoke sample: 180 rows, 60 distinct geo_fips."
+  validations:
+  - id: odd.bea_regional.latest.state_personal_income_summary
+    description: Compare 1929 and 2025 per-capita personal income for the U.S., Alaska, and California through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release: '2025'
+    direct_sql: |
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT trim(GeoFIPS) AS geo_fips, trim(GeoName) AS geo_name, TRY_CAST(trim(LineCode) AS INTEGER) AS line_code, "1929", "2025"
+      FROM read_csv(
+        'zip://https://apps.bea.gov/regional/zip/SAINC.zip/SAINC1__ALL_AREAS_1929_2025.csv',
+        header = true, delim = ',', quote = '"', all_varchar = true, encoding = 'latin-1', null_padding = true
+      )
+      WHERE trim(GeoFIPS) IN ('00000', '02000', '06000')
+        AND trim(LineCode) = '3'
+      ORDER BY geo_fips;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo_fips, geo_name, line_code, "1929", "2025"
+      FROM odd.bea_regional.latest.state_personal_income_summary
+      WHERE geo_fips IN ('00000', '02000', '06000')
+        AND line_code = 3
+      ORDER BY geo_fips;
+    compare: exact
+    order_by:
+    - geo_fips
+    limit: 3
+release:
+  latest:
+    method: static-zip-member
+    url: https://apps.bea.gov/regional/downloadzip.htm
+discovery:
+  namespace: odd.bea_regional.latest
+  discover_sql: |
+    WITH members(name, member) AS (
+      VALUES ('county_personal_income_summary', 'CAINC1.zip/CAINC1__ALL_AREAS_1969_2025.csv'),
+             ('county_personal_income_components', 'CAINC4.zip/CAINC4__ALL_AREAS_1969_2025.csv'),
+             ('state_personal_income_summary', 'SAINC.zip/SAINC1__ALL_AREAS_1929_2025.csv')
+    )
+    SELECT name,
+           'sql' AS reader,
+           'SELECT trim(GeoFIPS) AS geo_fips,
+              trim(GeoName) AS geo_name,
+              trim(Region) AS region,
+              trim(TableName) AS table_name,
+              TRY_CAST(trim(LineCode) AS INTEGER) AS line_code,
+              trim(IndustryClassification) AS industry_classification,
+              trim(Description) AS description,
+              trim(Unit) AS unit,
+              COLUMNS(''^[0-9][0-9][0-9][0-9]$'')
+            FROM read_csv(''zip://https://apps.bea.gov/regional/zip/' || member || ''',
+              header = true, delim = '','', quote = ''"'', all_varchar = true, encoding = ''latin-1'', null_padding = true)
+            WHERE LineCode IS NOT NULL' AS path
+    FROM members
+    ORDER BY name;
