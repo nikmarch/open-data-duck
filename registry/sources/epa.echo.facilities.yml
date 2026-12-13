@@ -1,0 +1,115 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: epa.echo.facilities
+name: EPA ECHO Exporter facility compliance and enforcement summary
+status: candidate
+source_type: other
+authority: U.S. Environmental Protection Agency (EPA), Office of Enforcement and Compliance Assurance, Enforcement and Compliance History Online (ECHO)
+license_url: https://edg.epa.gov/EPA_Data_License.html
+attribution: U.S. Environmental Protection Agency, Enforcement and Compliance History Online (ECHO) Exporter, retrieved <date>, https://echo.epa.gov/tools/data-downloads; do not imply EPA endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: facilities
+  ref: odd.epa_echo.latest.facilities
+  description: ECHO Exporter, EPA's weekly one-line-per-facility download. One row is one EPA Facility Registry Service (FRS) facility with its location and a cross-program compliance and enforcement summary for Clean Air Act (CAA), Clean Water Act (CWA/NPDES), RCRA hazardous waste, Safe Drinking Water Act (SDWA), TRI, GHGRP, and federal enforcement cases. About 3.25 million rows and 133 text columns.
+  columns_hint:
+    REGISTRY_ID: FRS facility id as text (for example 110055421244); join key to TRI and GHGRP `frs_id` and other ECHO downloads.
+    FAC_NAME: Facility name.
+    FAC_STREET: Facility street address.
+    FAC_CITY: Facility city.
+    FAC_STATE: Two-letter state or territory code; a few foreign codes appear.
+    FAC_ZIP: Facility ZIP code as text with leading zeros.
+    FAC_COUNTY: Facility county name.
+    FAC_FIPS_CODE: Five-digit state plus county FIPS code as text.
+    FAC_LAT: Facility latitude in decimal degrees as text; null for some facilities.
+    FAC_LONG: Facility longitude in decimal degrees as text; null for some facilities.
+    FAC_ACTIVE_FLAG: Y for facilities active in at least one program; null otherwise.
+    FAC_INSPECTION_COUNT: Inspections across programs in ECHO's recent window.
+    FAC_DATE_LAST_INSPECTION: Date of the most recent inspection as MM/DD/YYYY text.
+    FAC_FORMAL_ACTION_COUNT: Formal enforcement actions across programs in ECHO's recent window.
+    FAC_TOTAL_PENALTIES: Total penalties in dollars across programs in ECHO's recent window.
+    FAC_PENALTY_COUNT: Number of penalties in ECHO's recent window.
+    FAC_LAST_PENALTY_AMT: Amount of the most recent penalty in dollars.
+    FAC_QTRS_WITH_NC: Quarters in noncompliance during the last three years.
+    FAC_COMPLIANCE_STATUS: Current cross-program compliance status label.
+    FAC_SNC_FLG: Y when the facility is in significant noncompliance or high-priority violation.
+    FAC_3YR_COMPLIANCE_HISTORY: Fixed-width quarter history string, one character per quarter.
+    AIR_FLAG: Y when the facility has a CAA (air) program record.
+    NPDES_FLAG: Y when the facility has a CWA NPDES (water) permit record.
+    SDWIS_FLAG: Y when the facility has an SDWA (drinking water) system record.
+    RCRA_FLAG: Y when the facility has an RCRA (hazardous waste) handler record.
+    TRI_FLAG: Y when the facility has reported to TRI.
+    GHG_FLAG: Y when the facility has reported to GHGRP.
+    AIR_IDS: CAA program ids as a space-separated string.
+    NPDES_IDS: NPDES permit ids as a space-separated string.
+    CAA_PENALTIES: CAA penalties in dollars; already included in FAC_TOTAL_PENALTIES.
+    CWA_PENALTIES: CWA penalties in dollars; already included in FAC_TOTAL_PENALTIES.
+    RCRA_PENALTIES: RCRA penalties in dollars; already included in FAC_TOTAL_PENALTIES.
+    FEC_TOTAL_PENALTIES: Federal enforcement case penalties in dollars.
+    GHG_CO2_RELEASES: Latest GHGRP reported CO2-equivalent emissions in metric tons.
+    DFR_URL: Link to the ECHO Detailed Facility Report.
+    FAC_NAICS_CODES: NAICS codes as a space-separated string.
+    FAC_SIC_CODES: SIC codes as a space-separated string.
+    FAC_FEDERAL_AGENCY: Owning federal agency for federal facilities.
+  ask_for:
+  - state, county FIPS, ZIP, or a FAC_LAT/FAC_LONG bounding box
+  - program or programs (air, water, hazardous waste, drinking water, TRI, GHGRP)
+  - active facilities only (FAC_ACTIVE_FLAG = 'Y') or all
+  - whether the question is about penalties, formal actions, noncompliance status, or inspection recency
+  - limit
+  warnings:
+  - "echo.epa.gov serves the roughly 450 MB echo_exporter.zip slowly to ranged reads; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement). With it a point lookup takes about one minute; without it the same lookup took 27 minutes."
+  - Each cold query downloads the whole ZIP; for more than one question, materialize a filtered subset once with CREATE TABLE ... AS SELECT and query that.
+  - All 133 columns are read as text (all_varchar) because ids, ZIP and FIPS codes carry leading zeros and numeric columns have blanks; TRY_CAST counts, dollar amounts, and coordinates before arithmetic, and parse dates with strptime(..., '%m/%d/%Y').
+  - FAC_ACTIVE_FLAG is Y for about 1.68 million rows and null for about 1.57 million; filter to Y for currently active facilities.
+  - "Do not add FAC_TOTAL_PENALTIES to program-level CAA_PENALTIES, CWA_PENALTIES, or RCRA_PENALTIES: the facility total already includes them."
+  - Penalty and action counts are summaries over ECHO's own recent windows, not a transaction table; EPA notes data before November 2000 is unassessed.
+  - FAC_LAT and FAC_LONG are null for some facilities, including foreign addresses.
+  - Multi-valued fields such as AIR_IDS, NPDES_IDS, and FAC_NAICS_CODES are space-separated strings, not lists.
+  - The Exporter is refreshed weekly at a stable unversioned URL, so results change between weeks; record the retrieval date.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  - EPA data is a U.S. Government work in the public domain; cite EPA ECHO and do not imply EPA endorsement.
+  validations:
+  - id: odd.epa_echo.latest.facilities
+    description: Compare the identity columns of one FRS facility (Cummins, Columbus IN) through direct httpfs plus zipfs read_csv with force_download and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET force_download = true;
+      SELECT REGISTRY_ID, FAC_NAME, FAC_CITY, FAC_STATE, FAC_COUNTY
+      FROM read_csv('zip://https://echo.epa.gov/files/echodownloads/echo_exporter.zip/ECHO_EXPORTER.csv', header = true, all_varchar = true)
+      WHERE REGISTRY_ID = '110055421244'
+      ORDER BY REGISTRY_ID
+      LIMIT 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT REGISTRY_ID, FAC_NAME, FAC_CITY, FAC_STATE, FAC_COUNTY
+      FROM odd.epa_echo.latest.facilities
+      WHERE REGISTRY_ID = '110055421244'
+      ORDER BY REGISTRY_ID
+      LIMIT 1;
+    compare: exact
+    order_by:
+    - REGISTRY_ID
+    limit: 1
+release:
+  latest:
+    method: static-weekly-echo-exporter-zip
+    url: https://echo.epa.gov/files/echodownloads/echo_exporter.zip
+discovery:
+  namespace: odd.epa_echo.latest
+  discover_sql: |
+    SELECT 'facilities' AS name,
+           'read_csv_auto' AS reader,
+           'zip://https://echo.epa.gov/files/echodownloads/echo_exporter.zip/ECHO_EXPORTER.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options;
