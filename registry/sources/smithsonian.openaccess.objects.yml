@@ -1,0 +1,74 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: smithsonian.openaccess.objects
+name: Smithsonian Open Access EDAN metadata NDJSON on AWS
+status: candidate
+source_type: other
+authority: Smithsonian Institution, Smithsonian Open Access (EDAN metadata), AWS Open Data Registry bucket smithsonian-open-access
+license_url: https://creativecommons.org/publicdomain/zero/1.0/legalcode
+attribution: Smithsonian Open Access, Smithsonian Institution, accessed <date> from https://registry.opendata.aws/smithsonian-open-access. CC0 covers the open-access metadata records; linked media is CC0 only where marked.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: objects
+  ref: odd.smithsonian_openaccess.latest.objects
+  description: One CC0 Smithsonian Open Access EDAN record (a collection object, archival item, or specimen). The facade is a fixed smoke shard, metadata/edan/nmah/00.txt (National Museum of American History), about 5,169 rows; other units and shards are future work.
+  columns_hint:
+    id: EDAN record id such as ld1-1643398853934-1643398870553-0; unique per row.
+    version: EDAN record version string.
+    unitCode: Smithsonian unit code such as NMAH, NASM, NMNH, SAAM, or NPG.
+    linkedId: Linked EDAN id when the record links to another record.
+    type: EDAN record type; edanmdm for museum objects.
+    content: Deeply nested STRUCT. content.descriptiveNonRepeating holds record_ID, unit_code, data_source, guid, online_media, and metadata_usage.access (CC0); content.indexedStructured holds date, place, object_type, topic, and name lists; content.freetext holds label/content pairs such as name, notes, setName, and creditLine.
+    url: EDAN url key for the record.
+    hash: Upstream content hash.
+    docSignature: Upstream document signature.
+    timestamp: BIGINT epoch seconds when the record was indexed.
+    lastTimeUpdated: BIGINT epoch seconds when the record was last updated.
+    title: Record title.
+  ask_for:
+  - Smithsonian unit code (the facade currently covers only the NMAH 00 shard)
+  - keyword or title filter
+  - object type, date, or place filter from content.indexedStructured
+  - limit and ordering
+  warnings:
+  - "Fixed smoke shard: the facade reads only metadata/edan/nmah/00.txt. Each unit is sharded into 256 files (00.txt to ff.txt, listed in metadata/edan/<unit>/index.txt) across 50+ units; a full scan is several GB, so unit and shard selection is future work."
+  - The content STRUCT shape is inferred per file and differs between units (NMNH specimens vs NASM objects). Unions across units need union_by_name or explicit JSON typing.
+  - Upstream objects are overwritten in place weekly with no versioned archive, so latest drifts; run both sides of a validation in the same session.
+  - This table is metadata only. Media URLs inside records point to images that are CC0 only when marked.
+  - "Smoke sample: nmah/00.txt has 5,169 rows, 5,169 distinct id, unitCode NMAH only, type edanmdm, all metadata_usage.access CC0 on 2026-12-13."
+  validations:
+  - id: odd.smithsonian_openaccess.latest.objects
+    description: Compare the first five NMAH telegraph records in the nmah/00.txt shard through direct httpfs read_json_auto and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT id, unitCode, title, content.descriptiveNonRepeating.record_ID AS record_id, content.descriptiveNonRepeating.metadata_usage.access AS access
+      FROM read_json_auto('https://smithsonian-open-access.s3-us-west-2.amazonaws.com/metadata/edan/nmah/00.txt', format = 'newline_delimited')
+      WHERE unitCode = 'NMAH' AND title ILIKE '%telegraph%'
+      ORDER BY id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id, unitCode, title, content.descriptiveNonRepeating.record_ID AS record_id, content.descriptiveNonRepeating.metadata_usage.access AS access
+      FROM odd.smithsonian_openaccess.latest.objects
+      WHERE unitCode = 'NMAH' AND title ILIKE '%telegraph%'
+      ORDER BY id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - id
+    limit: 5
+release:
+  latest:
+    method: static-ndjson-shard
+    url: https://smithsonian-open-access.s3-us-west-2.amazonaws.com/metadata/edan/nmah/00.txt
+discovery:
+  namespace: odd.smithsonian_openaccess.latest
+  discover_sql: |
+    SELECT 'objects' AS name,
+           'read_json_auto' AS reader,
+           'https://smithsonian-open-access.s3-us-west-2.amazonaws.com/metadata/edan/nmah/00.txt' AS path;
