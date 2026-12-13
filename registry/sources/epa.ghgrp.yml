@@ -1,0 +1,329 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: epa.ghgrp
+name: EPA Greenhouse Gas Reporting Program (GHGRP) facility emissions via Envirofacts CSV
+status: candidate
+source_type: other
+authority: U.S. Environmental Protection Agency (EPA), Greenhouse Gas Reporting Program (GHGRP, 40 CFR Part 98), served through EPA Envirofacts (data.epa.gov/efservice, schema ghg)
+license_url: https://edg.epa.gov/EPA_Data_License.html
+attribution: U.S. Environmental Protection Agency, Greenhouse Gas Reporting Program (GHGRP) data via Envirofacts, reporting year <YYYY>, https://www.epa.gov/ghgreporting; emissions are facility self-reported under 40 CFR Part 98; do not imply EPA endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: facility_emissions
+  ref: odd.epa_ghgrp.latest.facility_emissions
+  description: GHGRP facility emissions for one reporting year (upstream ghg.pub_facts_sector_ghg_emission). One row is one facility x reporting year x greenhouse gas x sector x subsector, with emissions in metric tons CO2e. The 2023 year has 26,272 rows over about 11,200 facilities.
+  columns_hint:
+    facility_id: GHGRP facility id (INTEGER); join to facilities on (facility_id, year).
+    year: Reporting year (INTEGER).
+    gas_id: Greenhouse gas id (INTEGER); join to gases.gas_id.
+    sector_id: Sector id (INTEGER); join to sectors.sector_id.
+    subsector_id: Subsector id (INTEGER); join to subsectors.subsector_id.
+    co2e_emission: Emissions in metric tons of CO2 equivalent (DOUBLE).
+  ask_for:
+  - reporting year (2010-2023; the facade default is 2023)
+  - state, facility, sector, or gas of interest
+  - whether to include only direct emitters (sectors.sector_type = 'E') or also suppliers ('S') and CO2 injection ('I')
+  warnings:
+  - "data.epa.gov answers DuckDB's HTTP HEAD probe with HTTP 500; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement)."
+  - "`latest` is pinned to reporting year 2023, the newest year with data on 2026-12-13 (2024 and 2025 returned 0 rows). Read another year with `SET VARIABLE epa_ghgrp_year = '2019';` or `odd.epa_ghgrp.\"2019\".facility_emissions`."
+  - EPA proposed ending most GHGRP reporting in 2025, so the series may stay frozen at 2023.
+  - Do not sum supplier sectors (sector_type S, for example natural gas or petroleum product suppliers) with direct emitters; supplier rows are downstream combustion potential and double count.
+  - Data is facility self-reported and covers only facilities above the 25,000 t CO2e reporting threshold; it is not the national greenhouse gas inventory.
+  - EPA data is a U.S. Government work; cite EPA GHGRP and do not imply EPA endorsement.
+  validations:
+  - id: odd.epa_ghgrp.latest.facility_emissions
+    description: Compare the 2023 emissions rows of GHGRP facility 1000001 (PSE Ferndale Generating Station, WA) through direct httpfs read_csv with force_download and the ODD facade.
+    release: latest
+    source_release: '2023'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT CAST(facility_id AS INTEGER) AS facility_id,
+             CAST(year AS INTEGER) AS year,
+             CAST(CAST(gas_id AS DOUBLE) AS INTEGER) AS gas_id,
+             CAST(CAST(sector_id AS DOUBLE) AS INTEGER) AS sector_id,
+             CAST(CAST(subsector_id AS DOUBLE) AS INTEGER) AS subsector_id,
+             CAST(co2e_emission AS DOUBLE) AS co2e_emission
+      FROM read_csv('https://data.epa.gov/efservice/ghg.pub_facts_sector_ghg_emission/year/equals/2023/CSV', all_varchar = true)
+      WHERE CAST(facility_id AS INTEGER) = 1000001
+      ORDER BY gas_id, sector_id, subsector_id
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT facility_id, year, gas_id, sector_id, subsector_id, co2e_emission
+      FROM odd.epa_ghgrp.latest.facility_emissions
+      WHERE facility_id = 1000001
+      ORDER BY gas_id, sector_id, subsector_id
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - gas_id
+    - sector_id
+    - subsector_id
+    limit: 3
+- id: facilities
+  ref: odd.epa_ghgrp.latest.facilities
+  description: GHGRP facility attributes for one reporting year (upstream ghg.pub_dim_facility). One row is one facility for one reporting year, with name, address, coordinates, county FIPS, NAICS, parent companies, FRS id, and reported subparts. The 2023 year has 11,281 rows.
+  columns_hint:
+    facility_id: GHGRP facility id (INTEGER).
+    year: Reporting year (INTEGER).
+    facility_name: Facility name as reported.
+    state: Two-letter state or territory code.
+    county_fips: Five-digit county FIPS code as text with leading zeros.
+    zip: ZIP code as text with leading zeros.
+    latitude: Facility latitude in decimal degrees.
+    longitude: Facility longitude in decimal degrees.
+    naics_code: Primary NAICS code as text.
+    frs_id: EPA Facility Registry Service id as text; join key to TRI and other EPA program data.
+    parent_company: "Free-text parent companies with ownership percentages, semicolon separated."
+    reported_subparts: 40 CFR Part 98 subparts the facility reported, comma separated.
+    reported_industry_types: Industry type codes reported by the facility.
+  ask_for:
+  - reporting year (2010-2023; the facade default is 2023)
+  - state, county, NAICS, parent company, or facility name filter
+  warnings:
+  - "Run `SET force_download = true;` first; data.epa.gov answers HTTP HEAD with 500."
+  - Facility attributes change by year; join to facility_emissions on (facility_id, year), not facility_id alone.
+  - Every column is read as text before casting so FIPS, ZIP, NAICS, and FRS ids keep leading zeros; county_fips and frs_id can be empty.
+  - "`latest` is pinned to reporting year 2023; set `epa_ghgrp_year` or use `odd.epa_ghgrp.\"<YYYY>\".facilities` for another year."
+  validations:
+  - id: odd.epa_ghgrp.latest.facilities
+    description: Compare the 2023 attributes of GHGRP facility 1000001 through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2023'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT CAST(facility_id AS INTEGER) AS facility_id,
+             CAST(year AS INTEGER) AS year,
+             facility_name,
+             state,
+             county_fips,
+             naics_code,
+             frs_id
+      FROM read_csv('https://data.epa.gov/efservice/ghg.pub_dim_facility/year/equals/2023/CSV', all_varchar = true)
+      WHERE CAST(facility_id AS INTEGER) = 1000001
+      LIMIT 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT facility_id, year, facility_name, state, county_fips, naics_code, frs_id
+      FROM odd.epa_ghgrp.latest.facilities
+      WHERE facility_id = 1000001
+      LIMIT 1;
+    compare: exact
+    limit: 1
+- id: gases
+  ref: odd.epa_ghgrp.latest.gases
+  description: GHGRP greenhouse gas lookup (upstream ghg.pub_dim_ghg). One row is one gas or gas group (14 rows), independent of reporting year.
+  columns_hint:
+    gas_id: Gas id (INTEGER); join key from facility_emissions.gas_id.
+    gas_code: Short gas code such as CO2, CH4, N2O, SF6.
+    gas_name: Plain gas name.
+    gas_label: Display label; contains HTML `<sub>` tags such as `CO<sub>2</sub>`.
+  warnings:
+  - "Run `SET force_download = true;` first; data.epa.gov answers HTTP HEAD with 500."
+  - Use gas_name or gas_code for display; gas_label carries HTML subscript markup.
+  validations:
+  - id: odd.epa_ghgrp.latest.gases
+    description: Compare the full GHGRP gas lookup through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2023'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT CAST(CAST(gas_id AS DOUBLE) AS INTEGER) AS gas_id, gas_code, gas_name
+      FROM read_csv('https://data.epa.gov/efservice/ghg.pub_dim_ghg/CSV', all_varchar = true)
+      ORDER BY gas_id
+      LIMIT 14;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT gas_id, gas_code, gas_name
+      FROM odd.epa_ghgrp.latest.gases
+      ORDER BY gas_id
+      LIMIT 14;
+    compare: exact
+    order_by:
+    - gas_id
+    limit: 14
+- id: sectors
+  ref: odd.epa_ghgrp.latest.sectors
+  description: GHGRP sector lookup (upstream ghg.pub_dim_sector). One row is one sector (16 rows) with its type, independent of reporting year.
+  columns_hint:
+    sector_id: Sector id (INTEGER); join key from facility_emissions.sector_id.
+    sector_code: Short sector code such as POWERPLANTS or REFINERIES.
+    sector_name: Sector name.
+    sector_type: E for direct emitters, S for suppliers, I for CO2 injection.
+    sort_order: EPA display sort order within the sector type (INTEGER).
+    sector_color: EPA FLIGHT display color hex code.
+  warnings:
+  - "Run `SET force_download = true;` first; data.epa.gov answers HTTP HEAD with 500."
+  - Filter to sector_type = 'E' for direct-emitter totals; supplier sectors double count downstream combustion.
+  validations:
+  - id: odd.epa_ghgrp.latest.sectors
+    description: Compare the full GHGRP sector lookup through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2023'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT CAST(CAST(sector_id AS DOUBLE) AS INTEGER) AS sector_id, sector_code, sector_name, sector_type
+      FROM read_csv('https://data.epa.gov/efservice/ghg.pub_dim_sector/CSV', all_varchar = true)
+      ORDER BY sector_id
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT sector_id, sector_code, sector_name, sector_type
+      FROM odd.epa_ghgrp.latest.sectors
+      ORDER BY sector_id
+      LIMIT 16;
+    compare: exact
+    order_by:
+    - sector_id
+    limit: 16
+- id: subsectors
+  ref: odd.epa_ghgrp.latest.subsectors
+  description: GHGRP subsector lookup (upstream ghg.pub_dim_subsector). One row is one subsector within a sector (71 rows), named by its 40 CFR Part 98 subpart, independent of reporting year.
+  columns_hint:
+    subsector_id: Subsector id (INTEGER); join key from facility_emissions.subsector_id.
+    sector_id: Parent sector id (INTEGER).
+    subsector_name: 40 CFR Part 98 subpart code or supplier role such as D, HH, W1, EXP.
+    subsector_desc: Subsector description such as Cement Production.
+    subsector_order: EPA display order (INTEGER), empty for supplier subsectors.
+  warnings:
+  - "Run `SET force_download = true;` first; data.epa.gov answers HTTP HEAD with 500."
+  - Join on subsector_id; subsector_name values such as EXP repeat across supplier sectors.
+  validations:
+  - id: odd.epa_ghgrp.latest.subsectors
+    description: Compare the first ten GHGRP subsectors by id through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2023'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT CAST(CAST(subsector_id AS DOUBLE) AS INTEGER) AS subsector_id,
+             CAST(CAST(sector_id AS DOUBLE) AS INTEGER) AS sector_id,
+             subsector_name,
+             subsector_desc
+      FROM read_csv('https://data.epa.gov/efservice/ghg.pub_dim_subsector/CSV', all_varchar = true)
+      ORDER BY subsector_id
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT subsector_id, sector_id, subsector_name, subsector_desc
+      FROM odd.epa_ghgrp.latest.subsectors
+      ORDER BY subsector_id
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - subsector_id
+    limit: 10
+release:
+  latest:
+    method: static-reporting-year
+    url: https://data.epa.gov/efservice/ghg.pub_facts_sector_ghg_emission/year/equals/2023/CSV
+    resolve_sql: |
+      SELECT '2023' AS release;
+  pinned:
+    duckdb_setting: epa_ghgrp_year
+    example: '2023'
+discovery:
+  namespace: odd.epa_ghgrp.latest
+  discover_sql: |
+    WITH release AS (SELECT '{release}' AS reporting_year)
+    SELECT 'facility_emissions' AS name,
+           'sql' AS reader,
+           'SELECT CAST(facility_id AS INTEGER) AS facility_id,
+                   CAST(year AS INTEGER) AS year,
+                   CAST(CAST(gas_id AS DOUBLE) AS INTEGER) AS gas_id,
+                   CAST(CAST(sector_id AS DOUBLE) AS INTEGER) AS sector_id,
+                   CAST(CAST(subsector_id AS DOUBLE) AS INTEGER) AS subsector_id,
+                   CAST(co2e_emission AS DOUBLE) AS co2e_emission
+            FROM read_csv(''https://data.epa.gov/efservice/ghg.pub_facts_sector_ghg_emission/year/equals/' || reporting_year || '/CSV'', all_varchar = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM release
+    UNION ALL
+    SELECT 'facilities' AS name,
+           'sql' AS reader,
+           'SELECT CAST(facility_id AS INTEGER) AS facility_id,
+                   CAST(year AS INTEGER) AS year,
+                   facility_name,
+                   address1,
+                   address2,
+                   city,
+                   county,
+                   county_fips,
+                   state,
+                   state_name,
+                   zip,
+                   TRY_CAST(latitude AS DOUBLE) AS latitude,
+                   TRY_CAST(longitude AS DOUBLE) AS longitude,
+                   naics_code,
+                   frs_id,
+                   parent_company,
+                   reported_subparts,
+                   reported_industry_types,
+                   facility_types,
+                   reporting_status,
+                   program_name,
+                   program_sys_id,
+                   TRY_CAST(TRY_CAST(tribal_land_id AS DOUBLE) AS BIGINT) AS tribal_land_id,
+                   emission_classification_code,
+                   cems_used,
+                   co2_captured,
+                   emitted_co2_supplied,
+                   comments
+            FROM read_csv(''https://data.epa.gov/efservice/ghg.pub_dim_facility/year/equals/' || reporting_year || '/CSV'', all_varchar = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM release
+    UNION ALL
+    SELECT 'gases' AS name,
+           'sql' AS reader,
+           'SELECT CAST(CAST(gas_id AS DOUBLE) AS INTEGER) AS gas_id,
+                   gas_code,
+                   gas_name,
+                   gas_label
+            FROM read_csv(''https://data.epa.gov/efservice/ghg.pub_dim_ghg/CSV'', all_varchar = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'sectors' AS name,
+           'sql' AS reader,
+           'SELECT CAST(CAST(sector_id AS DOUBLE) AS INTEGER) AS sector_id,
+                   sector_code,
+                   sector_name,
+                   sector_type,
+                   TRY_CAST(sort_order AS INTEGER) AS sort_order,
+                   sector_color
+            FROM read_csv(''https://data.epa.gov/efservice/ghg.pub_dim_sector/CSV'', all_varchar = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'subsectors' AS name,
+           'sql' AS reader,
+           'SELECT CAST(CAST(subsector_id AS DOUBLE) AS INTEGER) AS subsector_id,
+                   CAST(CAST(sector_id AS DOUBLE) AS INTEGER) AS sector_id,
+                   subsector_name,
+                   subsector_desc,
+                   TRY_CAST(TRY_CAST(subsector_order AS DOUBLE) AS INTEGER) AS subsector_order
+            FROM read_csv(''https://data.epa.gov/efservice/ghg.pub_dim_subsector/CSV'', all_varchar = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
