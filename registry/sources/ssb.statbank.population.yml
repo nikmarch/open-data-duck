@@ -1,0 +1,70 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ssb.statbank.population
+name: Statistics Norway (SSB) StatBank table 07459 population by region PxWebApi v2 CSV
+status: candidate
+source_type: other
+authority: Statistics Norway (SSB, Statistisk sentralbyrå) — StatBank PxWebApi v2
+license_url: https://www.ssb.no/en/diverse/lisens
+attribution: 'Source: Statistics Norway (SSB), StatBank table 07459, CC BY 4.0'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: population_by_region
+  ref: odd.ssb_statbank.latest.population_by_region
+  description: Resident population of Norway from SSB StatBank table 07459 (Population, by sex and one-year age groups), read as a fixed PxWebApi v2 CSV query with sex and age aggregated. One row is the population of one Norwegian region (whole country, county, or municipality) at 1 January of one year, for the five newest years.
+  columns_hint:
+    Region: 'SSB region code kept as VARCHAR for leading zeros: 0 = whole country, 2-digit county codes, 4-digit municipality codes (for example 0301 Oslo, 4601 Bergen).'
+    Tid: Year of the 1 January population count, as VARCHAR (for example 2026).
+    Personer1: Number of persons (BIGINT), both sexes and all ages.
+  ask_for:
+  - Norwegian municipality or county codes (or names to look up in the table 07459 metadata)
+  - year or years of interest
+  warnings:
+  - The facade requests valueCodes[Tid]=top(5), so it holds only the five newest years (2022-2026 as of the February 2026 release) and shifts forward when SSB publishes the next annual release.
+  - Region codes change with Norwegian municipal and county reforms (2020, 2024); codes that no longer exist are absent or zero for recent years, so check the table 07459 metadata before joining across reform years.
+  - Sex and one-year age groups are aggregated in this facade; a sex by age query is roughly one million cells and PxWebApi enforces a per-request cell limit, so keep any direct breakdown query bounded.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - The legacy v0 ready-made dataset endpoint (api/v0/dataset/1102.csv) returns HTTP 410 Gone; only PxWebApi v2 is supported.
+  - 'Smoke sample on 2026-12-13 (DuckDB 2.0.0): 4,970 rows, 994 distinct regions, Tid 2022-2026, no NULL Personer1; Norway 2026 = 5,627,400, Oslo (0301) 2026 = 728,714, Bergen (4601) 2026 = 294,860.'
+  validations:
+  - id: odd.ssb_statbank.latest.population_by_region
+    description: Compare 2024-2026 population for Norway, Oslo, and Bergen through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade. Stable until 2024 drops out of top(5) after the 2029 release.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region, Tid, Personer1
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/07459/data?lang=en&outputFormat=csv&valueCodes%5BRegion%5D=%2A&valueCodes%5BTid%5D=top(5)&valueCodes%5BContentsCode%5D=Personer1&stub=Region,Tid&heading=ContentsCode',
+        header = true,
+        columns = {'Region': 'VARCHAR', 'Tid': 'VARCHAR', 'Personer1': 'BIGINT'}
+      )
+      WHERE Region IN ('0', '0301', '4601') AND Tid IN ('2024', '2025', '2026')
+      ORDER BY Region, Tid
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Region, Tid, Personer1
+      FROM odd.ssb_statbank.latest.population_by_region
+      WHERE Region IN ('0', '0301', '4601') AND Tid IN ('2024', '2025', '2026')
+      ORDER BY Region, Tid
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - Region
+    - Tid
+    limit: 10
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://data.ssb.no/api/pxwebapi/v2/tables/07459/data?lang=en&outputFormat=csv&valueCodes%5BRegion%5D=%2A&valueCodes%5BTid%5D=top(5)&valueCodes%5BContentsCode%5D=Personer1&stub=Region,Tid&heading=ContentsCode
+discovery:
+  namespace: odd.ssb_statbank.latest
+  discover_sql: |
+    SELECT 'population_by_region' AS name,
+           'read_csv' AS reader,
+           'https://data.ssb.no/api/pxwebapi/v2/tables/07459/data?lang=en&outputFormat=csv&valueCodes%5BRegion%5D=%2A&valueCodes%5BTid%5D=top(5)&valueCodes%5BContentsCode%5D=Personer1&stub=Region,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"Region":"VARCHAR","Tid":"VARCHAR","Personer1":"BIGINT"}}' AS reader_options;
