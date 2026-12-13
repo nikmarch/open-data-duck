@@ -1,0 +1,132 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: openfda.drug-event-reports
+name: FDA openFDA drug adverse event reports (FAERS)
+status: candidate
+source_type: other
+authority: U.S. Food and Drug Administration openFDA
+license_url: https://open.fda.gov/license/
+attribution: Data provided by the U.S. Food and Drug Administration (https://open.fda.gov);
+  openFDA materials are public domain / CC0 unless otherwise noted. FAERS reports
+  are unvalidated and do not establish causation.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: drug_event_reports
+  ref: odd.openfda_drug_event_reports.latest.drug_event_reports
+  description: FDA Adverse Event Reporting System (FAERS) drug safety reports. One
+    row per safety report (safetyreportid, latest version) returned from the openFDA
+    drug event endpoint after unnesting the JSON results envelope.
+  columns_hint:
+    safetyreportid: FAERS safety report id.
+    safetyreportversion: Report version; openFDA returns the latest version.
+    receivedate: Date FDA first received the report as YYYYMMDD text.
+    receiptdate: Date FDA received the latest version as YYYYMMDD text.
+    serious: 1 = serious adverse event, 2 = not serious.
+    seriousnessdeath: 1 when the event resulted in death, otherwise null.
+    seriousnesshospitalization: 1 when the event caused or prolonged hospitalization, otherwise null.
+    occurcountry: Country where the event occurred (ISO 3166-1 alpha-2) when reported.
+    primarysourcecountry: Country of the primary reporter.
+    patient_sex: Patient sex code (0 unknown, 1 male, 2 female).
+    patient_onset_age: Patient age at onset as text; unit is in patient_onset_age_unit.
+    first_drug: medicinalproduct of the first drug listed in patient.drug.
+    first_drug_characterization: 1 suspect, 2 concomitant, 3 interacting for the first drug.
+    first_reaction: MedDRA preferred term of the first reaction listed in patient.reaction.
+    drug_count: Number of drugs listed on the report.
+    reaction_count: Number of reactions listed on the report.
+  ask_for:
+  - date window (receivedate)
+  - drug name, generic name, or RXCUI
+  - reaction (MedDRA preferred term)
+  - seriousness or outcome filter
+  - country
+  - whether the fixed validation sample is enough or broader openFDA paging is needed
+  - limit
+  warnings:
+  - 'Scale: FAERS holds about 21 million reports; the API caps limit at 1000 and
+    skip at 25000, so always filter by receivedate and/or drug or reaction search
+    and use count= endpoints for aggregates.'
+  - API keys are optional but keyless access can be rate-limited (240 requests per
+    minute and 1000 per day per IP).
+  - The validation facade is a small fixed smoke sample using the five earliest received
+    reports; broader openFDA queries should choose filters and limits before scanning.
+  - Drugs and reactions are nested arrays; this facade exposes first-drug and first-reaction
+    fields only plus drug_count and reaction_count.
+  - FAERS reports are spontaneous and unvalidated; they contain duplicates and missing
+    fields, do not establish causation, and counts are not incidence rates.
+  - Preserve openFDA / FDA attribution and cite the selected endpoint, filters, and
+    access date.
+  validations:
+  - id: odd.openfda_drug_event_reports.latest.drug_event_reports
+    description: Compare a fixed openFDA drug event API sample through direct DuckDB JSON SQL and the ODD flattened facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(results) AS report
+        FROM read_json_auto('https://api.fda.gov/drug/event.json?sort=receivedate:asc&limit=5')
+      ), flattened AS (
+        SELECT report.safetyreportid AS safetyreportid,
+               report.receivedate AS receivedate,
+               report.serious AS serious,
+               report.patient.drug[1].medicinalproduct AS first_drug,
+               report.patient.reaction[1].reactionmeddrapt AS first_reaction,
+               len(report.patient.drug) AS drug_count
+        FROM raw
+      )
+      SELECT count(*) AS row_count,
+             min(receivedate) AS first_receivedate,
+             max(receivedate) AS last_receivedate,
+             string_agg(safetyreportid, ',' ORDER BY receivedate, safetyreportid) AS report_ids,
+             count(*) FILTER (WHERE first_drug IS NOT NULL) AS reports_with_drug,
+             count(*) FILTER (WHERE first_reaction IS NOT NULL) AS reports_with_reaction,
+             sum(drug_count) AS total_drugs
+      FROM flattened;
+    odd_sql: |
+      SELECT count(*) AS row_count,
+             min(receivedate) AS first_receivedate,
+             max(receivedate) AS last_receivedate,
+             string_agg(safetyreportid, ',' ORDER BY receivedate, safetyreportid) AS report_ids,
+             count(*) FILTER (WHERE first_drug IS NOT NULL) AS reports_with_drug,
+             count(*) FILTER (WHERE first_reaction IS NOT NULL) AS reports_with_reaction,
+             sum(drug_count) AS total_drugs
+      FROM odd.openfda_drug_event_reports.latest.drug_event_reports;
+    compare: exact
+    order_by:
+    - row_count
+release:
+  latest:
+    method: static-openfda-api-sample
+    url: https://api.fda.gov/drug/event.json
+discovery:
+  namespace: odd.openfda_drug_event_reports.latest
+  discover_sql: |
+    SELECT 'drug_event_reports' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(results) AS report
+              FROM read_json_auto(''https://api.fda.gov/drug/event.json?sort=receivedate:asc&limit=5'')
+            ), flattened AS (
+              SELECT report.safetyreportid AS safetyreportid,
+                     report.safetyreportversion AS safetyreportversion,
+                     report.receivedate AS receivedate,
+                     report.receiptdate AS receiptdate,
+                     report.serious AS serious,
+                     report.seriousnessdeath AS seriousnessdeath,
+                     report.seriousnesshospitalization AS seriousnesshospitalization,
+                     report.occurcountry AS occurcountry,
+                     report.primarysourcecountry AS primarysourcecountry,
+                     report.patient.patientsex AS patient_sex,
+                     report.patient.patientonsetage AS patient_onset_age,
+                     report.patient.patientonsetageunit AS patient_onset_age_unit,
+                     report.patient.drug[1].medicinalproduct AS first_drug,
+                     report.patient.drug[1].drugcharacterization AS first_drug_characterization,
+                     report.patient.reaction[1].reactionmeddrapt AS first_reaction,
+                     len(report.patient.drug) AS drug_count,
+                     len(report.patient.reaction) AS reaction_count
+              FROM raw
+            )
+            SELECT *
+            FROM flattened
+            ORDER BY receivedate, safetyreportid' AS path;
