@@ -1,0 +1,88 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: artic.artworks
+name: Art Institute of Chicago public API artworks
+status: candidate
+source_type: other
+authority: Art Institute of Chicago (official public collection API at api.artic.edu)
+license_url: https://api.artic.edu/docs/
+attribution: Art Institute of Chicago API (api.artic.edu), CC0 1.0. The description field is CC BY 4.0 and is not exposed by this facade; see https://www.artic.edu/terms.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: artworks
+  ref: odd.artic.latest.artworks
+  description: Art Institute of Chicago collection artworks flattened from the API data[] envelope. One row is one artwork record (accession number, title, artist, date range, place of origin, department, public-domain flag) in a fixed bounded smoke sample of six well-known paintings selected by explicit ids=.
+  columns_hint:
+    id: AIC artwork id; the API key used by ids= and /artworks/{id}.
+    main_reference_number: Museum accession number such as 1926.224.
+    title: Artwork title as displayed by the museum.
+    artist_id: AIC agent id of the primary artist.
+    artist_title: Primary artist display name.
+    date_start: Earliest year of the artwork date range (BIGINT; negative for BCE).
+    date_end: Latest year of the artwork date range (BIGINT).
+    place_of_origin: Place the artwork was made, as free text.
+    department_title: Curatorial department that holds the artwork.
+    is_public_domain: True when AIC marks the artwork and its image as public domain.
+  ask_for:
+  - artwork ids, or search terms / artist / department for a direct search read
+  - which API fields to request with fields=
+  - result limit and ordering
+  warnings:
+  - The facade is a fixed bounded smoke sample (six artwork ids) until ODD supports parameterized API table arguments; other artworks need a direct read with ids= or the search endpoint.
+  - 'The collection holds about 133,000 artworks and pages max out at limit=100; listing everything needs 1,300+ requests, so never page the full collection through DuckDB.'
+  - The public API is rate-limited; keep direct reads to one page per query.
+  - The description field is CC BY 4.0 (all other fields are CC0); do not request description unless attribution is carried with the data.
+  - 'The API answers HEAD with 405 and GET with 200; DuckDB 2.0.0 httpfs reads it today, but a stricter HEAD probe would break the facade.'
+  - Default API listing order is not guaranteed stable; always ORDER BY id.
+  - 'Smoke sample: the fixed ids= query returned 6 rows on 2026-12-13, ids 6565 (American Gothic) through 111628 (Nighthawks); four rows are public domain.'
+  validations:
+  - id: odd.artic.latest.artworks
+    description: Compare the fixed six-artwork AIC sample (works dated 1880 or later) through direct httpfs read_json_auto plus unnest and the ODD flattened facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT d.id, d.main_reference_number, d.title, d.artist_title, d.date_start, d.department_title, d.is_public_domain
+      FROM (
+        SELECT unnest(data) AS d
+        FROM read_json_auto('https://api.artic.edu/api/v1/artworks?ids=27992,111628,28560,6565,16568,20684&fields=id,title,artist_title,artist_id,date_start,date_end,department_title,is_public_domain,main_reference_number,place_of_origin&limit=10')
+      )
+      WHERE d.date_start >= 1880
+      ORDER BY d.id
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id, main_reference_number, title, artist_title, date_start, department_title, is_public_domain
+      FROM odd.artic.latest.artworks
+      WHERE date_start >= 1880
+      ORDER BY id
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - id
+    limit: 10
+release:
+  latest:
+    method: static-artic-api-sample
+    url: https://api.artic.edu/api/v1/artworks
+discovery:
+  namespace: odd.artic.latest
+  discover_sql: |
+    SELECT 'artworks' AS name,
+           'sql' AS reader,
+           'SELECT d.id AS id,
+                   d.main_reference_number AS main_reference_number,
+                   d.title AS title,
+                   d.artist_id AS artist_id,
+                   d.artist_title AS artist_title,
+                   d.date_start AS date_start,
+                   d.date_end AS date_end,
+                   d.place_of_origin AS place_of_origin,
+                   d.department_title AS department_title,
+                   d.is_public_domain AS is_public_domain
+            FROM (
+              SELECT unnest(data) AS d
+              FROM read_json_auto(''https://api.artic.edu/api/v1/artworks?ids=27992,111628,28560,6565,16568,20684&fields=id,title,artist_title,artist_id,date_start,date_end,department_title,is_public_domain,main_reference_number,place_of_origin&limit=10'')
+            )' AS path;
