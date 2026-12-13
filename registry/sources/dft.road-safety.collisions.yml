@@ -1,0 +1,96 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: dft.road-safety.collisions
+name: UK DfT Road Safety Data (STATS19) collisions, last 5 years CSV
+status: candidate
+source_type: other
+authority: UK Department for Transport (DfT), Road Safety Data (STATS19 police-reported personal-injury road collisions, Great Britain)
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: 'Contains public sector information licensed under the Open Government Licence v3.0. Source: Department for Transport, Road Safety Data (STATS19).'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: collisions
+  ref: odd.dft_road_safety.latest.collisions
+  description: DfT STATS19 collision file for the latest five published years (currently 2021 to 2025), read from the official uncompressed CSV on data.dft.gov.uk. One row is one police-reported road collision in Great Britain involving at least one personal injury, with OSGB36 and WGS84 location, police force, severity, vehicle and casualty counts, date and time, local authority, road class, speed limit, junction, light, weather, and road surface codes.
+  columns_hint:
+    collision_index: VARCHAR unique collision identifier (year + police force + reference); join key to the STATS19 vehicle and casualty files.
+    collision_year: BIGINT year of the collision.
+    collision_ref_no: VARCHAR police force reference number within the year.
+    location_easting_osgr: BIGINT OSGB36 British National Grid easting in metres; NULL when not recorded.
+    location_northing_osgr: BIGINT OSGB36 British National Grid northing in metres; NULL when not recorded.
+    longitude: DOUBLE WGS84 longitude.
+    latitude: DOUBLE WGS84 latitude.
+    police_force: BIGINT coded police force (1 = Metropolitan Police); decode with the DfT data guide.
+    collision_severity: BIGINT coded severity, 1 = fatal, 2 = serious, 3 = slight.
+    number_of_vehicles: BIGINT number of vehicles involved.
+    number_of_casualties: BIGINT number of casualties.
+    date: DATE of the collision.
+    day_of_week: BIGINT coded day of week, 1 = Sunday through 7 = Saturday.
+    time: TIME of the collision (local time).
+    local_authority_ons_district: VARCHAR ONS local authority district code such as E09000001.
+    local_authority_highway: VARCHAR ONS code of the highway authority.
+    first_road_class: BIGINT coded class of the first road (motorway, A, B, C, unclassified).
+    first_road_number: BIGINT number of the first road; 0 when unclassified.
+    road_type: BIGINT coded road type (roundabout, one way, dual or single carriageway).
+    speed_limit: BIGINT speed limit in mph; -1 when missing.
+    junction_detail: BIGINT coded junction type.
+    light_conditions: BIGINT coded light conditions.
+    weather_conditions: BIGINT coded weather conditions.
+    road_surface_conditions: BIGINT coded road surface conditions.
+    urban_or_rural_area: BIGINT coded urban (1) or rural (2) area.
+    lsoa_of_accident_location: VARCHAR 2011 Lower Layer Super Output Area code of the collision location (England and Wales only).
+    enhanced_severity_collision: BIGINT flag that severity was recorded with an injury-based reporting system (CRASH or COPA).
+    collision_adjusted_severity_serious: DOUBLE DfT probability-weighted adjustment that the collision is serious, for comparisons across reporting systems.
+    collision_adjusted_severity_slight: DOUBLE DfT probability-weighted adjustment that the collision is slight.
+  ask_for:
+  - collision_year window
+  - police force or local authority filter
+  - collision severity
+  - road class or speed limit
+  - limit and ordering
+  warnings:
+  - Most columns are integer codes; decode them with the DfT Road Safety Open Data Guide (XLSX) or a hand-coded lookup. A coded value of -1 means missing or out of range.
+  - The last-5-years file is replaced each September with the newest final year added and the oldest year dropped, so results drift across releases. Per-year files (dft-road-casualty-statistics-collision-<year>.csv) and a 1979-latest file exist but are not exposed here.
+  - About 98 MB uncompressed CSV with no compression; a full scan downloads the whole file and takes about 20 to 40 seconds. Filter on collision_year and police_force.
+  - Severity reporting changed as police forces moved to injury-based systems (CRASH, COPA); use the collision_adjusted_severity_* columns for comparisons over time rather than raw collision_severity.
+  - The host answers HTTP HEAD with 405 Method Not Allowed and ignores Range requests; DuckDB 2.0.0 httpfs falls back to a full GET and reads the file. The network test is a canary for a future httpfs change that makes the HEAD 405 fatal.
+  - Sibling STATS19 vehicle and casualty files join on collision_index and are not exposed by this source yet.
+  - 'Smoke sample: 513,801 rows, 513,801 distinct collision_index, collision_year 2021 to 2025, date 2021-01-01 to 2025-12-31 on 2026-12-13; per year 2021 101,087 / 2022 106,004 / 2023 104,258 / 2024 100,927 / 2025 101,525.'
+  validations:
+  - id: odd.dft_road_safety.latest.collisions
+    description: Compare the first five fatal 2024 Metropolitan Police collisions through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT collision_index, date, police_force, collision_severity, number_of_vehicles, number_of_casualties, speed_limit
+      FROM read_csv_auto('https://data.dft.gov.uk/road-accidents-safety-data/dft-road-casualty-statistics-collision-last-5-years.csv')
+      WHERE collision_year = 2024 AND police_force = 1 AND collision_severity = 1
+      ORDER BY collision_index
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT collision_index, date, police_force, collision_severity, number_of_vehicles, number_of_casualties, speed_limit
+      FROM odd.dft_road_safety.latest.collisions
+      WHERE collision_year = 2024 AND police_force = 1 AND collision_severity = 1
+      ORDER BY collision_index
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - collision_index
+    limit: 5
+release:
+  latest:
+    method: static-csv
+    url: https://data.dft.gov.uk/road-accidents-safety-data/dft-road-casualty-statistics-collision-last-5-years.csv
+discovery:
+  namespace: odd.dft_road_safety.latest
+  discover_sql: |
+    SELECT 'collisions' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.dft.gov.uk/road-accidents-safety-data/dft-road-casualty-statistics-collision-last-5-years.csv' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
