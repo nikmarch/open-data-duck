@@ -1,0 +1,66 @@
+# name: test/sql/sources/eia_opendata_bulk_network.test
+# description: eia.opendata.bulk source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Each bulk ZIP holds one NDJSON member with series rows and category-tree rows.
+# The facades are source-controlled SQL readers over read_json with pinned
+# columns that drop the category rows.
+query I
+SELECT count(*) = 3
+FROM odd.tables
+WHERE table_reference IN (
+  'odd.eia_bulk.latest.natural_gas_series',
+  'odd.eia_bulk.latest.petroleum_series',
+  'odd.eia_bulk.latest.seds_series'
+)
+  AND reader = 'sql';
+----
+true
+
+# EIA rewrites the ZIPs in place, so assert shape and key invariants rather
+# than literal values. NG is the smallest archive (about 4.6 MB).
+query I
+SELECT count(*) = 5
+   AND count(DISTINCT series_id) = 5
+   AND count(*) FILTER (WHERE series_id LIKE 'NG.%') = 5
+   AND count(*) FILTER (WHERE f IN ('A', 'Q', 'M', 'W', 'D')) = 5
+   AND count(*) FILTER (WHERE units IS NOT NULL) = 5
+FROM (
+  SELECT series_id, f, units
+  FROM odd.eia_bulk.latest.natural_gas_series
+  WHERE copyright = 'None'
+  ORDER BY series_id
+  LIMIT 5
+);
+----
+true
+
+# The nested data array unnests into [period, value] observations.
+query I
+SELECT count(*) > 100
+   AND count(*) FILTER (WHERE length(d->>0) = 6) = count(*)
+FROM (
+  SELECT unnest(data) AS d
+  FROM odd.eia_bulk.latest.natural_gas_series
+  WHERE series_id = 'NG.N9070US2.M'
+);
+----
+true
+
+query I
+SELECT count(*) = 5
+   AND count(*) FILTER (WHERE series_id LIKE 'SEDS.%' AND f = 'A') = 5
+FROM (
+  SELECT series_id, f
+  FROM odd.eia_bulk.latest.seds_series
+  ORDER BY series_id
+  LIMIT 5
+);
+----
+true
