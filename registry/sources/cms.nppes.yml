@@ -1,0 +1,254 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cms.nppes
+name: CMS NPPES NPI Downloadable File (weekly incremental V2)
+status: candidate
+source_type: other
+authority: Centers for Medicare & Medicaid Services (CMS), National Plan and Provider Enumeration System (NPPES)
+license_url: https://www.cms.gov/medicare/regulations-guidance/administrative-simplification/data-dissemination
+attribution: Credit "CMS National Plan and Provider Enumeration System (NPPES) NPI Downloadable File, weekly update <release>, accessed <date>". NPPES data are U.S. Government works that CMS discloses under FOIA and the e-FOIA amendments, with no charge, key, or registration.
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: npidata
+  ref: odd.cms_nppes.latest.npidata
+  description: NPPES weekly incremental main provider file. One row per National Provider Identifier (NPI) that was newly enumerated, updated, deactivated, or reactivated during the weekly window, with entity type, provider or organization name, mailing and practice location address, enumeration and update dates, deactivation status, sex code, authorized official, and up to 15 taxonomy (specialty) codes. 330 columns.
+  columns_hint:
+    NPI: Ten-digit National Provider Identifier; unique within one weekly file and the join key to every other NPPES table and to other CMS NPI-keyed sources.
+    Entity Type Code: 1 = individual provider, 2 = organization; empty for deactivated NPIs.
+    Replacement NPI: NPI that replaces this one, when CMS issued a replacement.
+    Provider Organization Name (Legal Business Name): Legal business name for Entity Type 2 organizations.
+    Provider Last Name (Legal Name): Legal last name for Entity Type 1 individuals.
+    Provider First Name: First name for Entity Type 1 individuals.
+    Provider Credential Text: Free-text credential such as MD, DO, NP, or RN.
+    Provider Business Practice Location Address City Name: Primary practice location city.
+    Provider Business Practice Location Address State Name: Primary practice location state, usually a two-letter code.
+    Provider Business Practice Location Address Postal Code: Primary practice location ZIP or ZIP+4 without a hyphen.
+    Provider Enumeration Date: Date the NPI was issued as an MM/DD/YYYY string.
+    Last Update Date: Date the NPI record was last updated as an MM/DD/YYYY string.
+    NPI Deactivation Date: Deactivation date as an MM/DD/YYYY string; empty when active.
+    NPI Reactivation Date: Reactivation date as an MM/DD/YYYY string; empty unless reactivated.
+    Provider Sex Code: M or F for individuals; empty for organizations.
+    Healthcare Provider Taxonomy Code_1: First taxonomy (specialty) code; the file repeats taxonomy columns _1 through _15.
+    Healthcare Provider Primary Taxonomy Switch_1: Y when Healthcare Provider Taxonomy Code_1 is the primary taxonomy; repeated _1 through _15.
+  ask_for:
+  - state, city, or postal code of the practice location
+  - taxonomy code or specialty
+  - entity type (1 individual, 2 organization)
+  - organization or provider name, or a specific NPI
+  - whether deactivated NPIs (empty Entity Type Code, non-empty NPI Deactivation Date) should be included
+  - weekly release to pin, such as 113026_120626, or latest
+  - limit
+  warnings:
+  - This facade reads the weekly incremental ZIP (about 6 MB), not the full roster. One weekly file holds only the NPIs added, updated, deactivated, or reactivated in that week, roughly 30,000 rows.
+  - The full monthly file (about 1.1 GB compressed) is not exposed yet. download.cms.gov currently serves two different builds of the monthly ZIP behind the same URL with different ETags and sizes, so DuckDB range reads fail with HTTP 416 or an ETag-changed error. Download the monthly ZIP locally for full-roster work.
+  - latest is resolved from the newest weekly link on https://download.cms.gov/nppes/NPI_Files.html. CMS removes weekly files after about five weeks, so pinned weekly releases go stale.
+  - Column names contain spaces, parentheses, and hyphens and must be double-quoted exactly.
+  - All columns are read as VARCHAR. Dates are MM/DD/YYYY strings; cast with strptime(..., '%m/%d/%Y').
+  - Taxonomy is a wide repeated set of Healthcare Provider Taxonomy Code_1 through _15 and Primary Taxonomy Switch_1 through _15; unpivot it for specialty queries.
+  - Rows name individual providers and their practice addresses. The data is public by law, but prefer aggregating by state or taxonomy over listing individuals.
+  - Employer Identification Number (EIN) is redacted by CMS.
+  validations:
+  - id: odd.cms_nppes.latest.npidata
+    description: Compare the first five NPIs in the latest NPPES weekly main provider file through direct zipfs CSV SQL and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - NPI
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE cms_nppes_weekly_zip = (
+        SELECT 'zip://https://download.cms.gov/nppes/NPPES_Data_Dissemination_'
+               || max_by(w, substr(split_part(w, '_', 2), 5, 2) || substr(split_part(w, '_', 2), 1, 4))
+               || '_Weekly_V2.zip'
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'NPPES_Data_Dissemination_([0-9]{6}_[0-9]{6})_Weekly_V2[.]zip', 1)) AS w
+          FROM read_text('https://download.cms.gov/nppes/NPI_Files.html')
+        )
+      );
+      SELECT "NPI", "Entity Type Code", "Healthcare Provider Taxonomy Code_1", "Provider Enumeration Date"
+      FROM read_csv(getvariable('cms_nppes_weekly_zip') || '/npidata_pfile_????????-????????.csv',
+                    header = true, all_varchar = true)
+      ORDER BY "NPI"
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "NPI", "Entity Type Code", "Healthcare Provider Taxonomy Code_1", "Provider Enumeration Date"
+      FROM odd.cms_nppes.latest.npidata
+      ORDER BY "NPI"
+      LIMIT 5;
+- id: practice_locations
+  ref: odd.cms_nppes.latest.practice_locations
+  description: NPPES weekly practice location file. One row per non-primary (secondary) practice location reported for an NPI in the weekly window; an NPI can have several rows.
+  columns_hint:
+    NPI: National Provider Identifier; join key to npidata.NPI.
+    Provider Secondary Practice Location Address- Address Line 1: First address line of the secondary practice location.
+    Provider Secondary Practice Location Address - City Name: Secondary practice location city.
+    Provider Secondary Practice Location Address - State Name: Secondary practice location state.
+    Provider Secondary Practice Location Address - Postal Code: Secondary practice location ZIP or ZIP+4 without a hyphen.
+  ask_for:
+  - NPI or NPI list from npidata
+  - state or city of the secondary location
+  - limit
+  warnings:
+  - Weekly incremental file only; see npidata warnings about the weekly window and five-week retention.
+  - "Header text is irregular: 'Address- Address Line 1' has no space before the hyphen and 'Address-  Address Line 2' has two spaces after it. Copy column names exactly."
+  - All columns are read as VARCHAR.
+  validations:
+  - id: odd.cms_nppes.latest.practice_locations
+    description: Compare row and distinct-NPI counts of the latest NPPES weekly practice location file through direct zipfs CSV SQL and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE cms_nppes_weekly_zip = (
+        SELECT 'zip://https://download.cms.gov/nppes/NPPES_Data_Dissemination_'
+               || max_by(w, substr(split_part(w, '_', 2), 5, 2) || substr(split_part(w, '_', 2), 1, 4))
+               || '_Weekly_V2.zip'
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'NPPES_Data_Dissemination_([0-9]{6}_[0-9]{6})_Weekly_V2[.]zip', 1)) AS w
+          FROM read_text('https://download.cms.gov/nppes/NPI_Files.html')
+        )
+      );
+      SELECT count(*) AS row_count, count(DISTINCT "NPI") AS npi_count
+      FROM read_csv(getvariable('cms_nppes_weekly_zip') || '/pl_pfile_????????-????????.csv',
+                    header = true, all_varchar = true);
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count, count(DISTINCT "NPI") AS npi_count
+      FROM odd.cms_nppes.latest.practice_locations;
+- id: other_names
+  ref: odd.cms_nppes.latest.other_names
+  description: NPPES weekly other organization name file. One row per additional other name (such as a doing-business-as or former legal name) of an Entity Type 2 organization NPI in the weekly window.
+  columns_hint:
+    NPI: National Provider Identifier; join key to npidata.NPI.
+    Provider Other Organization Name: Additional organization name.
+    Provider Other Organization Name Type Code: Name type code (3 = doing business as, 4 = former legal business name, 5 = other name).
+    Created Date: Date the other name was recorded as an MM/DD/YYYY string.
+  ask_for:
+  - organization NPI or name fragment
+  - name type code
+  - limit
+  warnings:
+  - Weekly incremental file only; see npidata warnings about the weekly window and five-week retention.
+  - All columns are read as VARCHAR; Created Date is an MM/DD/YYYY string.
+  validations:
+  - id: odd.cms_nppes.latest.other_names
+    description: Compare row and distinct-NPI counts of the latest NPPES weekly other name file through direct zipfs CSV SQL and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE cms_nppes_weekly_zip = (
+        SELECT 'zip://https://download.cms.gov/nppes/NPPES_Data_Dissemination_'
+               || max_by(w, substr(split_part(w, '_', 2), 5, 2) || substr(split_part(w, '_', 2), 1, 4))
+               || '_Weekly_V2.zip'
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'NPPES_Data_Dissemination_([0-9]{6}_[0-9]{6})_Weekly_V2[.]zip', 1)) AS w
+          FROM read_text('https://download.cms.gov/nppes/NPI_Files.html')
+        )
+      );
+      SELECT count(*) AS row_count, count(DISTINCT "NPI") AS npi_count
+      FROM read_csv(getvariable('cms_nppes_weekly_zip') || '/othername_pfile_????????-????????.csv',
+                    header = true, all_varchar = true);
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count, count(DISTINCT "NPI") AS npi_count
+      FROM odd.cms_nppes.latest.other_names;
+- id: endpoints
+  ref: odd.cms_nppes.latest.endpoints
+  description: NPPES weekly endpoint file. One row per electronic health information exchange endpoint (Direct messaging address, FHIR URL, and similar) reported for an NPI in the weekly window, with use, content type, and affiliation.
+  columns_hint:
+    NPI: National Provider Identifier; join key to npidata.NPI.
+    Endpoint Type: Endpoint type code such as DIRECT, FHIR, or REST.
+    Endpoint: Endpoint value, such as a Direct address or URL.
+    Use Code: Endpoint use code such as DIRECT or HIE.
+    Affiliation Legal Business Name: Legal business name of the affiliated organization, when reported.
+    Affiliation Address State: State of the affiliated organization address.
+  ask_for:
+  - NPI or NPI list from npidata
+  - endpoint type or use code
+  - affiliation state or organization
+  - limit
+  warnings:
+  - Weekly incremental file only; see npidata warnings about the weekly window and five-week retention.
+  - Endpoint values are provider-supplied and may include personal Direct addresses; aggregate rather than list them.
+  - All columns are read as VARCHAR.
+  validations:
+  - id: odd.cms_nppes.latest.endpoints
+    description: Compare row and distinct-NPI counts of the latest NPPES weekly endpoint file through direct zipfs CSV SQL and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE cms_nppes_weekly_zip = (
+        SELECT 'zip://https://download.cms.gov/nppes/NPPES_Data_Dissemination_'
+               || max_by(w, substr(split_part(w, '_', 2), 5, 2) || substr(split_part(w, '_', 2), 1, 4))
+               || '_Weekly_V2.zip'
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'NPPES_Data_Dissemination_([0-9]{6}_[0-9]{6})_Weekly_V2[.]zip', 1)) AS w
+          FROM read_text('https://download.cms.gov/nppes/NPI_Files.html')
+        )
+      );
+      SELECT count(*) AS row_count, count(DISTINCT "NPI") AS npi_count
+      FROM read_csv(getvariable('cms_nppes_weekly_zip') || '/endpoint_pfile_????????-????????.csv',
+                    header = true, all_varchar = true);
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count, count(DISTINCT "NPI") AS npi_count
+      FROM odd.cms_nppes.latest.endpoints;
+release:
+  latest:
+    method: html-listing
+    url: https://download.cms.gov/nppes/NPI_Files.html
+    # Weekly links are named NPPES_Data_Dissemination_<MMDDYY>_<MMDDYY>_Weekly_V2.zip.
+    # Order by the start date rewritten as YYMMDD so year boundaries sort correctly.
+    resolve_sql: |
+      SELECT max_by(w, substr(split_part(w, '_', 2), 5, 2) || substr(split_part(w, '_', 2), 1, 4)) AS release
+      FROM (
+        SELECT unnest(regexp_extract_all(content, 'NPPES_Data_Dissemination_([0-9]{6}_[0-9]{6})_Weekly_V2[.]zip', 1)) AS w
+        FROM read_text('https://download.cms.gov/nppes/NPI_Files.html')
+      );
+  pinned:
+    duckdb_setting: cms_nppes_weekly_release
+    example: '113026_120626'
+discovery:
+  namespace: odd.cms_nppes.latest
+  # Member names embed the coverage window (npidata_pfile_20261130-20261206.csv), so
+  # each table globs its member and the ????????-???????? shape excludes *_fileheader.csv.
+  discover_sql: |
+    SELECT name,
+           'read_csv' AS reader,
+           'zip://https://download.cms.gov/nppes/NPPES_Data_Dissemination_{release}_Weekly_V2.zip/'
+             || member || '_pfile_????????-????????.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options
+    FROM (VALUES ('npidata', 'npidata', 1),
+                 ('practice_locations', 'pl', 2),
+                 ('other_names', 'othername', 3),
+                 ('endpoints', 'endpoint', 4)) AS t(name, member, position)
+    ORDER BY position;
