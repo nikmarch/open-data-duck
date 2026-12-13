@@ -25,7 +25,7 @@ def test_doaj_is_a_cc0_latest_csv_source() -> None:
     source = _source()
 
     assert source["status"] == "candidate"
-    assert source["source_type"] == "csv"
+    assert source["source_type"] == "other"
     assert source["license_url"] == "https://doaj.org/terms/"
     assert "CC0" in source["attribution"]
     assert "DOAJ" in source["authority"]
