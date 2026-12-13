@@ -1,0 +1,133 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ilo.ilostat
+name: ILO ILOSTAT data API CSV (indicator catalogue and unemployment rate)
+status: candidate
+source_type: other
+authority: International Labour Organization (ILO), Department of Statistics, ILOSTAT database via the official ILOSTAT data API (rplumber.ilo.org)
+license_url: https://www.ilo.org/rights-and-permissions
+attribution: "Source: International Labour Organization, ILOSTAT database, <indicator id>, accessed <date>. CC BY 4.0. ILO databases and datasets with their referential metadata are CC BY 4.0 as of 3 May 2023 (microdata excluded); the ILO name and logo may not be used to imply endorsement."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: indicator_catalog
+  ref: odd.ilostat.latest.indicator_catalog
+  description: Live ILOSTAT indicator table of contents. One row is one ILOSTAT indicator dataset (indicator x classification breakdown x frequency), such as UNE_DEAP_SEX_AGE_RT_A, with its labels, unit, coverage years, record counts, subject, and database. About 1,971 rows across 17 databases.
+  columns_hint:
+    id: Dataset id to pass to the ILOSTAT data endpoint (for example UNE_DEAP_SEX_AGE_RT_A); unique per row.
+    indicator: Indicator code without the frequency suffix (for example UNE_DEAP_SEX_AGE_RT).
+    indicator.label: Human-readable indicator name; the column name contains a dot, so double-quote it.
+    description.label: Indicator description; contains HTML markup.
+    freq: Frequency code, A (annual), Q (quarterly), or M (monthly).
+    classification: Classification breakdown codes such as SEX_AGE.
+    classif.labels: Human-readable classification labels.
+    unit_measure.label: Unit of measure label such as Percentage or Thousands.
+    data.start: BIGINT first year with data.
+    data.end: BIGINT last year with data, including projections for some indicators.
+    last.update: TIMESTAMP of the last upstream update; drifts daily.
+    n.records: BIGINT number of observations; drifts daily.
+    n.ref_area: BIGINT number of reference areas (countries and aggregates).
+    subject.label: Subject label such as Unemployment or Wages.
+    database: Database code.
+    database.label: Database name.
+  ask_for:
+  - topic keywords such as unemployment, wages, informality, working poverty, or SDG 8 indicators
+  - frequency (A, Q, or M)
+  warnings:
+  - Upstream column names contain dots; always double-quote them, for example "indicator.label".
+  - description.label contains HTML markup.
+  - The catalogue is the live API response with no versioned archive; n.records, n.records.all, and last.update drift daily, so keep them out of validation comparisons.
+  - The ILOSTAT API host answers HEAD with HTTP 405; DuckDB 2.0.0 httpfs falls back to a ranged GET. If a future httpfs stops falling back this becomes a GET-only connector blocker.
+  - Small table (about 1,971 rows); a full scan is safe.
+  validations:
+  - id: odd.ilostat.latest.indicator_catalog
+    description: Compare two stable indicator catalogue rows through direct httpfs read_csv and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT id, "indicator.label", freq, "data.start", "data.end"
+      FROM read_csv('https://rplumber.ilo.org/metadata/toc/indicator/?lang=en&format=.csv')
+      WHERE id IN ('EMP_TEMP_SEX_AGE_NB_A', 'UNE_DEAP_SEX_AGE_RT_A')
+      ORDER BY id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id, "indicator.label", freq, "data.start", "data.end"
+      FROM odd.ilostat.latest.indicator_catalog
+      WHERE id IN ('EMP_TEMP_SEX_AGE_NB_A', 'UNE_DEAP_SEX_AGE_RT_A')
+      ORDER BY id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - id
+    limit: 5
+- id: unemployment_rate_annual
+  ref: odd.ilostat.latest.unemployment_rate_annual
+  description: Fixed bounded sample of ILOSTAT indicator UNE_DEAP_SEX_AGE_RT_A (unemployment rate by sex and age, annual, national-reported). One row is one country (ref_area ISO3) x source survey x sex x age band (classif1) x year (time) unemployment rate in percent. The facade sample covers USA, DEU, and JPN for 2022 to 2024 (756 rows).
+  columns_hint:
+    ref_area: ISO 3166-1 alpha-3 country code (DEU, JPN, USA in the facade sample).
+    source: Survey source code such as BA:2242.
+    indicator: Indicator code UNE_DEAP_SEX_AGE_RT.
+    sex: Sex code SEX_T (total), SEX_M, or SEX_F.
+    classif1: Age band code such as AGE_YTHADULT_YGE15; several overlapping age breakdowns are present.
+    time: BIGINT reference year.
+    obs_value: DOUBLE unemployment rate in percent.
+    obs_status: Observation status flag.
+    note_classif: Classification notes.
+    note_indicator: Indicator notes.
+    note_source: Source notes.
+  ask_for:
+  - countries (ISO3), sex, age band, and year range
+  - for other topics or countries, an indicator id from indicator_catalog (the facade is a fixed sample)
+  warnings:
+  - "Fixed facade sample: indicator UNE_DEAP_SEX_AGE_RT_A, ref_area USA, DEU, JPN, years 2022 to 2024; other countries, years, or indicators need a direct read_csv against the ILOSTAT data API until parameterized facades exist."
+  - Always filter sex and classif1; several overlapping age breakdowns (5-year, youth/adult, aggregate) and sex totals are present, so unfiltered sums duplicate values.
+  - A country can have multiple source rows for the same year.
+  - Values follow national definitions; for cross-country comparison ILO recommends the modelled estimates indicator UNE_2EAP_SEX_AGE_RT_A.
+  - The ILOSTAT API host answers HEAD with HTTP 405; DuckDB 2.0.0 httpfs falls back to a ranged GET. If a future httpfs stops falling back this becomes a GET-only connector blocker.
+  validations:
+  - id: odd.ilostat.latest.unemployment_rate_annual
+    description: Compare total 15+ unemployment rates for DEU, JPN, and USA 2022 to 2024 through direct httpfs read_csv and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT ref_area, indicator, sex, classif1, time, obs_value
+      FROM read_csv('https://rplumber.ilo.org/data/indicator/?id=UNE_DEAP_SEX_AGE_RT_A&ref_area=USA+DEU+JPN&timefrom=2022&timeto=2024&format=.csv')
+      WHERE sex = 'SEX_T' AND classif1 = 'AGE_YTHADULT_YGE15'
+      ORDER BY ref_area, time
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ref_area, indicator, sex, classif1, time, obs_value
+      FROM odd.ilostat.latest.unemployment_rate_annual
+      WHERE ref_area IN ('DEU', 'JPN', 'USA') AND sex = 'SEX_T' AND classif1 = 'AGE_YTHADULT_YGE15' AND time BETWEEN 2022 AND 2024
+      ORDER BY ref_area, time
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - ref_area
+    - time
+    limit: 10
+release:
+  latest:
+    method: live-api-csv
+    url: https://rplumber.ilo.org/metadata/toc/indicator/?lang=en&format=.csv
+discovery:
+  namespace: odd.ilostat.latest
+  discover_sql: |
+    SELECT 'indicator_catalog' AS name,
+           'read_csv' AS reader,
+           'https://rplumber.ilo.org/metadata/toc/indicator/?lang=en&format=.csv' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'unemployment_rate_annual' AS name,
+           'read_csv' AS reader,
+           'https://rplumber.ilo.org/data/indicator/?id=UNE_DEAP_SEX_AGE_RT_A&ref_area=USA+DEU+JPN&timefrom=2022&timeto=2024&format=.csv' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
