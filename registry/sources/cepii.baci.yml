@@ -1,0 +1,167 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cepii.baci
+name: CEPII BACI world bilateral trade by HS6 product
+status: candidate
+source_type: other
+authority: CEPII (Centre d'Etudes Prospectives et d'Informations Internationales), French public research centre attached to the Prime Minister's office
+license_url: https://www.etalab.gouv.fr/wp-content/uploads/2018/11/open-licence.pdf
+attribution: "Source: CEPII, BACI (version 202601), Etalab Open Licence 2.0. Gaulier, G. and Zignago, S. (2010) BACI: International Trade Database at the Product-Level. The 1994-2007 Version. CEPII Working Paper N°2010-23. Mention the BACI version and any changes you make."
+requirements:
+  duckdb_extensions:
+  - name: zipfs
+    repository: community
+tables:
+- id: trade_flows
+  ref: odd.cepii_baci.latest.trade_flows
+  description: BACI reconciled bilateral trade flows for 2024 in the HS 2022 nomenclature (BACI_HS22_Y2024_V202601.csv). One row is one year x exporter x importer x HS 6-digit product, with the FOB value in thousands of current USD and the quantity in metric tons (11,250,411 rows, 226 exporters).
+  columns_hint:
+    t: Year (INTEGER), 2024 for this table.
+    i: Exporter as a BACI numeric country code (INTEGER, ISO 3166 numeric-like, for example 251 = France, 842 = USA). Join to country_codes.country_code.
+    j: Importer as a BACI numeric country code (INTEGER). Join to country_codes.country_code.
+    k: HS 2022 6-digit product code kept as VARCHAR so chapters 01-09 keep their leading zero (for example '270900' crude petroleum). Join to product_codes.code.
+    v: Trade value in thousands of current USD (FOB, reconciled from exporter and importer reports), DOUBLE.
+    q: Quantity in metric tons, DOUBLE; NULL when no quantity is reported (364,215 rows in 2024).
+  ask_for:
+  - exporter and importer countries (BACI numeric codes; look them up in country_codes)
+  - HS 6-digit product or chapter prefix (filter k with LIKE '27%' for a chapter)
+  - whether the pinned 2024 HS22 year is enough, or another year / HS revision is needed
+  - limit
+  warnings:
+  - Values are in thousands of USD, not USD; quantities are metric tons and can be NULL.
+  - "The facade is pinned to BACI version V202601, HS 2022 nomenclature, year 2024: member BACI_HS22_Y2024_V202601.csv inside the 301 MB BACI_HS22_V202601.zip."
+  - One year is about 11M rows streamed through community zipfs over HTTP range requests; a filtered cold read takes about 25 seconds. Always filter by exporter, importer, or product.
+  - Other years (HS92 back to 1995) and other HS revisions are separate ZIP archives and are not exposed yet. Do not union HS92 and HS22 product codes without a concordance.
+  - i and j are BACI numeric country codes, not ISO3; join to odd.cepii_baci.latest.country_codes for names and ISO codes.
+  - CEPII replaces the archive when a new BACI version ships and old version URLs may disappear; the pinned V202601 URL then needs a registry refresh.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  validations:
+  - id: odd.cepii_baci.latest.trade_flows
+    description: Compare France (251) exports of crude petroleum (HS 270900) to the USA (842) in BACI 2024 through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release: V202601
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT t, i, j, k, v, q
+      FROM read_csv('zip://https://www.cepii.fr/DATA_DOWNLOAD/baci/data/BACI_HS22_V202601.zip/BACI_HS22_Y2024_V202601.csv',
+                    header = true,
+                    columns = {'t': 'INTEGER', 'i': 'INTEGER', 'j': 'INTEGER', 'k': 'VARCHAR', 'v': 'DOUBLE', 'q': 'DOUBLE'})
+      WHERE i = 251 AND j = 842 AND k = '270900'
+      ORDER BY k
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT t, i, j, k, v, q
+      FROM odd.cepii_baci.latest.trade_flows
+      WHERE i = 251 AND j = 842 AND k = '270900'
+      ORDER BY k
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - k
+    limit: 5
+- id: country_codes
+  ref: odd.cepii_baci.latest.country_codes
+  description: BACI country code list for version V202601 (country_codes_V202601.csv). One row is one BACI numeric country code with its name and ISO 3166 alpha-2/alpha-3 codes (238 rows).
+  columns_hint:
+    country_code: BACI numeric country code (INTEGER), the key used by trade_flows.i and trade_flows.j.
+    country_name: Country or territory name, for example France.
+    country_iso2: ISO 3166 alpha-2 code such as FR; can be NULL for historical or grouped codes.
+    country_iso3: ISO 3166 alpha-3 code such as FRA.
+  ask_for:
+  - country name or ISO code to look up
+  warnings:
+  - BACI codes are ISO 3166 numeric-like but not identical (for example France is 251 and the USA is 842), so always join through this table instead of assuming ISO numeric codes.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  validations:
+  - id: odd.cepii_baci.latest.country_codes
+    description: Compare the France and USA rows of the BACI V202601 country code list through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release: V202601
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT country_code, country_name, country_iso2, country_iso3
+      FROM read_csv('zip://https://www.cepii.fr/DATA_DOWNLOAD/baci/data/BACI_HS22_V202601.zip/country_codes_V202601.csv',
+                    header = true, quote = '"', escape = '"',
+                    columns = {'country_code': 'INTEGER', 'country_name': 'VARCHAR', 'country_iso2': 'VARCHAR', 'country_iso3': 'VARCHAR'})
+      WHERE country_code IN (251, 842)
+      ORDER BY country_code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT country_code, country_name, country_iso2, country_iso3
+      FROM odd.cepii_baci.latest.country_codes
+      WHERE country_code IN (251, 842)
+      ORDER BY country_code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - country_code
+    limit: 5
+- id: product_codes
+  ref: odd.cepii_baci.latest.product_codes
+  description: BACI HS 2022 product list for version V202601 (product_codes_HS22_V202601.csv). One row is one HS 6-digit product code with its English description (5,609 rows).
+  columns_hint:
+    code: HS 2022 6-digit product code kept as VARCHAR with leading zeros, the key used by trade_flows.k.
+    description: "English product description, for example 'Horses: live, pure-bred breeding animals'."
+  ask_for:
+  - product keyword or HS code prefix
+  warnings:
+  - Descriptions use doubled double-quotes inside quoted fields (for example "split-system"); the facade pins quote and escape to '"' because DuckDB's sniffer otherwise fails on line 4292.
+  - Codes are HS 2022 only; HS92/96/02/07/12/17 revisions use different product lists.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  validations:
+  - id: odd.cepii_baci.latest.product_codes
+    description: Compare the HS 2709 crude petroleum product rows of the BACI HS22 V202601 product list through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release: V202601
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT code, description
+      FROM read_csv('zip://https://www.cepii.fr/DATA_DOWNLOAD/baci/data/BACI_HS22_V202601.zip/product_codes_HS22_V202601.csv',
+                    header = true, quote = '"', escape = '"',
+                    columns = {'code': 'VARCHAR', 'description': 'VARCHAR'})
+      WHERE code LIKE '2709%'
+      ORDER BY code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT code, description
+      FROM odd.cepii_baci.latest.product_codes
+      WHERE code LIKE '2709%'
+      ORDER BY code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - code
+    limit: 5
+release:
+  latest:
+    method: static-zip-member
+    url: https://www.cepii.fr/DATA_DOWNLOAD/baci/data/BACI_HS22_V202601.zip
+discovery:
+  namespace: odd.cepii_baci.latest
+  discover_sql: |
+    SELECT 'trade_flows' AS name,
+           'read_csv' AS reader,
+           'zip://https://www.cepii.fr/DATA_DOWNLOAD/baci/data/BACI_HS22_V202601.zip/BACI_HS22_Y2024_V202601.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"t":"INTEGER","i":"INTEGER","j":"INTEGER","k":"VARCHAR","v":"DOUBLE","q":"DOUBLE"}}' AS reader_options
+    UNION ALL
+    SELECT 'country_codes' AS name,
+           'read_csv' AS reader,
+           'zip://https://www.cepii.fr/DATA_DOWNLOAD/baci/data/BACI_HS22_V202601.zip/country_codes_V202601.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"quote":"\"","escape":"\"","columns":{"country_code":"INTEGER","country_name":"VARCHAR","country_iso2":"VARCHAR","country_iso3":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'product_codes' AS name,
+           'read_csv' AS reader,
+           'zip://https://www.cepii.fr/DATA_DOWNLOAD/baci/data/BACI_HS22_V202601.zip/product_codes_HS22_V202601.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"quote":"\"","escape":"\"","columns":{"code":"VARCHAR","description":"VARCHAR"}}' AS reader_options;
