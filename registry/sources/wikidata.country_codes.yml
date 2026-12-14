@@ -1,0 +1,70 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: wikidata.country_codes
+name: Wikidata sovereign state ISO 3166-1 codes via the Wikidata Query Service (SPARQL)
+status: candidate
+source_type: other
+authority: Wikimedia Foundation / Wikidata community, Wikidata Query Service v2 endpoint
+license_url: https://www.wikidata.org/wiki/Wikidata:Licensing
+attribution: 'Not required (CC0 1.0). Suggested: "Source: Wikidata (CC0), via Wikidata Query Service". Endpoint use follows the Wikimedia Terms of Use and the WDQS usage policy.'
+requirements:
+  duckdb_extensions:
+  - name: rdf
+    repository: community
+tables:
+- id: country_codes
+  ref: odd.wikidata.latest.country_codes
+  description: Wikidata sovereign states with ISO 3166-1 codes. One row per Wikidata item that is an instance of sovereign state (wd:Q6256) and has an ISO 3166-1 alpha-3 code (P298), with its entity URI, English label, ISO alpha-2 (P297), and alpha-3. About 200 rows; live crowd-edited data.
+  columns_hint:
+    item: Full Wikidata entity URI such as http://www.wikidata.org/entity/Q265.
+    itemLabel: English label of the item from the wikibase label service.
+    iso2: ISO 3166-1 alpha-2 code (Wikidata P297).
+    iso3: ISO 3166-1 alpha-3 code (Wikidata P298).
+  ask_for:
+  - Wikidata properties (P-ids) and entity class (Q-id) needed beyond the ISO 3166-1 codes
+  - label language (the facade uses English)
+  - whether to return the bare QID or the full entity URI
+  warnings:
+  - Live crowd-edited data; values can change between runs, so do not compare exact row counts.
+  - All columns are VARCHAR because read_sparql returns SPARQL bindings as text; cast numbers explicitly.
+  - Unbound SPARQL variables come back as empty strings, not NULL.
+  - Wikidata class membership is inconsistent, so do not treat this class query as a complete census of countries; it only includes wd:Q6256 items with a P298 code.
+  - Items with more than one P297 or P298 value would produce one row per combination; check iso3 uniqueness before using it as a key.
+  - The Wikidata Query Service enforces a 60-second timeout and rate limits; this facade is one fixed bounded SPARQL query. Use read_sparql directly for free-form SPARQL.
+  - The rdf extension v2.9.x bundles libcurl that only reads CA certificates from /etc/pki/tls/certs/ca-bundle.crt or /etc/ssl/cert.pem; on Debian/Ubuntu read_sparql fails with "Problem with the SSL CA cert" until a CA bundle exists at one of those paths.
+  validations:
+  - id: odd.wikidata.latest.country_codes
+    description: Compare a fixed four-country VALUES SPARQL query through direct rdf read_sparql against the ODD country_codes facade filtered in SQL.
+    release: latest
+    compare: exact
+    order_by:
+    - iso3
+    limit: 4
+    direct_sql: |
+      INSTALL rdf FROM community;
+      LOAD rdf;
+      SELECT item, itemLabel, iso2, iso3
+      FROM read_sparql(
+        'https://query-next.wikidata.org/sparql',
+        'SELECT ?item ?itemLabel ?iso2 ?iso3 WHERE { VALUES ?item { wd:Q265 wd:Q30 wd:Q183 wd:Q17 } ?item wdt:P297 ?iso2; wdt:P298 ?iso3 . SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } } ORDER BY ?iso3'
+      )
+      ORDER BY iso3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT item, itemLabel, iso2, iso3
+      FROM odd.wikidata.latest.country_codes
+      WHERE iso3 IN ('DEU', 'JPN', 'USA', 'UZB')
+      ORDER BY iso3;
+release:
+  latest:
+    method: live-sparql-endpoint
+    url: https://query-next.wikidata.org/sparql
+discovery:
+  namespace: odd.wikidata.latest
+  discover_sql: |
+    SELECT 'country_codes' AS name,
+           'sql' AS reader,
+           'SELECT item, itemLabel, iso2, iso3 FROM read_sparql(''https://query-next.wikidata.org/sparql'', ''SELECT ?item ?itemLabel ?iso2 ?iso3 WHERE { ?item wdt:P31 wd:Q6256 . ?item wdt:P297 ?iso2 . ?item wdt:P298 ?iso3 . SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } } ORDER BY ?iso3'')' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
