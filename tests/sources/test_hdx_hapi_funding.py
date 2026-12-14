@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import duckdb
+
+from odd.registry import load_registry
+
+
+REGISTRY_PATH = Path("registry/sources.yml")
+SOURCE_ID = "hdx_hapi.funding"
+NAMESPACE = "odd.hdx_hapi.latest"
+CSV_URL = (
+    "https://data.humdata.org/dataset/8c99db59-1d5e-4bff-b082-31c0bdbbf2af/resource/"
+    "a278bac3-52ca-44a0-b879-65ba0164fdec/download/hdx_hapi_funding_global.csv"
+)
+BLOCKED_TOKENS = {
+    "attach", "detach", "load", "install", "create", "drop", "alter", "insert", "update", "delete",
+    "copy", "export", "import", "call", "pragma", "set", "reset", "vacuum", "checkpoint",
+    "getvariable", "current_setting", "duckdb_settings", "duckdb_secrets",
+}
+
+
+def _source() -> dict:
+    registry = load_registry(REGISTRY_PATH)
+    return next(source for source in registry["sources"] if source["id"] == SOURCE_ID)
+
+
+def _discovery_rows() -> list[tuple]:
+    discover_sql = _source()["discovery"]["discover_sql"]
+    return duckdb.connect().execute(discover_sql.rstrip().rstrip(";")).fetchall()
+
+
+def test_hdx_hapi_funding_is_a_cc_by_rolling_global_csv_source() -> None:
+    source = _source()
+
+    assert source["status"] == "candidate"
+    assert source["source_type"] == "ckan"
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
+    assert "CC BY" in source["attribution"]
+    assert "Financial Tracking Service" in source["attribution"]
+    assert source["release"]["latest"]["url"] == CSV_URL
+    assert source["discovery"]["namespace"] == NAMESPACE
+    assert [table["id"] for table in source["tables"]] == ["funding"]
+    for legacy_field in ("duckdb", "description", "homepage", "ai", "tags", "topics"):
+        assert legacy_field not in source
+
+
+def test_hdx_hapi_funding_validation_pair_reads_the_same_csv_as_the_facade() -> None:
+    [table] = _source()["tables"]
+    [validation] = table["validations"]
+    options = json.loads(_discovery_rows()[0][4])
+
+    assert table["ref"] == f"{NAMESPACE}.funding"
+    assert validation["id"] == table["ref"]
+    assert validation["release"] == "latest"
+    assert validation["compare"] == "exact"
+    assert validation["order_by"] == ["location_code", "appeal_code"]
+    assert f"'{CSV_URL}'" in validation["direct_sql"]
+    assert "quote = '\"'" in validation["direct_sql"]
+    assert f"FROM {table['ref']}" in validation["odd_sql"]
+    assert "read_csv" not in validation["odd_sql"]
+    for sql in (validation["direct_sql"], validation["odd_sql"]):
+        assert "error IS NULL" in sql
+        assert "appeal_code <> 'Not specified'" in sql
+        # Pinned to a closed past year so the rolling file stays stable.
+        assert "reference_period_start = DATE '2024-01-01'" in sql
+    for column, column_type in options["columns"].items():
+        assert f"'{column}': '{column_type}'" in validation["direct_sql"]
+
+
+def test_hdx_hapi_funding_discovery_row_is_safe_and_pins_quote_and_columns() -> None:
+    discover_sql = _source()["discovery"]["discover_sql"]
+
+    tokens = set(re.findall(r"[A-Za-z0-9_]+", discover_sql.lower()))
+    assert not tokens & BLOCKED_TOKENS
+    assert discover_sql.count(";") == 1
+
+    [(name, reader, path, layer, reader_options)] = _discovery_rows()
+    assert (name, reader, path, layer) == ("funding", "read_csv", CSV_URL, None)
+    # Never store the short-lived signed S3 redirect target.
+    assert "amazonaws" not in discover_sql
+    options = json.loads(reader_options)
+    assert options["header"] is True
+    assert options["quote"] == '"'
+    columns = options["columns"]
+    assert len(columns) == 15
+    assert columns["appeal_code"] == "VARCHAR"
+    assert (columns["requirements_usd"], columns["funding_usd"], columns["funding_pct"]) == (
+        "BIGINT",
+        "BIGINT",
+        "BIGINT",
+    )
+    assert (columns["reference_period_start"], columns["reference_period_end"]) == ("DATE", "DATE")
+
+
+def test_hdx_hapi_funding_reader_options_parse_a_quoted_comma_row(tmp_path: Path) -> None:
+    options = json.loads(_discovery_rows()[0][4])
+    # The upstream file starts with a UTF-8 BOM and uses CRLF line endings.
+    header = "\ufeff" + ",".join(options["columns"])
+    row = (
+        'MOZ,Y,Y,FMOZ23,"Mozambique Cyclone Freddy, Floods and Cholera Response Plan 2023",'
+        "Flash appeal,138400000,40500000,29,2023-03-01,2023-12-31,a,b,,"
+    )
+    path = tmp_path / "funding.csv"
+    path.write_text(f"{header}\r\n{row}\r\n", encoding="utf-8")
+    columns_sql = "{" + ", ".join(f"'{k}': '{v}'" for k, v in options["columns"].items()) + "}"
+    result = duckdb.connect().execute(
+        f"SELECT location_code, appeal_name, requirements_usd, funding_pct, error "
+        f"FROM read_csv('{path}', header = true, quote = '{options['quote']}', columns = {columns_sql})"
+    ).fetchall()
+    assert result == [
+        ("MOZ", "Mozambique Cyclone Freddy, Floods and Cholera Response Plan 2023", 138400000, 29, None)
+    ]
+
+
+def test_hdx_hapi_funding_columns_hint_matches_reader_and_warns_about_pitfalls() -> None:
+    [table] = _source()["tables"]
+    columns = json.loads(_discovery_rows()[0][4])["columns"]
+
+    assert list(table["columns_hint"]) == list(columns)
+    warnings = "\n".join(table["warnings"]).casefold()
+    assert "error is null" in warnings
+    assert "not specified" in warnings
+    assert "regional response plans" in warnings
+    assert "signed s3" in warnings
