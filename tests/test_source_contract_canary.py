@@ -347,7 +347,7 @@ sources:
 
     report = build_report(registry, install_repository=None)
 
-    assert report["summary"] == {"breaking": 0, "checked": 1, "info": 0, "ok": 1, "skipped": 0}
+    assert report["summary"] == {"breaking": 0, "checked": 1, "info": 0, "ok": 1, "skipped": 0, "unreachable": 0}
     assert report["results"][0]["source_id"] == "local.contract"
 
 
@@ -472,3 +472,145 @@ def test_configure_gdal_ca_bundle_without_bundle_is_noop(tmp_path: Any) -> None:
 
     assert canary.configure_gdal_ca_bundle(environ, candidates=(str(tmp_path / "missing.pem"),)) is None
     assert environ == {}
+
+
+def _unreachable_source() -> Source:
+    return Source(
+        id="local.contract",
+        name="Local contract",
+        status="candidate",
+        source_type="other",
+        authority="Local",
+        license_url="https://example.com/license",
+        attribution="Local fixture.",
+        requirements={},
+        auth={},
+        release={},
+        discovery={"namespace": "odd.local.latest", "discover_sql": "SELECT 1"},
+        tables=[],
+    )
+
+
+_UNREACHABLE_TABLE = {
+    "id": "rows",
+    "ref": "odd.local.latest.rows",
+    "description": "Rows.",
+    "columns_hint": {"id": "Identifier."},
+    "validations": [{"id": "odd.local.latest.rows", "odd_sql": "SELECT 1::INTEGER AS id;"}],
+}
+
+
+def test_is_upstream_access_error_covers_refusals_but_not_missing_files() -> None:
+    assert canary.is_upstream_access_error(
+        "HTTP Error: HTTP GET error on 'https://example.com/a.zip' (HTTP 403 Forbidden)"
+    )
+    assert canary.is_upstream_access_error("HTTP Error: Request returned HTTP 502 for HTTP HEAD to 'https://x'")
+    assert canary.is_upstream_access_error("schema inspection timed out after 120s")
+    assert not canary.is_upstream_access_error("HTTP Error: HTTP GET error on 'https://x/a.zip' (HTTP 404 Not Found)")
+    assert not canary.is_upstream_access_error('Binder Error: Referenced column "UNITID" not found')
+
+
+def test_check_table_reports_access_refusal_as_unreachable_not_breaking(monkeypatch: Any) -> None:
+    def refused(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        raise RuntimeError("HTTP Error: HTTP GET error on 'https://example.com/a.zip' (HTTP 403 Forbidden)")
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", refused)
+
+    result = check_table(_unreachable_source(), _UNREACHABLE_TABLE, install_repository=None)
+
+    assert result.status == "unreachable"
+    assert not result.breaking
+    assert [issue.classification for issue in result.issues] == ["upstream-unreachable"]
+
+
+def test_check_table_keeps_missing_file_breaking(monkeypatch: Any) -> None:
+    def missing(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        raise RuntimeError("HTTP Error: HTTP GET error on 'https://example.com/a.zip' (HTTP 404 Not Found)")
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", missing)
+
+    result = check_table(_unreachable_source(), _UNREACHABLE_TABLE, install_repository=None)
+
+    assert result.status == "breaking"
+    assert result.breaking
+
+
+def _unreachable_result() -> dict[str, Any]:
+    return {
+        "source_id": "local.contract",
+        "table_id": "rows",
+        "table_ref": "odd.local.latest.rows",
+        "status": "unreachable",
+        "issues": [{"severity": "warning", "classification": "upstream-unreachable", "message": "upstream unreachable"}],
+        "error": "HTTP 403 Forbidden",
+    }
+
+
+def _fake_gh(open_issues: dict[str, list[dict[str, Any]]], calls: list[list[str]]) -> Any:
+    import json as _json
+
+    def fake(args: list[str], *, repo: str | None = None, input_text: str | None = None) -> str:
+        calls.append(args)
+        if args[:2] == ["issue", "list"]:
+            label = args[args.index("--label") + 1]
+            return _json.dumps(open_issues.get(label, []))
+        return ""
+
+    return fake
+
+
+def test_sync_opens_held_unreachable_issue_instead_of_contract_issue(monkeypatch: Any) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(canary, "_gh", _fake_gh({}, calls))
+
+    actions = canary.sync_github_issues({"generated_at": "2026-12-14T10:17:00Z", "results": [_unreachable_result()]})
+
+    assert actions == ["create unreachable: Source upstream unreachable: local.contract / rows"]
+    create = next(call for call in calls if call[:2] == ["issue", "create"])
+    assert "upstream-unreachable" in create and "blocked" in create
+    assert "source-contract-broken" not in create
+
+
+def test_sync_reclassifies_existing_contract_issue_for_access_failure(monkeypatch: Any) -> None:
+    calls: list[list[str]] = []
+    contract = {"number": 660, "title": "Source contract broken: local.contract / rows", "labels": [], "createdAt": "2026-12-13T10:40:00Z"}
+    monkeypatch.setattr(canary, "_gh", _fake_gh({"source-contract-broken": [contract]}, calls))
+
+    actions = canary.sync_github_issues({"generated_at": "2026-12-14T10:17:00Z", "results": [_unreachable_result()]})
+
+    assert actions[0] == "reclassify #660: Source contract broken: local.contract / rows"
+    assert actions[1].startswith("create unreachable:")
+
+
+def test_sync_escalates_after_three_daily_runs(monkeypatch: Any) -> None:
+    from datetime import UTC, datetime
+
+    calls: list[list[str]] = []
+    held = {
+        "number": 701,
+        "title": "Source upstream unreachable: local.contract / rows",
+        "labels": [{"name": "upstream-unreachable"}, {"name": "blocked"}],
+        "createdAt": "2026-12-14T10:40:00Z",
+    }
+    monkeypatch.setattr(canary, "_gh", _fake_gh({"upstream-unreachable": [held]}, calls))
+    report = {"generated_at": "x", "results": [_unreachable_result()]}
+
+    day2 = canary.sync_github_issues(report, now=datetime(2026, 12, 15, 10, 38, tzinfo=UTC))
+    day3 = canary.sync_github_issues(report, now=datetime(2026, 12, 16, 10, 35, tzinfo=UTC))
+
+    assert day2 == ["update unreachable #701: Source upstream unreachable: local.contract / rows"]
+    assert day3 == ["escalate #701: Source upstream unreachable: local.contract / rows"]
+    edit = next(call for call in calls if call[:2] == ["issue", "edit"])
+    assert edit[edit.index("--add-label") + 1] == "source-contract-broken"
+    assert edit[edit.index("--remove-label") + 1] == "blocked"
+
+
+def test_sync_closes_unreachable_issue_when_upstream_recovers(monkeypatch: Any) -> None:
+    calls: list[list[str]] = []
+    held = {"number": 701, "title": "Source upstream unreachable: local.contract / rows", "labels": [], "createdAt": "2026-12-14T10:40:00Z"}
+    monkeypatch.setattr(canary, "_gh", _fake_gh({"upstream-unreachable": [held]}, calls))
+    ok = {"source_id": "local.contract", "table_id": "rows", "table_ref": "odd.local.latest.rows", "status": "ok", "issues": []}
+
+    actions = canary.sync_github_issues({"generated_at": "x", "results": [ok]})
+
+    assert actions == ["close #701: Source upstream unreachable: local.contract / rows"]
