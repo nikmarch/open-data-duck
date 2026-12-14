@@ -211,6 +211,8 @@ _TRANSIENT_ERROR_MARKERS = (
     "connection error",
     "could not establish connection",
     "connection reset",
+    "failure when receiving data from the peer",
+    "failure when sending data to the peer",
     "connection refused",
     "could not resolve hostname",
     "temporarily unavailable",
