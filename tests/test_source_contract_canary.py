@@ -167,6 +167,9 @@ def test_is_transient_upstream_error_recognizes_gateway_and_network_failures() -
     assert canary.is_transient_upstream_error("IO Error: Request returned HTTP 503 for HTTP GET to 'https://x'")
     assert canary.is_transient_upstream_error(TimeoutError("schema inspection timed out after 120s"))
     assert canary.is_transient_upstream_error("IO Error: Could not resolve hostname error for HTTP HEAD to 'https://x'")
+    assert canary.is_transient_upstream_error(
+        "IO Error: Failure when receiving data from the peer error for HTTP HEAD to 'https://transtats.bts.gov/x.zip'"
+    )
 
     assert not canary.is_transient_upstream_error("HTTP Error: Request returned HTTP 404 for HTTP HEAD to 'https://x'")
     assert not canary.is_transient_upstream_error("Binder Error: Referenced column \"offset\" not found")
