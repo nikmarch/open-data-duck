@@ -1,0 +1,104 @@
+"""Count registry sources by domain and geography against the coverage plan.
+
+The plan lives in ``docs/source-coverage.yml``. Sources are classified by
+source-id prefix (longest prefix wins) so the registry schema stays small.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+DEFAULT_PLAN = Path("docs/source-coverage.yml")
+DEFAULT_SOURCES_DIR = Path("registry/sources")
+UNCLASSIFIED = "unclassified"
+
+
+@dataclass
+class CoveragePlan:
+    geography_targets: dict[str, float]
+    domains: dict[str, dict[str, Any]]
+    closed_families: list[dict[str, str]]
+    classify: dict[str, list[str]]
+
+
+@dataclass
+class CoverageReport:
+    total: int = 0
+    by_domain: Counter = field(default_factory=Counter)
+    by_geography: Counter = field(default_factory=Counter)
+    unclassified: list[str] = field(default_factory=list)
+
+
+def load_plan(path: Path = DEFAULT_PLAN) -> CoveragePlan:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return CoveragePlan(
+        geography_targets=data["geography_targets"],
+        domains=data["domains"],
+        closed_families=data.get("closed_families", []),
+        classify=data["classify"],
+    )
+
+
+def classify_source(source_id: str, rules: dict[str, list[str]]) -> tuple[str, str]:
+    matches = [prefix for prefix in rules if source_id.startswith(prefix)]
+    if not matches:
+        return UNCLASSIFIED, UNCLASSIFIED
+    domain, geography = rules[max(matches, key=len)]
+    return domain, geography
+
+
+def is_fixture(source_id: str) -> bool:
+    return source_id.startswith(("aaa.", "open-data-duck.")) or source_id.endswith("-fixture")
+
+
+def registry_source_ids(sources_dir: Path = DEFAULT_SOURCES_DIR) -> list[str]:
+    ids = []
+    for path in sorted(sources_dir.glob("*.yml")):
+        source_id = yaml.safe_load(path.read_text(encoding="utf-8"))["id"]
+        if not is_fixture(source_id):
+            ids.append(source_id)
+    return ids
+
+
+def build_report(source_ids: list[str], plan: CoveragePlan) -> CoverageReport:
+    report = CoverageReport(total=len(source_ids))
+    for source_id in source_ids:
+        domain, geography = classify_source(source_id, plan.classify)
+        report.by_domain[domain] += 1
+        report.by_geography[geography] += 1
+        if domain == UNCLASSIFIED:
+            report.unclassified.append(source_id)
+    return report
+
+
+def next_domains(report: CoverageReport, plan: CoveragePlan, limit: int = 5) -> list[str]:
+    """Highest-priority domains first; within a tier, fewest sources first."""
+    ranked = sorted(plan.domains, key=lambda d: (plan.domains[d]["priority"], report.by_domain[d], d))
+    return ranked[:limit]
+
+
+def format_report(report: CoverageReport, plan: CoveragePlan) -> str:
+    lines = [f"Sources: {report.total}", "", "Geography (current share -> target share of new sources):"]
+    geographies = list(plan.geography_targets) + [g for g in report.by_geography if g not in plan.geography_targets]
+    for geography in geographies:
+        count = report.by_geography[geography]
+        target = plan.geography_targets.get(geography)
+        target_text = f"{target:.0%}" if target is not None else "-"
+        lines.append(f"  {geography:<20} {count:>4}  {count / report.total:>4.0%} -> {target_text}")
+    lines += ["", "Domains (priority, count):"]
+    for domain in sorted(plan.domains, key=lambda d: (plan.domains[d]["priority"], report.by_domain[d])):
+        lines.append(f"  P{plan.domains[domain]['priority']} {domain:<26} {report.by_domain[domain]:>4}")
+    other = {d: c for d, c in report.by_domain.items() if d not in plan.domains}
+    for domain, count in sorted(other.items()):
+        lines.append(f"  -- {domain:<26} {count:>4}")
+    lines += ["", "Scout next: " + ", ".join(next_domains(report, plan))]
+    if plan.closed_families:
+        lines.append("Closed families: " + ", ".join(f["prefix"] for f in plan.closed_families))
+    if report.unclassified:
+        lines.append("Unclassified (add a prefix to docs/source-coverage.yml): " + ", ".join(report.unclassified))
+    return "\n".join(lines)

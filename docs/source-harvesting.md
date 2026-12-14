@@ -147,3 +147,7 @@ Volume is not the goal. Validated queryability is the goal.
 - Do not import millions of metadata records into the runtime registry.
 - Do not mark a source queryable just because an authoritative endpoint exists.
 - Do not invent DuckDB table functions for CKAN, DCAT, Socrata, ArcGIS, or STAC before a real implementation exists.
+
+## Coverage plan
+
+What to scout next (domains, geography mix, closed families) is in [source-coverage-plan.md](source-coverage-plan.md).
