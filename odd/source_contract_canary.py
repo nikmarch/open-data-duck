@@ -216,6 +216,9 @@ _TRANSIENT_ERROR_MARKERS = (
     "connection refused",
     "could not resolve hostname",
     "temporarily unavailable",
+    # DuckDB httpfs aborts a read when the ETag differs between requests for the same file,
+    # e.g. a CDN answering one request with W/"x" and the next with "x" (stac.overturemaps.org).
+    "this likely means the remote file has changed",
 )
 
 
