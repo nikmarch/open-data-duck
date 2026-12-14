@@ -39,7 +39,7 @@ def test_hdx_hapi_humanitarian_needs_is_a_pinned_2025_cc_by_igo_csv_source() -> 
     assert source["status"] == "candidate"
     assert source["source_type"] == "ckan"
     assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
-    assert source["license_url"] == "http://creativecommons.org/licenses/by/3.0/igo/legalcode"
+    assert source["license_url"] == "https://creativecommons.org/licenses/by/3.0/igo/legalcode"
     assert "CC BY-IGO" in source["attribution"]
     assert "HPC Tools" in source["attribution"]
     assert source["release"]["latest"]["url"] == CSV_URL
