@@ -1,0 +1,138 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: epa.sdwa
+name: EPA ECHO SDWA (SDWIS) drinking water systems quarterly download
+status: candidate
+source_type: other
+authority: U.S. Environmental Protection Agency (EPA), Office of Enforcement and Compliance Assurance, Enforcement and Compliance History Online (ECHO), Safe Drinking Water Information System (SDWIS)
+license_url: https://edg.epa.gov/EPA_Data_License.html
+attribution: U.S. Environmental Protection Agency, ECHO SDWA (SDWIS) data downloads, retrieved <date>, https://echo.epa.gov/files/echodownloads/SDWA_latest_downloads.zip; do not imply EPA endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: public_water_systems
+  ref: odd.epa_sdwa.latest.public_water_systems
+  description: SDWIS public water systems from EPA ECHO's quarterly SDWA download. One row is one public water system (PWSID) in the current quarterly snapshot, active or not, with type, owner, primary water source, population served, and service connections. About 435 thousand rows and 49 text columns; PWSID is unique.
+  columns_hint:
+    SUBMISSIONYEARQUARTER: Snapshot quarter as text, for example 2026Q3; one value per download.
+    PWSID: Public water system id, two-letter state or EPA region prefix plus seven digits (for example NY7003493); join key across all SDWA download files.
+    PWS_NAME: Water system name.
+    PWS_TYPE_CODE: CWS community, NTNCWS non-transient non-community, TNCWS transient non-community, NP non-public.
+    PWS_ACTIVITY_CODE: A active, I inactive, N changed to non-public, M merged, P potential future system.
+    OWNER_TYPE_CODE: F federal, L local government, M public/private, N tribal, P private, S state; decode with ref_code_values.
+    POPULATION_SERVED_COUNT: Estimated population served as text; TRY_CAST before arithmetic.
+    SERVICE_CONNECTIONS_COUNT: Number of service connections as text.
+    PRIMARY_SOURCE_CODE: GW ground water, SW surface water, GU groundwater under surface influence; a trailing P means purchased.
+    GW_SW_CODE: GW or SW summary of the primary source.
+    STATE_CODE: Two-letter state or territory code of the system address.
+    PRIMACY_AGENCY_CODE: State, territory, tribal, or EPA region agency with primacy enforcement authority.
+    EPA_REGION: Two-digit EPA region as text.
+    CITY_NAME: City of the system's mailing address.
+    ZIP_CODE: ZIP of the system's mailing address as text with leading zeros.
+    IS_SCHOOL_OR_DAYCARE_IND: Y when the system serves a school or daycare.
+    IS_WHOLESALER_IND: Y when the system sells water to other systems.
+    PWS_DEACTIVATION_DATE: Deactivation date as MM/DD/YYYY text; null for active systems.
+    FIRST_REPORTED_DATE: First date the system was reported to SDWIS as MM/DD/YYYY text.
+  ask_for:
+  - state (STATE_CODE) or PWSID
+  - system type (community CWS versus non-community NTNCWS/TNCWS)
+  - active systems only (PWS_ACTIVITY_CODE = 'A') or all
+  - population served threshold
+  - limit
+  warnings:
+  - Each cold query reads the roughly 26 MB compressed member out of the 558 MB EPA ZIP and takes about 50 seconds; for more than one question, materialize a filtered subset once with CREATE TABLE ... AS SELECT and query that.
+  - All columns are read as text (all_varchar) because PWSIDs, ZIP codes, and EPA regions carry leading zeros; TRY_CAST POPULATION_SERVED_COUNT and SERVICE_CONNECTIONS_COUNT before arithmetic and parse dates with strptime(..., '%m/%d/%Y').
+  - Most rows are not active systems (about 143 thousand of 435 thousand have PWS_ACTIVITY_CODE = 'A'); filter to active community systems before summing population served.
+  - Rows carry administrative contact columns (ADMIN_NAME, EMAIL_ADDR, PHONE_NUMBER, ADDRESS_LINE1); do not select or showcase them in examples.
+  - Violations and enforcement actions live in a separate 4 GB SDWA_VIOLATIONS_ENFORCEMENT.csv member that is not exposed here yet.
+  - The download is refreshed quarterly at a stable unversioned URL, so results change between quarters; record the retrieval date and SUBMISSIONYEARQUARTER.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  - EPA data is a U.S. Government work in the public domain; cite EPA ECHO and do not imply EPA endorsement.
+  validations:
+  - id: odd.epa_sdwa.latest.public_water_systems
+    description: Compare the stable identity columns of the New York City public water system through direct httpfs plus zipfs read_csv and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT PWSID, PWS_NAME, PWS_TYPE_CODE, STATE_CODE, PRIMARY_SOURCE_CODE
+      FROM read_csv('zip://https://echo.epa.gov/files/echodownloads/SDWA_latest_downloads.zip/SDWA_PUB_WATER_SYSTEMS.csv', header = true, all_varchar = true)
+      WHERE PWSID = 'NY7003493'
+      ORDER BY PWSID
+      LIMIT 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT PWSID, PWS_NAME, PWS_TYPE_CODE, STATE_CODE, PRIMARY_SOURCE_CODE
+      FROM odd.epa_sdwa.latest.public_water_systems
+      WHERE PWSID = 'NY7003493'
+      ORDER BY PWSID
+      LIMIT 1;
+    compare: exact
+    order_by:
+    - PWSID
+    limit: 1
+- id: ref_code_values
+  ref: odd.epa_sdwa.latest.ref_code_values
+  description: SDWIS code lookup table from the same quarterly SDWA download. One row is one code value within a code type, for example PWS_TYPE_CODE CWS or CONTAMINANT_CODE 1040 (Nitrate). About 2,400 rows across 55 code types; (VALUE_TYPE, VALUE_CODE) is unique.
+  columns_hint:
+    VALUE_TYPE: Code family, usually the column name it decodes (PWS_TYPE_CODE, OWNER_TYPE_CODE, PRIMARY_SOURCE_CODE, CONTAMINANT_CODE, VIOLATION_CODE, ENFORCEMENT_ACTION_TYPE_CODE, ...).
+    VALUE_CODE: Code as text; keep leading zeros.
+    VALUE_DESCRIPTION: Human-readable meaning of the code.
+  ask_for:
+  - code family (VALUE_TYPE) to decode
+  - specific codes, if any
+  warnings:
+  - Filter by VALUE_TYPE before joining; the same VALUE_CODE means different things in different code families.
+  - PWS_ACTIVITY_CODE values are decoded under VALUE_TYPE = 'ACTIVITY_CODE', not PWS_ACTIVITY_CODE.
+  - The lookup is a tiny member but still needs the remote 558 MB ZIP directory; expect a few seconds per cold query.
+  - EPA data is a U.S. Government work in the public domain; cite EPA ECHO and do not imply EPA endorsement.
+  validations:
+  - id: odd.epa_sdwa.latest.ref_code_values
+    description: Compare the public water system type codes through direct httpfs plus zipfs read_csv and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT VALUE_TYPE, VALUE_CODE, VALUE_DESCRIPTION
+      FROM read_csv('zip://https://echo.epa.gov/files/echodownloads/SDWA_latest_downloads.zip/SDWA_REF_CODE_VALUES.csv', header = true, all_varchar = true)
+      WHERE VALUE_TYPE = 'PWS_TYPE_CODE'
+      ORDER BY VALUE_CODE
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT VALUE_TYPE, VALUE_CODE, VALUE_DESCRIPTION
+      FROM odd.epa_sdwa.latest.ref_code_values
+      WHERE VALUE_TYPE = 'PWS_TYPE_CODE'
+      ORDER BY VALUE_CODE
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - VALUE_CODE
+    limit: 5
+release:
+  latest:
+    method: static-quarterly-sdwa-download-zip
+    url: https://echo.epa.gov/files/echodownloads/SDWA_latest_downloads.zip
+discovery:
+  namespace: odd.epa_sdwa.latest
+  discover_sql: |
+    SELECT 'public_water_systems' AS name,
+           'read_csv_auto' AS reader,
+           'zip://https://echo.epa.gov/files/echodownloads/SDWA_latest_downloads.zip/SDWA_PUB_WATER_SYSTEMS.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options
+    UNION ALL
+    SELECT 'ref_code_values' AS name,
+           'read_csv_auto' AS reader,
+           'zip://https://echo.epa.gov/files/echodownloads/SDWA_latest_downloads.zip/SDWA_REF_CODE_VALUES.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options;
