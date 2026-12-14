@@ -1,0 +1,105 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: police_uk.street_crimes
+name: data.police.uk street-level crime and anti-social behaviour JSON API (England, Wales and Northern Ireland)
+status: candidate
+source_type: other
+authority: data.police.uk (Single Online Home National Digital Team, Home Office), on behalf of the territorial police forces of England and Wales, British Transport Police, PSNI and the Ministry of Justice
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Contains public sector information licensed under the Open Government Licence v3.0. Source: data.police.uk"
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: street_crimes
+  ref: odd.police_uk.latest.street_crimes
+  description: Street-level recorded crime and anti-social behaviour (ASB) from the data.police.uk crimes-street API, flattened. One row is one recorded crime or ASB incident for one month at an anonymised snap-point location. The facade is a fixed validation sample (bicycle theft within 1 mile of Leicester city centre, 52.629729 / -1.131592, month 2026-09, 52 rows) with a pinned schema.
+  columns_hint:
+    id: BIGINT API-internal crime id; unique per row but not a police reference number.
+    persistent_id: VARCHAR 64-character stable crime hash that links to outcomes; empty for ASB.
+    category: Crime category slug such as bicycle-theft, burglary or violent-crime; list them at https://data.police.uk/api/crime-categories?date=YYYY-MM.
+    month: VARCHAR month as YYYY-MM.
+    latitude: DOUBLE latitude of the anonymised snap point (cast from the API string).
+    longitude: DOUBLE longitude of the anonymised snap point (cast from the API string).
+    street_id: BIGINT snap-point id.
+    street_name: Snap-point label such as On or near Aylestone Walk; not an exact address.
+    location_type: Force or BTP (British Transport Police).
+    location_subtype: Station type for BTP locations; empty for Force locations.
+    context: Extra free text from the force; usually empty.
+    outcome_category: Latest outcome category such as Investigation complete; no suspect identified; NULL for ASB.
+    outcome_date: VARCHAR month (YYYY-MM) of the latest outcome; NULL for ASB.
+  ask_for:
+  - a point (lat and lng) or a polygon
+  - a month as YYYY-MM (available months from https://data.police.uk/api/crimes-street-dates)
+  - optional crime category slug (all-crime for every category)
+  - police force slug when using the monthly bulk archive (https://data.police.uk/api/forces)
+  warnings:
+  - This facade is a fixed validation sample (bicycle theft near Leicester city centre for 2026-09) until ODD supports parameterized table arguments; query the crimes-street API directly for other points, months and categories.
+  - Locations are anonymised to snap points (On or near ...). They are not exact crime locations.
+  - The API keeps a rolling window of about 36 months, so the pinned 2026-09 sample will drop out around late 2029 and must be bumped.
+  - Outcomes update after publication, so outcome_category and outcome_date can change for older months; keep them out of strict comparisons.
+  - Scotland is covered only by British Transport Police data, so Scottish crime counts look far too low.
+  - Polygon requests over 10,000 crimes return HTTP 503. The API rate limit is 15 requests per second with a burst of 30.
+  - The monthly bulk archive ZIP (https://data.police.uk/data/archive/YYYY-MM.zip) is about 1.7 GB; read a single force/month street CSV member through zipfs and never scan the whole archive.
+  validations:
+  - id: odd.police_uk.latest.street_crimes
+    description: Compare the first five 2026-09 Leicester bicycle thefts through direct httpfs read_json_auto and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT id, category, month,
+             CAST(location.latitude AS DOUBLE) AS latitude,
+             CAST(location.longitude AS DOUBLE) AS longitude,
+             location.street.name AS street_name
+      FROM read_json_auto('https://data.police.uk/api/crimes-street/bicycle-theft?lat=52.629729&lng=-1.131592&date=2026-09')
+      ORDER BY id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id, category, month, latitude, longitude, street_name
+      FROM odd.police_uk.latest.street_crimes
+      ORDER BY id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - id
+    limit: 5
+release:
+  latest:
+    method: static-police-uk-crimes-street-api-sample
+    url: https://data.police.uk/api/crimes-street/bicycle-theft?lat=52.629729&lng=-1.131592&date=2026-09
+discovery:
+  namespace: odd.police_uk.latest
+  discover_sql: |
+    SELECT 'street_crimes' AS name,
+           'sql' AS reader,
+           'SELECT id,
+                   persistent_id,
+                   category,
+                   month,
+                   CAST(location.latitude AS DOUBLE) AS latitude,
+                   CAST(location.longitude AS DOUBLE) AS longitude,
+                   location.street.id AS street_id,
+                   location.street.name AS street_name,
+                   location_type,
+                   location_subtype,
+                   context,
+                   outcome_status.category AS outcome_category,
+                   outcome_status.date AS outcome_date
+            FROM read_json(''https://data.police.uk/api/crimes-street/bicycle-theft?lat=52.629729&lng=-1.131592&date=2026-09'',
+                           format = ''array'',
+                           columns = {
+                             category: ''VARCHAR'',
+                             location_type: ''VARCHAR'',
+                             location: ''STRUCT(latitude VARCHAR, street STRUCT(id BIGINT, name VARCHAR), longitude VARCHAR)'',
+                             context: ''VARCHAR'',
+                             outcome_status: ''STRUCT(category VARCHAR, date VARCHAR)'',
+                             persistent_id: ''VARCHAR'',
+                             id: ''BIGINT'',
+                             location_subtype: ''VARCHAR'',
+                             month: ''VARCHAR''
+                           })' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
