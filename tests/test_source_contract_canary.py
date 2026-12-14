@@ -510,6 +510,38 @@ def test_is_upstream_access_error_covers_refusals_but_not_missing_files() -> Non
     assert not canary.is_upstream_access_error('Binder Error: Referenced column "UNITID" not found')
 
 
+_ETAG_FLIP_ERROR = (
+    "Invalid Input Error: open_data_duck: could not resolve the latest release for 'overture.maps.release' "
+    "(HTTP Error: ETag on reading file \"https://stac.overturemaps.org/catalog.json\" was initially "
+    'W/"0b1ea473e09b2e727fdd036f718f2a40" and now it returned "0b1ea473e09b2e727fdd036f718f2a40", '
+    "this likely means the remote file has changed."
+)
+
+
+def test_etag_change_mid_read_is_transient() -> None:
+    assert canary.is_transient_upstream_error(_ETAG_FLIP_ERROR)
+    assert canary.is_upstream_access_error(_ETAG_FLIP_ERROR)
+
+
+def test_etag_change_mid_read_is_retried_then_succeeds(monkeypatch: Any) -> None:
+    calls = {"count": 0}
+    sleeps: list[float] = []
+
+    def flaky(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        calls["count"] += 1
+        if calls["count"] < 3:
+            raise RuntimeError(_ETAG_FLIP_ERROR)
+        return [SchemaColumn("id", "VARCHAR", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", flaky)
+
+    columns = canary.inspect_table_schema_with_retries("SELECT 1", attempts=1, sleep=sleeps.append)
+
+    assert [column.name for column in columns] == ["id"]
+    assert calls["count"] == 3
+    assert len(sleeps) == 2
+
+
 def test_check_table_reports_access_refusal_as_unreachable_not_breaking(monkeypatch: Any) -> None:
     def refused(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
         raise RuntimeError("HTTP Error: HTTP GET error on 'https://example.com/a.zip' (HTTP 403 Forbidden)")
