@@ -62,6 +62,7 @@ def test_hdx_hapi_food_price_validation_pair_reads_the_same_csv_as_the_facade() 
     assert validation["limit"] == 12
     assert f"'{CSV_URL}'" in validation["direct_sql"]
     assert "quote = '\"'" in validation["direct_sql"]
+    assert "escape = '\"'" in validation["direct_sql"]
     assert f"FROM {table['ref']}" in validation["odd_sql"]
     assert "read_csv" not in validation["odd_sql"]
     for sql in (validation["direct_sql"], validation["odd_sql"]):
@@ -87,6 +88,8 @@ def test_hdx_hapi_food_price_discovery_row_is_safe_and_pins_quote_and_columns() 
     options = json.loads(reader_options)
     assert options["header"] is True
     assert options["quote"] == '"'
+    # Embedded quotes are doubled; without an explicit escape the sniffer fails.
+    assert options["escape"] == '"'
     columns = options["columns"]
     assert len(columns) == 29
     assert (columns["market_code"], columns["commodity_code"]) == ("VARCHAR", "VARCHAR")
@@ -99,32 +102,31 @@ def test_hdx_hapi_food_price_discovery_row_is_safe_and_pins_quote_and_columns() 
     assert (columns["reference_period_start"], columns["reference_period_end"]) == ("DATE", "DATE")
 
 
-def test_hdx_hapi_food_price_reader_options_parse_a_quoted_comma_row(tmp_path: Path) -> None:
+def test_hdx_hapi_food_price_reader_options_parse_quoted_and_doubled_quote_rows(tmp_path: Path) -> None:
     options = json.loads(_discovery_rows()[0][4])
-    # The upstream file uses CRLF line endings and quotes commodity names with commas.
+    # The upstream file uses CRLF line endings, quotes names with commas, and
+    # escapes embedded quotes by doubling them.
     header = ",".join(options["columns"])
-    row = (
+    rows = [
         "AFG,Y,Y,Badakhshan,Argo,AF17,Badakhshan,AF1702,Argo,2,Badakhshan,3690,37.04,70.46,non-food,"
         '"Wage (non-qualified labour, non-agricultural)",465,Day,aggregate,Retail,AFN,300,4.23,'
-        "2024-01-15,2024-02-14,a,b,,"
-    )
+        "2024-01-15,2024-02-14,a,b,,",
+        "BGD,N,Y,Chittagong,Chittagong,BD20,Chattogram,BD2015,Chattogram,2,Bhashan Char,6424,22.33,91.16,"
+        '"meat, fish and eggs","Fish (dry, belt 10-12)""",1076,KG,actual,Retail,BDT,550,5.02,'
+        "2024-02-15,2024-03-14,a,b,,",
+    ]
     path = tmp_path / "food_price.csv"
-    path.write_text(f"{header}\r\n{row}\r\n", encoding="utf-8")
+    path.write_text(header + "\r\n" + "".join(f"{row}\r\n" for row in rows), encoding="utf-8")
     columns_sql = "{" + ", ".join(f"'{k}': '{v}'" for k, v in options["columns"].items()) + "}"
     result = duckdb.connect().execute(
-        f"SELECT market_code, commodity_name, unit, price, usd_price, reference_period_start, error "
-        f"FROM read_csv('{path}', header = true, quote = '{options['quote']}', columns = {columns_sql})"
+        f"SELECT market_code, commodity_name, unit, price, usd_price, strftime(reference_period_start, '%Y-%m-%d'), error "
+        f"FROM read_csv('{path}', header = true, quote = '{options['quote']}', escape = '{options['escape']}', "
+        f"columns = {columns_sql}) ORDER BY market_code"
     ).fetchall()
-    [(market_code, commodity_name, unit, price, usd_price, period_start, error)] = result
-    assert (market_code, commodity_name, unit, price, usd_price, error) == (
-        "3690",
-        "Wage (non-qualified labour, non-agricultural)",
-        "Day",
-        300.0,
-        4.23,
-        None,
-    )
-    assert period_start.isoformat() == "2024-01-15"
+    assert result == [
+        ("3690", "Wage (non-qualified labour, non-agricultural)", "Day", 300.0, 4.23, "2024-01-15", None),
+        ("6424", 'Fish (dry, belt 10-12)"', "KG", 550.0, 5.02, "2024-02-15", None),
+    ]
 
 
 def test_hdx_hapi_food_price_columns_hint_matches_reader_and_warns_about_pitfalls() -> None:
