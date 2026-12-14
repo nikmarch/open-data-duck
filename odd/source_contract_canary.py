@@ -19,6 +19,11 @@ from odd.schema_manifest import SchemaColumn, canonical_type, split_sql_statemen
 DUCKDB_HELPERS_PATH = Path(__file__).resolve().parents[1] / "sql" / "open_data_duck.sql"
 DEFAULT_INSTALL_REPOSITORY = "https://nikmarch.github.io/open-data-duck/extensions"
 CONTRACT_LABEL = "source-contract-broken"
+UNREACHABLE_LABEL = "upstream-unreachable"
+# Keeps repo-kanban workers off an unreachable-upstream issue until it escalates.
+UNREACHABLE_HOLD_LABEL = "blocked"
+# An upstream that stays unreachable this many daily runs becomes a real contract issue.
+UNREACHABLE_ESCALATION_DAYS = 3
 # GDAL inside the DuckDB spatial extension ships its own libcurl whose compiled-in
 # CA path does not exist on Debian/Ubuntu hosts, so `/vsicurl/` HTTPS opens fail
 # with a bare "Could not open GDAL dataset" unless a CA bundle is pointed at
@@ -101,6 +106,7 @@ def build_report(
         "ok": sum(1 for result in results if result.status == "ok"),
         "info": sum(1 for result in results if result.status == "info"),
         "skipped": sum(1 for result in results if result.status == "skipped"),
+        "unreachable": sum(1 for result in results if result.status == "unreachable"),
     }
     return {
         "generated_at": _utc_now(),
@@ -158,6 +164,18 @@ def check_table(
             attempts=schema_inspection_attempts,
         )
     except Exception as exc:  # noqa: BLE001 - captured in machine-readable report
+        if is_upstream_access_error(exc):
+            return TableContractResult(
+                source_id=source.id,
+                table_id=table_id,
+                table_ref=table_ref,
+                validation_id=validation_id,
+                status="unreachable",
+                expected_columns=expected_columns,
+                current_columns=[],
+                issues=[ContractIssue("warning", UNREACHABLE_LABEL, f"upstream unreachable: {exc}")],
+                error=str(exc),
+            )
         return TableContractResult(
             source_id=source.id,
             table_id=table_id,
@@ -210,6 +228,27 @@ def is_transient_upstream_error(error: Exception | str) -> bool:
         if f"returned http {status}" in message or f"http {status} " in message:
             return True
     return any(marker in message for marker in _TRANSIENT_ERROR_MARKERS)
+
+
+# Access refusals: the upstream answered but would not serve this client (often a CDN
+# blocking CI runner IPs). 404/410 stay breaking because a vanished file is a real
+# contract change.
+_ACCESS_DENIED_HTTP_STATUSES = ("401", "403")
+
+
+def is_upstream_access_error(error: Exception | str) -> bool:
+    """Return True when a failure says the upstream could not be reached, not that its schema changed.
+
+    Covers the transient errors that `is_transient_upstream_error` retries, plus HTTP 401/403
+    refusals. Such failures are reported as `unreachable` and only escalate to a contract issue
+    after `UNREACHABLE_ESCALATION_DAYS` consecutive daily runs.
+    """
+    if is_transient_upstream_error(error):
+        return True
+    message = str(error).lower()
+    return any(
+        f"http {status}" in message or f"returned http {status}" in message for status in _ACCESS_DENIED_HTTP_STATUSES
+    )
 
 
 def inspect_table_schema_with_retries(
@@ -355,20 +394,49 @@ def compare_table_columns(expected_columns: list[str], current_columns: list[Sch
     return issues
 
 
-def sync_github_issues(report: dict[str, Any], *, repo: str | None = None, dry_run: bool = False) -> list[str]:
+def sync_github_issues(
+    report: dict[str, Any],
+    *,
+    repo: str | None = None,
+    dry_run: bool = False,
+    now: datetime | None = None,
+    escalation_days: int = UNREACHABLE_ESCALATION_DAYS,
+) -> list[str]:
+    """Create/update/close canary issues. Escalation actions start with `escalate`."""
     actions: list[str] = []
+    now = now or datetime.now(UTC)
     for result in report.get("results", []):
         if not isinstance(result, dict) or not result.get("table_ref"):
             continue
         title = issue_title(result)
-        existing = _find_issue_number(title, repo=repo)
+        existing = _find_issue(title, repo=repo)
+        unreachable_title = unreachable_issue_title(result)
+        unreachable = _find_issue(unreachable_title, repo=repo, label=UNREACHABLE_LABEL)
+        if result.get("status") == "unreachable":
+            actions.extend(
+                _sync_unreachable(
+                    result,
+                    report=report,
+                    contract_issue=existing,
+                    unreachable_issue=unreachable,
+                    repo=repo,
+                    dry_run=dry_run,
+                    now=now,
+                    escalation_days=escalation_days,
+                )
+            )
+            continue
+        if unreachable:
+            actions.append(f"close #{unreachable['number']}: {unreachable_title}")
+            if not dry_run:
+                _gh(["issue", "close", str(unreachable["number"]), "--comment", "Upstream is reachable again."], repo=repo)
         if _result_breaking(result):
             body = issue_body(result, report_generated_at=str(report.get("generated_at", "")))
             if existing:
-                actions.append(f"update #{existing}: {title}")
+                actions.append(f"update #{existing['number']}: {title}")
                 if not dry_run:
-                    _gh(["issue", "edit", str(existing), "--body-file", "-"], repo=repo, input_text=body)
-                    _gh(["issue", "comment", str(existing), "--body", "Source contract is still failing; issue body updated with the latest canary output."], repo=repo)
+                    _gh(["issue", "edit", str(existing["number"]), "--body-file", "-"], repo=repo, input_text=body)
+                    _gh(["issue", "comment", str(existing["number"]), "--body", "Source contract is still failing; issue body updated with the latest canary output."], repo=repo)
             else:
                 actions.append(f"create: {title}")
                 if not dry_run:
@@ -389,10 +457,123 @@ def sync_github_issues(report: dict[str, Any], *, repo: str | None = None, dry_r
                         input_text=body,
                     )
         elif existing:
-            actions.append(f"close #{existing}: {title}")
+            actions.append(f"close #{existing['number']}: {title}")
             if not dry_run:
-                _gh(["issue", "close", str(existing), "--comment", "Source contract canary is green again."], repo=repo)
+                _gh(["issue", "close", str(existing["number"]), "--comment", "Source contract canary is green again."], repo=repo)
     return actions
+
+
+def _sync_unreachable(
+    result: dict[str, Any],
+    *,
+    report: dict[str, Any],
+    contract_issue: dict[str, Any] | None,
+    unreachable_issue: dict[str, Any] | None,
+    repo: str | None,
+    dry_run: bool,
+    now: datetime,
+    escalation_days: int,
+) -> list[str]:
+    actions: list[str] = []
+    title = unreachable_issue_title(result)
+    generated_at = str(report.get("generated_at", ""))
+    if contract_issue and not unreachable_issue:
+        # A contract issue opened for an access failure (before this classification existed,
+        # or after escalation was cleared) is not evidence of a schema change. Reclassify it.
+        actions.append(f"reclassify #{contract_issue['number']}: {issue_title(result)}")
+        if not dry_run:
+            _gh(
+                [
+                    "issue",
+                    "close",
+                    str(contract_issue["number"]),
+                    "--comment",
+                    f"Reclassified as an upstream access failure, not a contract change. Tracking in `{title}` until it stays unreachable for {escalation_days} days.",
+                ],
+                repo=repo,
+            )
+        contract_issue = None
+    if not unreachable_issue:
+        actions.append(f"create unreachable: {title}")
+        if not dry_run:
+            _gh(
+                [
+                    "issue",
+                    "create",
+                    "--title",
+                    title,
+                    "--body-file",
+                    "-",
+                    "--label",
+                    UNREACHABLE_LABEL,
+                    "--label",
+                    UNREACHABLE_HOLD_LABEL,
+                ],
+                repo=repo,
+                input_text=unreachable_issue_body(result, report_generated_at=generated_at, escalation_days=escalation_days),
+            )
+        return actions
+
+    number = str(unreachable_issue["number"])
+    labels = set(unreachable_issue.get("labels", []))
+    age_days = _issue_age_days(unreachable_issue, now)
+    if CONTRACT_LABEL in labels:
+        actions.append(f"escalate (still unreachable) #{number}: {title}")
+        if not dry_run:
+            _gh(["issue", "comment", number, "--body", f"Still unreachable at `{generated_at}`."], repo=repo)
+        return actions
+    # Runs land at the same hour daily, so run N happens about N-1 days after the first.
+    if age_days is not None and age_days >= escalation_days - 1 - 0.25:
+        actions.append(f"escalate #{number}: {title}")
+        if not dry_run:
+            _gh(
+                ["issue", "edit", number, "--add-label", CONTRACT_LABEL, "--remove-label", UNREACHABLE_HOLD_LABEL],
+                repo=repo,
+            )
+            _gh(
+                [
+                    "issue",
+                    "comment",
+                    number,
+                    "--body",
+                    f"Upstream has been unreachable for {escalation_days} daily runs. Escalated to `{CONTRACT_LABEL}`: check whether the URL moved, the source now blocks automated clients, or the facade needs a different endpoint.",
+                ],
+                repo=repo,
+            )
+        return actions
+    actions.append(f"update unreachable #{number}: {title}")
+    if not dry_run:
+        _gh(["issue", "comment", number, "--body", f"Still unreachable at `{generated_at}`: {result.get('error', '')}"], repo=repo)
+    return actions
+
+
+def unreachable_issue_title(result: dict[str, Any]) -> str:
+    return f"Source upstream unreachable: {result['source_id']} / {result['table_id']}"
+
+
+def unreachable_issue_body(result: dict[str, Any], *, report_generated_at: str, escalation_days: int) -> str:
+    lines = [
+        "Daily source contract canary could not reach this source's upstream.",
+        "",
+        "This is not a schema change. The canary keeps checking daily, closes this issue when the",
+        f"upstream answers again, and escalates it to `{CONTRACT_LABEL}` after {escalation_days} consecutive failing days.",
+        "",
+        f"- Source: `{result.get('source_id')}`",
+        f"- Table: `{result.get('table_id')}`",
+        f"- Ref: `{result.get('table_ref')}`",
+        f"- First seen: `{report_generated_at}`",
+    ]
+    if result.get("error"):
+        lines.extend(["", "Raw error:", "```", str(result["error"]), "```"])
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _issue_age_days(issue: dict[str, Any], now: datetime) -> float | None:
+    created = issue.get("createdAt")
+    if not isinstance(created, str) or not created:
+        return None
+    created_at = datetime.fromisoformat(created.replace("Z", "+00:00"))
+    return (now - created_at).total_seconds() / 86400
 
 
 def issue_title(result: dict[str, Any]) -> str:
@@ -545,13 +726,14 @@ def _primary_label(result: dict[str, Any]) -> str:
     return "schema-changed"
 
 
-def _find_issue_number(title: str, *, repo: str | None = None) -> int | None:
-    args = ["issue", "list", "--state", "open", "--label", CONTRACT_LABEL, "--json", "number,title", "--limit", "100"]
+def _find_issue(title: str, *, repo: str | None = None, label: str = CONTRACT_LABEL) -> dict[str, Any] | None:
+    args = ["issue", "list", "--state", "open", "--label", label, "--json", "number,title,labels,createdAt", "--limit", "100"]
     output = _gh(args, repo=repo)
     issues = json.loads(output or "[]")
     for issue in issues:
         if isinstance(issue, dict) and issue.get("title") == title:
-            return int(issue["number"])
+            labels = [label_item.get("name") for label_item in issue.get("labels", []) if isinstance(label_item, dict)]
+            return {"number": int(issue["number"]), "labels": labels, "createdAt": issue.get("createdAt")}
     return None
 
 
