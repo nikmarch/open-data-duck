@@ -1,0 +1,100 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: arcgis.hud.fmr
+name: HUD Fair Market Rents by FMR area and bedroom count
+status: candidate
+source_type: arcgis
+authority: U.S. Department of Housing and Urban Development, Office of Policy Development and Research
+license_url: https://www.hud.gov/program_offices/open_government
+attribution: U.S. Department of Housing and Urban Development, Office of Policy Development and Research, Fair Market Rents (HUD eGIS Open Data). Does not imply HUD endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: fair_market_rents
+  ref: odd.arcgis_hud_fmr.latest.fair_market_rents
+  description: HUD Fair Market Rents (FMRs) for the current fiscal year from the HUD eGIS Fair_Market_Rents ArcGIS FeatureServer. One row is one HUD FMR area (HUD Metro FMR Area, MSA, or non-metro county) with the 40th-percentile gross rent (base rent plus essential utilities) for 0-4 bedroom units in USD per month.
+  columns_hint:
+    fmr_code: "HUD FMR area code (FMR_CODE), for example METRO11260M11260 (Anchorage) or METRO11260N02170 (Matanuska-Susitna Borough carved out of the Anchorage CBSA); metro codes start with METRO plus the 5-digit CBSA code and non-metro codes start with NCNTY plus county FIPS."
+    fmr_area_name: HUD FMR area name (FMR_AREANAME), for example Anchorage, AK HUD Metro FMR Area; the state abbreviation appears after the comma.
+    fmr_0br: Fair Market Rent for an efficiency (0-bedroom) unit (FMR_0BDR), integer USD per month.
+    fmr_1br: Fair Market Rent for a 1-bedroom unit (FMR_1BDR), integer USD per month.
+    fmr_2br: Fair Market Rent for a 2-bedroom unit (FMR_2BDR), integer USD per month; the headline FMR.
+    fmr_3br: Fair Market Rent for a 3-bedroom unit (FMR_3BDR), integer USD per month.
+    fmr_4br: Fair Market Rent for a 4-bedroom unit (FMR_4BDR), integer USD per month.
+  ask_for:
+  - state or metro (CBSA) of interest; filter with fmr_code LIKE 'METRO<CBSA>%' or fmr_area_name LIKE '%, AK%'
+  - bedroom count (0-4)
+  - whether 5+ bedroom rents are needed; HUD derives them as the 4-bedroom FMR times 1.15 per extra bedroom
+  - whether to join to Census CBSA or county tables already in ODD via the CBSA or county FIPS embedded in fmr_code
+  warnings:
+  - Facade reads all FMR areas from the HUD eGIS Fair_Market_Rents FeatureServer with four resultOffset pages of 1000 rows (maxRecordCount=1000), returnGeometry=false and explicit outFields; the layer had 2,622 features on 2026-12-14, so more than 4,000 features would be silently truncated.
+  - The layer only carries the current fiscal year and has no fiscal-year column. editingInfo.dataLastEditDate was 2025-09-30, which matches FY2026 FMRs (effective 2025-10-01). Values change every October when HUD posts the new fiscal year; do not label rows with a year the data does not carry.
+  - The layer has no state column; filter by fmr_code prefix (CBSA) or by the state abbreviation in fmr_area_name.
+  - Geometry (FMR area polygons) is intentionally not exposed; this facade is attributes only.
+  - Use explicit outFields lists; DuckDB rejects URLs containing outFields=* unless allow_asterisks_in_http_paths is set.
+  - The huduser.gov FY XLSX downloads return HTTP 202 with an empty body to non-browser clients; use this ArcGIS layer instead. Historical FMRs and Small Area FMRs are out of scope.
+  - FMRs are HUD's regulatory rent benchmark for vouchers and program rent ceilings, not a survey median; Census ACS median gross rent is a different measure on a different geography.
+  - "Smoke sample: 2,622 rows with 2,622 distinct fmr_code values, first METRO10180M10180, last NCNTY78030N78030, fmr_2br sum=2906810; Anchorage METRO11260M11260 returned 1152/1243/1631/2268/2736 for 0-4 BR on 2026-12-14."
+  validations:
+  - id: odd.arcgis_hud_fmr.latest.fair_market_rents
+    description: Compare the HUD FMR ArcGIS REST facade with a direct server-filtered JSON query for the Anchorage and Fairbanks CBSA FMR areas.
+    release: latest
+    compare: exact
+    order_by:
+    - fmr_code
+    limit: 5
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(features) AS feature
+        FROM read_json('https://services.arcgis.com/VTyQ9soqVukalItT/arcgis/rest/services/Fair_Market_Rents/FeatureServer/0/query?f=json&where=FMR_CODE+LIKE+%27METRO11260%25%27+OR+FMR_CODE+LIKE+%27METRO21820%25%27&outFields=FMR_CODE%2CFMR_AREANAME%2CFMR_0BDR%2CFMR_1BDR%2CFMR_2BDR%2CFMR_3BDR%2CFMR_4BDR&returnGeometry=false&orderByFields=FMR_CODE')
+      ), fair_market_rents AS (
+        SELECT feature.attributes.FMR_CODE AS fmr_code,
+               feature.attributes.FMR_AREANAME AS fmr_area_name,
+               feature.attributes.FMR_0BDR AS fmr_0br,
+               feature.attributes.FMR_1BDR AS fmr_1br,
+               feature.attributes.FMR_2BDR AS fmr_2br,
+               feature.attributes.FMR_3BDR AS fmr_3br,
+               feature.attributes.FMR_4BDR AS fmr_4br
+        FROM raw
+      )
+      SELECT fmr_code, fmr_area_name, fmr_0br, fmr_1br, fmr_2br, fmr_3br, fmr_4br
+      FROM fair_market_rents
+      ORDER BY fmr_code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT fmr_code, fmr_area_name, fmr_0br, fmr_1br, fmr_2br, fmr_3br, fmr_4br
+      FROM odd.arcgis_hud_fmr.latest.fair_market_rents
+      WHERE fmr_code LIKE 'METRO11260%' OR fmr_code LIKE 'METRO21820%'
+      ORDER BY fmr_code
+      LIMIT 5;
+release:
+  latest:
+    method: static-arcgis-rest-query
+    url: https://services.arcgis.com/VTyQ9soqVukalItT/arcgis/rest/services/Fair_Market_Rents/FeatureServer/0
+discovery:
+  namespace: odd.arcgis_hud_fmr.latest
+  discover_sql: |
+    SELECT 'fair_market_rents' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(features) AS feature
+              FROM read_json([
+                ''https://services.arcgis.com/VTyQ9soqVukalItT/arcgis/rest/services/Fair_Market_Rents/FeatureServer/0/query?f=json&where=1%3D1&outFields=FMR_CODE%2CFMR_AREANAME%2CFMR_0BDR%2CFMR_1BDR%2CFMR_2BDR%2CFMR_3BDR%2CFMR_4BDR&returnGeometry=false&orderByFields=FMR_CODE&resultRecordCount=1000&resultOffset=0'',
+                ''https://services.arcgis.com/VTyQ9soqVukalItT/arcgis/rest/services/Fair_Market_Rents/FeatureServer/0/query?f=json&where=1%3D1&outFields=FMR_CODE%2CFMR_AREANAME%2CFMR_0BDR%2CFMR_1BDR%2CFMR_2BDR%2CFMR_3BDR%2CFMR_4BDR&returnGeometry=false&orderByFields=FMR_CODE&resultRecordCount=1000&resultOffset=1000'',
+                ''https://services.arcgis.com/VTyQ9soqVukalItT/arcgis/rest/services/Fair_Market_Rents/FeatureServer/0/query?f=json&where=1%3D1&outFields=FMR_CODE%2CFMR_AREANAME%2CFMR_0BDR%2CFMR_1BDR%2CFMR_2BDR%2CFMR_3BDR%2CFMR_4BDR&returnGeometry=false&orderByFields=FMR_CODE&resultRecordCount=1000&resultOffset=2000'',
+                ''https://services.arcgis.com/VTyQ9soqVukalItT/arcgis/rest/services/Fair_Market_Rents/FeatureServer/0/query?f=json&where=1%3D1&outFields=FMR_CODE%2CFMR_AREANAME%2CFMR_0BDR%2CFMR_1BDR%2CFMR_2BDR%2CFMR_3BDR%2CFMR_4BDR&returnGeometry=false&orderByFields=FMR_CODE&resultRecordCount=1000&resultOffset=3000''
+              ])
+            )
+            SELECT feature.attributes.FMR_CODE AS fmr_code,
+                   feature.attributes.FMR_AREANAME AS fmr_area_name,
+                   feature.attributes.FMR_0BDR AS fmr_0br,
+                   feature.attributes.FMR_1BDR AS fmr_1br,
+                   feature.attributes.FMR_2BDR AS fmr_2br,
+                   feature.attributes.FMR_3BDR AS fmr_3br,
+                   feature.attributes.FMR_4BDR AS fmr_4br
+            FROM raw
+            ORDER BY fmr_code' AS path;
