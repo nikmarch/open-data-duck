@@ -137,6 +137,8 @@ def render_source_detail(source: Source) -> str:
         for table in source.tables:
             ref = f" ({table['ref']})" if table.get("ref") else ""
             lines.append(f"- {table.get('id')}{ref}: {table.get('description')}")
+            if rows := format_row_estimate(table):
+                lines.append(f"  Rows: {rows}")
             if table.get("ask_for"):
                 lines.append(f"  Ask for: {_inline_value(table['ask_for'])}")
             if table.get("warnings"):
@@ -188,6 +190,8 @@ def render_index_markdown(sources: list[Source]) -> str:
                 for table in source.tables:
                     ref = f" (`{table['ref']}`)" if table.get("ref") else ""
                     lines.append(f"  - `{table.get('id')}`{ref}: {table.get('description')}")
+                    if rows := format_row_estimate(table):
+                        lines.append(f"    - Rows: {rows}")
                     if table.get("ask_for"):
                         lines.append(f"    - Ask for: {_inline_value(table['ask_for'])}")
                     if table.get("warnings"):
@@ -692,6 +696,8 @@ def _render_site_source_page_table(table: dict[str, Any]) -> str:
         rows.append(("Reference", f"<code>{_html(str(table['ref']))}</code>"))
     if table.get("description"):
         rows.append(("Description", _html(str(table["description"]))))
+    if row_estimate := format_row_estimate(table):
+        rows.append(("Rows", _html(row_estimate)))
     if table.get("ask_for"):
         rows.append(("Ask for", _html(_inline_value(table["ask_for"]))))
     warnings = table.get("warnings")
@@ -732,7 +738,9 @@ def _render_site_source_table(table: dict[str, Any]) -> str:
     ref = f" <code>{_html(str(table['ref']))}</code>" if table.get("ref") else ""
     ask_for = f" <span>Ask for: {_html(_inline_value(table['ask_for']))}</span>" if table.get("ask_for") else ""
     warnings = f" <span>Warnings: {_html(_inline_value(table['warnings']))}</span>" if table.get("warnings") else ""
-    return f"<li><strong>{_html(str(table.get('id', '')))}</strong>{ref}: {_html(str(table.get('description', '')))}{ask_for}{warnings}</li>"
+    row_estimate = format_row_estimate(table)
+    rows = f' <span class="rows-estimate">{_html(row_estimate)}</span>' if row_estimate else ""
+    return f"<li><strong>{_html(str(table.get('id', '')))}</strong>{ref}{rows}: {_html(str(table.get('description', '')))}{ask_for}{warnings}</li>"
 
 
 def _html(value: str) -> str:
@@ -880,6 +888,36 @@ def _missing_summary(value: dict[str, Any]) -> str:
     if value.get("missing_metrics"):
         parts.append(_inline_value(value["missing_metrics"]))
     return "; ".join(parts) if parts else "unspecified sources or metrics"
+
+
+def format_row_estimate(table: dict[str, Any]) -> str | None:
+    """Render a table's dated row-count estimate, e.g. "~8.1k rows (2026-12-13, full)".
+
+    Returns None when the registry has no estimate; never invent a number.
+    """
+    estimate = table.get("rows_estimate")
+    if not isinstance(estimate, int) or isinstance(estimate, bool):
+        return None
+    details = ", ".join(str(table[key]) for key in ("rows_as_of", "rows_basis") if table.get(key))
+    suffix = f" ({details})" if details else ""
+    return f"~{_compact_count(estimate)} rows{suffix}"
+
+
+def _compact_count(value: int) -> str:
+    if value < 1000:
+        return str(value)
+    units = ((1_000_000_000_000, "T"), (1_000_000_000, "B"), (1_000_000, "M"), (1_000, "k"))
+    for index, (divisor, unit) in enumerate(units):
+        if value < divisor:
+            continue
+        scaled = value / divisor
+        text = f"{scaled:.0f}" if scaled >= 100 else f"{scaled:.1f}".rstrip("0").rstrip(".")
+        if text == "1000" and index > 0:
+            # 999,950 rounds to "1000k"; promote to the next unit instead.
+            bigger_divisor, bigger_unit = units[index - 1]
+            return f"{value / bigger_divisor:.1f}".rstrip("0").rstrip(".") + bigger_unit
+        return f"{text}{unit}"
+    return str(value)  # pragma: no cover - value >= 1000 always matches "k"
 
 
 def _inline_value(value: Any) -> str:

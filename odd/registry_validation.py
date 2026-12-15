@@ -131,6 +131,7 @@ def _validate_tables(source: dict[str, Any], source_path: str) -> list[Validatio
         description = table.get("description")
         if not isinstance(description, str) or not description.strip():
             errors.append(ValidationError(f"{table_path}.description", "must be present and non-blank"))
+        errors.extend(_validate_row_estimate(table, table_path))
         table_ref = table.get("ref")
         validations = _mapping_list(table.get("validations"))
         if isinstance(table_ref, str) and table_ref.startswith("odd.") and not validations:
@@ -143,6 +144,26 @@ def _validate_tables(source: dict[str, Any], source_path: str) -> list[Validatio
                 seen_validation_ids.add(validation_id)
                 if validation_id.startswith("odd.") and not _validation_matches_table_ref(validation_id, {str(table_ref)} if table_ref else set()):
                     errors.append(ValidationError(source_path, f"validation id {validation_id} must match table {table_id} ref"))
+    return errors
+
+
+ROW_ESTIMATE_FIELDS = ("rows_estimate", "rows_as_of", "rows_basis")
+
+
+def _validate_row_estimate(table: dict[str, Any], table_path: str) -> list[ValidationError]:
+    """rows_estimate, rows_as_of and rows_basis travel together: a count without a date and basis is not reviewable."""
+    present = [field for field in ROW_ESTIMATE_FIELDS if field in table and table[field] is not None]
+    if not present:
+        return []
+    errors: list[ValidationError] = []
+    for field in ROW_ESTIMATE_FIELDS:
+        if field not in present:
+            errors.append(
+                ValidationError(f"{table_path}.{field}", f"must be set together with {', '.join(present)}")
+            )
+    as_of = table.get("rows_as_of")
+    if as_of is not None and not isinstance(as_of, str):
+        errors.append(ValidationError(f"{table_path}.rows_as_of", "must be a quoted YYYY-MM-DD string, e.g. '2026-12-13'"))
     return errors
 
 
