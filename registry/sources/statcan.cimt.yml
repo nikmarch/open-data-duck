@@ -1,0 +1,229 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.cimt
+name: Statistics Canada CIMT merchandise trade by HS code, partner country, province and US state (yearly ZIP CSVs)
+status: candidate
+source_type: other
+authority: Statistics Canada, International Accounts and Trade Division - official compiler of Canadian customs-based international merchandise trade statistics
+license_url: https://www.statcan.gc.ca/en/terms-conditions/open-licence
+attribution: "Source: Statistics Canada, Canadian International Merchandise Trade Web Application (71-607-X2021004), Statistics Canada Open Licence. Reproduced and distributed on an 'as is' basis with the permission of Statistics Canada."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: imports_hs10
+  ref: odd.statcan_cimt.x2025.imports_hs10
+  description: "Canadian merchandise imports for calendar year 2025 from the Statistics Canada CIMT yearly file CIMT-CICM_Imp_2025.zip (member ODPFN014_202512N.csv). One row is one month x 10-digit HS code x country of origin x Canadian province of clearance x US state of origin, with customs value in CAD and quantity (5,928,762 rows, 220 countries, about CAD 789.5 billion)."
+  columns_hint:
+    YearMonth: "Trade month as a YYYYMM integer, for example 202512."
+    HS10: "10-digit Canadian import HS code kept as VARCHAR so leading zeros survive, for example '8703230092' (passenger cars); filter chapters with HS10 LIKE '8703%'."
+    Country: "Country of origin as a 2-letter Statistics Canada code (mostly ISO 3166 alpha-2), for example 'US', 'CN' or 'JP'."
+    Province: "Canadian province or territory of clearance as a 2-letter postal code, for example 'ON', 'QC' or 'BC'."
+    State: "US state of origin as a 2-letter code; null unless Country = 'US'."
+    Value: "Import value in Canadian dollars (customs value)."
+    Quantity: "Quantity in the UoM unit."
+    UoM: "Unit of measure code such as KGM, NMB, LTR or MTQ."
+  ask_for:
+  - month or month range as YYYYMM within 2025
+  - HS10 code or HS chapter/heading prefix such as 8703
+  - country of origin code such as US, CN or JP
+  - Canadian province of clearance or US state of origin
+  - limit
+  warnings:
+  - "The facade reads ODPFN014_202512N.csv inside the official CIMT-CICM_Imp_2025.zip through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  - "Each query downloads and scans the whole 2025 imports ZIP (about 87 MB, 5.9 million rows, about 20 s); filter YearMonth, HS10 and Country before wide scans."
+  - "HS10 is pinned to VARCHAR; never cast it to a number or codes with a leading zero such as 0101210000 change."
+  - "Country values are Statistics Canada 2-letter codes, mostly ISO alpha-2; check special codes in ODPF_6_CtyDesc.TXT inside the ZIP before claiming ISO. Code labels are not exposed here."
+  - "Values are CAD customs value, not USD. Quantities are only comparable within one UoM."
+  - "Imports are HS10 and exports are HS8, so imports and exports only line up at HS6 and above."
+  - "Statistics Canada revises earlier years in February and at quarterly revisions, so pinned 2025 values can shift slightly; refresh the validation then."
+  - "Other years (1988 onward) use the same URL pattern with a different member release stamp and are future releases of this source; the current-year ZIP changes its member file name every month, so it is not exposed here."
+  - "Overlap: cepii.baci gives reconciled world bilateral trade at annual HS6; prefer this source for Canada's own monthly HS10 detail by province and US state."
+  validations:
+  - id: odd.statcan_cimt.x2025.imports_hs10
+    description: Compare the top five December 2025 passenger-car (HS 8703) imports from Japan through the direct zipfs CSV reader and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT YearMonth, HS10, Country, Province, State, Value, Quantity, UoM
+      FROM read_csv(
+        'zip://https://www150.statcan.gc.ca/n1/pub/71-607-x/2021004/zip/CIMT-CICM_Imp_2025.zip/CIMT-CICM_Imp_2025/ODPFN014_202512N.csv',
+        header = true,
+        columns = {
+          'YearMonth': 'INTEGER', 'HS10': 'VARCHAR', 'Country': 'VARCHAR', 'Province': 'VARCHAR', 'State': 'VARCHAR',
+          'Value': 'BIGINT', 'Quantity': 'BIGINT', 'UoM': 'VARCHAR'
+        }
+      )
+      WHERE YearMonth = 202512 AND HS10 LIKE '8703%' AND Country = 'JP'
+      ORDER BY Value DESC, HS10, Province
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT YearMonth, HS10, Country, Province, State, Value, Quantity, UoM
+      FROM odd.statcan_cimt.x2025.imports_hs10
+      WHERE YearMonth = 202512 AND HS10 LIKE '8703%' AND Country = 'JP'
+      ORDER BY Value DESC, HS10, Province
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - Value DESC
+    - HS10
+    - Province
+    limit: 5
+- id: exports_total_hs8
+  ref: odd.statcan_cimt.x2025.exports_total_hs8
+  description: "Canadian total merchandise exports (domestic exports plus re-exports) for calendar year 2025 from the Statistics Canada CIMT yearly file CIMT-CICM_Tot_Exp_2025.zip (member ODPFN017_202512N.csv). One row is one month x 8-digit HS code x destination country x US state of destination, with FOB value in CAD and quantity (1,085,737 rows, 221 countries, about CAD 776.7 billion). Total exports have no province column."
+  columns_hint:
+    YearMonth: "Trade month as a YYYYMM integer, for example 202512."
+    HS8: "8-digit Canadian export HS code kept as VARCHAR so leading zeros survive, for example '27090010' (crude oil); filter chapters with HS8 LIKE '2709%'."
+    Country: "Destination country as a 2-letter Statistics Canada code (mostly ISO 3166 alpha-2), for example 'US' or 'CN'."
+    State: "US state of destination as a 2-letter code; null unless Country = 'US'."
+    Value: "Export value in Canadian dollars, free on board."
+    Quantity: "Quantity in the UoM unit."
+    UoM: "Unit of measure code such as KGM, NMB, LTR or MTQ."
+  ask_for:
+  - month or month range as YYYYMM within 2025
+  - HS8 code or HS chapter/heading prefix such as 2709
+  - destination country code such as US or CN
+  - US state of destination
+  - whether total exports or domestic exports (exports_domestic_hs8) are wanted
+  - limit
+  warnings:
+  - "The facade reads ODPFN017_202512N.csv inside the official CIMT-CICM_Tot_Exp_2025.zip through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  - "Each query downloads and scans the whole 2025 total exports ZIP (about 19 MB, 1.1 million rows, about 6 s); filter YearMonth, HS8 and Country before wide scans."
+  - "HS8 is pinned to VARCHAR; never cast it to a number or codes with a leading zero such as 01012100 change."
+  - "Country values are Statistics Canada 2-letter codes, mostly ISO alpha-2; check special codes in ODPF_6_CtyDesc.TXT inside the ZIP before claiming ISO. Code labels are not exposed here."
+  - "Values are CAD free on board, not USD. Quantities are only comparable within one UoM."
+  - "Imports are HS10 and exports are HS8, so imports and exports only line up at HS6 and above."
+  - "Statistics Canada revises earlier years in February and at quarterly revisions, so pinned 2025 values can shift slightly; refresh the validation then."
+  - "Overlap: cepii.baci gives reconciled world bilateral trade at annual HS6; prefer this source for Canada's own monthly HS8 detail by US state."
+  validations:
+  - id: odd.statcan_cimt.x2025.exports_total_hs8
+    description: Compare the top five December 2025 crude oil (HS 2709) exports to the US by destination state through the direct zipfs CSV reader and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT YearMonth, HS8, Country, State, Value, Quantity, UoM
+      FROM read_csv(
+        'zip://https://www150.statcan.gc.ca/n1/pub/71-607-x/2021004/zip/CIMT-CICM_Tot_Exp_2025.zip/CIMT-CICM_Tot_Exp_2025/ODPFN017_202512N.csv',
+        header = true,
+        columns = {
+          'YearMonth': 'INTEGER', 'HS8': 'VARCHAR', 'Country': 'VARCHAR', 'State': 'VARCHAR',
+          'Value': 'BIGINT', 'Quantity': 'BIGINT', 'UoM': 'VARCHAR'
+        }
+      )
+      WHERE YearMonth = 202512 AND HS8 LIKE '2709%' AND Country = 'US'
+      ORDER BY Value DESC, State
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT YearMonth, HS8, Country, State, Value, Quantity, UoM
+      FROM odd.statcan_cimt.x2025.exports_total_hs8
+      WHERE YearMonth = 202512 AND HS8 LIKE '2709%' AND Country = 'US'
+      ORDER BY Value DESC, State
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - Value DESC
+    - State
+    limit: 5
+- id: exports_domestic_hs8
+  ref: odd.statcan_cimt.x2025.exports_domestic_hs8
+  description: "Canadian domestic merchandise exports (Canadian-produced goods, no re-exports) for calendar year 2025 from the Statistics Canada CIMT yearly file CIMT-CICM_Dom_Exp_2025.zip (member ODPFN016_202512N.csv). One row is one month x 8-digit HS code x destination country x Canadian province of origin x US state of destination, with FOB value in CAD and quantity (1,264,188 rows, 221 countries, about CAD 719.9 billion)."
+  columns_hint:
+    YearMonth: "Trade month as a YYYYMM integer, for example 202512."
+    HS8: "8-digit Canadian export HS code kept as VARCHAR so leading zeros survive, for example '27090010' (crude oil); filter chapters with HS8 LIKE '2709%'."
+    Country: "Destination country as a 2-letter Statistics Canada code (mostly ISO 3166 alpha-2), for example 'US' or 'CN'."
+    Province: "Canadian province or territory of origin as a 2-letter postal code, for example 'AB', 'ON' or 'QC'."
+    State: "US state of destination as a 2-letter code; null unless Country = 'US'."
+    Value: "Domestic export value in Canadian dollars, free on board."
+    Quantity: "Quantity in the UoM unit."
+    UoM: "Unit of measure code such as KGM, NMB, LTR or MTQ."
+  ask_for:
+  - month or month range as YYYYMM within 2025
+  - HS8 code or HS chapter/heading prefix such as 2709
+  - destination country code such as US or CN
+  - Canadian province of origin or US state of destination
+  - limit
+  warnings:
+  - "The facade reads ODPFN016_202512N.csv inside the official CIMT-CICM_Dom_Exp_2025.zip through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  - "Each query downloads and scans the whole 2025 domestic exports ZIP (about 25 MB, 1.3 million rows, about 5 s); filter YearMonth, HS8 and Country before wide scans."
+  - "HS8 is pinned to VARCHAR; never cast it to a number or codes with a leading zero such as 01012100 change."
+  - "Country values are Statistics Canada 2-letter codes, mostly ISO alpha-2; check special codes in ODPF_6_CtyDesc.TXT inside the ZIP before claiming ISO. Code labels are not exposed here."
+  - "Values are CAD free on board, not USD. Quantities are only comparable within one UoM."
+  - "Domestic exports exclude re-exports, so they sum lower than exports_total_hs8; use exports_total_hs8 for headline export totals."
+  - "Statistics Canada revises earlier years in February and at quarterly revisions, so pinned 2025 values can shift slightly; refresh the validation then."
+  - "Overlap: cepii.baci gives reconciled world bilateral trade at annual HS6; prefer this source for Canada's own monthly HS8 detail by province and US state."
+  validations:
+  - id: odd.statcan_cimt.x2025.exports_domestic_hs8
+    description: Compare the top five December 2025 domestic crude oil (HS 2709) exports to the US by province of origin and destination state through the direct zipfs CSV reader and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT YearMonth, HS8, Country, Province, State, Value, Quantity, UoM
+      FROM read_csv(
+        'zip://https://www150.statcan.gc.ca/n1/pub/71-607-x/2021004/zip/CIMT-CICM_Dom_Exp_2025.zip/CIMT-CICM_Dom_Exp_2025/ODPFN016_202512N.csv',
+        header = true,
+        columns = {
+          'YearMonth': 'INTEGER', 'HS8': 'VARCHAR', 'Country': 'VARCHAR', 'Province': 'VARCHAR', 'State': 'VARCHAR',
+          'Value': 'BIGINT', 'Quantity': 'BIGINT', 'UoM': 'VARCHAR'
+        }
+      )
+      WHERE YearMonth = 202512 AND HS8 LIKE '2709%' AND Country = 'US'
+      ORDER BY Value DESC, Province, State
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT YearMonth, HS8, Country, Province, State, Value, Quantity, UoM
+      FROM odd.statcan_cimt.x2025.exports_domestic_hs8
+      WHERE YearMonth = 202512 AND HS8 LIKE '2709%' AND Country = 'US'
+      ORDER BY Value DESC, Province, State
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - Value DESC
+    - Province
+    - State
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://www150.statcan.gc.ca/n1/pub/71-607-x/2021004/zip/CIMT-CICM_Tot_Exp_2025.zip
+    source_release: "2025"
+discovery:
+  namespace: odd.statcan_cimt.x2025
+  discover_sql: |
+    SELECT 'imports_hs10' AS name,
+           'read_csv' AS reader,
+           'zip://https://www150.statcan.gc.ca/n1/pub/71-607-x/2021004/zip/CIMT-CICM_Imp_2025.zip/CIMT-CICM_Imp_2025/ODPFN014_202512N.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"YearMonth":"INTEGER","HS10":"VARCHAR","Country":"VARCHAR","Province":"VARCHAR","State":"VARCHAR","Value":"BIGINT","Quantity":"BIGINT","UoM":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'exports_total_hs8' AS name,
+           'read_csv' AS reader,
+           'zip://https://www150.statcan.gc.ca/n1/pub/71-607-x/2021004/zip/CIMT-CICM_Tot_Exp_2025.zip/CIMT-CICM_Tot_Exp_2025/ODPFN017_202512N.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"YearMonth":"INTEGER","HS8":"VARCHAR","Country":"VARCHAR","State":"VARCHAR","Value":"BIGINT","Quantity":"BIGINT","UoM":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'exports_domestic_hs8' AS name,
+           'read_csv' AS reader,
+           'zip://https://www150.statcan.gc.ca/n1/pub/71-607-x/2021004/zip/CIMT-CICM_Dom_Exp_2025.zip/CIMT-CICM_Dom_Exp_2025/ODPFN016_202512N.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"YearMonth":"INTEGER","HS8":"VARCHAR","Country":"VARCHAR","Province":"VARCHAR","State":"VARCHAR","Value":"BIGINT","Quantity":"BIGINT","UoM":"VARCHAR"}}' AS reader_options;
