@@ -1,0 +1,223 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: hmrc_uktradeinfo.ots
+name: HMRC UK Overseas Trade Statistics (uktradeinfo OData API)
+status: candidate
+source_type: other
+authority: HM Revenue & Customs (HMRC), UK Trade Info - official compiler of UK Overseas Trade Statistics
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: Contains HMRC data © Crown copyright, licensed under the Open Government Licence v3.0 (https://www.uktradeinfo.com/).
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: ots
+  ref: odd.hmrc_uktradeinfo.latest.ots
+  description: UK Overseas Trade Statistics goods trade from the uktradeinfo OTS endpoint, as a fixed bounded sample (June 2025, non-EU imports, CN8 27090090 crude petroleum, 18 rows). One row is the trade value for one month, flow type, CN8 commodity, partner country and UK port.
+  columns_hint:
+    month_id: "Trade month as a YYYYMM integer, for example 202506."
+    flow_type_id: "1 EU Imports, 2 EU Exports, 3 Non-EU Imports, 4 Non-EU Exports."
+    suppression_index: "0 for normal rows; non-zero means the row is suppressed or aggregated for confidentiality."
+    commodity_id: "CN8 commodity code as an integer (leading zeros lost, for example 1012100 is CN8 01012100); negative ids are aggregate or confidential buckets."
+    commodity_sitc_id: "SITC commodity id for the same row."
+    country_id: "HMRC partner country id; join to odd.hmrc_uktradeinfo.latest.country.country_id (28 is Norway)."
+    port_id: "HMRC UK port id; join to odd.hmrc_uktradeinfo.latest.port.port_id (163 is Peterhead)."
+    value: "Trade value in GBP (pounds sterling), DOUBLE."
+    net_mass: "Net mass in kilograms, DOUBLE."
+    supp_unit: "Quantity in the commodity's supplementary unit (litres, items, etc.); may be 0 when the commodity has none."
+  ask_for:
+  - month (month_id as YYYYMM)
+  - flow type (EU or non-EU, imports or exports)
+  - CN8/HS commodity code and/or partner country
+  - UK port if the question is about a specific port
+  warnings:
+  - "The facade is a fixed bounded validation sample: June 2025, flow type 3 (non-EU imports), CN8 27090090 (crude petroleum). Other months, flows, or commodities are future work until ODD supports parameterized table arguments; read the OTS API directly with a $filter on MonthId plus commodity or country for other slices."
+  - "api.uktradeinfo.com answers GET but returns HTTP 404 to DuckDB's HEAD probe; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement)."
+  - "The full OTS table is hundreds of millions of rows and the API pages at 40,000 rows (@odata.nextLink); always $filter on MonthId plus commodity or country when reading it directly."
+  - "$orderby in the URL is rejected with HTTP 403; sort in DuckDB instead. The API is rate limited and bursts also get HTTP 403."
+  - "Values are GBP, not USD or EUR. Rows with suppression_index other than 0 or a negative commodity_id are suppressed/aggregated buckets; exclude them before summing by commodity."
+  - "Overlap: eurostat.comext has no UK reporter after 2020 and cepii.baci is annual HS6 without a port; prefer this source for monthly UK CN8 trade by partner and port."
+  validations:
+  - id: odd.hmrc_uktradeinfo.latest.ots
+    description: Compare the top five June 2025 non-EU crude petroleum (CN8 27090090) import rows through the direct OData read and the ODD facade.
+    release: latest
+    source_release: "202506"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT v.MonthId AS month_id,
+             v.FlowTypeId AS flow_type_id,
+             v.CountryId AS country_id,
+             v.PortId AS port_id,
+             v.Value AS value,
+             v.NetMass AS net_mass
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://api.uktradeinfo.com/OTS?$filter=MonthId%20eq%20202506%20and%20FlowTypeId%20eq%203%20and%20CommodityId%20eq%2027090090')
+      )
+      ORDER BY value DESC, country_id, port_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT month_id, flow_type_id, country_id, port_id, value, net_mass
+      FROM odd.hmrc_uktradeinfo.latest.ots
+      ORDER BY value DESC, country_id, port_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - value
+    - country_id
+    - port_id
+    limit: 5
+- id: country
+  ref: odd.hmrc_uktradeinfo.latest.country
+  description: HMRC partner country lookup from the uktradeinfo Country endpoint (about 263 rows, one page). One row is one HMRC country id with ISO alpha-2 code, name, and HMRC area groupings.
+  columns_hint:
+    country_id: "HMRC country id used by ots.country_id."
+    country_code_numeric: "Three-digit HMRC numeric country code as text, for example '028'."
+    country_code_alpha: "ISO 3166 alpha-2 code, for example NO; blank for some aggregate or historical codes."
+    country_name: "Country name, for example Norway."
+    area1a: "HMRC area grouping name, for example 'Western Europe exc EU'."
+  ask_for:
+  - country name or ISO alpha-2 code
+  warnings:
+  - "Same HEAD-blocked API as ots: run `SET force_download = true;` first."
+  - "country_id is HMRC's own id, not an ISO numeric code; join through country_code_alpha when matching other sources."
+  validations:
+  - id: odd.hmrc_uktradeinfo.latest.country
+    description: Compare the Norway row (country_id 28) through the direct OData read and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT v.CountryId AS country_id,
+             v.CountryCodeNumeric AS country_code_numeric,
+             v.CountryCodeAlpha AS country_code_alpha,
+             v.CountryName AS country_name
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://api.uktradeinfo.com/Country')
+      )
+      WHERE country_id = 28
+      ORDER BY country_id
+      LIMIT 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT country_id, country_code_numeric, country_code_alpha, country_name
+      FROM odd.hmrc_uktradeinfo.latest.country
+      WHERE country_id = 28
+      ORDER BY country_id
+      LIMIT 1;
+    compare: exact
+    order_by:
+    - country_id
+    limit: 1
+- id: port
+  ref: odd.hmrc_uktradeinfo.latest.port
+  description: HMRC UK port lookup from the uktradeinfo Port endpoint (about 190 rows, one page). One row is one HMRC port id with numeric code, three-letter alpha code, and port name.
+  columns_hint:
+    port_id: "HMRC port id used by ots.port_id."
+    port_code_numeric: "Three-digit HMRC numeric port code as text, for example '163'."
+    port_code_alpha: "Three-letter HMRC port code, for example PHD."
+    port_name: "Port name, for example Peterhead."
+  ask_for:
+  - UK port name or code
+  warnings:
+  - "Same HEAD-blocked API as ots: run `SET force_download = true;` first."
+  validations:
+  - id: odd.hmrc_uktradeinfo.latest.port
+    description: Compare the Peterhead row (port_id 163) through the direct OData read and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT v.PortId AS port_id,
+             v.PortCodeNumeric AS port_code_numeric,
+             v.PortCodeAlpha AS port_code_alpha,
+             v.PortName AS port_name
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://api.uktradeinfo.com/Port')
+      )
+      WHERE port_id = 163
+      ORDER BY port_id
+      LIMIT 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT port_id, port_code_numeric, port_code_alpha, port_name
+      FROM odd.hmrc_uktradeinfo.latest.port
+      WHERE port_id = 163
+      ORDER BY port_id
+      LIMIT 1;
+    compare: exact
+    order_by:
+    - port_id
+    limit: 1
+release:
+  latest:
+    method: static-api-sample
+    url: https://api.uktradeinfo.com/
+    source_release: "202506"
+discovery:
+  namespace: odd.hmrc_uktradeinfo.latest
+  # GET-only OData API: each table is a source-controlled SELECT that unnests
+  # the OData `value` array and renames CamelCase fields to snake_case.
+  discover_sql: |
+    SELECT 'ots' AS name,
+           'sql' AS reader,
+           'SELECT v.MonthId AS month_id,
+                   v.FlowTypeId AS flow_type_id,
+                   v.SuppressionIndex AS suppression_index,
+                   v.CommodityId AS commodity_id,
+                   v.CommoditySitcId AS commodity_sitc_id,
+                   v.CountryId AS country_id,
+                   v.PortId AS port_id,
+                   v.Value AS value,
+                   v.NetMass AS net_mass,
+                   v.SuppUnit AS supp_unit
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://api.uktradeinfo.com/OTS?$filter=MonthId%20eq%20202506%20and%20FlowTypeId%20eq%203%20and%20CommodityId%20eq%2027090090'')
+            )' AS path
+    UNION ALL
+    SELECT 'country' AS name,
+           'sql' AS reader,
+           'SELECT v.CountryId AS country_id,
+                   v.CountryCodeNumeric AS country_code_numeric,
+                   v.RegionId AS region_id,
+                   v.CountryName AS country_name,
+                   v.CountryCodeAlpha AS country_code_alpha,
+                   v.Area1 AS area1,
+                   v.Area2 AS area2,
+                   v.Area3 AS area3,
+                   v.Area4 AS area4,
+                   v.Area5 AS area5,
+                   v.Area1a AS area1a,
+                   v.Area2a AS area2a,
+                   v.Area3a AS area3a,
+                   v.Area4a AS area4a,
+                   v.Area5a AS area5a
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://api.uktradeinfo.com/Country'')
+            )' AS path
+    UNION ALL
+    SELECT 'port' AS name,
+           'sql' AS reader,
+           'SELECT v.PortId AS port_id,
+                   v.PortCodeNumeric AS port_code_numeric,
+                   v.PortCodeAlpha AS port_code_alpha,
+                   v.PortName AS port_name
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://api.uktradeinfo.com/Port'')
+            )' AS path;
