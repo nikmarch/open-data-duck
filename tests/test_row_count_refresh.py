@@ -190,8 +190,20 @@ def test_table_row_basis_rules() -> None:
     assert table_row_basis({"description": "Every row."}) == "full"
     assert table_row_basis({"description": "x", "warnings": ["The facade is a fixed sample of the API."]}) == "sample"
     assert table_row_basis({"description": "ABS Data API fixed CSV sample. One row is one quarter."}) == "sample"
+    # A smoke-test note on a full table is not a bounded facade.
+    assert table_row_basis({"description": "x", "warnings": ["Smoke sample (2026-12-13): 37,345 rows."]}) == "full"
     assert table_row_basis({"description": "x", "rows_basis": "sample"}) == "sample"
+    # A reviewer's correction is sticky.
+    assert table_row_basis({"description": "x", "warnings": ["fixed sample"], "rows_basis": "full"}) == "full"
     assert table_row_basis({"description": "x", "rows_basis": "upstream-reported"}) is None
+
+
+def test_table_row_basis_treats_capped_discovery_as_sample() -> None:
+    soda = _source([])
+    soda = Source(**{**soda.__dict__, "discovery": {"namespace": "odd.local.latest", "discover_sql": "SELECT 'https://x/resource.csv?$limit=50000' AS path"}})
+
+    assert table_row_basis({"description": "Every row."}, soda) == "sample"
+    assert table_row_basis({"description": "Every row."}, _source([])) == "full"
 
 
 def test_measure_table_reports_basis_count_and_setup(monkeypatch: Any) -> None:
@@ -295,6 +307,16 @@ def test_build_and_apply_report_writes_only_measured_tables(tmp_path: Path) -> N
     tables = yaml.safe_load(changed[0].read_text(encoding="utf-8"))["tables"]
     assert (tables[0]["rows_estimate"], tables[0]["rows_as_of"], tables[0]["rows_basis"]) == (1234, "2026-12-14", "full")
     assert "rows_estimate" not in tables[1]
+
+
+def test_count_rows_with_timeout_counts_and_times_out() -> None:
+    from odd.row_count_refresh import count_rows_with_timeout
+
+    assert count_rows_with_timeout("SELECT count(*) FROM range(12345)", setup_sql=[], timeout_seconds=60) == 12345
+    with pytest.raises(TimeoutError, match="timed out after 1s"):
+        count_rows_with_timeout(
+            "SELECT count(*) FROM range(10000000000) a, range(10000000000) b", setup_sql=[], timeout_seconds=1
+        )
 
 
 def test_row_count_workflow_is_weekly_dispatchable_and_opens_one_pr() -> None:

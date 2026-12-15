@@ -38,11 +38,13 @@ from odd.source_contract_canary import (
 
 ROW_FIELDS = ("rows_estimate", "rows_as_of", "rows_basis")
 SAMPLE_TEXT = re.compile(
-    r"\b(?:fixed|smoke|bounded|validation)[- ](?:[\w-]+[- ]){0,3}?sample\b"
+    r"\b(?:fixed|bounded|validation)[- ](?:[\w-]+[- ]){0,3}?sample\b"
     r"|\bsample (?:facade|table)\b"
     r"|\bfacade is a fixed\b",
     re.IGNORECASE,
 )
+# Discovery paths that cap the rows they return (SODA $limit, ArcGIS resultRecordCount, SQL LIMIT n).
+BOUNDED_DISCOVERY = re.compile(r"[$]limit=|resultRecordCount=|\bLIMIT\s+\d+", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -60,15 +62,25 @@ class RowCountResult:
         return {key: value for key, value in self.__dict__.items() if value is not None}
 
 
-def table_row_basis(table: dict[str, Any]) -> str | None:
-    """Return the basis ODD would record, or None when ODD must not measure this table."""
+def table_row_basis(table: dict[str, Any], source: Source | None = None) -> str | None:
+    """Return the basis ODD would record, or None when ODD must not measure this table.
+
+    An existing `full` / `sample` basis in the registry wins, so a reviewer corrects a wrong
+    first guess once. The first guess is `sample` when the registry text calls the facade a
+    fixed/bounded sample or the source's discovery SQL caps its rows; otherwise `full`.
+    ("Smoke sample: ..." notes alone do not count: many full tables record their smoke test that way.)
+    """
     existing = table.get("rows_basis")
     if existing == "upstream-reported":
         return None
-    if existing == "sample":
-        return "sample"
+    if existing in {"full", "sample"}:
+        return str(existing)
     text = " ".join([str(table.get("description", "")), *(str(item) for item in table.get("warnings") or [])])
-    return "sample" if SAMPLE_TEXT.search(text) else "full"
+    if SAMPLE_TEXT.search(text):
+        return "sample"
+    if source is not None and BOUNDED_DISCOVERY.search(str(source.discovery.get("discover_sql", ""))):
+        return "sample"
+    return "full"
 
 
 def count_sql(table_ref: str) -> str:
@@ -91,7 +103,7 @@ def measure_table(
 ) -> RowCountResult:
     table_ref = str(table.get("ref", ""))
     table_id = str(table.get("id", table_ref.rsplit(".", 1)[-1]))
-    basis = table_row_basis(table)
+    basis = table_row_basis(table, source)
     if basis is None:
         return RowCountResult(source.id, table_id, table_ref, "skipped", error="rows_basis is upstream-reported")
     setup_sql: list[str] = []
@@ -110,12 +122,15 @@ def measure_table(
 
 
 def count_rows_with_timeout(sql: str, *, setup_sql: list[str], timeout_seconds: int) -> int:
-    queue: mp.Queue[tuple[str, Any]] = mp.Queue()
-    process = mp.Process(target=_count_rows_worker, args=(sql, setup_sql, queue))
+    # build_report runs tables on a thread pool; fork() from a threaded parent can deadlock,
+    # so each count runs in a freshly spawned interpreter.
+    context = mp.get_context("spawn")
+    queue = context.Queue()
+    process = context.Process(target=_count_rows_worker, args=(sql, setup_sql, queue))
     process.start()
     try:
         try:
-            status, payload = _wait_for_worker_result(process, queue, timeout_seconds=timeout_seconds)
+            status, payload = _wait_for_worker_result(process, queue, timeout_seconds=timeout_seconds)  # type: ignore[arg-type]
         except TimeoutError as exc:
             raise TimeoutError(f"count(*) timed out after {timeout_seconds}s") from exc
     finally:
