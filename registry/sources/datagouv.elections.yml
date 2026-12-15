@@ -1,0 +1,143 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: datagouv.elections
+name: France official election results by polling station (bureau de vote), 56 rounds 1999-2026 - candidate votes and turnout
+status: candidate
+source_type: parquet
+authority: data.gouv.fr (DINUM / Etalab), consolidated from the official results published by the Ministère de l'Intérieur et des Outre-mer
+license_url: https://www.etalab.gouv.fr/licence-ouverte-open-licence/
+attribution: "Source : Ministère de l'Intérieur et des Outre-mer, via data.gouv.fr — Données des élections agrégées (https://www.data.gouv.fr/datasets/donnees-des-elections-agregees), Licence Ouverte / Open Licence 2.0, file last modified 2026-07-07."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: candidate_results
+  ref: odd.elections_fr.latest.candidate_results
+  description: Official French election results per candidate or list at every polling station. One row is one candidate (or list) x one election round (id_election) x one polling station (id_brut_miom), with that candidate's votes there. Covers 56 rounds from 1999 to 2026 (presidential, legislative, European, regional, departmental, cantonal, municipal).
+  rows_estimate: 27524743
+  rows_as_of: '2026-12-15'
+  rows_basis: full
+  columns_hint:
+    id_election: "Election round key year_type_round, for example '2022_pres_t2', '2024_legi_t1', '2026_muni_t2'. Types: pres, legi, euro, regi, dpmt, cant, muni."
+    id_brut_miom: "Polling-station key '<code_commune>_<code_bv>' (for example '01001_0001'); join key to general_results together with id_election."
+    code_departement: "Département code as VARCHAR ('01', '2A', '75', 'ZA' and other overseas codes)."
+    code_commune: "INSEE commune code as VARCHAR with leading zeros ('01001'); Paris, Lyon and Marseille use the city code ('75056', '69123', '13055')."
+    code_bv: "Polling-station (bureau de vote) number within the commune, VARCHAR ('0001')."
+    no_panneau: "Ballot panel number of the candidate or list (INTEGER)."
+    voix: "Votes for this candidate or list at this polling station (INTEGER)."
+    ratio_voix_exprimes: "Vote share in percent of valid votes cast, 0-100 (FLOAT, for example 52.67)."
+    nuance: "Political label code assigned by the Ministry ('RN', 'UG', 'ENS', ...); NULL for presidential rounds and other rows without a label."
+    nom: "Candidate last name (upper case), or head-of-list name for list elections."
+    prenom: "Candidate first name."
+    liste: "List name for list-based elections (European, regional, municipal); NULL otherwise."
+    binome: "Candidate pair label for departmental elections (binôme); NULL otherwise."
+  ask_for:
+  - election round id_election (for example '2022_pres_t1', '2024_legi_t1')
+  - geography filter (code_departement, code_commune or the polling-station key id_brut_miom)
+  - candidate (nom) or list (liste) or political label (nuance)
+  - limit
+  warnings:
+  - "Always filter id_election. Never add votes across rounds (_t1 and _t2) or across elections; the file holds 27.5 million rows across 56 rounds."
+  - "Join to general_results on id_election + id_brut_miom (the publisher's documented join key)."
+  - "nuance is NULL for about 4.3 million rows, including presidential rounds; use nom or liste there. Nuance codes change between elections; the dictionary is nuances.csv on the data.gouv.fr dataset page."
+  - "Municipal (muni) rounds cover only communes that publish candidate-level results; small communes may be missing."
+  - "The files are replaced in place when new elections are added (2026 municipal rounds were added on 2026-07-07), so total row counts change; the publisher also changed the column layout in January 2026."
+  - "Overlap: uk_parliament.election_results (UK constituencies), tse.candidate_votes_munzona (Brazil municipalities and zones) and medsl.elections_2024 (US). This is the only France election source and the finest grain (polling station). code_commune joins to ssmsi.delinquance CODGEO_2026."
+  validations:
+  - id: odd.elections_fr.latest.candidate_results
+    description: Compare the 2022 presidential run-off votes in L'Abergement-Clémenciat (01001) through the direct data.gouv.fr Parquet file and the ODD facade.
+    release: latest
+    source_release: "2026-07-07"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT id_election, code_commune, code_bv, no_panneau, nom, prenom, voix
+      FROM read_parquet('https://data-pipeline-open.s3.sbg.io.cloud.ovh.net/elections/candidats_results.parquet')
+      WHERE id_election = '2022_pres_t2' AND code_commune = '01001'
+      ORDER BY code_bv, no_panneau
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id_election, code_commune, code_bv, no_panneau, nom, prenom, voix
+      FROM odd.elections_fr.latest.candidate_results
+      WHERE id_election = '2022_pres_t2' AND code_commune = '01001'
+      ORDER BY code_bv, no_panneau
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - code_bv
+    - no_panneau
+    limit: 10
+- id: general_results
+  ref: odd.elections_fr.latest.general_results
+  description: Official French election turnout per polling station. One row is one election round (id_election) x one polling station (id_brut_miom), with registered voters, abstentions, voters, blank, invalid and valid ballots plus their ratios, and the département, canton, commune and constituency labels.
+  rows_estimate: 3162440
+  rows_as_of: '2026-12-15'
+  rows_basis: full
+  columns_hint:
+    id_election: "Election round key year_type_round, for example '2022_pres_t2'; same values as candidate_results."
+    id_brut_miom: "Polling-station key '<code_commune>_<code_bv>'; join key to candidate_results together with id_election."
+    code_departement: "Département code as VARCHAR ('01', '2A', '75')."
+    libelle_departement: "Département name."
+    code_commune: "INSEE commune code as VARCHAR with leading zeros."
+    libelle_commune: "Commune name."
+    code_circonscription: "Legislative constituency code; NULL or blank for elections without constituencies."
+    code_bv: "Polling-station number within the commune, VARCHAR ('0001')."
+    inscrits: "Registered voters (INTEGER)."
+    abstentions: "Registered voters who did not vote (INTEGER)."
+    votants: "Voters who cast a ballot (INTEGER)."
+    blancs: "Blank ballots (INTEGER)."
+    nuls: "Invalid ballots (INTEGER)."
+    exprimes: "Valid votes cast (INTEGER); the denominator for vote shares."
+    ratio_votants_inscrits: "Turnout in percent of registered voters, 0-100 (FLOAT, for example 77.29)."
+  ask_for:
+  - election round id_election (for example '2022_pres_t2')
+  - geography filter (code_departement, code_commune or code_circonscription)
+  - limit
+  warnings:
+  - "Always filter id_election. Never add registered voters or turnout across rounds or elections."
+  - "Join to candidate_results on id_election + id_brut_miom."
+  - "The file is replaced in place when new elections are added, so total row counts change."
+  validations:
+  - id: odd.elections_fr.latest.general_results
+    description: Compare the 2022 presidential run-off turnout in L'Abergement-Clémenciat (01001) through the direct data.gouv.fr Parquet file and the ODD facade.
+    release: latest
+    source_release: "2026-07-07"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT id_election, id_brut_miom, libelle_commune, code_bv, inscrits, votants, exprimes
+      FROM read_parquet('https://data-pipeline-open.s3.sbg.io.cloud.ovh.net/elections/general_results.parquet')
+      WHERE id_election = '2022_pres_t2' AND code_commune = '01001'
+      ORDER BY code_bv
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id_election, id_brut_miom, libelle_commune, code_bv, inscrits, votants, exprimes
+      FROM odd.elections_fr.latest.general_results
+      WHERE id_election = '2022_pres_t2' AND code_commune = '01001'
+      ORDER BY code_bv
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - code_bv
+    limit: 10
+release:
+  latest:
+    method: static-url
+    url: https://www.data.gouv.fr/api/1/datasets/6481e741d4cf002ec0efec9d/
+    source_release: "2026-07-07"
+discovery:
+  namespace: odd.elections_fr.latest
+  # data.gouv.fr links these pipeline-bucket Parquet files as the dataset's
+  # official resources; they are overwritten in place when elections are added.
+  discover_sql: |
+    SELECT 'candidate_results' AS name,
+           'read_parquet' AS reader,
+           'https://data-pipeline-open.s3.sbg.io.cloud.ovh.net/elections/candidats_results.parquet' AS path
+    UNION ALL
+    SELECT 'general_results',
+           'read_parquet',
+           'https://data-pipeline-open.s3.sbg.io.cloud.ovh.net/elections/general_results.parquet';
