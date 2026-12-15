@@ -1,0 +1,88 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ssb.statbank.trade
+name: Statistics Norway (SSB) StatBank table 08806 external trade in goods by country and SITC PxWebApi v2 CSV
+status: candidate
+source_type: other
+authority: Statistics Norway (SSB, Statistisk sentralbyrå) — StatBank PxWebApi v2
+license_url: https://www.ssb.no/en/diverse/lisens
+attribution: 'Source: Statistics Norway (SSB), StatBank table 08806, CC BY 4.0'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: trade_by_country_sitc
+  ref: odd.ssb_statbank.latest.trade_by_country_sitc
+  description: Norway's external trade in goods from SSB StatBank table 08806, read as a fixed PxWebApi v2 CSV query for the twelve newest months. One row is Norway's imports or exports with one partner country or region, for one SITC commodity group, in one month, valued in NOK 1,000.
+  columns_hint:
+    ImpEks: 'Trade flow as VARCHAR: 1 = imports, 2 = exports.'
+    Land: 'Partner code as VARCHAR: ISO 3166 alpha-2 for countries (DE, US, GB); 2-digit numeric codes are aggregates (00 = all countries, 01 = Nordic countries, 02 = EFTA, 03 = EU); ZZ and 97 are special codes.'
+    SITC: 'SITC Rev. 4 group as VARCHAR: - = all commodities, 1-digit section (3 = mineral fuels), 2-digit division (33 = petroleum).'
+    Tid: Month as VARCHAR in YYYYMmm form (for example 2026M11).
+    Verdi: Trade value in NOK 1,000 (BIGINT); NULL where SSB suppresses or has no figure.
+  ask_for:
+  - partner country (ISO 3166 alpha-2) or SSB aggregate code such as 00 (all countries) or 03 (EU)
+  - SITC section or division
+  - month or month range
+  - imports or exports
+  warnings:
+  - The facade requests valueCodes[Tid]=top(12), so it holds only the twelve newest months and shifts forward with each monthly release; older months need a direct PxWebApi query.
+  - 'Aggregate rows sit next to detail rows: Land 00-9x are country groups and SITC - or 1-digit codes are totals of the 2-digit divisions, so summing all rows double counts.'
+  - "SSB writes ':' (confidential) and '.' (not applicable) instead of numbers; the facade reads both as NULL (nullstr), and without them the BIGINT cast fails."
+  - Recent months are preliminary and SSB revises them later (revision tables 12308 and 12024), so values for the newest months can change between reads.
+  - PxWebApi enforces maxDataCells = 800,000 per request; one month is 2 flows x 278 partners x 78 SITC groups = 43,368 cells, so a direct query can cover at most 18 months per request.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - The facade carries the value content code (Verdi) only; weight in tonnes (Vekt) and year-to-date variants need a direct PxWebApi query on table 08806.
+  - 'Smoke sample on 2026-12-15 (DuckDB 2.0.0): 520,416 rows, Tid 2025M12-2026M11, 278 partners, 78 SITC groups, 37,650 NULL Verdi, about 3.5 s; 2026M11 total exports = 228,946,951, total imports = 108,354,992.'
+  validations:
+  - id: odd.ssb_statbank.latest.trade_by_country_sitc
+    description: Compare totals and mineral fuels for all countries, Germany, and the United States in the newest month through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade. The month is picked as max(Tid) so the pair does not age out of the top(12) window.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      WITH trade AS (
+        SELECT ImpEks, Land, SITC, Tid, Verdi
+        FROM read_csv(
+          'https://data.ssb.no/api/pxwebapi/v2/tables/08806/data?lang=en&outputFormat=csv&valueCodes%5BImpEks%5D=1,2&valueCodes%5BLand%5D=%2A&valueCodes%5BSITC%5D=%2A&valueCodes%5BContentsCode%5D=Verdi&valueCodes%5BTid%5D=top(12)&stub=ImpEks,Land,SITC,Tid&heading=ContentsCode',
+          header = true,
+          nullstr = [':', '.'],
+          columns = {'ImpEks': 'VARCHAR', 'Land': 'VARCHAR', 'SITC': 'VARCHAR', 'Tid': 'VARCHAR', 'Verdi': 'BIGINT'}
+        )
+      )
+      SELECT ImpEks, Land, SITC, Tid, Verdi
+      FROM trade
+      WHERE Land IN ('00', 'DE', 'US') AND SITC IN ('-', '3')
+        AND Tid = (SELECT max(Tid) FROM trade)
+      ORDER BY ImpEks, Land, SITC
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      WITH trade AS (
+        SELECT ImpEks, Land, SITC, Tid, Verdi
+        FROM odd.ssb_statbank.latest.trade_by_country_sitc
+      )
+      SELECT ImpEks, Land, SITC, Tid, Verdi
+      FROM trade
+      WHERE Land IN ('00', 'DE', 'US') AND SITC IN ('-', '3')
+        AND Tid = (SELECT max(Tid) FROM trade)
+      ORDER BY ImpEks, Land, SITC
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - ImpEks
+    - Land
+    - SITC
+    limit: 20
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://data.ssb.no/api/pxwebapi/v2/tables/08806/data?lang=en&outputFormat=csv&valueCodes%5BImpEks%5D=1,2&valueCodes%5BLand%5D=%2A&valueCodes%5BSITC%5D=%2A&valueCodes%5BContentsCode%5D=Verdi&valueCodes%5BTid%5D=top(12)&stub=ImpEks,Land,SITC,Tid&heading=ContentsCode
+discovery:
+  namespace: odd.ssb_statbank.latest
+  discover_sql: |
+    SELECT 'trade_by_country_sitc' AS name,
+           'read_csv' AS reader,
+           'https://data.ssb.no/api/pxwebapi/v2/tables/08806/data?lang=en&outputFormat=csv&valueCodes%5BImpEks%5D=1,2&valueCodes%5BLand%5D=%2A&valueCodes%5BSITC%5D=%2A&valueCodes%5BContentsCode%5D=Verdi&valueCodes%5BTid%5D=top(12)&stub=ImpEks,Land,SITC,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":[":","."],"columns":{"ImpEks":"VARCHAR","Land":"VARCHAR","SITC":"VARCHAR","Tid":"VARCHAR","Verdi":"BIGINT"}}' AS reader_options;
