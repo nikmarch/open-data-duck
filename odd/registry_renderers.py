@@ -439,12 +439,12 @@ def _render_site_table_row(source: Source, table: dict[str, Any]) -> str:
 
 
 def _render_site_source_card(source: Source) -> str:
-    table_items = "".join(_render_site_source_table(table) for table in source.tables[:4])
+    table_items = "".join(_render_site_source_table(table) for table in source.tables)
     search_text = _site_source_search_text(source)
     queryable_label = "Queryable facade" if source.queryable else "Metadata only"
     return f"""        <article class=\"source-card\" data-source-card data-source-search-text=\"{_html(search_text)}\">
           <div class=\"source-card-header\"><span class=\"status\">{_html(source.status)}</span><span>{queryable_label}</span><span>{_html(source.source_type)}</span></div>
-          <h3><code>{_html(source.id)}</code></h3>
+          <h3><a href=\"{_html(site_source_page_path(source))}\"><code>{_html(source.id)}</code></a></h3>
           <p>{_html(source.name)}</p>
           <dl><dt>Authority</dt><dd>{_html(source.authority)}</dd><dt>License</dt><dd><a href=\"{_html(source.license_url)}\">Terms</a></dd></dl>
           <ul class=\"table-list\">{table_items}</ul>
@@ -477,6 +477,112 @@ def _site_source_search_text(source: Source) -> str:
             table_text,
         )
     )
+
+
+def site_source_page_path(source: Source) -> str:
+    """Relative path (from the site root) of the per-source detail page."""
+    return f"sources/{source.id}.html"
+
+
+def render_site_source_page_html(source: Source) -> str:
+    queryable_label = "Queryable facade" if source.queryable else "Metadata only"
+    facts = [
+        ("Name", _html(source.name)),
+        ("Status", _html(source.status)),
+        ("Access", queryable_label),
+        ("Source type", _html(source.source_type)),
+        ("Authority", _html(source.authority)),
+        ("License", f'<a href="{_html(source.license_url)}">{_html(source.license_url)}</a>'),
+        ("Attribution", _html(source.attribution)),
+    ]
+    extensions = source.requirements.get("duckdb_extensions") or []
+    if extensions:
+        facts.append(("DuckDB extensions", " ".join(f"<code>{_html(str(ext))}</code>" for ext in extensions)))
+    if source.auth:
+        auth_parts = []
+        if source.auth.get("required"):
+            auth_parts.append("Required.")
+        if source.auth.get("duckdb_setting"):
+            auth_parts.append(f"Setting <code>{_html(str(source.auth['duckdb_setting']))}</code>")
+        if source.auth.get("env_var"):
+            auth_parts.append(f"or env var <code>{_html(str(source.auth['env_var']))}</code>")
+        if source.auth.get("url"):
+            auth_parts.append(f'<a href="{_html(str(source.auth["url"]))}">Get a key</a>')
+        facts.append(("Auth", " ".join(auth_parts) or _html(_inline_value(source.auth))))
+    facts_html = "".join(f"<dt>{label}</dt><dd>{value}</dd>" for label, value in facts)
+    table_nav = "".join(
+        f'<li><a href="#table-{_html(str(table.get("id", "")))}">{_html(str(table.get("id", "")))}</a></li>' for table in source.tables
+    )
+    table_sections = "\n".join(_render_site_source_page_table(table) for table in source.tables)
+    return f"""<!doctype html>
+<html lang=\"en\">
+<head>
+  <meta charset=\"utf-8\">
+  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
+  <title>{_html(source.id)} · Open Data Duck</title>
+  <meta name=\"description\" content=\"{_html(source.name)}: tables, hints, and validation SQL for the Open Data Duck source {_html(source.id)}.\">
+  <link rel=\"icon\" href=\"../assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
+  <link rel=\"stylesheet\" href=\"../styles.css\">
+</head>
+<body>
+  <main>
+    <section class=\"catalog source-detail\" data-source-detail=\"{_html(source.id)}\" aria-labelledby=\"source-detail-title\">
+      <p class=\"eyebrow\">Source</p>
+      <h1 id=\"source-detail-title\"><code>{_html(source.id)}</code></h1>
+      <p class=\"catalog-summary\">{_html(source.name)} · {len(source.tables)} table{'' if len(source.tables) == 1 else 's'}</p>
+      <p><a class=\"button\" href=\"../sources.html\">Back to sources</a></p>
+      <article class=\"source-card\"><dl>{facts_html}</dl></article>
+      <nav class=\"source-detail-tables\" aria-label=\"Tables\"><h2>Tables</h2><ul class=\"tag-list\">{table_nav}</ul></nav>
+{table_sections}
+    </section>
+  </main>
+  <script src=\"../copy-code.js?v=sql-tabs-2\"></script>
+</body>
+</html>
+"""
+
+
+def _render_site_source_page_table(table: dict[str, Any]) -> str:
+    table_id = str(table.get("id", ""))
+    rows: list[tuple[str, str]] = []
+    if table.get("ref"):
+        rows.append(("Reference", f"<code>{_html(str(table['ref']))}</code>"))
+    if table.get("description"):
+        rows.append(("Description", _html(str(table["description"]))))
+    if table.get("ask_for"):
+        rows.append(("Ask for", _html(_inline_value(table["ask_for"]))))
+    warnings = table.get("warnings")
+    if warnings:
+        items = warnings if isinstance(warnings, list) else [warnings]
+        rows.append(("Warnings", "<ul>" + "".join(f"<li>{_html(str(item))}</li>" for item in items) + "</ul>"))
+    columns = table.get("columns_hint")
+    if isinstance(columns, dict) and columns:
+        rows.append((
+            "Columns",
+            "<dl class=\"columns-hint\">"
+            + "".join(f"<dt><code>{_html(str(name))}</code></dt><dd>{_html(_inline_value(hint))}</dd>" for name, hint in columns.items())
+            + "</dl>",
+        ))
+    rows_html = "".join(f"<dt>{label}</dt><dd>{value}</dd>" for label, value in rows)
+    validations = "\n".join(_render_site_validation(validation) for validation in _mapping_list(table.get("validations")))
+    validations_html = f'<h3>Validation SQL</h3>\n{validations}' if validations else '<p class="source-detail-note">No validation pair: this table is metadata only.</p>'
+    return f"""      <article class=\"source-card source-detail-table\" id=\"table-{_html(table_id)}\" data-source-table=\"{_html(table_id)}\">
+        <h2><code>{_html(table_id)}</code></h2>
+        <dl>{rows_html}</dl>
+        {validations_html}
+      </article>"""
+
+
+def _render_site_validation(validation: dict[str, Any]) -> str:
+    validation_id = str(validation.get("id", ""))
+    description = f"<p>{_html(str(validation['description']))}</p>" if validation.get("description") else ""
+    cards = []
+    if validation.get("odd_sql"):
+        cards.append(_render_sql_card("ODD facade SQL", _highlight_sql(str(validation["odd_sql"]).strip())))
+    if validation.get("direct_sql"):
+        cards.append(_render_sql_card("Direct DuckDB control SQL", _highlight_sql(str(validation["direct_sql"]).strip())))
+    cards_html = "\n".join(cards)
+    return f'<div class="source-validation" data-validation-id="{_html(validation_id)}"><h4><code>{_html(validation_id)}</code></h4>{description}\n{cards_html}</div>'
 
 
 def _render_site_source_table(table: dict[str, Any]) -> str:

@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from odd.registry import load_sources, render_site_index_html, render_site_sources_html
+from odd.registry_renderers import render_site_source_page_html, site_source_page_path
 
 
 class LinkAndAssetParser(HTMLParser):
@@ -330,6 +331,71 @@ def test_pages_sources_catalog_has_client_side_search() -> None:
     assert "querySelectorAll(\".sql-code\")" not in script
     assert ".source-search" in styles
     assert ".source-search-empty" in styles
+
+
+def test_pages_source_cards_list_every_table() -> None:
+    sources = load_sources(Path("registry/sources.yml"))
+    index = render_site_sources_html(sources)
+    overture = next(source for source in sources if source.id == "overture.maps.release")
+
+    assert len(overture.tables) > 4
+    for source in sources:
+        for table in source.tables:
+            if table.get("ref"):
+                assert f"<code>{html.escape(str(table['ref']))}</code>" in index, table["ref"]
+    renderer = Path("odd/registry_renderers.py").read_text(encoding="utf-8")
+    assert "source.tables[:" not in renderer
+
+
+def test_pages_builder_writes_one_detail_page_per_source(tmp_path: Path) -> None:
+    builder = load_pages_builder()
+    output_dir = builder.build_site(tmp_path / "site")
+    sources = load_sources(Path("registry/sources.yml"))
+
+    listing = LinkAndAssetParser()
+    listing.feed((output_dir / "sources.html").read_text(encoding="utf-8"))
+    for source in sources:
+        page_path = site_source_page_path(source)
+        assert page_path in listing.links, source.id
+        page = output_dir / page_path
+        assert page.exists(), source.id
+        detail = LinkAndAssetParser()
+        detail.feed(page.read_text(encoding="utf-8"))
+        assert "../sources.html" in detail.links
+        assert "../styles.css" in detail.assets
+        for asset in detail.assets | detail.scripts:
+            assert (page.parent / asset.split("?")[0]).resolve().exists(), asset
+
+
+def test_pages_source_detail_page_shows_tables_and_validation_sql() -> None:
+    sources = load_sources(Path("registry/sources.yml"))
+    overture = next(source for source in sources if source.id == "overture.maps.release")
+    page = render_site_source_page_html(overture)
+    text = visible_text(page)
+
+    assert overture.license_url in page
+    for table in overture.tables:
+        assert f'id="table-{table["id"]}"' in page
+        assert str(table["ref"]) in text
+        for validation in table.get("validations", []):
+            assert f'data-validation-id="{html.escape(validation["id"])}"' in page
+    assert "ODD facade SQL" in text
+    assert "Direct DuckDB control SQL" in text
+    assert "FROM odd.overturemaps.latest.bathymetry" in text
+    assert "data-copy-code" in page
+    assert "../copy-code.js?v=sql-tabs-2" in page
+    # SQL is escaped, not injected as markup.
+    assert "<'" not in page
+
+
+def test_pages_source_detail_page_shows_auth_setup() -> None:
+    sources = load_sources(Path("registry/sources.yml"))
+    keyed = next(source for source in sources if source.auth.get("required"))
+    page = render_site_source_page_html(keyed)
+
+    assert "Auth" in page
+    assert str(keyed.auth["duckdb_setting"]) in page
+    assert str(keyed.auth["url"]) in page
 
 
 def test_pages_site_has_social_preview_metadata() -> None:
