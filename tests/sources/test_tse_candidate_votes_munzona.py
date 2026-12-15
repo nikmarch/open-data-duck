@@ -37,7 +37,7 @@ def test_tse_is_a_pinned_2024_cc_by_zipfs_source() -> None:
     assert source["status"] == "candidate"
     assert source["source_type"] == "other"
     assert source["requirements"] == {"duckdb_extensions": [{"name": "zipfs", "repository": "community"}]}
-    assert source["license_url"] == "http://www.opendefinition.org/licenses/cc-by"
+    assert source["license_url"] == "https://opendefinition.org/licenses/cc-by/"
     assert "Tribunal Superior Eleitoral" in source["attribution"]
     assert "CC BY" in source["attribution"]
     assert source["release"]["latest"]["url"] == ZIP_URL
