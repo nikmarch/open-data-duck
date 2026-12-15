@@ -685,10 +685,6 @@ def render_site_sitemap_xml(sources: list[Source]) -> str:
 """
 
 
-def render_site_robots_txt() -> str:
-    return f"User-agent: *\nAllow: /\nSitemap: {SITE_URL}sitemap.xml\n"
-
-
 def _render_site_source_page_table(table: dict[str, Any]) -> str:
     table_id = str(table.get("id", ""))
     rows: list[tuple[str, str]] = []

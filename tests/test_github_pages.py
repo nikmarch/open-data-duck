@@ -447,7 +447,7 @@ def test_pages_json_ld_cannot_break_out_of_script() -> None:
     assert "</script>" not in _json_ld({"name": "</script><b>x</b>"})
 
 
-def test_pages_builder_writes_sitemap_and_robots(tmp_path: Path) -> None:
+def test_pages_builder_writes_sitemap(tmp_path: Path) -> None:
     builder = load_pages_builder()
     output_dir = builder.build_site(tmp_path / "site")
     sources = load_sources(Path("registry/sources.yml"))
@@ -459,8 +459,8 @@ def test_pages_builder_writes_sitemap_and_robots(tmp_path: Path) -> None:
     for source in sources:
         assert f"https://nikmarch.github.io/open-data-duck/{site_source_page_path(source)}" in locs
     assert len(locs) == len(set(locs)) == len(sources) + 2
-    robots = (output_dir / "robots.txt").read_text(encoding="utf-8")
-    assert "Sitemap: https://nikmarch.github.io/open-data-duck/sitemap.xml" in robots
+    # robots.txt is only honored at the host root, which a project Pages site does not own.
+    assert not (output_dir / "robots.txt").exists()
 
 
 def test_pages_site_has_social_preview_metadata() -> None:
