@@ -363,7 +363,7 @@ def test_pages_builder_writes_one_detail_page_per_source(tmp_path: Path) -> None
         detail = LinkAndAssetParser()
         detail.feed(page.read_text(encoding="utf-8"))
         assert "../sources.html" in detail.links
-        assert "../styles.css" in detail.assets
+        assert "../styles.css?v=sql-github-dark" in detail.assets
         for asset in {ref for ref in detail.assets | detail.scripts if not ref.startswith("https://")}:
             assert (page.parent / asset.split("?")[0]).resolve().exists(), asset
 
@@ -439,6 +439,41 @@ def test_pages_catalog_pages_have_seo_metadata() -> None:
     pages = [render_site_source_page_html(source) for source in sources]
     titles = [re.search(r"<title>(.*?)</title>", p).group(1) for p in pages]
     assert len(set(titles)) == len(titles)
+
+
+def test_pages_sql_highlighter_classifies_every_token() -> None:
+    from odd.registry_renderers import _highlight_sql
+
+    sql = "SELECT id, count(*) AS n FROM odd.overturemaps.latest.place WHERE bbox.xmin <= 66.981 AND name = 'Bob''s' -- note\nORDER BY id"
+    out = _highlight_sql(sql)
+
+    assert visible_text(out) == sql
+    assert '<span class="sql-keyword">SELECT</span>' in out
+    assert '<span class="sql-function">count</span>' in out
+    assert '<span class="sql-ref">odd.overturemaps.latest.place</span>' in out
+    assert '<span class="sql-number">66.981</span>' in out
+    assert "<span class=\"sql-string\">&#x27;Bob&#x27;&#x27;s&#x27;</span>" in out
+    assert '<span class="sql-comment">-- note</span>' in out
+    # Plain identifiers stay unwrapped so they take the readable base text color.
+    assert '<span class="sql-function">bbox' not in out
+    assert " bbox.xmin " in out
+
+
+def test_pages_sql_card_colors_are_readable() -> None:
+    styles = Path("site/styles.css").read_text(encoding="utf-8")
+    block = styles[styles.index(".sql-card {") : styles.index(".grid {")]
+    colors = dict(re.findall(r"--sql-([a-z]+):\s*(#[0-9a-fA-F]{6})", block))
+
+    def luminance(hex_color: str) -> float:
+        channels = [int(hex_color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    background = luminance(colors["bg"])
+    for name in ("text", "keyword", "string", "ref", "function", "number", "comment"):
+        ratio = (luminance(colors[name]) + 0.05) / (background + 0.05)
+        assert ratio >= 4.5, (name, ratio)
+    assert ".sql-block code" in block and "color: inherit" in block
 
 
 def test_pages_json_ld_cannot_break_out_of_script() -> None:

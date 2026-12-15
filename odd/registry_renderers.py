@@ -317,7 +317,7 @@ def render_site_index_html(sources: list[Source]) -> str:
   <meta name=\"twitter:image\" content=\"https://nikmarch.github.io/open-data-duck/assets/brand/odd-wordmark.svg\">
   <meta name=\"twitter:image:alt\" content=\"Open Data Duck logo\">
   <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"styles.css\">
+  <link rel=\"stylesheet\" href=\"styles.css?v=sql-github-dark\">
   <script src="copy-code.js?v=sql-tabs-2" defer></script>
 </head>
 <body>
@@ -575,7 +575,7 @@ def _render_seo_head(*, title: str, description: str, url: str, asset_prefix: st
   <meta name=\"twitter:description\" content=\"{description_html}\">
   <meta name=\"twitter:image\" content=\"{_html(SITE_IMAGE)}\">
   <link rel=\"icon\" href=\"{asset_prefix}assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"{asset_prefix}styles.css\">
+  <link rel=\"stylesheet\" href=\"{asset_prefix}styles.css?v=sql-github-dark\">
 {json_ld_html}"""
 
 
@@ -750,7 +750,8 @@ def _render_sql_panel(title: str, description: str, href: str, link_text: str, h
 
 def _render_sql_card(title: str, highlighted_sql: str) -> str:
     lines = highlighted_sql.split("\n")
-    rendered_lines = "\n".join(f'<span class="sql-line"><span class="sql-code">{line}</span></span>' for line in lines)
+    # No newline between lines: they are block-level grid rows inside <pre>, so a "\n" would render as an extra blank line.
+    rendered_lines = "".join(f'<span class="sql-line"><span class="sql-code">{line}</span></span>' for line in lines)
     return (
         '<figure class="sql-card">\n'
         f'  <figcaption><span>{_html(title)}</span><button class="copy-code" type="button" data-copy-code aria-label="Copy SQL">Copy</button></figcaption>\n'
@@ -759,8 +760,15 @@ def _render_sql_card(title: str, highlighted_sql: str) -> str:
     )
 
 
+_SQL_KEYWORDS = frozenset(
+    """
+    ATTACH AS TYPE SELECT FROM WHERE IN JOIN ON GROUP BY ORDER DESC ASC LIMIT OFFSET LOAD INSTALL FORCE SET VARIABLE OR AND CAST CASE WHEN THEN ELSE END IS NOT NULL ILIKE LIKE WITH DISTINCT LEFT RIGHT INNER OUTER FULL CROSS USING UNION ALL EXCEPT INTERSECT HAVING BETWEEN EXISTS OVER PARTITION QUALIFY CREATE REPLACE TABLE VIEW TEMP SECRET TRUE FALSE
+    VARCHAR TEXT INTEGER INT BIGINT SMALLINT DOUBLE FLOAT REAL DECIMAL BOOLEAN DATE TIMESTAMP INTERVAL GEOMETRY
+    """.split()
+)
+
 _SQL_TOKEN_RE = re.compile(
-    r"(--[^\n]*|'(?:''|[^'])*'|\bodd(?:\.[A-Za-z0-9_]+)+\b|\b(?:ATTACH|AS|TYPE|SELECT|FROM|WHERE|IN|JOIN|ON|GROUP|BY|ORDER|DESC|LIMIT|LOAD|INSTALL|FORCE|SET|VARIABLE|OR|AND|COUNT|CAST|CASE|WHEN|THEN|ELSE|END|SUM|IS|NOT|NULL|ILIKE)\b|\b\d+\b|\b[A-Za-z_][\w.]*\b(?=\())",
+    r"(--[^\n]*|'(?:''|[^'])*'|\bodd(?:\.[A-Za-z0-9_]+)+\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][\w.]*\b(?=\()|\b[A-Za-z_]\w*\b)",
     re.IGNORECASE,
 )
 
@@ -776,43 +784,14 @@ def _highlight_sql(value: str) -> str:
             return f'<span class="sql-string">{escaped}</span>'
         if token.startswith("odd."):
             return f'<span class="sql-ref">{escaped}</span>'
-        if token.isdigit():
+        if token[0].isdigit():
             return f'<span class="sql-number">{escaped}</span>'
-        if upper in {
-            "ATTACH",
-            "AS",
-            "TYPE",
-            "SELECT",
-            "FROM",
-            "WHERE",
-            "IN",
-            "JOIN",
-            "ON",
-            "GROUP",
-            "BY",
-            "ORDER",
-            "DESC",
-            "LIMIT",
-            "LOAD",
-            "INSTALL",
-            "FORCE",
-            "SET",
-            "VARIABLE",
-            "OR",
-            "AND",
-            "CAST",
-            "CASE",
-            "WHEN",
-            "THEN",
-            "ELSE",
-            "END",
-            "IS",
-            "NOT",
-            "NULL",
-            "ILIKE",
-        }:
+        is_call = value[match.end() : match.end() + 1] == "("
+        if upper in _SQL_KEYWORDS and not is_call:
             return f'<span class="sql-keyword">{escaped}</span>'
-        return f'<span class="sql-function">{escaped}</span>'
+        if is_call:
+            return f'<span class="sql-function">{escaped}</span>'
+        return escaped
 
     parts: list[str] = []
     last = 0
