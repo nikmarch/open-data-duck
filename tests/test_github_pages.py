@@ -290,6 +290,7 @@ def test_pages_site_is_rendered_from_split_registry() -> None:
 
     assert "Source and table metadata rendered from split registry files" not in index
     assert "Source and table metadata rendered from split registry files" in sources_page
+    assert "Public datasets you can query from DuckDB." in sources_page
     assert "odd.local.anchorage.building_permits" not in index
     assert "odd.local.anchorage.building_permits" not in sources_page
 
@@ -363,7 +364,7 @@ def test_pages_builder_writes_one_detail_page_per_source(tmp_path: Path) -> None
         detail.feed(page.read_text(encoding="utf-8"))
         assert "../sources.html" in detail.links
         assert "../styles.css" in detail.assets
-        for asset in detail.assets | detail.scripts:
+        for asset in {ref for ref in detail.assets | detail.scripts if not ref.startswith("https://")}:
             assert (page.parent / asset.split("?")[0]).resolve().exists(), asset
 
 
@@ -396,6 +397,70 @@ def test_pages_source_detail_page_shows_auth_setup() -> None:
     assert "Auth" in page
     assert str(keyed.auth["duckdb_setting"]) in page
     assert str(keyed.auth["url"]) in page
+
+
+def test_pages_catalog_pages_have_seo_metadata() -> None:
+    import json
+
+    sources = load_sources(Path("registry/sources.yml"))
+    overture = next(source for source in sources if source.id == "overture.maps.release")
+    page_url = "https://nikmarch.github.io/open-data-duck/sources/overture.maps.release.html"
+
+    detail = LinkAndAssetParser()
+    page = render_site_source_page_html(overture)
+    detail.feed(page)
+    title = re.search(r"<title>(.*?)</title>", page).group(1)
+    assert overture.name in html.unescape(title)
+    assert f'<link rel="canonical" href="{page_url}">' in page
+    assert detail.meta[("property", "og:url")] == page_url
+    assert detail.meta[("property", "og:title")] == html.unescape(title)
+    description = detail.meta[("name", "description")]
+    assert overture.authority in description
+    assert len(html.unescape(description)) <= 300
+    assert f"<h1 id=\"source-detail-title\">{html.escape(overture.name)}</h1>" in page
+    assert 'aria-label="Breadcrumb"' in page
+
+    blocks = [json.loads(block) for block in re.findall(r'<script type="application/ld\+json">(.*?)</script>', page, re.S)]
+    types = {block["@type"] for block in blocks}
+    assert types == {"Dataset", "BreadcrumbList"}
+    dataset = next(block for block in blocks if block["@type"] == "Dataset")
+    assert dataset["url"] == page_url
+    assert dataset["license"] == overture.license_url
+    assert dataset["creator"]["name"] == overture.authority
+    assert len(dataset["hasPart"]) == len(overture.tables)
+
+    listing = render_site_sources_html(sources)
+    assert '<link rel="canonical" href="https://nikmarch.github.io/open-data-duck/sources.html">' in listing
+    catalog = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', listing, re.S).group(1))
+    assert catalog["@type"] == "DataCatalog"
+    assert len(catalog["dataset"]) == len(sources)
+
+    # Every page gets a unique title and description.
+    pages = [render_site_source_page_html(source) for source in sources]
+    titles = [re.search(r"<title>(.*?)</title>", p).group(1) for p in pages]
+    assert len(set(titles)) == len(titles)
+
+
+def test_pages_json_ld_cannot_break_out_of_script() -> None:
+    from odd.registry_renderers import _json_ld
+
+    assert "</script>" not in _json_ld({"name": "</script><b>x</b>"})
+
+
+def test_pages_builder_writes_sitemap_and_robots(tmp_path: Path) -> None:
+    builder = load_pages_builder()
+    output_dir = builder.build_site(tmp_path / "site")
+    sources = load_sources(Path("registry/sources.yml"))
+
+    sitemap = (output_dir / "sitemap.xml").read_text(encoding="utf-8")
+    locs = re.findall(r"<loc>(.*?)</loc>", sitemap)
+    assert "https://nikmarch.github.io/open-data-duck/" in locs
+    assert "https://nikmarch.github.io/open-data-duck/sources.html" in locs
+    for source in sources:
+        assert f"https://nikmarch.github.io/open-data-duck/{site_source_page_path(source)}" in locs
+    assert len(locs) == len(set(locs)) == len(sources) + 2
+    robots = (output_dir / "robots.txt").read_text(encoding="utf-8")
+    assert "Sitemap: https://nikmarch.github.io/open-data-duck/sitemap.xml" in robots
 
 
 def test_pages_site_has_social_preview_metadata() -> None:

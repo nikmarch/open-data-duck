@@ -8,6 +8,9 @@ from typing import Any
 
 from odd.registry_model import Source, load_sources, _mapping_list
 
+SITE_URL = "https://nikmarch.github.io/open-data-duck/"
+SITE_IMAGE = f"{SITE_URL}assets/brand/odd-wordmark.svg"
+
 
 def render_source_sql(source: Source, *, validation: bool = False, include_install: bool = True) -> str:
     validation_pair = _first_validation_pair(source)
@@ -404,17 +407,20 @@ def render_site_sources_html(sources: list[Source]) -> str:
 <head>
   <meta charset=\"utf-8\">
   <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
-  <title>Open Data Duck sources</title>
-  <meta name=\"description\" content=\"Generated Open Data Duck source and table catalog.\">
-  <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"styles.css\">
+{_render_seo_head(
+    title=f"{len(sources)} public datasets you can query from DuckDB · Open Data Duck",
+    description=_site_sources_description(sources),
+    url=f"{SITE_URL}sources.html",
+    asset_prefix="",
+    json_ld=_sources_catalog_json_ld(sources),
+)}
 </head>
 <body>
   <main>
     <section class=\"catalog sources-page\" id=\"source-catalog\" aria-labelledby=\"source-catalog-title\">
       <p class=\"eyebrow\">Generated catalog</p>
-      <h1 id=\"source-catalog-title\">Source and table metadata rendered from split registry files.</h1>
-      <p class=\"catalog-summary\">{len(sources)} sources across {source_type_counts}. Markdown docs and this page use the same table-first registry renderer so table descriptions, ask-for hints, warnings, licenses, and references drift in one place only.</p>
+      <h1 id=\"source-catalog-title\">Public datasets you can query from DuckDB.</h1>
+      <p class=\"catalog-summary\">{len(sources)} sources and {sum(len(source.tables) for source in sources)} tables across {source_type_counts}. Each source page lists its tables, licenses, attribution, column hints, and validation SQL. Source and table metadata rendered from split registry files.</p>
       <p><a class=\"button\" href=\"index.html\">Back to overview</a></p>
       <div class=\"source-search\" role=\"search\" aria-label=\"Search sources\">
         <label for=\"source-search-input\">Search sources</label>
@@ -519,17 +525,21 @@ def render_site_source_page_html(source: Source) -> str:
 <head>
   <meta charset=\"utf-8\">
   <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
-  <title>{_html(source.id)} · Open Data Duck</title>
-  <meta name=\"description\" content=\"{_html(source.name)}: tables, hints, and validation SQL for the Open Data Duck source {_html(source.id)}.\">
-  <link rel=\"icon\" href=\"../assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"../styles.css\">
+{_render_seo_head(
+    title=f"Query {source.name} in DuckDB SQL · Open Data Duck",
+    description=_site_source_description(source),
+    url=f"{SITE_URL}{site_source_page_path(source)}",
+    asset_prefix="../",
+    json_ld=[_source_page_dataset_json_ld(source), _source_page_breadcrumb_json_ld(source)],
+)}
 </head>
 <body>
   <main>
     <section class=\"catalog source-detail\" data-source-detail=\"{_html(source.id)}\" aria-labelledby=\"source-detail-title\">
-      <p class=\"eyebrow\">Source</p>
-      <h1 id=\"source-detail-title\"><code>{_html(source.id)}</code></h1>
-      <p class=\"catalog-summary\">{_html(source.name)} · {len(source.tables)} table{'' if len(source.tables) == 1 else 's'}</p>
+      <nav class=\"breadcrumbs\" aria-label=\"Breadcrumb\"><a href=\"../index.html\">Open Data Duck</a> › <a href=\"../sources.html\">Sources</a> › <span aria-current=\"page\">{_html(source.name)}</span></nav>
+      <p class=\"eyebrow\">{_html(source.authority)}</p>
+      <h1 id=\"source-detail-title\">{_html(source.name)}</h1>
+      <p class=\"catalog-summary\"><code>{_html(source.id)}</code> · {len(source.tables)} table{'' if len(source.tables) == 1 else 's'} · {_html(_site_source_description(source))}</p>
       <p><a class=\"button\" href=\"../sources.html\">Back to sources</a></p>
       <article class=\"source-card\"><dl>{facts_html}</dl></article>
       <nav class=\"source-detail-tables\" aria-label=\"Tables\"><h2>Tables</h2><ul class=\"tag-list\">{table_nav}</ul></nav>
@@ -540,6 +550,143 @@ def render_site_source_page_html(source: Source) -> str:
 </body>
 </html>
 """
+
+
+def _render_seo_head(*, title: str, description: str, url: str, asset_prefix: str, json_ld: Any) -> str:
+    """Shared <head> metadata for catalog pages: canonical URL, Open Graph, Twitter, JSON-LD."""
+    title_html = _html(title)
+    description_html = _html(description)
+    url_html = _html(url)
+    blocks = json_ld if isinstance(json_ld, list) else [json_ld]
+    json_ld_html = "\n".join(f'  <script type="application/ld+json">{_json_ld(block)}</script>' for block in blocks)
+    return f"""  <title>{title_html}</title>
+  <meta name=\"description\" content=\"{description_html}\">
+  <meta name=\"robots\" content=\"index, follow\">
+  <link rel=\"canonical\" href=\"{url_html}\">
+  <meta property=\"og:type\" content=\"website\">
+  <meta property=\"og:site_name\" content=\"Open Data Duck\">
+  <meta property=\"og:title\" content=\"{title_html}\">
+  <meta property=\"og:description\" content=\"{description_html}\">
+  <meta property=\"og:url\" content=\"{url_html}\">
+  <meta property=\"og:image\" content=\"{_html(SITE_IMAGE)}\">
+  <meta property=\"og:image:alt\" content=\"Open Data Duck logo\">
+  <meta name=\"twitter:card\" content=\"summary\">
+  <meta name=\"twitter:title\" content=\"{title_html}\">
+  <meta name=\"twitter:description\" content=\"{description_html}\">
+  <meta name=\"twitter:image\" content=\"{_html(SITE_IMAGE)}\">
+  <link rel=\"icon\" href=\"{asset_prefix}assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
+  <link rel=\"stylesheet\" href=\"{asset_prefix}styles.css\">
+{json_ld_html}"""
+
+
+def _json_ld(value: Any) -> str:
+    # Escape "<" so registry text can never close the <script> element.
+    return json.dumps(value, ensure_ascii=False, sort_keys=True).replace("<", "\\u003c")
+
+
+def _truncate(value: str, limit: int) -> str:
+    value = " ".join(value.split())
+    if len(value) <= limit:
+        return value
+    return value[: limit - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def _site_source_description(source: Source) -> str:
+    table_ids = [str(table.get("id", "")) for table in source.tables]
+    tables = ", ".join(table_ids[:6]) + (f" and {len(table_ids) - 6} more" if len(table_ids) > 6 else "")
+    noun = "table" if len(table_ids) == 1 else "tables"
+    action = "Query" if source.queryable else "Browse metadata for"
+    return _truncate(
+        f"{action} {source.name} from {source.authority} with DuckDB SQL via Open Data Duck. {len(table_ids)} {noun}: {tables}.",
+        300,
+    )
+
+
+def _site_sources_description(sources: list[Source]) -> str:
+    authorities = sorted({source.authority for source in sources})
+    return _truncate(
+        f"Catalog of {len(sources)} public data sources and {sum(len(source.tables) for source in sources)} tables you can query "
+        f"from DuckDB with Open Data Duck, including {', '.join(authorities[:5])} and more. Licenses, table hints, and validation SQL for each.",
+        300,
+    )
+
+
+def _source_page_dataset_json_ld(source: Source) -> dict[str, Any]:
+    url = f"{SITE_URL}{site_source_page_path(source)}"
+    return _compact(
+        {
+            "@context": "https://schema.org",
+            "@type": "Dataset",
+            "@id": url,
+            "url": url,
+            "identifier": source.id,
+            "name": source.name,
+            "description": _site_source_description(source),
+            "creator": {"@type": "Organization", "name": source.authority},
+            "publisher": {"@type": "Organization", "name": source.authority},
+            "license": source.license_url,
+            "creditText": source.attribution,
+            "isAccessibleForFree": True,
+            "keywords": sorted({source.source_type, source.authority, "DuckDB", "open data", *(str(t.get("id", "")) for t in source.tables)}),
+            "includedInDataCatalog": {"@type": "DataCatalog", "name": "Open Data Duck", "url": f"{SITE_URL}sources.html"},
+            "hasPart": [
+                _compact(
+                    {
+                        "@type": "Dataset",
+                        "@id": f"{url}#table-{table.get('id', '')}",
+                        "url": f"{url}#table-{table.get('id', '')}",
+                        "name": f"{source.name}: {table.get('id', '')}",
+                        "identifier": table.get("ref"),
+                        "description": table.get("description"),
+                        "license": source.license_url,
+                        "creator": {"@type": "Organization", "name": source.authority},
+                    }
+                )
+                for table in source.tables
+            ],
+        }
+    )
+
+
+def _source_page_breadcrumb_json_ld(source: Source) -> dict[str, Any]:
+    return {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": 1, "name": "Open Data Duck", "item": SITE_URL},
+            {"@type": "ListItem", "position": 2, "name": "Sources", "item": f"{SITE_URL}sources.html"},
+            {"@type": "ListItem", "position": 3, "name": source.name, "item": f"{SITE_URL}{site_source_page_path(source)}"},
+        ],
+    }
+
+
+def _sources_catalog_json_ld(sources: list[Source]) -> dict[str, Any]:
+    return {
+        "@context": "https://schema.org",
+        "@type": "DataCatalog",
+        "@id": f"{SITE_URL}sources.html",
+        "url": f"{SITE_URL}sources.html",
+        "name": "Open Data Duck source catalog",
+        "description": _site_sources_description(sources),
+        "dataset": [
+            {"@type": "Dataset", "name": source.name, "url": f"{SITE_URL}{site_source_page_path(source)}"}
+            for source in sources
+        ],
+    }
+
+
+def render_site_sitemap_xml(sources: list[Source]) -> str:
+    urls = [SITE_URL, f"{SITE_URL}sources.html", *(f"{SITE_URL}{site_source_page_path(source)}" for source in sources)]
+    entries = "\n".join(f"  <url><loc>{html.escape(url, quote=False)}</loc></url>" for url in urls)
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+{entries}
+</urlset>
+"""
+
+
+def render_site_robots_txt() -> str:
+    return f"User-agent: *\nAllow: /\nSitemap: {SITE_URL}sitemap.xml\n"
 
 
 def _render_site_source_page_table(table: dict[str, Any]) -> str:
