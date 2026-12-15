@@ -1,0 +1,85 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: japan_customs.trade
+name: Japan MOF Trade Statistics, exports and imports by 9-digit statistical code x partner country with monthly values (e-Stat yearly CSVs)
+status: candidate
+source_type: other
+authority: Ministry of Finance Japan, Customs and Tariff Bureau - official compiler of the Trade Statistics of Japan, distributed through e-Stat, the Portal Site of Official Statistics of Japan (statistics code 00350300)
+license_url: https://www.e-stat.go.jp/en/terms-of-use
+attribution: "Source: Trade Statistics of Japan, Ministry of Finance (https://www.customs.go.jp/toukei/info/index_e.htm), via Portal Site of Official Statistics of Japan (https://www.e-stat.go.jp/). Government of Japan Standard Terms of Use 2.0 / Public Data License 1.0, compatible with CC BY 4.0. Edited or derived figures must say that they were edited."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: commodity_by_country
+  ref: odd.japan_customs.x2025.commodity_by_country
+  description: "Japan's merchandise exports and imports for calendar year 2025 from the 44 e-Stat \"Commodity by Country\" CSV files (22 HS sections x 2 flows, statInfId 000040524618 to 000040524661). One row is one flow (Exp or Imp 1 = export, 2 = import) x one 9-digit Japanese statistical code x one partner country, with the annual total and 12 monthly quantity/value columns (140,798 export rows and 94,743 import rows, 226 countries; values in thousand yen)."
+  columns_hint:
+    Exp or Imp: "Trade flow as text: '1' = export, '2' = import."
+    Year: "Calendar year as text, '2025' for every row in this release."
+    HS: "9-digit Japanese statistical code as VARCHAR with leading zeros kept, for example '010121000'; the first 6 digits are HS6. Filter chapters with HS LIKE '01%'."
+    Country: "3-digit Japan Customs partner country code, not ISO: '304' United States, '105' China, '103' Korea, '106' Taiwan."
+    Unit1: "Unit of Quantity1, often blank padding."
+    Unit2: "Unit of Quantity2, for example NO, KG or MT."
+    Quantity1-Year: "Annual Quantity1 in Unit1, as text; cast to BIGINT."
+    Quantity2-Year: "Annual Quantity2 in Unit2, as text; cast to BIGINT."
+    Value-Year: "Annual value in thousand yen (1,000 JPY), as text; cast to BIGINT."
+    Value-Jan: "January value in thousand yen; the same Quantity1-, Quantity2- and Value- pattern repeats for Jan through Dec (36 wide month columns)."
+  ask_for:
+  - export ('1') or import ('2')
+  - partner country as a Japan Customs 3-digit code, not ISO3
+  - 9-digit HS code or HS chapter/heading prefix such as 8703
+  - annual total (Value-Year) or a specific month column such as Value-Jan
+  - limit
+  warnings:
+  - "Every column is VARCHAR (the files are read with all_varchar = true); cast Value-* and Quantity* columns to BIGINT before arithmetic and never cast HS to a number or leading zeros are lost."
+  - "Values are thousand yen (1,000 JPY), not yen and not USD."
+  - "Months are wide columns; do not add Value-Year to the monthly Value-Jan ... Value-Dec columns, it already is their total."
+  - "Country codes are Japan Customs codes (https://www.customs.go.jp/toukei/sankou/code/country_e.htm), not ISO; map them before joining with other trade sources."
+  - "Each query downloads all 44 yearly CSV files (about 30 MB, about 15 s); filter Exp or Imp, Country and HS early."
+  - "The upstream CSVs use the apostrophe as quote character; the facade pins quote = '''' so HS codes arrive without stray quotes."
+  - "Only calendar year 2025 is exposed. Other years (1988 onward) use different opaque statInfId lists and are future releases; the current year is provisional and rewritten every month."
+  - "Overlap: cepii.baci gives reconciled world bilateral trade at annual HS6 in USD with about a 2-year lag; prefer this source for Japan's own 9-digit monthly detail."
+  validations:
+  - id: odd.japan_customs.x2025.commodity_by_country
+    description: Compare the first five 2025 chapter 01 (live animals) exports to the United States through the direct e-Stat CSV reader (Section I export file) and the ODD facade over all 44 files.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT "HS" AS hs9, "Country" AS country_code, CAST("Value-Year" AS BIGINT) AS value_year_kyen
+      FROM read_csv('https://www.e-stat.go.jp/en/stat-search/file-download?statInfId=000040524618&fileKind=1', header = true, quote = '''', all_varchar = true)
+      WHERE "Exp or Imp" = '1' AND "Country" = '304' AND "HS" LIKE '01%'
+      ORDER BY hs9
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "HS" AS hs9, "Country" AS country_code, CAST("Value-Year" AS BIGINT) AS value_year_kyen
+      FROM odd.japan_customs.x2025.commodity_by_country
+      WHERE "Exp or Imp" = '1' AND "Country" = '304' AND "HS" LIKE '01%'
+      ORDER BY hs9
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - hs9
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://www.e-stat.go.jp/en/stat-search/files?page=1&layout=datalist&toukei=00350300&tstat=000001013141&cycle=1&tclass1=000001013180
+    source_release: "2025"
+discovery:
+  namespace: odd.japan_customs.x2025
+  # The 2025 Commodity by Country files are 44 contiguous e-Stat statInfIds:
+  # 000040524618-000040524639 exports and 000040524640-000040524661 imports,
+  # one per HS section. The facade unions them in one read_csv call. The
+  # files quote with the apostrophe, hence quote = '''' in the nested SQL.
+  discover_sql: |
+    SELECT 'commodity_by_country' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_csv([' ||
+             string_agg('''https://www.e-stat.go.jp/en/stat-search/file-download?statInfId=0000' || CAST(i AS VARCHAR) || '&fileKind=1''', ', ' ORDER BY i) ||
+             '], header = true, quote = '''''''', all_varchar = true)' AS path
+    FROM range(40524618, 40524662) AS ids(i);
