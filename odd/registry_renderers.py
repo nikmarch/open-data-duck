@@ -8,6 +8,9 @@ from typing import Any
 
 from odd.registry_model import Source, load_sources, _mapping_list
 
+SITE_URL = "https://nikmarch.github.io/open-data-duck/"
+SITE_IMAGE = f"{SITE_URL}assets/brand/odd-wordmark.svg"
+
 
 def render_source_sql(source: Source, *, validation: bool = False, include_install: bool = True) -> str:
     validation_pair = _first_validation_pair(source)
@@ -314,7 +317,7 @@ def render_site_index_html(sources: list[Source]) -> str:
   <meta name=\"twitter:image\" content=\"https://nikmarch.github.io/open-data-duck/assets/brand/odd-wordmark.svg\">
   <meta name=\"twitter:image:alt\" content=\"Open Data Duck logo\">
   <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"styles.css\">
+  <link rel=\"stylesheet\" href=\"styles.css?v=sql-github-dark\">
   <script src="copy-code.js?v=sql-tabs-2" defer></script>
 </head>
 <body>
@@ -404,17 +407,20 @@ def render_site_sources_html(sources: list[Source]) -> str:
 <head>
   <meta charset=\"utf-8\">
   <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
-  <title>Open Data Duck sources</title>
-  <meta name=\"description\" content=\"Generated Open Data Duck source and table catalog.\">
-  <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"styles.css\">
+{_render_seo_head(
+    title=f"{len(sources)} public datasets you can query from DuckDB · Open Data Duck",
+    description=_site_sources_description(sources),
+    url=f"{SITE_URL}sources.html",
+    asset_prefix="",
+    json_ld=_sources_catalog_json_ld(sources),
+)}
 </head>
 <body>
   <main>
     <section class=\"catalog sources-page\" id=\"source-catalog\" aria-labelledby=\"source-catalog-title\">
       <p class=\"eyebrow\">Generated catalog</p>
-      <h1 id=\"source-catalog-title\">Source and table metadata rendered from split registry files.</h1>
-      <p class=\"catalog-summary\">{len(sources)} sources across {source_type_counts}. Markdown docs and this page use the same table-first registry renderer so table descriptions, ask-for hints, warnings, licenses, and references drift in one place only.</p>
+      <h1 id=\"source-catalog-title\">Public datasets you can query from DuckDB.</h1>
+      <p class=\"catalog-summary\">{len(sources)} sources and {sum(len(source.tables) for source in sources)} tables across {source_type_counts}. Each source page lists its tables, licenses, attribution, column hints, and validation SQL. Source and table metadata rendered from split registry files.</p>
       <p><a class=\"button\" href=\"index.html\">Back to overview</a></p>
       <div class=\"source-search\" role=\"search\" aria-label=\"Search sources\">
         <label for=\"source-search-input\">Search sources</label>
@@ -439,12 +445,12 @@ def _render_site_table_row(source: Source, table: dict[str, Any]) -> str:
 
 
 def _render_site_source_card(source: Source) -> str:
-    table_items = "".join(_render_site_source_table(table) for table in source.tables[:4])
+    table_items = "".join(_render_site_source_table(table) for table in source.tables)
     search_text = _site_source_search_text(source)
     queryable_label = "Queryable facade" if source.queryable else "Metadata only"
     return f"""        <article class=\"source-card\" data-source-card data-source-search-text=\"{_html(search_text)}\">
           <div class=\"source-card-header\"><span class=\"status\">{_html(source.status)}</span><span>{queryable_label}</span><span>{_html(source.source_type)}</span></div>
-          <h3><code>{_html(source.id)}</code></h3>
+          <h3><a href=\"{_html(site_source_page_path(source))}\"><code>{_html(source.id)}</code></a></h3>
           <p>{_html(source.name)}</p>
           <dl><dt>Authority</dt><dd>{_html(source.authority)}</dd><dt>License</dt><dd><a href=\"{_html(source.license_url)}\">Terms</a></dd></dl>
           <ul class=\"table-list\">{table_items}</ul>
@@ -479,6 +485,249 @@ def _site_source_search_text(source: Source) -> str:
     )
 
 
+def site_source_page_path(source: Source) -> str:
+    """Relative path (from the site root) of the per-source detail page."""
+    return f"sources/{source.id}.html"
+
+
+def render_site_source_page_html(source: Source) -> str:
+    queryable_label = "Queryable facade" if source.queryable else "Metadata only"
+    facts = [
+        ("Name", _html(source.name)),
+        ("Status", _html(source.status)),
+        ("Access", queryable_label),
+        ("Source type", _html(source.source_type)),
+        ("Authority", _html(source.authority)),
+        ("License", f'<a href="{_html(source.license_url)}">{_html(source.license_url)}</a>'),
+        ("Attribution", _html(source.attribution)),
+    ]
+    extensions = source.requirements.get("duckdb_extensions") or []
+    if extensions:
+        facts.append(("DuckDB extensions", " ".join(f"<code>{_html(str(ext))}</code>" for ext in extensions)))
+    if source.auth:
+        auth_parts = []
+        if source.auth.get("required"):
+            auth_parts.append("Required.")
+        if source.auth.get("duckdb_setting"):
+            auth_parts.append(f"Setting <code>{_html(str(source.auth['duckdb_setting']))}</code>")
+        if source.auth.get("env_var"):
+            auth_parts.append(f"or env var <code>{_html(str(source.auth['env_var']))}</code>")
+        if source.auth.get("url"):
+            auth_parts.append(f'<a href="{_html(str(source.auth["url"]))}">Get a key</a>')
+        facts.append(("Auth", " ".join(auth_parts) or _html(_inline_value(source.auth))))
+    facts_html = "".join(f"<dt>{label}</dt><dd>{value}</dd>" for label, value in facts)
+    table_nav = "".join(
+        f'<li><a href="#table-{_html(str(table.get("id", "")))}">{_html(str(table.get("id", "")))}</a></li>' for table in source.tables
+    )
+    table_sections = "\n".join(_render_site_source_page_table(table) for table in source.tables)
+    return f"""<!doctype html>
+<html lang=\"en\">
+<head>
+  <meta charset=\"utf-8\">
+  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
+{_render_seo_head(
+    title=f"Query {source.name} in DuckDB SQL · Open Data Duck",
+    description=_site_source_description(source),
+    url=f"{SITE_URL}{site_source_page_path(source)}",
+    asset_prefix="../",
+    json_ld=[_source_page_dataset_json_ld(source), _source_page_breadcrumb_json_ld(source)],
+)}
+</head>
+<body>
+  <main>
+    <section class=\"catalog source-detail\" data-source-detail=\"{_html(source.id)}\" aria-labelledby=\"source-detail-title\">
+      <nav class=\"breadcrumbs\" aria-label=\"Breadcrumb\"><a href=\"../index.html\">Open Data Duck</a> › <a href=\"../sources.html\">Sources</a> › <span aria-current=\"page\">{_html(source.name)}</span></nav>
+      <p class=\"eyebrow\">{_html(source.authority)}</p>
+      <h1 id=\"source-detail-title\">{_html(source.name)}</h1>
+      <p class=\"catalog-summary\"><code>{_html(source.id)}</code> · {len(source.tables)} table{'' if len(source.tables) == 1 else 's'} · {_html(_site_source_description(source))}</p>
+      <p><a class=\"button\" href=\"../sources.html\">Back to sources</a></p>
+      <article class=\"source-card\"><dl>{facts_html}</dl></article>
+      <nav class=\"source-detail-tables\" aria-label=\"Tables\"><h2>Tables</h2><ul class=\"tag-list\">{table_nav}</ul></nav>
+{table_sections}
+    </section>
+  </main>
+  <script src=\"../copy-code.js?v=sql-tabs-2\"></script>
+</body>
+</html>
+"""
+
+
+def _render_seo_head(*, title: str, description: str, url: str, asset_prefix: str, json_ld: Any) -> str:
+    """Shared <head> metadata for catalog pages: canonical URL, Open Graph, Twitter, JSON-LD."""
+    title_html = _html(title)
+    description_html = _html(description)
+    url_html = _html(url)
+    blocks = json_ld if isinstance(json_ld, list) else [json_ld]
+    json_ld_html = "\n".join(f'  <script type="application/ld+json">{_json_ld(block)}</script>' for block in blocks)
+    return f"""  <title>{title_html}</title>
+  <meta name=\"description\" content=\"{description_html}\">
+  <meta name=\"robots\" content=\"index, follow\">
+  <link rel=\"canonical\" href=\"{url_html}\">
+  <meta property=\"og:type\" content=\"website\">
+  <meta property=\"og:site_name\" content=\"Open Data Duck\">
+  <meta property=\"og:title\" content=\"{title_html}\">
+  <meta property=\"og:description\" content=\"{description_html}\">
+  <meta property=\"og:url\" content=\"{url_html}\">
+  <meta property=\"og:image\" content=\"{_html(SITE_IMAGE)}\">
+  <meta property=\"og:image:alt\" content=\"Open Data Duck logo\">
+  <meta name=\"twitter:card\" content=\"summary\">
+  <meta name=\"twitter:title\" content=\"{title_html}\">
+  <meta name=\"twitter:description\" content=\"{description_html}\">
+  <meta name=\"twitter:image\" content=\"{_html(SITE_IMAGE)}\">
+  <link rel=\"icon\" href=\"{asset_prefix}assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
+  <link rel=\"stylesheet\" href=\"{asset_prefix}styles.css?v=sql-github-dark\">
+{json_ld_html}"""
+
+
+def _json_ld(value: Any) -> str:
+    # Escape "<" so registry text can never close the <script> element.
+    return json.dumps(value, ensure_ascii=False, sort_keys=True).replace("<", "\\u003c")
+
+
+def _truncate(value: str, limit: int) -> str:
+    value = " ".join(value.split())
+    if len(value) <= limit:
+        return value
+    return value[: limit - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def _site_source_description(source: Source) -> str:
+    table_ids = [str(table.get("id", "")) for table in source.tables]
+    tables = ", ".join(table_ids[:6]) + (f" and {len(table_ids) - 6} more" if len(table_ids) > 6 else "")
+    noun = "table" if len(table_ids) == 1 else "tables"
+    action = "Query" if source.queryable else "Browse metadata for"
+    return _truncate(
+        f"{action} {source.name} from {source.authority} with DuckDB SQL via Open Data Duck. {len(table_ids)} {noun}: {tables}.",
+        300,
+    )
+
+
+def _site_sources_description(sources: list[Source]) -> str:
+    authorities = sorted({source.authority for source in sources})
+    return _truncate(
+        f"Catalog of {len(sources)} public data sources and {sum(len(source.tables) for source in sources)} tables you can query "
+        f"from DuckDB with Open Data Duck, including {', '.join(authorities[:5])} and more. Licenses, table hints, and validation SQL for each.",
+        300,
+    )
+
+
+def _source_page_dataset_json_ld(source: Source) -> dict[str, Any]:
+    url = f"{SITE_URL}{site_source_page_path(source)}"
+    return _compact(
+        {
+            "@context": "https://schema.org",
+            "@type": "Dataset",
+            "@id": url,
+            "url": url,
+            "identifier": source.id,
+            "name": source.name,
+            "description": _site_source_description(source),
+            "creator": {"@type": "Organization", "name": source.authority},
+            "publisher": {"@type": "Organization", "name": source.authority},
+            "license": source.license_url,
+            "creditText": source.attribution,
+            "isAccessibleForFree": True,
+            "keywords": sorted({source.source_type, source.authority, "DuckDB", "open data", *(str(t.get("id", "")) for t in source.tables)}),
+            "includedInDataCatalog": {"@type": "DataCatalog", "name": "Open Data Duck", "url": f"{SITE_URL}sources.html"},
+            "hasPart": [
+                _compact(
+                    {
+                        "@type": "Dataset",
+                        "@id": f"{url}#table-{table.get('id', '')}",
+                        "url": f"{url}#table-{table.get('id', '')}",
+                        "name": f"{source.name}: {table.get('id', '')}",
+                        "identifier": table.get("ref"),
+                        "description": table.get("description"),
+                        "license": source.license_url,
+                        "creator": {"@type": "Organization", "name": source.authority},
+                    }
+                )
+                for table in source.tables
+            ],
+        }
+    )
+
+
+def _source_page_breadcrumb_json_ld(source: Source) -> dict[str, Any]:
+    return {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": 1, "name": "Open Data Duck", "item": SITE_URL},
+            {"@type": "ListItem", "position": 2, "name": "Sources", "item": f"{SITE_URL}sources.html"},
+            {"@type": "ListItem", "position": 3, "name": source.name, "item": f"{SITE_URL}{site_source_page_path(source)}"},
+        ],
+    }
+
+
+def _sources_catalog_json_ld(sources: list[Source]) -> dict[str, Any]:
+    return {
+        "@context": "https://schema.org",
+        "@type": "DataCatalog",
+        "@id": f"{SITE_URL}sources.html",
+        "url": f"{SITE_URL}sources.html",
+        "name": "Open Data Duck source catalog",
+        "description": _site_sources_description(sources),
+        "dataset": [
+            {"@type": "Dataset", "name": source.name, "url": f"{SITE_URL}{site_source_page_path(source)}"}
+            for source in sources
+        ],
+    }
+
+
+def render_site_sitemap_xml(sources: list[Source]) -> str:
+    urls = [SITE_URL, f"{SITE_URL}sources.html", *(f"{SITE_URL}{site_source_page_path(source)}" for source in sources)]
+    entries = "\n".join(f"  <url><loc>{html.escape(url, quote=False)}</loc></url>" for url in urls)
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+{entries}
+</urlset>
+"""
+
+
+def _render_site_source_page_table(table: dict[str, Any]) -> str:
+    table_id = str(table.get("id", ""))
+    rows: list[tuple[str, str]] = []
+    if table.get("ref"):
+        rows.append(("Reference", f"<code>{_html(str(table['ref']))}</code>"))
+    if table.get("description"):
+        rows.append(("Description", _html(str(table["description"]))))
+    if table.get("ask_for"):
+        rows.append(("Ask for", _html(_inline_value(table["ask_for"]))))
+    warnings = table.get("warnings")
+    if warnings:
+        items = warnings if isinstance(warnings, list) else [warnings]
+        rows.append(("Warnings", "<ul>" + "".join(f"<li>{_html(str(item))}</li>" for item in items) + "</ul>"))
+    columns = table.get("columns_hint")
+    if isinstance(columns, dict) and columns:
+        rows.append((
+            "Columns",
+            "<dl class=\"columns-hint\">"
+            + "".join(f"<dt><code>{_html(str(name))}</code></dt><dd>{_html(_inline_value(hint))}</dd>" for name, hint in columns.items())
+            + "</dl>",
+        ))
+    rows_html = "".join(f"<dt>{label}</dt><dd>{value}</dd>" for label, value in rows)
+    validations = "\n".join(_render_site_validation(validation) for validation in _mapping_list(table.get("validations")))
+    validations_html = f'<h3>Validation SQL</h3>\n{validations}' if validations else '<p class="source-detail-note">No validation pair: this table is metadata only.</p>'
+    return f"""      <article class=\"source-card source-detail-table\" id=\"table-{_html(table_id)}\" data-source-table=\"{_html(table_id)}\">
+        <h2><code>{_html(table_id)}</code></h2>
+        <dl>{rows_html}</dl>
+        {validations_html}
+      </article>"""
+
+
+def _render_site_validation(validation: dict[str, Any]) -> str:
+    validation_id = str(validation.get("id", ""))
+    description = f"<p>{_html(str(validation['description']))}</p>" if validation.get("description") else ""
+    cards = []
+    if validation.get("odd_sql"):
+        cards.append(_render_sql_card("ODD facade SQL", _highlight_sql(str(validation["odd_sql"]).strip())))
+    if validation.get("direct_sql"):
+        cards.append(_render_sql_card("Direct DuckDB control SQL", _highlight_sql(str(validation["direct_sql"]).strip())))
+    cards_html = "\n".join(cards)
+    return f'<div class="source-validation" data-validation-id="{_html(validation_id)}"><h4><code>{_html(validation_id)}</code></h4>{description}\n{cards_html}</div>'
+
+
 def _render_site_source_table(table: dict[str, Any]) -> str:
     ref = f" <code>{_html(str(table['ref']))}</code>" if table.get("ref") else ""
     ask_for = f" <span>Ask for: {_html(_inline_value(table['ask_for']))}</span>" if table.get("ask_for") else ""
@@ -501,7 +750,8 @@ def _render_sql_panel(title: str, description: str, href: str, link_text: str, h
 
 def _render_sql_card(title: str, highlighted_sql: str) -> str:
     lines = highlighted_sql.split("\n")
-    rendered_lines = "\n".join(f'<span class="sql-line"><span class="sql-code">{line}</span></span>' for line in lines)
+    # No newline between lines: they are block-level grid rows inside <pre>, so a "\n" would render as an extra blank line.
+    rendered_lines = "".join(f'<span class="sql-line"><span class="sql-code">{line}</span></span>' for line in lines)
     return (
         '<figure class="sql-card">\n'
         f'  <figcaption><span>{_html(title)}</span><button class="copy-code" type="button" data-copy-code aria-label="Copy SQL">Copy</button></figcaption>\n'
@@ -510,8 +760,15 @@ def _render_sql_card(title: str, highlighted_sql: str) -> str:
     )
 
 
+_SQL_KEYWORDS = frozenset(
+    """
+    ATTACH AS TYPE SELECT FROM WHERE IN JOIN ON GROUP BY ORDER DESC ASC LIMIT OFFSET LOAD INSTALL FORCE SET VARIABLE OR AND CAST CASE WHEN THEN ELSE END IS NOT NULL ILIKE LIKE WITH DISTINCT LEFT RIGHT INNER OUTER FULL CROSS USING UNION ALL EXCEPT INTERSECT HAVING BETWEEN EXISTS OVER PARTITION QUALIFY CREATE REPLACE TABLE VIEW TEMP SECRET TRUE FALSE
+    VARCHAR TEXT INTEGER INT BIGINT SMALLINT DOUBLE FLOAT REAL DECIMAL BOOLEAN DATE TIMESTAMP INTERVAL GEOMETRY
+    """.split()
+)
+
 _SQL_TOKEN_RE = re.compile(
-    r"(--[^\n]*|'(?:''|[^'])*'|\bodd(?:\.[A-Za-z0-9_]+)+\b|\b(?:ATTACH|AS|TYPE|SELECT|FROM|WHERE|IN|JOIN|ON|GROUP|BY|ORDER|DESC|LIMIT|LOAD|INSTALL|FORCE|SET|VARIABLE|OR|AND|COUNT|CAST|CASE|WHEN|THEN|ELSE|END|SUM|IS|NOT|NULL|ILIKE)\b|\b\d+\b|\b[A-Za-z_][\w.]*\b(?=\())",
+    r"(--[^\n]*|'(?:''|[^'])*'|\bodd(?:\.[A-Za-z0-9_]+)+\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][\w.]*\b(?=\()|\b[A-Za-z_]\w*\b)",
     re.IGNORECASE,
 )
 
@@ -527,43 +784,14 @@ def _highlight_sql(value: str) -> str:
             return f'<span class="sql-string">{escaped}</span>'
         if token.startswith("odd."):
             return f'<span class="sql-ref">{escaped}</span>'
-        if token.isdigit():
+        if token[0].isdigit():
             return f'<span class="sql-number">{escaped}</span>'
-        if upper in {
-            "ATTACH",
-            "AS",
-            "TYPE",
-            "SELECT",
-            "FROM",
-            "WHERE",
-            "IN",
-            "JOIN",
-            "ON",
-            "GROUP",
-            "BY",
-            "ORDER",
-            "DESC",
-            "LIMIT",
-            "LOAD",
-            "INSTALL",
-            "FORCE",
-            "SET",
-            "VARIABLE",
-            "OR",
-            "AND",
-            "CAST",
-            "CASE",
-            "WHEN",
-            "THEN",
-            "ELSE",
-            "END",
-            "IS",
-            "NOT",
-            "NULL",
-            "ILIKE",
-        }:
+        is_call = value[match.end() : match.end() + 1] == "("
+        if upper in _SQL_KEYWORDS and not is_call:
             return f'<span class="sql-keyword">{escaped}</span>'
-        return f'<span class="sql-function">{escaped}</span>'
+        if is_call:
+            return f'<span class="sql-function">{escaped}</span>'
+        return escaped
 
     parts: list[str] = []
     last = 0

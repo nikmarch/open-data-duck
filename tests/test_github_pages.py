@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from odd.registry import load_sources, render_site_index_html, render_site_sources_html
+from odd.registry_renderers import render_site_source_page_html, site_source_page_path
 
 
 class LinkAndAssetParser(HTMLParser):
@@ -289,6 +290,7 @@ def test_pages_site_is_rendered_from_split_registry() -> None:
 
     assert "Source and table metadata rendered from split registry files" not in index
     assert "Source and table metadata rendered from split registry files" in sources_page
+    assert "Public datasets you can query from DuckDB." in sources_page
     assert "odd.local.anchorage.building_permits" not in index
     assert "odd.local.anchorage.building_permits" not in sources_page
 
@@ -330,6 +332,170 @@ def test_pages_sources_catalog_has_client_side_search() -> None:
     assert "querySelectorAll(\".sql-code\")" not in script
     assert ".source-search" in styles
     assert ".source-search-empty" in styles
+
+
+def test_pages_source_cards_list_every_table() -> None:
+    sources = load_sources(Path("registry/sources.yml"))
+    index = render_site_sources_html(sources)
+    overture = next(source for source in sources if source.id == "overture.maps.release")
+
+    assert len(overture.tables) > 4
+    for source in sources:
+        for table in source.tables:
+            if table.get("ref"):
+                assert f"<code>{html.escape(str(table['ref']))}</code>" in index, table["ref"]
+    renderer = Path("odd/registry_renderers.py").read_text(encoding="utf-8")
+    assert "source.tables[:" not in renderer
+
+
+def test_pages_builder_writes_one_detail_page_per_source(tmp_path: Path) -> None:
+    builder = load_pages_builder()
+    output_dir = builder.build_site(tmp_path / "site")
+    sources = load_sources(Path("registry/sources.yml"))
+
+    listing = LinkAndAssetParser()
+    listing.feed((output_dir / "sources.html").read_text(encoding="utf-8"))
+    for source in sources:
+        page_path = site_source_page_path(source)
+        assert page_path in listing.links, source.id
+        page = output_dir / page_path
+        assert page.exists(), source.id
+        detail = LinkAndAssetParser()
+        detail.feed(page.read_text(encoding="utf-8"))
+        assert "../sources.html" in detail.links
+        assert "../styles.css?v=sql-github-dark" in detail.assets
+        for asset in {ref for ref in detail.assets | detail.scripts if not ref.startswith("https://")}:
+            assert (page.parent / asset.split("?")[0]).resolve().exists(), asset
+
+
+def test_pages_source_detail_page_shows_tables_and_validation_sql() -> None:
+    sources = load_sources(Path("registry/sources.yml"))
+    overture = next(source for source in sources if source.id == "overture.maps.release")
+    page = render_site_source_page_html(overture)
+    text = visible_text(page)
+
+    assert overture.license_url in page
+    for table in overture.tables:
+        assert f'id="table-{table["id"]}"' in page
+        assert str(table["ref"]) in text
+        for validation in table.get("validations", []):
+            assert f'data-validation-id="{html.escape(validation["id"])}"' in page
+    assert "ODD facade SQL" in text
+    assert "Direct DuckDB control SQL" in text
+    assert "FROM odd.overturemaps.latest.bathymetry" in text
+    assert "data-copy-code" in page
+    assert "../copy-code.js?v=sql-tabs-2" in page
+    # SQL is escaped, not injected as markup.
+    assert "<'" not in page
+
+
+def test_pages_source_detail_page_shows_auth_setup() -> None:
+    sources = load_sources(Path("registry/sources.yml"))
+    keyed = next(source for source in sources if source.auth.get("required"))
+    page = render_site_source_page_html(keyed)
+
+    assert "Auth" in page
+    assert str(keyed.auth["duckdb_setting"]) in page
+    assert str(keyed.auth["url"]) in page
+
+
+def test_pages_catalog_pages_have_seo_metadata() -> None:
+    import json
+
+    sources = load_sources(Path("registry/sources.yml"))
+    overture = next(source for source in sources if source.id == "overture.maps.release")
+    page_url = "https://nikmarch.github.io/open-data-duck/sources/overture.maps.release.html"
+
+    detail = LinkAndAssetParser()
+    page = render_site_source_page_html(overture)
+    detail.feed(page)
+    title = re.search(r"<title>(.*?)</title>", page).group(1)
+    assert overture.name in html.unescape(title)
+    assert f'<link rel="canonical" href="{page_url}">' in page
+    assert detail.meta[("property", "og:url")] == page_url
+    assert detail.meta[("property", "og:title")] == html.unescape(title)
+    description = detail.meta[("name", "description")]
+    assert overture.authority in description
+    assert len(html.unescape(description)) <= 300
+    assert f"<h1 id=\"source-detail-title\">{html.escape(overture.name)}</h1>" in page
+    assert 'aria-label="Breadcrumb"' in page
+
+    blocks = [json.loads(block) for block in re.findall(r'<script type="application/ld\+json">(.*?)</script>', page, re.S)]
+    types = {block["@type"] for block in blocks}
+    assert types == {"Dataset", "BreadcrumbList"}
+    dataset = next(block for block in blocks if block["@type"] == "Dataset")
+    assert dataset["url"] == page_url
+    assert dataset["license"] == overture.license_url
+    assert dataset["creator"]["name"] == overture.authority
+    assert len(dataset["hasPart"]) == len(overture.tables)
+
+    listing = render_site_sources_html(sources)
+    assert '<link rel="canonical" href="https://nikmarch.github.io/open-data-duck/sources.html">' in listing
+    catalog = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', listing, re.S).group(1))
+    assert catalog["@type"] == "DataCatalog"
+    assert len(catalog["dataset"]) == len(sources)
+
+    # Every page gets a unique title and description.
+    pages = [render_site_source_page_html(source) for source in sources]
+    titles = [re.search(r"<title>(.*?)</title>", p).group(1) for p in pages]
+    assert len(set(titles)) == len(titles)
+
+
+def test_pages_sql_highlighter_classifies_every_token() -> None:
+    from odd.registry_renderers import _highlight_sql
+
+    sql = "SELECT id, count(*) AS n FROM odd.overturemaps.latest.place WHERE bbox.xmin <= 66.981 AND name = 'Bob''s' -- note\nORDER BY id"
+    out = _highlight_sql(sql)
+
+    assert visible_text(out) == sql
+    assert '<span class="sql-keyword">SELECT</span>' in out
+    assert '<span class="sql-function">count</span>' in out
+    assert '<span class="sql-ref">odd.overturemaps.latest.place</span>' in out
+    assert '<span class="sql-number">66.981</span>' in out
+    assert "<span class=\"sql-string\">&#x27;Bob&#x27;&#x27;s&#x27;</span>" in out
+    assert '<span class="sql-comment">-- note</span>' in out
+    # Plain identifiers stay unwrapped so they take the readable base text color.
+    assert '<span class="sql-function">bbox' not in out
+    assert " bbox.xmin " in out
+
+
+def test_pages_sql_card_colors_are_readable() -> None:
+    styles = Path("site/styles.css").read_text(encoding="utf-8")
+    block = styles[styles.index(".sql-card {") : styles.index(".grid {")]
+    colors = dict(re.findall(r"--sql-([a-z]+):\s*(#[0-9a-fA-F]{6})", block))
+
+    def luminance(hex_color: str) -> float:
+        channels = [int(hex_color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    background = luminance(colors["bg"])
+    for name in ("text", "keyword", "string", "ref", "function", "number", "comment"):
+        ratio = (luminance(colors[name]) + 0.05) / (background + 0.05)
+        assert ratio >= 4.5, (name, ratio)
+    assert ".sql-block code" in block and "color: inherit" in block
+
+
+def test_pages_json_ld_cannot_break_out_of_script() -> None:
+    from odd.registry_renderers import _json_ld
+
+    assert "</script>" not in _json_ld({"name": "</script><b>x</b>"})
+
+
+def test_pages_builder_writes_sitemap(tmp_path: Path) -> None:
+    builder = load_pages_builder()
+    output_dir = builder.build_site(tmp_path / "site")
+    sources = load_sources(Path("registry/sources.yml"))
+
+    sitemap = (output_dir / "sitemap.xml").read_text(encoding="utf-8")
+    locs = re.findall(r"<loc>(.*?)</loc>", sitemap)
+    assert "https://nikmarch.github.io/open-data-duck/" in locs
+    assert "https://nikmarch.github.io/open-data-duck/sources.html" in locs
+    for source in sources:
+        assert f"https://nikmarch.github.io/open-data-duck/{site_source_page_path(source)}" in locs
+    assert len(locs) == len(set(locs)) == len(sources) + 2
+    # robots.txt is only honored at the host root, which a project Pages site does not own.
+    assert not (output_dir / "robots.txt").exists()
 
 
 def test_pages_site_has_social_preview_metadata() -> None:
