@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +31,8 @@ class Source:
     auth: dict[str, Any]
     release: dict[str, Any]
     discovery: dict[str, Any]
+    # Keyword-only with a default so direct Source(...) construction in tests and scripts stays stable.
+    http: dict[str, Any] = field(default_factory=dict)
 
     @property
     def queryable(self) -> bool:
@@ -49,6 +51,7 @@ class Source:
             tables=_mapping_list(source.get("tables")),
             requirements=dict(source.get("requirements", {})),
             auth=dict(source.get("auth", {})),
+            http=dict(source.get("http", {})),
             release=dict(source.get("release", {})),
             discovery=dict(source.get("discovery", {})),
         )
@@ -66,6 +69,7 @@ class Source:
                 self.attribution,
                 _flatten_text(self.requirements),
                 _flatten_text(self.auth),
+                _flatten_text(self.http),
                 _flatten_text(self.release),
                 _flatten_text(self.discovery),
                 _flatten_text(self.tables),
@@ -93,6 +97,7 @@ class Source:
             "attribution": self.attribution,
             "requirements": self.requirements,
             "auth": self.auth,
+            "http": self.http,
             "release": self.release,
             "discovery": self.discovery,
             "tables": tables,

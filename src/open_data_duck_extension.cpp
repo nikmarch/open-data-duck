@@ -88,6 +88,9 @@ struct OpenDataSource {
 	string auth_query_parameter;
 	string auth_url;
 	bool auth_required = false;
+	//! http.scopes: https://<host>/ prefixes that receive ODD's identifying User-Agent
+	//! through a scoped TEMP http secret (http.identify: true). Empty when unset.
+	vector<string> http_identify_scopes;
 	//! release.latest.resolve_sql: SQL returning the current release id of a `latest` table.
 	string latest_resolve_sql;
 	//! release.pinned.duckdb_setting: user variable that pins the release instead.
@@ -248,6 +251,72 @@ static string ValidateExtensionIdentifier(const string &source_id, const string 
 	return stripped;
 }
 
+static bool IsSafeHttpScope(const string &scope) {
+	// https://<host>/ only: whole-host scope, no path, no credentials, no ports.
+	const string prefix = "https://";
+	if (!StringUtil::StartsWith(scope, prefix) || scope.back() != '/' || scope.size() <= prefix.size() + 1) {
+		return false;
+	}
+	auto host = scope.substr(prefix.size(), scope.size() - prefix.size() - 1);
+	for (auto c : host) {
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static string OpenDataDuckVersionString() {
+#ifdef EXT_VERSION_OPEN_DATA_DUCK
+	return EXT_VERSION_OPEN_DATA_DUCK;
+#else
+	return "dev";
+#endif
+}
+
+//! ODD's own identifying User-Agent. Some public hosts (data.cms.gov) reject
+//! DuckDB's default agent but accept any agent that names a contact URL.
+static string OpenDataDuckUserAgent() {
+	return "open-data-duck/" + OpenDataDuckVersionString() + " (+https://github.com/nikmarch/open-data-duck)";
+}
+
+static string HttpIdentitySecretName(const string &source_id, idx_t index) {
+	string secret_name = "open_data_duck_http_";
+	for (auto c : source_id) {
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			secret_name.push_back(char(std::tolower(static_cast<unsigned char>(c))));
+		} else {
+			secret_name.push_back('_');
+		}
+	}
+	return secret_name + "_" + std::to_string(index);
+}
+
+//! http.identify: create one scoped TEMP http secret per declared scope so every
+//! httpfs request under that host carries ODD's User-Agent. Runs on the given
+//! fresh connection (see ApplyTableOptions for why not the calling context);
+//! TEMP secrets live in the database instance, so the caller's session sees them.
+//! The secret type lives in httpfs, so load it first; sources that need this
+//! are HTTP sources and already list httpfs in requirements.
+static void EnsureSourceHttpIdentity(Connection &connection, const OpenDataSource &source) {
+	if (source.http_identify_scopes.empty()) {
+		return;
+	}
+	for (idx_t index = 0; index < source.http_identify_scopes.size(); index++) {
+		const auto &scope = source.http_identify_scopes[index];
+		if (!IsSafeHttpScope(scope)) {
+			throw InvalidInputException("open_data_duck: source '%s' declares invalid http scope '%s'", source.id, scope);
+		}
+		auto result = connection.Query("CREATE OR REPLACE TEMP SECRET " + HttpIdentitySecretName(source.id, index) +
+		                               " (TYPE http, EXTRA_HTTP_HEADERS MAP {'User-Agent': '" + OpenDataDuckUserAgent() +
+		                               "'}, SCOPE '" + scope + "')");
+		if (result->HasError()) {
+			throw InvalidInputException("open_data_duck: could not create HTTP identity secret for source '%s': %s",
+			                            source.id, result->GetError());
+		}
+	}
+}
+
 static void EnsureSourceExtensions(Connection &connection, const OpenDataSource &source) {
 	for (auto &extension : source.extensions) {
 		auto extension_name = ValidateExtensionIdentifier(source.id, "name", extension.name);
@@ -275,6 +344,7 @@ static void EnsureSourceExtensions(Connection &connection, const OpenDataSource 
 static void EnsureSourceExtensions(ClientContext &context, const OpenDataSource &source) {
 	Connection connection(DatabaseInstance::GetDatabase(context));
 	EnsureSourceExtensions(connection, source);
+	EnsureSourceHttpIdentity(connection, source);
 }
 
 static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, const OpenDataSource &source,
@@ -282,6 +352,7 @@ static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, co
 	ValidateSourceControlledSql(source.id, purpose, sql);
 	Connection connection(DatabaseInstance::GetDatabase(context));
 	EnsureSourceExtensions(connection, source);
+	EnsureSourceHttpIdentity(connection, source);
 	return connection.Query(sql);
 }
 
@@ -387,6 +458,27 @@ static void JsonAuth(const JSONValue &source_value, OpenDataSource &source) {
 	source.auth_required = JsonBoolean(auth_value, "required");
 }
 
+static void JsonHttp(const JSONValue &source_value, OpenDataSource &source) {
+	auto http_value = source_value.GetMember("http");
+	if (!http_value.IsValid() || !http_value.IsObject()) {
+		return;
+	}
+	if (!JsonBoolean(http_value, "identify")) {
+		throw InvalidInputException("open_data_duck: source '%s' http.identify must be true", source.id);
+	}
+	for (auto &scope : JsonStringArray(http_value, "scopes")) {
+		auto stripped = Stripped(scope);
+		if (!IsSafeHttpScope(stripped)) {
+			throw InvalidInputException("open_data_duck: source '%s' declares invalid http scope '%s'", source.id, scope);
+		}
+		source.http_identify_scopes.push_back(stripped);
+	}
+	if (source.http_identify_scopes.empty()) {
+		throw InvalidInputException("open_data_duck: source '%s' http.scopes must list at least one https://<host>/ scope",
+		                            source.id);
+	}
+}
+
 static string BuildSearchText(const OpenDataSource &source) {
 	vector<string> parts {source.id,   source.name,       source.status,      source.source_type,
 	                      source.authority, source.license_url, source.attribution};
@@ -398,6 +490,9 @@ static string BuildSearchText(const OpenDataSource &source) {
 	parts.push_back(source.auth_env_var);
 	parts.push_back(source.auth_query_parameter);
 	parts.push_back(source.auth_url);
+	for (auto &scope : source.http_identify_scopes) {
+		parts.push_back(scope);
+	}
 	parts.push_back(source.tables_namespace);
 	for (auto &table : source.static_tables) {
 		parts.push_back(table.ref);
@@ -436,6 +531,7 @@ static vector<OpenDataSource> ParseEmbeddedRegistry() {
 		JsonStaticTables(item, source);
 		JsonFirstValidationPair(item, source);
 		JsonAuth(item, source);
+		JsonHttp(item, source);
 		auto release_value = item.GetMember("release");
 		if (release_value.IsValid() && release_value.IsObject()) {
 			auto latest_value = release_value.GetMember("latest");
@@ -830,11 +926,7 @@ static void OpenDataDuckPingFunction(DataChunk &args, ExpressionState &state, Ve
 static void OpenDataDuckVersionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	result.SetVectorType(VectorType::CONSTANT_VECTOR);
 	auto data = ConstantVector::GetData<string_t>(result);
-#ifdef EXT_VERSION_OPEN_DATA_DUCK
-	data[0] = StringVector::AddString(result, EXT_VERSION_OPEN_DATA_DUCK);
-#else
-	data[0] = StringVector::AddString(result, "dev");
-#endif
+	data[0] = StringVector::AddString(result, OpenDataDuckVersionString());
 }
 
 // Embedded registry contract (issue #31). The JSON is generated at development
