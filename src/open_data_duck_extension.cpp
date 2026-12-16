@@ -350,9 +350,23 @@ static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, co
                                                      const string &purpose, const string &sql) {
 	ValidateSourceControlledSql(source.id, purpose, sql);
 	Connection connection(DatabaseInstance::GetDatabase(context));
-	EnsureSourceExtensions(connection, source);
+	// Release resolution and discovery SQL is often a constant SELECT that needs
+	// none of the source's reader extensions. Only surface an install/load failure
+	// when the SQL itself then fails, so offline catalog reads (open_data_release,
+	// odd.tables) keep working without httpfs. Reading the table still installs
+	// the extensions strictly at bind time.
+	string extension_error;
+	try {
+		EnsureSourceExtensions(connection, source);
+	} catch (InvalidInputException &ex) {
+		extension_error = ErrorData(ex).RawMessage();
+	}
 	EnsureSourceHttpIdentity(connection, source);
-	return connection.Query(sql);
+	auto result = connection.Query(sql);
+	if (result->HasError() && !extension_error.empty()) {
+		throw InvalidInputException(extension_error);
+	}
+	return result;
 }
 
 static void JsonDiscovery(const JSONValue &source_value, OpenDataSource &source) {
