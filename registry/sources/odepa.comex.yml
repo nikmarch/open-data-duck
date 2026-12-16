@@ -1,0 +1,151 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: odepa.comex
+name: ODEPA Chile agricultural and forestry foreign trade - monthly exports by 8-digit tariff code x region of origin x destination country, and imports by code x origin country, 2025
+status: candidate
+source_type: ckan
+authority: Oficina de Estudios y Políticas Agrarias (ODEPA), Ministerio de Agricultura, Gobierno de Chile - the Ministry of Agriculture's official studies and statistics office; figures built from Servicio Nacional de Aduanas customs declarations and published on the ODEPA CKAN portal datos.odepa.gob.cl (dataset comercio-exterior, mirrored on datos.gob.cl as comercio-exterior2)
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Fuente: ODEPA con información del Servicio Nacional de Aduanas. Licencia CC BY. Changes: ODD parses decimal commas to DECIMAL and renames columns."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: exports_product_region_country
+  ref: odd.odepa_comex.x2025.exports_product_region_country
+  rows_estimate: 73518
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: "Chilean agricultural, livestock and forestry (silvoagropecuario) exports for calendar year 2025 from ODEPA's comex_exportacion_2025.csv. One row is one month x 8-digit Chilean tariff code x region of origin x destination country x unit, with volume and FOB value (USD). 73,518 rows, 1,031 product codes, 17 region codes, 169 destinations; FOB sums to 21,735,939,653.49 USD. Covers only ODEPA's agricultural and forestry product list, not all Chilean merchandise trade (no copper or other mining)."
+  columns_hint:
+    anio: "Calendar year as INTEGER; always 2025 in this release."
+    mes: "Month number 1-12 (INTEGER)."
+    codigo_producto: "8-digit Chilean national tariff code as VARCHAR, for example '08092900' (fresh cherries), '08104029' (fresh blueberries), '22042100' (bottled wine) or '47032900' (bleached chemical pulp). Filter HS chapters or headings with LIKE '0809%'."
+    producto: "Spanish product description from ODEPA; '(desde 2012)' or '(desde 2022)' marks codes introduced by a tariff revision."
+    id_region: "Chilean region code as INTEGER, 1-16 (13 = Metropolitana, 6 = O'Higgins, 7 = Maule); 20 is not a region but 'Mercadería extranjera nacionalizada' (re-exported nationalised foreign goods)."
+    region_origen: "Region of origin name in Spanish, for example 'Libertador Bernardo O''Higgins', 'Maule', 'Metropolitana'."
+    pais_destino: "Destination country name in Spanish, not ISO, for example 'China', 'Estados Unidos', 'Países Bajos', 'Corea del Sur'."
+    unidad: "Unit of volumen: 'Kilo neto', 'Litro', 'Metro cúbico' or 'Unidad'."
+    volumen: "Quantity in the row's unidad (DECIMAL with four decimals)."
+    usd_fob: "Free-on-board export value in US dollars (DECIMAL)."
+  ask_for:
+  - month or month range (1-12) within 2025
+  - tariff code or HS chapter/heading prefix such as 080929 (cherries), 081040 (blueberries), 2204 (wine) or 4703 (chemical pulp)
+  - destination country (Spanish name, for example 'China' or 'Estados Unidos')
+  - region of origin (id_region or region_origen)
+  - whether volume is wanted, and in which unit
+  - limit
+  warnings:
+  - "Sector subset only: ODEPA's agricultural, livestock and forestry (silvoagropecuario) product list, not total Chilean merchandise trade. Copper, lithium and other mining exports are not in this table; use cepii.baci for all-goods bilateral totals."
+  - "codigo_producto is the 8-digit Chilean tariff code kept as VARCHAR so leading zeros survive ('08092900'); filter chapters or headings with LIKE '0809%'. Never cast it to a number."
+  - "volumen mixes units (Kilo neto, Litro, Metro cúbico, Unidad). Never sum volumen across different unidad values; filter or group by unidad first."
+  - "pais_destino is a Spanish country name, not an ISO code ('Estados Unidos', 'Países Bajos', 'Reino Unido'); match the exact accented spelling."
+  - "id_region 20 ('Mercadería extranjera nacionalizada') is not a Chilean region; it is nationalised foreign goods re-exported. Exclude it when ranking regions."
+  - "Values are parsed from decimal-comma strings to DECIMAL. ODEPA rewrites each annual file in place when it refreshes data and may revise 2025; refresh the pinned validation if totals change."
+  - "This release is calendar year 2025. Other years (1998 onward, one CSV per year) and the current-year 2026 file (growing month by month) are future releases; each has its own CKAN resource id in the URL, so read the resource list on the CKAN package before adding a year."
+  - "Tariff codes follow the Chilean national schedule, revised in 2012, 2017 and 2022; long time series need ODEPA's code correspondence (CodigoArancelarios_2022.xlsx in bibliotecadigital.odepa.gob.cl)."
+  - "datos.odepa.gob.cl intermittently answers HTTP 403 Forbidden to repeated requests from the same client (seen to about half of requests spaced 10 s apart). Each query downloads the whole 12.5 MB CSV; avoid repeated scans in one session, cache with CREATE TABLE ... AS when exploring, and retry after a short pause on 403."
+  - "Overlap: cepii.baci gives reconciled world bilateral trade at annual HS6 with a two-year lag; statcan.cimt is the only other source with exports by sub-national region of origin. Prefer this source for Chile's monthly, customs-based agricultural detail by region."
+  validations:
+  - id: odd.odepa_comex.x2025.exports_product_region_country
+    description: Compare January 2025 fresh-cherry (HS 0809.29) exports to China by region of origin, top five by FOB, through a direct httpfs read_csv and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT mes, region_origen, sum(usd_fob) AS usd_fob
+      FROM (SELECT Anio AS anio, Mes AS mes, "Codigo producto" AS codigo_producto, Producto AS producto, "ID region" AS id_region, "Region origen" AS region_origen, "Pais destino" AS pais_destino, Unidad AS unidad, TRY_CAST(replace(Volumen, ',', '.') AS DECIMAL(18,4)) AS volumen, TRY_CAST(replace("USD FOB", ',', '.') AS DECIMAL(18,2)) AS usd_fob FROM read_csv('https://datos.odepa.gob.cl/dataset/f9fc0580-37dd-4034-8690-1c04bfbf33af/resource/f04ff60c-dc5f-4529-8d63-2611e81774ef/download/comex_exportacion_2025.csv', header = true, columns = {'Anio': 'INTEGER', 'Mes': 'INTEGER', 'Codigo producto': 'VARCHAR', 'Producto': 'VARCHAR', 'ID region': 'INTEGER', 'Region origen': 'VARCHAR', 'Pais destino': 'VARCHAR', 'Unidad': 'VARCHAR', 'Volumen': 'VARCHAR', 'USD FOB': 'VARCHAR'}))
+      WHERE codigo_producto LIKE '080929%' AND pais_destino = 'China' AND mes = 1
+      GROUP BY mes, region_origen
+      ORDER BY usd_fob DESC, region_origen
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT mes, region_origen, sum(usd_fob) AS usd_fob
+      FROM odd.odepa_comex.x2025.exports_product_region_country
+      WHERE codigo_producto LIKE '080929%' AND pais_destino = 'China' AND mes = 1
+      GROUP BY mes, region_origen
+      ORDER BY usd_fob DESC, region_origen
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - usd_fob DESC
+    - region_origen
+    limit: 5
+- id: imports_product_country
+  ref: odd.odepa_comex.x2025.imports_product_country
+  rows_estimate: 43843
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: "Chilean agricultural, livestock and forestry (silvoagropecuario) imports for calendar year 2025 from ODEPA's comex_importacion_2025.csv. One row is one month x 8-digit Chilean tariff code x country of origin x unit, with volume and CIF value (USD); there is no region column. 43,843 rows, 1,352 product codes, 127 origin countries; CIF sums to 12,916,845,051.26 USD."
+  columns_hint:
+    anio: "Calendar year as INTEGER; always 2025 in this release."
+    mes: "Month number 1-12 (INTEGER)."
+    codigo_producto: "8-digit Chilean national tariff code as VARCHAR, for example '02013000' (fresh boneless beef) or '10059000' (maize). Filter HS chapters or headings with LIKE '0201%'."
+    producto: "Spanish product description from ODEPA; '(desde 2012)' or '(desde 2022)' marks codes introduced by a tariff revision."
+    pais_origen: "Origin country name in Spanish, not ISO, for example 'Brasil', 'Paraguay', 'Argentina', 'Estados Unidos'."
+    unidad: "Unit of volumen: 'Kilo neto', 'Litro', 'Metro cúbico' or 'Unidad'."
+    volumen: "Quantity in the row's unidad (DECIMAL with four decimals)."
+    usd_cif: "Cost, insurance and freight import value in US dollars (DECIMAL)."
+  ask_for:
+  - month or month range (1-12) within 2025
+  - tariff code or HS chapter/heading prefix such as 0201/0202 (beef), 1005 (maize) or 1001 (wheat)
+  - origin country (Spanish name, for example 'Brasil' or 'Estados Unidos')
+  - whether volume is wanted, and in which unit
+  - limit
+  warnings:
+  - "Sector subset only: ODEPA's agricultural, livestock and forestry (silvoagropecuario) product list, not total Chilean merchandise imports; use cepii.baci for all-goods bilateral totals."
+  - "codigo_producto is the 8-digit Chilean tariff code kept as VARCHAR so leading zeros survive ('02013000'); filter chapters or headings with LIKE '0201%'. Never cast it to a number."
+  - "volumen mixes units (Kilo neto, Litro, Metro cúbico, Unidad). Never sum volumen across different unidad values; filter or group by unidad first."
+  - "pais_origen is a Spanish country name, not an ISO code ('Estados Unidos', 'Países Bajos', 'Reino Unido'); match the exact accented spelling."
+  - "Imports have no region of destination; only exports are split by Chilean region."
+  - "Values are parsed from decimal-comma strings to DECIMAL. ODEPA rewrites each annual file in place when it refreshes data and may revise 2025; refresh the pinned validation if totals change."
+  - "This release is calendar year 2025. Other years (1998 onward, one CSV per year) and the current-year 2026 file (growing month by month) are future releases; each has its own CKAN resource id in the URL, so read the resource list on the CKAN package before adding a year."
+  - "datos.odepa.gob.cl intermittently answers HTTP 403 Forbidden to repeated requests from the same client (seen to about half of requests spaced 10 s apart). Each query downloads the whole 6.3 MB CSV; avoid repeated scans in one session, cache with CREATE TABLE ... AS when exploring, and retry after a short pause on 403."
+  - "Overlap: cepii.baci gives reconciled world bilateral trade at annual HS6 with a two-year lag; prefer this source for Chile's monthly, customs-based agricultural detail."
+  validations:
+  - id: odd.odepa_comex.x2025.imports_product_country
+    description: Compare 2025 beef (HS 0201 fresh and 0202 frozen) imports by origin country, top five by CIF with net kilograms, through a direct httpfs read_csv and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT pais_origen, unidad, sum(volumen) AS volumen, sum(usd_cif) AS usd_cif
+      FROM (SELECT Anio AS anio, Mes AS mes, "Codigo producto" AS codigo_producto, Producto AS producto, "Pais origen" AS pais_origen, Unidad AS unidad, TRY_CAST(replace(Volumen, ',', '.') AS DECIMAL(18,4)) AS volumen, TRY_CAST(replace("USD CIF", ',', '.') AS DECIMAL(18,2)) AS usd_cif FROM read_csv('https://datos.odepa.gob.cl/dataset/f9fc0580-37dd-4034-8690-1c04bfbf33af/resource/670c25a8-ff81-48ab-be4d-da0746bc15ec/download/comex_importacion_2025.csv', header = true, columns = {'Anio': 'INTEGER', 'Mes': 'INTEGER', 'Codigo producto': 'VARCHAR', 'Producto': 'VARCHAR', 'Pais origen': 'VARCHAR', 'Unidad': 'VARCHAR', 'Volumen': 'VARCHAR', 'USD CIF': 'VARCHAR'}))
+      WHERE codigo_producto LIKE '0201%' OR codigo_producto LIKE '0202%'
+      GROUP BY pais_origen, unidad
+      ORDER BY usd_cif DESC, pais_origen
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT pais_origen, unidad, sum(volumen) AS volumen, sum(usd_cif) AS usd_cif
+      FROM odd.odepa_comex.x2025.imports_product_country
+      WHERE codigo_producto LIKE '0201%' OR codigo_producto LIKE '0202%'
+      GROUP BY pais_origen, unidad
+      ORDER BY usd_cif DESC, pais_origen
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - usd_cif DESC
+    - pais_origen
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://datos.odepa.gob.cl/dataset/f9fc0580-37dd-4034-8690-1c04bfbf33af/resource/f04ff60c-dc5f-4529-8d63-2611e81774ef/download/comex_exportacion_2025.csv
+    source_release: "2025"
+discovery:
+  namespace: odd.odepa_comex.x2025
+  # Comma CSVs (UTF-8 with BOM) with decimal commas inside quoted numeric
+  # columns, so every table uses the source-controlled SQL reader: pin column
+  # types, keep the tariff code VARCHAR, TRY_CAST values to DECIMAL.
+  discover_sql: |
+    SELECT 'exports_product_region_country' AS name,
+           'sql' AS reader,
+           'SELECT Anio AS anio, Mes AS mes, "Codigo producto" AS codigo_producto, Producto AS producto, "ID region" AS id_region, "Region origen" AS region_origen, "Pais destino" AS pais_destino, Unidad AS unidad, TRY_CAST(replace(Volumen, '','', ''.'') AS DECIMAL(18,4)) AS volumen, TRY_CAST(replace("USD FOB", '','', ''.'') AS DECIMAL(18,2)) AS usd_fob FROM read_csv(''https://datos.odepa.gob.cl/dataset/f9fc0580-37dd-4034-8690-1c04bfbf33af/resource/f04ff60c-dc5f-4529-8d63-2611e81774ef/download/comex_exportacion_2025.csv'', header = true, columns = {''Anio'': ''INTEGER'', ''Mes'': ''INTEGER'', ''Codigo producto'': ''VARCHAR'', ''Producto'': ''VARCHAR'', ''ID region'': ''INTEGER'', ''Region origen'': ''VARCHAR'', ''Pais destino'': ''VARCHAR'', ''Unidad'': ''VARCHAR'', ''Volumen'': ''VARCHAR'', ''USD FOB'': ''VARCHAR''})' AS path
+    UNION ALL
+    SELECT 'imports_product_country',
+           'sql',
+           'SELECT Anio AS anio, Mes AS mes, "Codigo producto" AS codigo_producto, Producto AS producto, "Pais origen" AS pais_origen, Unidad AS unidad, TRY_CAST(replace(Volumen, '','', ''.'') AS DECIMAL(18,4)) AS volumen, TRY_CAST(replace("USD CIF", '','', ''.'') AS DECIMAL(18,2)) AS usd_cif FROM read_csv(''https://datos.odepa.gob.cl/dataset/f9fc0580-37dd-4034-8690-1c04bfbf33af/resource/670c25a8-ff81-48ab-be4d-da0746bc15ec/download/comex_importacion_2025.csv'', header = true, columns = {''Anio'': ''INTEGER'', ''Mes'': ''INTEGER'', ''Codigo producto'': ''VARCHAR'', ''Producto'': ''VARCHAR'', ''Pais origen'': ''VARCHAR'', ''Unidad'': ''VARCHAR'', ''Volumen'': ''VARCHAR'', ''USD CIF'': ''VARCHAR''})';
