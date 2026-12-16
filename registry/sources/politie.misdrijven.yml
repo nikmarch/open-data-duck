@@ -1,0 +1,197 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: politie.misdrijven
+name: Netherlands police-registered crimes by month, crime type and neighbourhood (Politie via CBS OData 47022NED)
+status: candidate
+source_type: other
+authority: Politie (Dutch National Police), published by Centraal Bureau voor de Statistiek (CBS) in the Politie catalog of the CBS third-party OData service
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Source: Politie, Geregistreerde misdrijven; soort misdrijf, wijk, buurt, maandcijfers (47022NED), via CBS open data (https://data.politie.nl/), CC BY 4.0."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: registered_crimes_monthly
+  ref: odd.politie.latest.registered_crimes_monthly
+  description: Police-registered crimes (attempts included) from CBS OData table 47022NED, as a fixed bounded sample (Amsterdam GM0363, total crimes 0.0.0, the 12 months of 2025, 12 rows). One row is the count for one month, one crime type and one area (country, municipality, district or neighbourhood).
+  columns_hint:
+    soort_misdrijf: "Crime type code, trimmed, for example '0.0.0' total crimes or '1.1.1' home burglary; join to odd.politie.latest.crime_types."
+    wijken_en_buurten: "Area code, trimmed: NL00 country, GM0363 municipality, WK036300 district (wijk), BU0363AB02 neighbourhood (buurt). The prefix gives the level; join to odd.politie.latest.areas."
+    perioden: "Month as YYYYMMmm text, for example '2025MM01'."
+    geregistreerde_misdrijven: "Number of registered crimes (BIGINT); NULL where the police hide the figure."
+  ask_for:
+  - area (municipality, district or neighbourhood code or name)
+  - month or year
+  - crime type
+  warnings:
+  - "The facade is a fixed bounded validation sample: Amsterdam (GM0363), total crimes (0.0.0), 2025 months. Other areas, months or crime types are future work until ODD supports parameterized table arguments; read the 47022NED TypedDataSet endpoint directly with a $filter for other slices."
+  - "dataderden.cbs.nl answers GET but returns HTTP 404 to DuckDB's HEAD probe; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement)."
+  - "The full table has about 195 million cells and the API rejects any query returning more than 10,000 records with HTTP 500. Always $filter on area plus period or crime type when reading it directly."
+  - "Upstream codes are space-padded (SoortMisdrijf '0.0.0 ', WijkenEnBuurten 'GM0363    '). The facade trims them, but literals inside an OData $filter must keep the padding (%270.0.0%20%27)."
+  - "Sex offences, child pornography/prostitution and 'maatschappelijke integriteit overig' are published only as annual figures, so the monthly crime types do not sum to the monthly total."
+  - "Since July 2018 linked offences are registered separately (about +1% on totals, larger for weapons, drugs, trespass and insult). Do not read the 2018 step as a crime wave."
+  - "Figures are revised retroactively and every year is on the 2026 neighbourhood map, so values can change slightly between monthly releases."
+  - "Overlap: these police counts differ from CBS's own registered-crime table 83648NED (different filtering and categories, KMar included); do not mix the two. police_uk.street_crimes and ssmsi.delinquance cover other countries."
+  - "Column and code labels are Dutch."
+  validations:
+  - id: odd.politie.latest.registered_crimes_monthly
+    description: Compare Amsterdam (GM0363) total registered crimes for the 12 months of 2025 through the direct OData read and the ODD facade.
+    release: latest
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.SoortMisdrijf) AS soort_misdrijf,
+             trim(v.WijkenEnBuurten) AS wijken_en_buurten,
+             v.Perioden AS perioden,
+             v.GeregistreerdeMisdrijven_1 AS geregistreerde_misdrijven
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://dataderden.cbs.nl/ODataApi/odata/47022NED/TypedDataSet?$filter=WijkenEnBuurten%20eq%20%27GM0363%20%20%20%20%27%20and%20SoortMisdrijf%20eq%20%270.0.0%20%27%20and%20substring(Perioden,0,4)%20eq%20%272025%27&$format=json')
+      )
+      ORDER BY perioden
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT soort_misdrijf, wijken_en_buurten, perioden, geregistreerde_misdrijven
+      FROM odd.politie.latest.registered_crimes_monthly
+      WHERE wijken_en_buurten = 'GM0363' AND soort_misdrijf = '0.0.0' AND perioden LIKE '2025MM%'
+      ORDER BY perioden
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - perioden
+    limit: 12
+- id: crime_types
+  ref: odd.politie.latest.crime_types
+  description: Crime type lookup from the 47022NED SoortMisdrijf endpoint (59 rows, one page). One row is one police crime type code with its Dutch title and description.
+  columns_hint:
+    soort_misdrijf: "Crime type code, trimmed, for example '1.1.1'; matches registered_crimes_monthly.soort_misdrijf."
+    title: "Dutch crime type name, for example 'Totaal misdrijven' or 'Diefstal/inbraak woning'."
+    description: "Dutch explanation of the crime type; NULL for some codes."
+  ask_for:
+  - crime type name or code
+  warnings:
+  - "Same HEAD-blocked API as registered_crimes_monthly: run `SET force_download = true;` first."
+  - "Titles and descriptions are Dutch only in this API."
+  validations:
+  - id: odd.politie.latest.crime_types
+    description: Compare the total-crimes row (0.0.0) through the direct OData read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Key) AS soort_misdrijf,
+             v.Title AS title
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://dataderden.cbs.nl/ODataApi/odata/47022NED/SoortMisdrijf?$format=json')
+      )
+      WHERE soort_misdrijf = '0.0.0'
+      ORDER BY soort_misdrijf
+      LIMIT 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT soort_misdrijf, title
+      FROM odd.politie.latest.crime_types
+      WHERE soort_misdrijf = '0.0.0'
+      ORDER BY soort_misdrijf
+      LIMIT 1;
+    compare: exact
+    order_by:
+    - soort_misdrijf
+    limit: 1
+- id: areas
+  ref: odd.politie.latest.areas
+  description: Area lookup from the 47022NED WijkenEnBuurten endpoint (about 18,609 rows, one page). One row is the Netherlands, one municipality, one district (wijk) or one neighbourhood (buurt) on the 2026 boundaries.
+  columns_hint:
+    wijken_en_buurten: "Area code, trimmed: NL00, GM0363, WK036300 or BU0363AB02; matches registered_crimes_monthly.wijken_en_buurten."
+    title: "Area name, for example 'Amsterdam'."
+    municipality: "Municipality name for districts and neighbourhoods; empty for the country and municipality rows."
+    detail_region_code: "CBS detail region code text; often empty."
+  ask_for:
+  - municipality, district or neighbourhood name
+  warnings:
+  - "Same HEAD-blocked API as registered_crimes_monthly: run `SET force_download = true;` first."
+  - "Area names are not unique (neighbourhood names repeat across municipalities); filter by municipality or use the code."
+  validations:
+  - id: odd.politie.latest.areas
+    description: Compare the Amsterdam municipality row (GM0363) through the direct OData read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Key) AS wijken_en_buurten,
+             v.Title AS title
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://dataderden.cbs.nl/ODataApi/odata/47022NED/WijkenEnBuurten?$format=json')
+      )
+      WHERE wijken_en_buurten = 'GM0363'
+      ORDER BY wijken_en_buurten
+      LIMIT 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT wijken_en_buurten, title
+      FROM odd.politie.latest.areas
+      WHERE wijken_en_buurten = 'GM0363'
+      ORDER BY wijken_en_buurten
+      LIMIT 1;
+    compare: exact
+    order_by:
+    - wijken_en_buurten
+    limit: 1
+release:
+  latest:
+    method: static-api-sample
+    url: https://dataderden.cbs.nl/ODataApi/odata/47022NED
+    source_release: "2025"
+discovery:
+  namespace: odd.politie.latest
+  # GET-only CBS OData v3 API: each table is a source-controlled SELECT that
+  # unnests the OData `value` array, trims space-padded codes and renames
+  # CamelCase fields to snake_case.
+  discover_sql: |
+    SELECT 'registered_crimes_monthly' AS name,
+           'sql' AS reader,
+           'SELECT v.ID AS id,
+                   trim(v.SoortMisdrijf) AS soort_misdrijf,
+                   trim(v.WijkenEnBuurten) AS wijken_en_buurten,
+                   v.Perioden AS perioden,
+                   v.GeregistreerdeMisdrijven_1 AS geregistreerde_misdrijven
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://dataderden.cbs.nl/ODataApi/odata/47022NED/TypedDataSet?$filter=WijkenEnBuurten%20eq%20%27GM0363%20%20%20%20%27%20and%20SoortMisdrijf%20eq%20%270.0.0%20%27%20and%20substring(Perioden,0,4)%20eq%20%272025%27&$format=json'')
+            )' AS path
+    UNION ALL
+    SELECT 'crime_types' AS name,
+           'sql' AS reader,
+           'SELECT trim(v.Key) AS soort_misdrijf,
+                   v.Title AS title,
+                   v.Description AS description
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://dataderden.cbs.nl/ODataApi/odata/47022NED/SoortMisdrijf?$format=json'')
+            )' AS path
+    UNION ALL
+    SELECT 'areas' AS name,
+           'sql' AS reader,
+           'SELECT trim(v.Key) AS wijken_en_buurten,
+                   v.Title AS title,
+                   v.Municipality AS municipality,
+                   v.DetailRegionCode AS detail_region_code
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://dataderden.cbs.nl/ODataApi/odata/47022NED/WijkenEnBuurten?$format=json'')
+            )' AS path;
