@@ -1,0 +1,127 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: argo_gdac.index
+name: Argo GDAC profile and float index files (every Argo ocean float profile and float, 1997-present)
+status: candidate
+source_type: other
+authority: Argo Program, Coriolis Global Data Assembly Centre (GDAC) operated by Ifremer (Brest, France) on behalf of the international Argo Data Management Team
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Argo (2000). Argo float data and metadata from Global Data Assembly Centre (Argo GDAC). SEANOE. https://doi.org/10.17882/42182 (CC BY 4.0). These data were collected and made freely available by the International Argo Program and the national programs that contribute to it (https://argo.ucsd.edu, https://www.ocean-ops.org). The Argo Program is part of the Global Ocean Observing System."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: profile_index
+  ref: odd.argo_gdac.latest.profile_index
+  rows_estimate: 3456467
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: Master index of every Argo float profile file on the Coriolis GDAC (ar_index_global_prof.txt.gz). One row is one profile NetCDF file, i.e. one float cycle (ascending, or descending when the file name ends in D), with its sampling time, position, ocean basin, float model and owning data assembly centre. About 3.46 million profiles from roughly 21k floats, July 1997 to today.
+  columns_hint:
+    file: "VARCHAR relative GDAC path <dac>/<wmo>/profiles/<R|D><wmo>_<cycle>[D].nc. Prefix R = real-time, D = delayed-mode (quality-controlled); a trailing D before .nc marks a descending profile. Float WMO id = split_part(file, '/', 2)."
+    date: "BIGINT profile time in UTC encoded as YYYYMMDDHHMISS (for example 20170706144900); convert with strptime(CAST(date AS VARCHAR), '%Y%m%d%H%M%S'). NULL for some profiles. Quote it as \"date\" in SQL."
+    latitude: DOUBLE profile latitude in decimal degrees; NULL when the float had no position fix.
+    longitude: DOUBLE profile longitude in decimal degrees (-180 to 180); NULL when the float had no position fix.
+    ocean: "VARCHAR ocean basin code: A = Atlantic, P = Pacific, I = Indian; NULL for about 17k profiles."
+    profiler_type: VARCHAR WMO instrument (float model) code from Argo reference table 8, for example 844 or 845.
+    institution: "VARCHAR code of the data assembly centre that owns the profile: AO (AOML, USA), IF (Coriolis, France), JA (JMA, Japan), CS (CSIRO, Australia), BO (BODC, UK), ME (MEDS, Canada), KO, KM, IN, NM, HZ."
+    date_update: BIGINT last modification time of the profile file on the GDAC, YYYYMMDDHHMISS UTC.
+  ask_for:
+  - float WMO id, a bounding box (latitude/longitude), or an ocean basin (A/P/I)
+  - time window
+  - whether real-time (R) or only delayed-mode (D) quality-controlled profiles are wanted
+  - limit
+  warnings:
+  - "The profile index is one 59 MB gzipped CSV that DuckDB downloads in full on every cold query (about 10-45 s); always filter by float, area or time and reuse a session or a local copy for repeated work."
+  - The table indexes NetCDF profile files; it does not contain temperature, salinity or pressure measurements, which live in the NetCDF files under https://data-argo.ifremer.fr/dac/ and need a NetCDF reader.
+  - "date and date_update are BIGINT YYYYMMDDHHMISS timestamps, not DATE or TIMESTAMP values; convert with strptime(CAST(date AS VARCHAR), '%Y%m%d%H%M%S')."
+  - Some rows have NULL date, latitude/longitude (no position fix) or ocean; filter them out before spatial or time aggregation.
+  - The float WMO id is not a column; parse it from file with split_part(file, '/', 2).
+  - "The facade skips the 8 '#' comment lines above the CSV header (skip = 8, header = true); copy those options in direct reads."
+  - The file is regenerated several times a day and DACs reprocess old floats, so latest counts and date_update values change and are not reproducible; record the access date (the header line 'Date of update').
+  - "Overlap: the same index is mirrored by the US GODAE GDAC (https://usgodae.org/pub/outgoing/argo/) and on AWS Open Data (argo-gdac-marinedata); this facade reads the Ifremer/Coriolis node."
+  validations:
+  - id: odd.argo_gdac.latest.profile_index
+    description: Compare the first five profiles of historical Coriolis float 6902746 through direct httpfs read_csv and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT file, "date", latitude, longitude, ocean, profiler_type, institution
+      FROM read_csv('https://data-argo.ifremer.fr/ar_index_global_prof.txt.gz', skip = 8, header = true)
+      WHERE file LIKE 'coriolis/6902746/profiles/%'
+      ORDER BY "date", file
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT file, "date", latitude, longitude, ocean, profiler_type, institution
+      FROM odd.argo_gdac.latest.profile_index
+      WHERE file LIKE 'coriolis/6902746/profiles/%'
+      ORDER BY "date", file
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - date
+    - file
+    limit: 5
+- id: float_meta_index
+  ref: odd.argo_gdac.latest.float_meta_index
+  rows_estimate: 21194
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: Index of every Argo float metadata file on the Coriolis GDAC (ar_index_global_meta.txt.gz). One row is one Argo float (its <wmo>_meta.nc file) with its float model, owning data assembly centre and last update time. About 21k floats.
+  columns_hint:
+    file: "VARCHAR relative GDAC path <dac>/<wmo>/<wmo>_meta.nc; float WMO id = split_part(file, '/', 2), DAC folder = split_part(file, '/', 1)."
+    profiler_type: BIGINT WMO instrument (float model) code from Argo reference table 8; note it is VARCHAR in profile_index, so cast before joining.
+    institution: VARCHAR code of the owning data assembly centre (AO, IF, JA, CS, BO, ME, KO, KM, IN, NM, HZ).
+    date_update: BIGINT last modification time of the metadata file, YYYYMMDDHHMISS UTC.
+  ask_for:
+  - float WMO id, owning DAC (institution) or float model (profiler_type)
+  - limit
+  warnings:
+  - Join to profile_index on split_part(file, '/', 2) (the float WMO id); profiler_type is BIGINT here and VARCHAR in profile_index.
+  - The metadata index lists metadata NetCDF files only; deployment details, sensors and float technical data are inside the NetCDF files.
+  - "date_update is a BIGINT YYYYMMDDHHMISS timestamp; the file is regenerated daily so counts drift as new floats are deployed."
+  validations:
+  - id: odd.argo_gdac.latest.float_meta_index
+    description: Compare the first five Coriolis floats with WMO ids 6902740-6902749 in the metadata index through direct httpfs read_csv and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT file, profiler_type, institution
+      FROM read_csv('https://data-argo.ifremer.fr/ar_index_global_meta.txt.gz', skip = 8, header = true)
+      WHERE file LIKE 'coriolis/690274%'
+      ORDER BY file
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT file, profiler_type, institution
+      FROM odd.argo_gdac.latest.float_meta_index
+      WHERE file LIKE 'coriolis/690274%'
+      ORDER BY file
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - file
+    limit: 5
+release:
+  latest:
+    method: rolling-gdac-index-files
+    url: https://data-argo.ifremer.fr/ar_index_global_prof.txt.gz
+discovery:
+  namespace: odd.argo_gdac.latest
+  discover_sql: |
+    SELECT 'profile_index' AS name,
+           'read_csv' AS reader,
+           'https://data-argo.ifremer.fr/ar_index_global_prof.txt.gz' AS path,
+           NULL AS layer,
+           '{"skip":8,"header":true}' AS reader_options
+    UNION ALL
+    SELECT 'float_meta_index' AS name,
+           'read_csv' AS reader,
+           'https://data-argo.ifremer.fr/ar_index_global_meta.txt.gz' AS path,
+           NULL AS layer,
+           '{"skip":8,"header":true}' AS reader_options;
