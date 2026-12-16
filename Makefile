@@ -21,7 +21,10 @@ $(REGISTRY_HEADER): $(REGISTRY_GENERATOR_INPUTS)
 
 release: $(REGISTRY_HEADER)
 
+# --skip-error-messages '': the runner's default list skips the rest of a test file
+# (reported as a skip, not a failure) whenever an error mentions 'HTTP' or
+# 'Unable to connect'. Network tests opt out explicitly with `require httpfs`.
 .PHONY: test-extension-sql
 test-extension-sql: release
 	LOCAL_EXTENSION_REPO=$(PROJ_DIR)build/release/repository \
-		build/release/test/unittest --autoloading available "test/sql/*" "test/sql/sources/*"
+		build/release/test/unittest --autoloading available --skip-error-messages '' "test/sql/*" "test/sql/sources/*"

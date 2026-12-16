@@ -316,6 +316,14 @@ static void EnsureSourceHttpIdentity(Connection &connection, const OpenDataSourc
 	}
 }
 
+static constexpr const char *SOURCE_EXTENSION_INSTALL_ERROR = "open_data_duck: could not install DuckDB extension";
+static constexpr const char *SOURCE_EXTENSION_LOAD_ERROR = "open_data_duck: could not load DuckDB extension";
+
+static bool IsSourceExtensionError(const string &message) {
+	return StringUtil::StartsWith(message, SOURCE_EXTENSION_INSTALL_ERROR) ||
+	       StringUtil::StartsWith(message, SOURCE_EXTENSION_LOAD_ERROR);
+}
+
 static void EnsureSourceExtensions(Connection &connection, const OpenDataSource &source) {
 	for (auto &extension : source.extensions) {
 		auto extension_name = ValidateExtensionIdentifier(source.id, "name", extension.name);
@@ -329,12 +337,12 @@ static void EnsureSourceExtensions(Connection &connection, const OpenDataSource 
 		}
 		auto install_result = connection.Query(install_sql);
 		if (install_result->HasError()) {
-			throw InvalidInputException("open_data_duck: could not install DuckDB extension '%s' for source '%s': %s",
+			throw InvalidInputException(string(SOURCE_EXTENSION_INSTALL_ERROR) + " '%s' for source '%s': %s",
 			                            ExtensionDisplayString(extension), source.id, install_result->GetError());
 		}
 		auto load_result = connection.Query("LOAD " + extension_name);
 		if (load_result->HasError()) {
-			throw InvalidInputException("open_data_duck: could not load DuckDB extension '%s' for source '%s': %s",
+			throw InvalidInputException(string(SOURCE_EXTENSION_LOAD_ERROR) + " '%s' for source '%s': %s",
 			                            extension_name, source.id, load_result->GetError());
 		}
 	}
@@ -350,9 +358,23 @@ static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, co
                                                      const string &purpose, const string &sql) {
 	ValidateSourceControlledSql(source.id, purpose, sql);
 	Connection connection(DatabaseInstance::GetDatabase(context));
-	EnsureSourceExtensions(connection, source);
+	// Release resolution and discovery SQL is often a constant SELECT that needs
+	// none of the source's reader extensions. Only surface an install/load failure
+	// when the SQL itself then fails, so offline catalog reads (open_data_release,
+	// odd.tables) keep working without httpfs. Reading the table still installs
+	// the extensions strictly at bind time.
+	string extension_error;
+	try {
+		EnsureSourceExtensions(connection, source);
+	} catch (InvalidInputException &ex) {
+		extension_error = ErrorData(ex).RawMessage();
+	}
 	EnsureSourceHttpIdentity(connection, source);
-	return connection.Query(sql);
+	auto result = connection.Query(sql);
+	if (result->HasError() && !extension_error.empty()) {
+		throw InvalidInputException(extension_error);
+	}
+	return result;
 }
 
 static void JsonDiscovery(const JSONValue &source_value, OpenDataSource &source) {
@@ -1256,7 +1278,18 @@ static void OpenDataTablesScan(ClientContext &context, TableFunctionInput &data_
 			}
 			continue;
 		}
-		state.discovered = DiscoverTables(context, source);
+		try {
+			state.discovered = DiscoverTables(context, source);
+		} catch (InvalidInputException &ex) {
+			// A source whose reader extension cannot be installed here (offline, no
+			// httpfs build for this DuckDB) must not abort the whole catalog scan.
+			// List its registry-declared tables instead; querying one still raises
+			// the install error at bind time.
+			if (!IsSourceExtensionError(ErrorData(ex).RawMessage())) {
+				throw;
+			}
+			state.discovered = StaticCatalogTables(source);
+		}
 		state.current_release = state.discovered.release;
 	}
 }
