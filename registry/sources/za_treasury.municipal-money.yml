@@ -1,0 +1,182 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: za_treasury.municipal-money
+name: South Africa National Treasury Municipal Money API - municipal income and expenditure by mSCOA item and function (incexp_v2) and the municipality register
+status: candidate
+source_type: other
+authority: National Treasury of the Republic of South Africa, Municipal Money (municipaldata.treasury.gov.za)
+license_url: https://municipaldata.treasury.gov.za/terms
+attribution: 'Source: National Treasury of South Africa, Municipal Money (https://municipaldata.treasury.gov.za), accessed <date>. Free commercial and non-commercial reuse under the Municipal Money Terms of Use with acknowledgement of National Treasury and the date of publication.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: municipal_incexp_facts
+  ref: odd.za_treasury.latest.municipal_incexp_facts
+  rows_estimate: 1136
+  rows_as_of: '2026-12-16'
+  rows_basis: sample
+  description: Municipal Money incexp_v2 cube (Income and Expenditure, mSCOA Section 71 returns from 2019/20) facts for the fixed cut City of Cape Town (CPT), financial year ending 2023, audited actuals (AUDA). One row is one income or expenditure line item for one municipality x function x financial period x amount type, in ZAR. The facade flattens the dotted API fields to snake_case columns.
+  columns_hint:
+    demarcation_code: Municipal demarcation code such as CPT (Cape Town), JHB (Johannesburg) or ETH (eThekwini); joins municipalities.demarcation_code.
+    demarcation_label: Municipality name, for example Cape Town.
+    function_code: mSCOA/GFS function code for the line.
+    function_label: Function label.
+    function_category_label: Function category label.
+    function_subcategory_label: Function subcategory label.
+    item_code: mSCOA income/expenditure item code such as 0300 (service charges - electricity) or 0700 (sale of goods and rendering of services).
+    item_label: Item label.
+    item_position_in_return_form: Position of the item in the Section 71 return form.
+    item_return_form_structure: line_item for detail lines or subtotal for return-form subtotal rows.
+    item_composition: Item composition note from the cube; empty in the smoke sample.
+    financial_year_end: Financial year end year typed BIGINT; 2023 is the year ending 30 June 2023.
+    period_length: year or month.
+    financial_period: Financial period (the year for annual rows, or month number for monthly rows).
+    amount_type_code: AUDA audited actual, ORGB original budget, ADJB adjusted budget, ACT in-year monthly actual.
+    amount_type_label: Amount type label.
+    amount: Amount in ZAR typed HUGEINT; can be negative for reversals and credits.
+  ask_for:
+  - municipality demarcation code (the facade pins CPT)
+  - financial year end (the facade pins 2023)
+  - amount type (the facade pins AUDA audited actuals)
+  - item or function codes
+  warnings:
+  - The facade is a fixed cut (demarcation.code CPT, financial_year_end.year 2023, amount_type.code AUDA); other municipalities, years or amount types need a direct read of https://municipaldata.treasury.gov.za/api/cubes/incexp_v2/facts?cut=<dim.attr>:<value>|...&pagesize=20000 then unnest(data), until ODD supports parameterized table inputs.
+  - Always cut direct reads on municipality + year + amount type; annual AUDA rows and monthly ACT rows coexist in the cube and totals double count otherwise.
+  - The cube mixes line_item and subtotal rows (704 and 432 in the smoke sample); filter item_return_form_structure = 'line_item' before summing across items, or totals double count.
+  - One item_code spans many function_code rows; sum across functions for an item total (CPT 2023 AUDA item 0300 = 16354488558 ZAR over 4 rows).
+  - incexp_v2 starts with financial year 2019/20; earlier years live in the legacy incexp cube with different item codes. Property rates are not item 0200 in the 2023 AUDA slice for CPT.
+  - Direct reads return dotted struct field names; quote them, for example f."demarcation.code". Text codes in cut must be quoted and URL-encoded (demarcation.code%3A%22CPT%22, | as %7C).
+  - The API sends no accept-ranges header; keep pagesize at or below 20000 and page with &page=N for larger cuts.
+  - "Smoke sample: 1,136 facts for CPT FY2023 AUDA on 2026-12-16; items 0300 and 0700 sum to 16354488558 and 607524594 ZAR."
+  validations:
+  - id: odd.za_treasury.latest.municipal_incexp_facts
+    description: Compare Cape Town FY2023 audited electricity service charges and sale of goods totals summed across functions through a direct httpfs read of the incexp_v2 facts API and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT f."demarcation.code" AS demarcation_code, f."item.code" AS item_code, f."item.label" AS item_label, sum(f.amount) AS amount
+      FROM read_json_auto('https://municipaldata.treasury.gov.za/api/cubes/incexp_v2/facts?cut=financial_year_end.year%3A2023%7Cdemarcation.code%3A%22CPT%22%7Camount_type.code%3A%22AUDA%22&pagesize=20000'),
+           unnest(data) AS t(f)
+      WHERE f."item.code" IN ('0200', '0300', '0700')
+      GROUP BY ALL
+      ORDER BY item_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT demarcation_code, item_code, item_label, sum(amount) AS amount
+      FROM odd.za_treasury.latest.municipal_incexp_facts
+      WHERE item_code IN ('0200', '0300', '0700')
+      GROUP BY ALL
+      ORDER BY item_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - item_code
+    limit: 10
+- id: municipalities
+  ref: odd.za_treasury.latest.municipalities
+  rows_estimate: 292
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: Municipal Money municipalities cube, the register of all South African metros, local municipalities and district municipalities (292 rows including districts). One row is one municipality with category, province, parent district, MIIF category and contact details.
+  columns_hint:
+    demarcation_code: Municipal demarcation code such as CPT; joins municipal_incexp_facts.demarcation_code.
+    name: Short name such as Cape Town.
+    long_name: Name with province, for example Cape Town, Western Cape.
+    parent_code: Parent district code for local municipalities; the province code for metros and districts.
+    province_name: Province name.
+    province_code: Province code such as WC, GT or KZN.
+    category: A metro, B local, C district.
+    miif_category: Municipal Infrastructure Investment Framework category (A, B1-B4, C1, C2).
+    phone_number: Main phone number.
+    url: Municipal website.
+    area: Area typed BIGINT as published by the cube.
+  ask_for:
+  - province code
+  - category (A metro, B local, C district)
+  - demarcation code or name
+  warnings:
+  - The register includes district municipalities (category C); filter category IN ('A', 'B') to count the 257 local and metropolitan municipalities.
+  - Postal and street address columns are free text split over several fields; some contact fields are blank strings rather than NULL.
+  validations:
+  - id: odd.za_treasury.latest.municipalities
+    description: Compare municipality counts by category through a direct httpfs read of the municipalities cube and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT f."municipality.category" AS category, count(*) AS municipalities
+      FROM read_json_auto('https://municipaldata.treasury.gov.za/api/cubes/municipalities/facts?pagesize=1000'),
+           unnest(data) AS t(f)
+      GROUP BY ALL
+      ORDER BY category;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT category, count(*) AS municipalities
+      FROM odd.za_treasury.latest.municipalities
+      GROUP BY ALL
+      ORDER BY category;
+    compare: exact
+    order_by:
+    - category
+    limit: 3
+release:
+  latest:
+    method: static-json-api-sample
+    url: https://municipaldata.treasury.gov.za/api/cubes
+discovery:
+  namespace: odd.za_treasury.latest
+  discover_sql: |
+    SELECT 'municipal_incexp_facts' AS name,
+           'sql' AS reader,
+           'SELECT f."demarcation.code" AS demarcation_code,
+                   f."demarcation.label" AS demarcation_label,
+                   f."function.code" AS function_code,
+                   f."function.label" AS function_label,
+                   f."function.category_label" AS function_category_label,
+                   f."function.subcategory_label" AS function_subcategory_label,
+                   f."item.code" AS item_code,
+                   f."item.label" AS item_label,
+                   f."item.position_in_return_form" AS item_position_in_return_form,
+                   f."item.return_form_structure" AS item_return_form_structure,
+                   f."item.composition" AS item_composition,
+                   f."financial_year_end.year" AS financial_year_end,
+                   f."period_length.length" AS period_length,
+                   f."financial_period.period" AS financial_period,
+                   f."amount_type.code" AS amount_type_code,
+                   f."amount_type.label" AS amount_type_label,
+                   f.amount AS amount
+            FROM read_json_auto(''https://municipaldata.treasury.gov.za/api/cubes/incexp_v2/facts?cut=financial_year_end.year%3A2023%7Cdemarcation.code%3A%22CPT%22%7Camount_type.code%3A%22AUDA%22&pagesize=20000''),
+                 unnest(data) AS t(f)' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'municipalities' AS name,
+           'sql' AS reader,
+           'SELECT f."municipality.demarcation_code" AS demarcation_code,
+                   f."municipality.name" AS name,
+                   f."municipality.long_name" AS long_name,
+                   f."municipality.parent_code" AS parent_code,
+                   f."municipality.province_name" AS province_name,
+                   f."municipality.province_code" AS province_code,
+                   f."municipality.category" AS category,
+                   f."municipality.miif_category" AS miif_category,
+                   f."municipality.postal_address_1" AS postal_address_1,
+                   f."municipality.postal_address_2" AS postal_address_2,
+                   f."municipality.postal_address_3" AS postal_address_3,
+                   f."municipality.street_address_1" AS street_address_1,
+                   f."municipality.street_address_2" AS street_address_2,
+                   f."municipality.street_address_3" AS street_address_3,
+                   f."municipality.street_address_4" AS street_address_4,
+                   f."municipality.phone_number" AS phone_number,
+                   f."municipality.fax_number" AS fax_number,
+                   f."municipality.url" AS url,
+                   f.area AS area
+            FROM read_json_auto(''https://municipaldata.treasury.gov.za/api/cubes/municipalities/facts?pagesize=1000''),
+                 unnest(data) AS t(f)' AS path,
+           NULL AS layer,
+           NULL AS reader_options
