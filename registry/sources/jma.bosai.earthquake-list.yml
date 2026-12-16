@@ -1,0 +1,79 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: jma.bosai.earthquake-list
+name: Japan Meteorological Agency earthquake information list (bosai quake list.json)
+status: candidate
+source_type: other
+authority: Japan Meteorological Agency (JMA, 気象庁), Ministry of Land, Infrastructure, Transport and Tourism — bosai disaster-prevention portal
+license_url: https://www.jma.go.jp/jma/en/copyright.html
+attribution: 'Source: Japan Meteorological Agency website (https://www.jma.go.jp/bosai/quake/data/list.json), Public Data License 1.0 (compatible with CC BY 4.0); edited by Open Data Duck (flattened).'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: earthquake_list
+  ref: odd.jma.latest.earthquake_list
+  description: JMA earthquake information bulletins from the bosai portal's rolling list.json (roughly the last 30 days, rewritten within minutes of each bulletin). One row is one bulletin, not one earthquake; an event (eid) can appear several times, for example a seismic intensity flash report followed by hypocentre and intensity information.
+  columns_hint:
+    ctt: Bulletin creation time as VARCHAR (YYYYMMDDhhmmss, JST).
+    eid: Event id as VARCHAR (YYYYMMDDhhmmss of the origin time, JST); group or deduplicate by this.
+    rdt: Report time (TIMESTAMPTZ).
+    ttl: Bulletin type in Japanese (for example 震源・震度情報, 震度速報, 遠地地震に関する情報).
+    en_ttl: Bulletin type in English (for example Earthquake and Seismic Intensity Information); empty for some bulletin types.
+    ift: Issue type in Japanese (発表 = issued).
+    ser: Serial number of the bulletin for the event; mixed string/number in the file, so DuckDB reads it as JSON.
+    at: Origin time (TIMESTAMPTZ, published with a +09:00 offset).
+    anm: Epicentre region name in Japanese.
+    en_anm: Epicentre region name in English.
+    acd: JMA epicentre area code.
+    cod: 'Packed hypocentre as +lat+lon-depth/ (for example +32.5+130.6-10000/): degrees, then depth in metres below the surface; empty for intensity-only flash reports.'
+    mag: Magnitude as VARCHAR (TRY_CAST to DOUBLE); empty for intensity-only flash reports.
+    maxi: Maximum JMA seismic intensity (shindo) as VARCHAR, 1..7 with 5-, 5+, 6-, 6+; empty for hypocentre-only bulletins.
+    int: Nested per-prefecture and per-city intensities, LIST of STRUCT(code, maxi, city LIST of STRUCT(code, maxi)).
+    json: File name of the per-bulletin detail JSON under https://www.jma.go.jp/bosai/quake/data/.
+  ask_for:
+  - time window within the last ~30 days
+  - minimum magnitude or JMA seismic intensity
+  - epicentre region keyword (English or Japanese)
+  warnings:
+  - Rolling window of roughly the last 30 days only; older events drop off. This is not a historical earthquake catalogue.
+  - One row per bulletin, not per earthquake. Deduplicate by eid (keep the row with the latest rdt, or the row with non-empty mag) before counting events.
+  - mag and maxi are VARCHAR and are empty strings when a bulletin type does not carry them; use TRY_CAST(mag AS DOUBLE), and remember maxi has non-numeric 5-, 5+, 6-, 6+ values.
+  - cod packs latitude, longitude and depth into one string; depth is in metres with a minus sign meaning below the surface.
+  - at and rdt are TIMESTAMPTZ, so rendered values follow the session TimeZone; cast to VARCHAR under SET TimeZone = 'UTC' for stable output.
+  - list.json is a site data file behind the bosai portal, not a documented API; field names can change without notice.
+  - 'Smoke sample on 2026-12-16 (DuckDB 2.0.0): 298 rows, 261 distinct eid, at from 2026-11-16 16:45 to 2026-12-16 04:34 UTC; 16 columns; 238 KB file.'
+  validations:
+  - id: odd.jma.latest.earthquake_list
+    description: Compare the five most recent bulletins with magnitude 4.0 or more through direct httpfs read_json_auto on list.json and the ODD facade. The file is live, so both reads must run at the same instant.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT eid, CAST("at" AS VARCHAR) AS origin_time, anm, en_anm, mag, maxi
+      FROM read_json_auto('https://www.jma.go.jp/bosai/quake/data/list.json')
+      WHERE TRY_CAST(mag AS DOUBLE) >= 4.0
+      ORDER BY "at" DESC, eid
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT eid, CAST("at" AS VARCHAR) AS origin_time, anm, en_anm, mag, maxi
+      FROM odd.jma.latest.earthquake_list
+      WHERE TRY_CAST(mag AS DOUBLE) >= 4.0
+      ORDER BY "at" DESC, eid
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - origin_time
+    - eid
+    limit: 5
+release:
+  latest:
+    method: static-json-feed
+    url: https://www.jma.go.jp/bosai/quake/data/list.json
+discovery:
+  namespace: odd.jma.latest
+  discover_sql: |
+    SELECT 'earthquake_list' AS name,
+           'read_json_auto' AS reader,
+           'https://www.jma.go.jp/bosai/quake/data/list.json' AS path;
