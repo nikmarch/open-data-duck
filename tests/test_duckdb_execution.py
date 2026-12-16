@@ -179,3 +179,27 @@ def test_discover_sql_lists_tables_for_latest_release(source_id: str, expected_n
     assert expected_names <= names, names
     assert all(row[1] in {"read_parquet", "read_csv", "read_csv_auto", "read_json", "st_read"} for row in rows)
     assert all(release in row[2] for row in rows), rows
+
+
+@pytest.mark.skipif(
+    os.environ.get("ODD_DUCKDB_NETWORK_TESTS") != "1",
+    reason="set ODD_DUCKDB_NETWORK_TESTS=1 to probe data.cms.gov User-Agent handling",
+)
+def test_cms_host_accepts_odd_identifying_user_agent_only() -> None:
+    """The upstream behaviour http.identify relies on: data.cms.gov rejects DuckDB's
+    default agent and accepts an identifying agent that names a contact URL."""
+    metastore = "https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/xubh-q36u"
+    connection = duckdb.connect(":memory:")
+    try:
+        connection.execute("INSTALL httpfs; LOAD httpfs;")
+        with pytest.raises(duckdb.Error, match="403"):
+            connection.execute(f"SELECT count(*) FROM read_json('{metastore}')").fetchone()
+        connection.execute(
+            "CREATE TEMP SECRET odd_test_cms (TYPE http, "
+            "EXTRA_HTTP_HEADERS MAP {'User-Agent': 'open-data-duck/dev (+https://github.com/nikmarch/open-data-duck)'}, "
+            "SCOPE 'https://data.cms.gov/')"
+        )
+        row = connection.execute(f"SELECT identifier FROM read_json('{metastore}')").fetchone()
+    finally:
+        connection.close()
+    assert row == ("xubh-q36u",)

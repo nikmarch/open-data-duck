@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,7 @@ def _validate_hygiene(registry: dict[str, Any]) -> list[ValidationError]:
             if not isinstance(value, str) or not value.strip():
                 errors.append(ValidationError(f"{source_path}.{'.'.join(field_path)}", "must be present and non-blank"))
         errors.extend(_validate_auth(source, source_path))
+        errors.extend(_validate_http(source, source_path))
         errors.extend(_validate_discovery(source, source_path))
         errors.extend(_validate_tables(source, source_path))
         errors.extend(_validate_queryable_contract(source, source_path))
@@ -74,6 +76,32 @@ def _validate_auth(source: dict[str, Any], source_path: str) -> list[ValidationE
                 sql_parts.append(str(validation.get("odd_sql", "")))
         if not any(placeholder in part for part in sql_parts):
             errors.append(ValidationError(f"{source_path}.auth.placeholder", "must appear in discovery or validation SQL"))
+    return errors
+
+
+HTTP_SCOPE_PATTERN = re.compile(r"^https://[a-z0-9.-]+/$")
+
+
+def _validate_http(source: dict[str, Any], source_path: str) -> list[ValidationError]:
+    """Source-owned HTTP identity: ODD-built User-Agent only, scoped to whole https hosts."""
+    http = source.get("http")
+    if http is None:
+        return []
+    if not isinstance(http, dict):
+        return [ValidationError(f"{source_path}.http", "must be a mapping")]
+    errors: list[ValidationError] = []
+    if http.get("identify") is not True:
+        errors.append(ValidationError(f"{source_path}.http.identify", "must be true; ODD owns the User-Agent string"))
+    scopes = http.get("scopes")
+    if not isinstance(scopes, list) or not scopes:
+        errors.append(ValidationError(f"{source_path}.http.scopes", "must be a non-empty list of https://<host>/ scopes"))
+        return errors
+    for index, scope in enumerate(scopes):
+        if not isinstance(scope, str) or not HTTP_SCOPE_PATTERN.match(scope):
+            errors.append(ValidationError(f"{source_path}.http.scopes[{index}]", "must match https://<host>/"))
+    unknown = set(http) - {"identify", "scopes"}
+    for key in sorted(unknown):
+        errors.append(ValidationError(f"{source_path}.http.{key}", "unknown http field"))
     return errors
 
 

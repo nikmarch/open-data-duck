@@ -270,6 +270,52 @@ def test_validate_registry_rejects_incomplete_api_key_auth(tmp_path: Path) -> No
     assert any("auth.query_parameter" in error.path for error in errors)
 
 
+def test_validate_registry_accepts_http_identify_source(tmp_path: Path) -> None:
+    registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))
+    registry["sources"][0]["http"] = {"identify": True, "scopes": ["https://data.cms.gov/"]}
+    registry_path, schema_path = write_registry(tmp_path, registry)
+
+    assert validate_registry(registry_path, schema_path) == []
+    source_obj = find_source(registry_path, "example.source")
+    assert source_obj is not None
+    assert source_obj.http == {"identify": True, "scopes": ["https://data.cms.gov/"]}
+    assert source_obj.to_ai_dict()["http"] == {"identify": True, "scopes": ["https://data.cms.gov/"]}
+
+
+@pytest.mark.parametrize(
+    "http",
+    [
+        {"identify": False, "scopes": ["https://data.cms.gov/"]},
+        {"identify": True},
+        {"identify": True, "scopes": []},
+        {"identify": True, "scopes": ["http://data.cms.gov/"]},
+        {"identify": True, "scopes": ["https://data.cms.gov"]},
+        {"identify": True, "scopes": ["https://data.cms.gov/provider-data/"]},
+        {"identify": True, "scopes": ["https://user:pw@data.cms.gov/"]},
+        {"identify": True, "scopes": ["https://data.cms.gov/"], "user_agent": "curl/8.0"},
+        {"identify": True, "scopes": ["https://data.cms.gov/"], "headers": {"User-Agent": "curl/8.0"}},
+    ],
+)
+def test_validate_registry_rejects_unsafe_http_identity(tmp_path: Path, http: dict) -> None:
+    """Sources may only opt in to ODD's own User-Agent for whole https hosts; no custom strings or headers."""
+    registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))
+    registry["sources"][0]["http"] = http
+    registry_path, schema_path = write_registry(tmp_path, registry)
+
+    errors = validate_registry(registry_path, schema_path)
+
+    assert errors, http
+    assert any(".http" in error.path for error in errors), [error.path for error in errors]
+
+
+def test_http_identity_fixture_source_is_embedded_for_native_tests() -> None:
+    registry = load_project_registry()
+    source = next(source for source in registry["sources"] if source["id"] == "aaa.open-data-duck-http-identity-fixture")
+
+    assert source["http"] == {"identify": True, "scopes": ["https://http-identity-fixture.invalid/"]}
+    assert source["tables"][0]["ref"] == "odd.http_identity_fixture.latest.identified_numbers"
+
+
 @pytest.mark.parametrize("legacy_field", ["duckdb", "description", "homepage", "tags", "topics", "coverage", "cadence", "ai"])
 def test_validate_registry_rejects_legacy_source_junk_drawer_fields(tmp_path: Path, legacy_field: str) -> None:
     registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))

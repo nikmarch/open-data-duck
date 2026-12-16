@@ -22,6 +22,7 @@ _SOURCE_FIELDS = (
     "attribution",
     "requirements",
     "auth",
+    "http",
     "release",
     "discovery",
     "tables",
