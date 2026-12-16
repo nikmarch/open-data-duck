@@ -1,0 +1,83 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: eurostat.its
+name: Eurostat international trade in services by EBOPS 2010 category and partner (bop_its6_det)
+status: candidate
+source_type: other
+authority: Eurostat / European Commission (balance of payments, international trade in services statistics, BPM6)
+license_url: https://ec.europa.eu/eurostat/en/help/copyright-notice
+attribution: "Source: Eurostat, International trade in services (since 2010) (BPM6), dataset bop_its6_det, reused under CC BY 4.0 per Commission Decision 2011/833/EU; cite the dataset code, selected dimensions, access date, and any changes made."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: bop_its6_det
+  ref: odd.eurostat_its.latest.bop_its6_det
+  description: Eurostat SDMX-CSV fixed sample of annual international trade in services. One row is one reporting economy (geo) x partner economy x EBOPS 2010 service item x flow (credit = exports, debit = imports, balance) x year, in EUR million. The full dataset covers 38 European reporters (EU27, EU27_2020 aggregate, UK, NO, CH, IS, TR and Western Balkans) against about 488 partner codes, 2010-2025, about 12.8M values. The fixed sample is Germany (DE) total services (S), transport (SC), travel (SD) and telecom/computer/information services (SI) exports and imports with the United States, the United Kingdom and China excluding Hong Kong, 2024 (24 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:BOP_ITS6_DET(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form (for example 16/04/26 23:00:00 is 16 April 2026); kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual). FREQ=Q is rejected by the API.
+    currency: Unit code; MIO_EUR = million euros.
+    bop_item: EBOPS 2010 service item code as text; S = total services, SA..SL main groups (SC transport, SD travel, SF insurance, SG financial, SH charges for intellectual property, SI telecom/computer/information, SJ other business services, SK personal/cultural/recreational), and sub-items such as SC1 sea transport, SI2 computer services, SJ1 research and development.
+    stk_flow: Flow code; CRE = credit (exports), DEB = debit (imports), BAL = balance.
+    partner: Partner economy code; ISO-2 countries (US, UK, JP, IN, BR) plus aggregates such as EXT_EU27_2020, EU27_2020, EXT_EA20, AFR, ASI, AME_N, WRL_REST. China excluding Hong Kong is CN_X_HK.
+    geo: Reporting economy code; EU members as ISO-2 (Greece is EL), EU27_2020 aggregate, plus UK, NO, CH, IS, TR, AL, BA, ME, RS, XK.
+    time_period: Year as text (YYYY).
+    obs_value: Observation value as DOUBLE in million euros; NULL when the cell is confidential.
+    obs_flag: Observation flag; p = provisional, e = estimated, u = low reliability, empty when none.
+    conf_status: Confidentiality status; C = confidential (obs_value missing), empty when published.
+  ask_for:
+  - reporting economy (geo code, for example DE, FR, EU27_2020, UK)
+  - partner economy or economies (ISO-2 code, CN_X_HK for China, or an aggregate such as EXT_EU27_2020)
+  - EBOPS 2010 service item(s) (S for total services, or a group such as SC, SD, SI)
+  - flow (CRE exports, DEB imports, BAL balance)
+  - year range as startPeriod / endPeriod (YYYY, 2010 onward)
+  warnings:
+  - Always set geo and a startPeriod/endPeriod window in direct reads, plus bop_item and stk_flow where possible; an unfiltered pull is about 12.8M values.
+  - The SDMX key is freq.currency.bop_item.stk_flow.partner.geo; join several codes in one slot with + (for example S+SC+SD) and leave a slot empty for all values of that dimension.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result. CN and WORLD are rejected as partner codes; use CN_X_HK for China excluding Hong Kong and an aggregate such as EXT_EU27_2020 instead of WORLD. Greece is EL, not GR.
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column VARCHAR.
+  - Codes are returned, not labels; labels come from the data structure definition at https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/datastructure/ESTAT/BOP_ITS6_DET?references=children, which is not part of the facade.
+  - Confidential cells have a NULL obs_value with conf_status C. The latest year is provisional (obs_flag p) and revised in later releases.
+  - Bilateral asymmetries are expected; Germany's reported exports to the US will not equal US-reported imports from Germany. This is reported, not balanced, data.
+  - The facade is a fixed sample (DE x US/UK/CN_X_HK x S/SC/SD/SI x CRE/DEB, 2024) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - Sibling dataset bop_its6_tot (total services with a more detailed geographic breakdown, about 384k values) uses the same endpoint and can become a second table later.
+  - 'Smoke sample: 24 rows on 2026-12-16; DE total services 2024 exports to US 67691, imports from US 65849, exports to UK 35182, imports from UK 41647 EUR million.'
+  validations:
+  - id: odd.eurostat_its.latest.bop_its6_det
+    description: Compare the fixed Germany services sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - partner
+    - bop_item
+    - stk_flow
+    limit: 24
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, partner, bop_item, stk_flow, time_period, obs_value
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/bop_its6_det/A.MIO_EUR.S+SC+SD+SI.CRE+DEB.US+CN_X_HK+UK.DE?startPeriod=2024&endPeriod=2024&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'currency': 'VARCHAR', 'bop_item': 'VARCHAR', 'stk_flow': 'VARCHAR', 'partner': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY partner, bop_item, stk_flow
+      LIMIT 24;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, partner, bop_item, stk_flow, time_period, obs_value
+      FROM odd.eurostat_its.latest.bop_its6_det
+      ORDER BY partner, bop_item, stk_flow
+      LIMIT 24;
+release:
+  latest:
+    method: static-sdmx-api-csv-sample
+    url: https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/bop_its6_det/A.MIO_EUR.S+SC+SD+SI.CRE+DEB.US+CN_X_HK+UK.DE?startPeriod=2024&endPeriod=2024&format=SDMX-CSV
+discovery:
+  namespace: odd.eurostat_its.latest
+  discover_sql: |
+    SELECT 'bop_its6_det' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/bop_its6_det/A.MIO_EUR.S+SC+SD+SI.CRE+DEB.US+CN_X_HK+UK.DE?startPeriod=2024&endPeriod=2024&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","currency":"VARCHAR","bop_item":"VARCHAR","stk_flow":"VARCHAR","partner":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options;
