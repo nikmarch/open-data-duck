@@ -1,0 +1,87 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: abs.data-api.labour-force
+name: Australian Bureau of Statistics Data API monthly Labour Force dataflow (employed, labour force, unemployment rate)
+status: candidate
+source_type: other
+authority: Australian Bureau of Statistics (ABS), Australian Government
+license_url: https://www.abs.gov.au/website-privacy-copyright-and-disclaimer
+attribution: 'Source: Australian Bureau of Statistics, Labour Force, Australia (ABS Data API, dataflow LF 1.0.0), used under CC BY 4.0; cite the series key and the access date.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: labour_force
+  ref: odd.abs.latest.labour_force
+  rows_estimate: 102
+  rows_as_of: '2026-12-16'
+  rows_basis: sample
+  description: ABS Data API (SDMX-REST) LF dataflow fixed CSV sample with code and label columns. One row is one monthly Australian Labour Force observation for one measure, sex, age group, adjustment type and region. The fixed sample is three headline measures (M3 Employed persons, M9 Labour Force, M13 Unemployment rate) for Australia, persons, all ages (15+), seasonally adjusted, monthly from 2024-01.
+  columns_hint:
+    STRUCTURE: SDMX structure type; always DATAFLOW.
+    STRUCTURE_ID: SDMX dataflow reference including the pinned structure version, ABS:LF(1.0.0).
+    MEASURE: Measure code; M3 = Employed persons, M9 = Labour Force, M13 = Unemployment rate. The full dataflow also has M1, M2, M4-M6, M12 and M14-M16 (for example participation rate).
+    Measure_1: Measure label such as Employed persons or Unemployment rate.
+    SEX: Sex code typed BIGINT; 1 = Males, 2 = Females, 3 = Persons.
+    AGE: Age group code typed BIGINT; 1599 = Total (age), 15 years and over.
+    TSEST: Adjustment type code typed BIGINT; 10 = Original, 20 = Seasonally Adjusted, 30 = Trend.
+    Adjustment Type: Adjustment type label such as Seasonally Adjusted; quote it because it contains a space.
+    REGION: Region code; AUS = Australia, 1-8 = states and territories.
+    FREQ: Frequency code; M = monthly.
+    TIME_PERIOD: Month label YYYY-MM such as 2024-01; sorts chronologically as text.
+    OBS_VALUE: Observation value typed DOUBLE; thousands of persons for NUM measures (UNIT_MULT 3), percent for rates (UNIT_MULT 0).
+    UNIT_MEASURE: SDMX unit code; NUM = number, PCT = percent.
+    Unit of Measure: Unit label (Number or Percent); quote it because it contains spaces.
+    UNIT_MULT: Power-of-ten multiplier for OBS_VALUE; 3 = thousands, 0 = units.
+  ask_for:
+  - measure code(s) (employed, unemployed, labour force, participation rate, unemployment rate)
+  - sex (males, females, persons)
+  - age group
+  - adjustment type TSEST (original, seasonally adjusted, trend)
+  - region (Australia or a state/territory)
+  - period range (startPeriod / endPeriod); history starts 1978-02
+  warnings:
+  - Employed persons and Labour Force values are in thousands of persons (UNIT_MULT 3); the unemployment rate is a percent (UNIT_MULT 0). Do not sum across measures.
+  - Seasonally adjusted and trend estimates are revised every month as new data arrives, so exact past values can change between reads; original estimates are more stable.
+  - The facade is a fixed sample (M3, M9, M13 for Australia, persons, all ages, seasonally adjusted, monthly from 2024-01) until ODD supports parameterized SDMX keys; other measures, sexes, states or adjustment types need a keyed direct read such as ABS,LF,1.0.0/<MEASURE>.<SEX>.<AGE>.<TSEST>.<REGION>.M.
+  - Use concrete SDMX keys bounded with startPeriod; wildcard-heavy keys on the ABS API can be slow, time out or be refused.
+  - The dataflow structure version is pinned in the URL (ABS,LF,1.0.0); an HTTP 404 means ABS republished the structure, so check https://data.api.abs.gov.au/rest/dataflow/ABS/LF for the current version.
+  - Label columns such as "Unit of Measure" and "Adjustment Type" contain spaces; quote them in SQL.
+  - The API answers HEAD with HTTP 405; DuckDB httpfs falls back to GET and reads the CSV, as for the other ABS sources.
+  - New months append to the sample as ABS publishes them (monthly, mid-month), so row counts grow by 3 per month.
+  - 'Smoke sample: 30 columns, 102 rows for 2024-01 .. 2026-10; 2024-01 unemployment rate 4.09 percent, employed persons 14,147 thousand.'
+  - Shares the odd.abs.latest namespace with abs.data-api.cpi and abs.data-api.merch; this is the labour-market dataflow, not prices or trade.
+  validations:
+  - id: odd.abs.latest.labour_force
+    description: Compare the six most recent headline Labour Force observations (employed persons, labour force, unemployment rate; Australia, persons, seasonally adjusted) through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT MEASURE, Measure_1 AS measure_name, TIME_PERIOD, OBS_VALUE, "Unit of Measure" AS unit
+      FROM read_csv_auto('https://data.api.abs.gov.au/rest/data/ABS,LF,1.0.0/M13+M3+M9.3.1599.20.AUS.M?startPeriod=2024-01&format=csvfilewithlabels', header = true)
+      ORDER BY TIME_PERIOD DESC, MEASURE
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT MEASURE, Measure_1 AS measure_name, TIME_PERIOD, OBS_VALUE, "Unit of Measure" AS unit
+      FROM odd.abs.latest.labour_force
+      ORDER BY TIME_PERIOD DESC, MEASURE
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - TIME_PERIOD DESC
+    - MEASURE
+    limit: 6
+release:
+  latest:
+    method: static-sdmx-api-csv-sample
+    url: https://data.api.abs.gov.au/rest/data/ABS,LF,1.0.0/M13+M3+M9.3.1599.20.AUS.M?startPeriod=2024-01&format=csvfilewithlabels
+discovery:
+  namespace: odd.abs.latest
+  discover_sql: |
+    SELECT 'labour_force' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.api.abs.gov.au/rest/data/ABS,LF,1.0.0/M13+M3+M9.3.1599.20.AUS.M?startPeriod=2024-01&format=csvfilewithlabels' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options;
