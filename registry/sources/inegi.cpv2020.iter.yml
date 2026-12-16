@@ -1,0 +1,101 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: inegi.cpv2020.iter
+name: INEGI Censo de Población y Vivienda 2020 ITER - locality-level census results for all Mexico
+status: candidate
+source_type: other
+authority: Instituto Nacional de Estadística y Geografía (INEGI), Mexico, Censo de Población y Vivienda 2020 (Información de Interés Nacional, identifier MEX-INEGI.ESD2.01-CPV-2020)
+license_url: https://www.inegi.org.mx/inegi/terminos.html
+attribution: 'Fuente: INEGI. Censo de Población y Vivienda 2020. Principales resultados por localidad (ITER), used under the Términos de Libre Uso de la Información del INEGI; do not alter or suppress the source metadata or imply INEGI endorsement.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: cpv_iter
+  ref: odd.inegi.x2020.cpv_iter
+  rows_estimate: 195662
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: INEGI 2020 census ITER (Principales resultados por localidad), national file iter_00_cpv2020_csv.zip. One row is one census geography row with 286 indicator columns - an inhabited locality (LOC not in 0000/9998/9999; 189,432 rows), a municipality total (LOC = '0000' and MUN <> '000'; 2,469 rows), a state total (MUN = '000' and LOC = '0000', ENTIDAD <> '00'; 32 rows), the national total (ENTIDAD = '00', MUN = '000', LOC = '0000'), or a localities-of-one/two-dwellings aggregate (LOC '9998' / '9999'; 3,728 rows). Indicators cover population by age and sex, migration, indigenous language, Afro-Mexican population, disability, education, economic activity, health coverage, marital status, religion, households and dwelling services.
+  columns_hint:
+    ENTIDAD: Two-digit state code as zero-padded text; '00' is the national total row.
+    NOM_ENT: State name.
+    MUN: Three-digit municipality code as zero-padded text; '000' on state and national total rows.
+    NOM_MUN: Municipality name, or a total label such as Total de la entidad Aguascalientes.
+    LOC: Four-digit locality code as zero-padded text; '0000' = total row, '9998' = localities of one dwelling, '9999' = localities of two dwellings.
+    NOM_LOC: Locality name, or a total/aggregate label.
+    LONGITUD: Longitude as a DMS text string such as 102°17'45.768" W; NULL on total and aggregate rows.
+    LATITUD: Latitude as a DMS text string such as 21°52'47.362" N; NULL on total and aggregate rows.
+    ALTITUD: Altitude in metres as text; NULL on total and aggregate rows.
+    POBTOT: Total population (text; TRY_CAST to BIGINT).
+    POBFEM: Female population; '*' when suppressed.
+    POBMAS: Male population; '*' when suppressed.
+    P_0A2: Population aged 0-2; age-band columns follow the P_<from>A<to> / P_<n>YMAS pattern with _F (female) and _M (male) splits.
+    P_60YMAS: Population aged 60 and over.
+    P3YM_HLI: Population aged 3+ that speaks an indigenous language.
+    POB_AFRO: Population that self-identifies as Afro-Mexican or Afro-descendant (space-padded text in the source).
+    PCON_DISC: Population with a disability.
+    P15YM_AN: Illiterate population aged 15 and over.
+    GRAPROES: Mean years of schooling (decimal text).
+    PEA: Economically active population aged 12 and over.
+    POCUPADA: Employed population aged 12 and over.
+    PSINDER: Population without health-service coverage.
+    PDER_SS: Population with health-service coverage.
+    TOTHOG: Total census households.
+    VIVTOT: Total dwellings.
+    TVIVHAB: Total inhabited dwellings.
+    VPH_C_ELEC: Inhabited private dwellings with electricity; other VPH_* columns are dwelling services and goods (piped water, drainage, internet VPH_INTER, car VPH_AUTOM, and so on).
+    TAMLOC: Locality size class code.
+  ask_for:
+  - geography level (locality, municipality total, state total, or national total) and whether to include the LOC 9998/9999 aggregates
+  - state code (ENTIDAD, two-digit text) and municipality code (MUN, three-digit text)
+  - indicator family or specific indicator columns (population by age/sex, education, employment, health coverage, dwelling services)
+  - whether suppressed '*' values should be dropped or treated as NULL
+  warnings:
+  - Always filter the geography level (LOC and MUN); locality rows, municipality totals, state totals and the national total are in the same table, so unfiltered sums double-count.
+  - Every column is read as VARCHAR (all_varchar = true). Indicator columns mix integers with '*' (value suppressed for confidentiality in small localities; POBFEM is '*' on 82,011 rows) and 'N/D' (not available), so cast per column with TRY_CAST(col AS BIGINT) or TRY_CAST(col AS DOUBLE); some columns such as POB_AFRO are space-padded, which TRY_CAST tolerates.
+  - ENTIDAD, MUN and LOC are zero-padded text; compare as strings ('01'), not integers. They match DENUE CVE_ENT, CVE_MUN and CVE_LOC.
+  - LONGITUD and LATITUD are degree-minute-second text strings, not decimal degrees, and are NULL on total and aggregate rows.
+  - x2020 is the final 2020 census edition (file last replaced 2021-03-16 per INEGI metadata); a future census would be a new release segment.
+  - 'Read cost: the facade streams the 36.6 MB national ZIP (149.7 MB CSV member) through community zipfs on every query, about 20-30 seconds per full scan. Per-state ZIPs (iter_<EE>_cpv2020_csv.zip) are much faster for single-state work but are not exposed yet.'
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  - 'Smoke sample (2026-12-16): 195,662 rows, 286 columns; national total POBTOT 126,014,024, VIVTOT 43,903,443.'
+  validations:
+  - id: odd.inegi.x2020.cpv_iter
+    description: Compare the national total and first four state total rows of the 2020 ITER national CSV through direct zipfs read_csv and the ODD facade.
+    release: x2020
+    source_release: '2020'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT ENTIDAD, NOM_ENT, MUN, NOM_MUN, LOC, POBTOT, POBFEM, POBMAS, VIVTOT
+      FROM read_csv('zip://https://www.inegi.org.mx/contenidos/programas/ccpv/2020/datosabiertos/iter/iter_00_cpv2020_csv.zip/iter_00_cpv2020/conjunto_de_datos/conjunto_de_datos_iter_00CSV20.csv', all_varchar = true)
+      WHERE MUN = '000' AND LOC = '0000'
+      ORDER BY ENTIDAD
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ENTIDAD, NOM_ENT, MUN, NOM_MUN, LOC, POBTOT, POBFEM, POBMAS, VIVTOT
+      FROM odd.inegi.x2020.cpv_iter
+      WHERE MUN = '000' AND LOC = '0000'
+      ORDER BY ENTIDAD
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - ENTIDAD
+    limit: 5
+release:
+  latest:
+    method: static-zip-member
+    url: https://www.inegi.org.mx/contenidos/programas/ccpv/2020/datosabiertos/iter/iter_00_cpv2020_csv.zip
+discovery:
+  namespace: odd.inegi.x2020
+  discover_sql: |
+    SELECT 'cpv_iter' AS name,
+           'read_csv' AS reader,
+           'zip://https://www.inegi.org.mx/contenidos/programas/ccpv/2020/datosabiertos/iter/iter_00_cpv2020_csv.zip/iter_00_cpv2020/conjunto_de_datos/conjunto_de_datos_iter_00CSV20.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options;
