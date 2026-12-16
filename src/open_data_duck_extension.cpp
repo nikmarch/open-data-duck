@@ -296,8 +296,7 @@ static string HttpIdentitySecretName(const string &source_id, idx_t index) {
 //! httpfs request under that host carries ODD's User-Agent. Runs on the given
 //! fresh connection (see ApplyTableOptions for why not the calling context);
 //! TEMP secrets live in the database instance, so the caller's session sees them.
-//! The secret type lives in httpfs, so load it first; sources that need this
-//! are HTTP sources and already list httpfs in requirements.
+//! The `http` secret type is core DuckDB; httpfs reads it when it makes requests.
 static void EnsureSourceHttpIdentity(Connection &connection, const OpenDataSource &source) {
 	if (source.http_identify_scopes.empty()) {
 		return;
