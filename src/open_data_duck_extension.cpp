@@ -316,6 +316,14 @@ static void EnsureSourceHttpIdentity(Connection &connection, const OpenDataSourc
 	}
 }
 
+static constexpr const char *SOURCE_EXTENSION_INSTALL_ERROR = "open_data_duck: could not install DuckDB extension";
+static constexpr const char *SOURCE_EXTENSION_LOAD_ERROR = "open_data_duck: could not load DuckDB extension";
+
+static bool IsSourceExtensionError(const string &message) {
+	return StringUtil::StartsWith(message, SOURCE_EXTENSION_INSTALL_ERROR) ||
+	       StringUtil::StartsWith(message, SOURCE_EXTENSION_LOAD_ERROR);
+}
+
 static void EnsureSourceExtensions(Connection &connection, const OpenDataSource &source) {
 	for (auto &extension : source.extensions) {
 		auto extension_name = ValidateExtensionIdentifier(source.id, "name", extension.name);
@@ -329,12 +337,12 @@ static void EnsureSourceExtensions(Connection &connection, const OpenDataSource 
 		}
 		auto install_result = connection.Query(install_sql);
 		if (install_result->HasError()) {
-			throw InvalidInputException("open_data_duck: could not install DuckDB extension '%s' for source '%s': %s",
+			throw InvalidInputException(string(SOURCE_EXTENSION_INSTALL_ERROR) + " '%s' for source '%s': %s",
 			                            ExtensionDisplayString(extension), source.id, install_result->GetError());
 		}
 		auto load_result = connection.Query("LOAD " + extension_name);
 		if (load_result->HasError()) {
-			throw InvalidInputException("open_data_duck: could not load DuckDB extension '%s' for source '%s': %s",
+			throw InvalidInputException(string(SOURCE_EXTENSION_LOAD_ERROR) + " '%s' for source '%s': %s",
 			                            extension_name, source.id, load_result->GetError());
 		}
 	}
@@ -1270,7 +1278,18 @@ static void OpenDataTablesScan(ClientContext &context, TableFunctionInput &data_
 			}
 			continue;
 		}
-		state.discovered = DiscoverTables(context, source);
+		try {
+			state.discovered = DiscoverTables(context, source);
+		} catch (InvalidInputException &ex) {
+			// A source whose reader extension cannot be installed here (offline, no
+			// httpfs build for this DuckDB) must not abort the whole catalog scan.
+			// List its registry-declared tables instead; querying one still raises
+			// the install error at bind time.
+			if (!IsSourceExtensionError(ErrorData(ex).RawMessage())) {
+				throw;
+			}
+			state.discovered = StaticCatalogTables(source);
+		}
 		state.current_release = state.discovered.release;
 	}
 }
