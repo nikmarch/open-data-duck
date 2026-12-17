@@ -114,6 +114,7 @@ def test_policia_colombia_facade_parses_dates_and_keeps_dane_codes() -> None:
 
     assert [col[0] for col in result.description] == COLUMNS["traffic_homicides"]
     row = result.fetchone()
+    assert row is not None
     assert row[2] == "08001000"
     assert str(row[4]) == "2025-03-05"
     assert row[-1] == 2
