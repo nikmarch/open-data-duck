@@ -1,0 +1,161 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: electoral_commission.donations
+name: UK Electoral Commission register of political donations and loans - reportable donations to UK parties, regulated donees and campaigners (accepted 2025) and every regulated loan (1987-2026)
+status: candidate
+source_type: other
+authority: The Electoral Commission (UK), the statutory regulator of party and election finance under the Political Parties, Elections and Referendums Act 2000 (PPERA); register of donations and loans published on Political Finance Online (search.electoralcommission.org.uk)
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Contains public sector information from the Electoral Commission licensed under the Open Government Licence v3.0. Contains Electoral Commission Information © Electoral Commission and/or database right. Source: Political Finance Online (https://search.electoralcommission.org.uk/). Changes: ODD renames columns to snake_case and parses GBP text, dates and flags."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: donations
+  ref: odd.electoral_commission.latest.donations
+  rows_estimate: 3294
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Reportable donations accepted between 2025-01-01 and 2025-12-31 from the Electoral Commission register (CSV export of Political Finance Online, all registers, pre- and post-poll). One row is one reported donation (cash, non-cash, visit, sponsorship, bequest, aggregated or public funds) accepted by one regulated entity, with donor, donor type, GBP value and dates. 3,294 rows (2,875 to political parties, 419 to regulated donees; 155 on the Northern Ireland register), total 71,318,525.99 GBP as of 2026-12-17."
+  columns_hint:
+    ec_ref: "Electoral Commission reference, unique per row, for example NC0836647."
+    regulated_entity_name: "Recipient: party, regulated donee (MP, peer, councillor, members association) or campaigner, for example Labour Party."
+    regulated_entity_type: "Political Party, Regulated Donee, Third Party or Permitted Participant."
+    regulated_entity_id: "EC numeric id of the recipient as VARCHAR; stable across years, prefer it to the name for grouping."
+    accounting_unit_name: "Party accounting unit (local branch) that accepted the donation, or Central Party."
+    accounting_units_as_central_party: "BOOLEAN; true when the central party accepted the donation rather than a local accounting unit."
+    donor_name: "Donor name as reported, trimmed. Individuals are named because PPERA requires publication."
+    donor_id: "EC numeric donor id as VARCHAR; groups spelling variants of the same donor."
+    donor_status: "Individual, Company, Trade Union, Unincorporated Association, Public Fund, Trust, Limited Liability Partnership, Friendly Society, Registered Political Party or Other."
+    company_registration_number: "Companies House number as published (VARCHAR); leading zeros are often dropped, so lpad(company_registration_number, 8, '0') numeric values before joining Companies House."
+    value_gbp: "Donation value in pounds sterling (DECIMAL(14,2)), parsed from text such as '£5,200.00'."
+    donation_type: "Cash, Non Cash, Visit, Public Funds, Exempt Trust or Permissible Donor Exempt Trust."
+    nature_of_donation: "Free-text description of a non-cash donation, for example Premises."
+    accepted_date: "Date the recipient accepted the donation (DATE); always within 2025 in this facade."
+    received_date: "Date received (DATE)."
+    reported_date: "Date reported to the Commission (DATE); can fall in 2026."
+    reporting_period_name: "Return period, for example Q1 2026."
+    register_name: "Great Britain or Northern Ireland."
+    is_irish_source: "BOOLEAN; Irish-source donation to a Northern Ireland recipient; NULL where the flag does not apply."
+  ask_for:
+  - recipient party or regulated entity (name or regulated_entity_id)
+  - donor or donor type (donor_status), and whether Public Fund rows count
+  - date window within 2025 (accepted_date) or reporting period
+  - minimum value in GBP
+  warnings:
+  - "The facade is one fixed accepted-date window, 2025-01-01 to 2025-12-31. The register goes back to 2001 (Northern Ireland only from 1 July 2017); other years need the same export URL with different from/to dates. An undated pull of every year fails with Cloudflare HTTP 524 after about 125 s, so always slice by date."
+  - "The register is live. Late returns and corrections can still change 2025 totals, so compare against a direct read in the same run instead of hard-coding totals."
+  - "Public Fund rows (donor_status = 'Public Fund', donation_type = 'Public Funds') are state funding such as Short money and Policy Development Grants, not private donations: 287 rows and 15,290,549.03 GBP in 2025. Exclude them when ranking private donors."
+  - "Individual donors and their reported names are published because PPERA requires it. Use them for the political-finance record only and do not enrich them with other personal data."
+  - "Recipient and donor names vary in spelling over time; group by regulated_entity_id and donor_id when they matter."
+  - "Overlap: uk_parliament.election_results has votes, not money. Party names differ between the two (Conservative and Unionist Party here, Con there), so map them before joining."
+  - "Each query downloads the 0.8 MB CSV export, about 13-20 s; the export endpoint is the search site's own CSV button, not a documented API."
+  validations:
+  - id: odd.electoral_commission.latest.donations
+    description: Compare the top five political parties by count and GBP total of donations accepted in 2025 through a direct read_csv of the Electoral Commission export and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT RegulatedEntityName AS regulated_entity_name,
+             count(*) AS donations,
+             sum(replace(replace(Value, '£', ''), ',', '')::DECIMAL(14,2)) AS total_gbp
+      FROM read_csv('https://search.electoralcommission.org.uk/api/csv/Donations?query=&sort=AcceptedDate&order=desc&date=Accepted&from=2025-01-01&to=2025-12-31&prePoll=true&postPoll=true&register=gb&register=ni&register=none&isIrishSourceYes=true&isIrishSourceNo=true&includeOutsideSection75=true', all_varchar = true)
+      WHERE RegulatedEntityType = 'Political Party'
+      GROUP BY ALL
+      ORDER BY total_gbp DESC, regulated_entity_name
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT regulated_entity_name,
+             count(*) AS donations,
+             sum(value_gbp) AS total_gbp
+      FROM odd.electoral_commission.latest.donations
+      WHERE regulated_entity_type = 'Political Party'
+      GROUP BY ALL
+      ORDER BY total_gbp DESC, regulated_entity_name
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - total_gbp DESC
+    - regulated_entity_name
+    limit: 5
+- id: loans
+  ref: odd.electoral_commission.latest.loans
+  rows_estimate: 1189
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "The whole Electoral Commission register of regulated loans (CSV export of Political Finance Online). One row is one loan, credit facility or security given to a party, regulated donee or campaigner, with lender, GBP value, interest-rate text, repayment amounts, dates and current status. 1,189 rows as of 2026-12-17: 927 Ended (92,791,643.38 GBP) and 262 Outstanding (17,098,451.45 GBP); start dates run from 1987-01-01 to 2026-09-25."
+  columns_hint:
+    ec_ref: "Electoral Commission reference, unique per row, for example AL0849502."
+    regulated_entity_name: "Borrower: party, regulated donee or campaigner, for example Conservative and Unionist Party."
+    regulated_entity_type: "Political Party, Regulated Donee, Third Party or Permitted Participant."
+    loan_participant_name: "Lender or guarantor, trimmed, for example Barclays Bank Plc. Individuals are named because PPERA requires publication."
+    loan_participant_type: "Individual, Company, Unincorporated Association, Trade Union, Building Society, Other and similar."
+    loan_type: "Authorised Participant Loan, or Authorised Participant Security (a guarantee or security, not cash lent)."
+    loan_status: "Ended or Outstanding."
+    value_gbp: "Loan or facility value in pounds sterling (DECIMAL(14,2))."
+    rate_of_interest_description: "Interest rate as free text: Nil, 0, 0%, 1.44%, Base + 3%, Not specified. Not numeric."
+    amount_repaid_gbp: "Amount repaid in GBP (DECIMAL(14,2))."
+    amount_converted_gbp: "Amount converted into a donation in GBP (DECIMAL(14,2))."
+    amount_outstanding_gbp: "Amount still outstanding in GBP (DECIMAL(14,2)); can be negative when repayments plus conversions exceed the value."
+    start_date: "Loan start date (DATE); from 1987-01-01 for loans already live when PPERA reporting began."
+    end_date: "Contractual end date (DATE); NULL for open-ended facilities."
+    date_repaid: "Date fully repaid (DATE); NULL while outstanding."
+  ask_for:
+  - borrower (party or regulated entity)
+  - lender name or lender type
+  - loan status (Ended or Outstanding) and start-date window
+  warnings:
+  - "The register is live and re-exported in place; totals move as loans are reported, repaid or converted. Compare against a direct read in the same run."
+  - "rate_of_interest_description is free text with many spellings of zero (Nil, nil, NIL, 0, 0%, 0.00). Do not cast it to a number."
+  - "Authorised Participant Security rows are guarantees or securities, not cash lent; exclude them when summing money borrowed."
+  - "One loan (AL0036597) has a negative amount_outstanding_gbp because repaid plus converted exceeds the value; the facade keeps the published figure."
+  - "Northern Ireland loans are published only from 1 July 2017."
+  - "Individual lenders are named because PPERA requires it. Use them for the political-finance record only and do not enrich them with other personal data."
+  validations:
+  - id: odd.electoral_commission.latest.loans
+    description: Compare loan counts and GBP totals by loan status through a direct read_csv of the whole Electoral Commission loans export and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT LoanStatus AS loan_status,
+             count(*) AS loans,
+             sum(replace(replace(Value, '£', ''), ',', '')::DECIMAL(14,2)) AS total_gbp
+      FROM read_csv('https://search.electoralcommission.org.uk/api/csv/Loans?query=&sort=StartDate&order=desc', all_varchar = true)
+      GROUP BY ALL
+      ORDER BY loan_status
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT loan_status,
+             count(*) AS loans,
+             sum(value_gbp) AS total_gbp
+      FROM odd.electoral_commission.latest.loans
+      GROUP BY ALL
+      ORDER BY loan_status
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - loan_status
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://search.electoralcommission.org.uk/api/csv/Loans?query=&sort=StartDate&order=desc
+discovery:
+  namespace: odd.electoral_commission.latest
+  # The CSV exports carry GBP as text ('£5,200.00'), dates as dd/mm/yyyy and
+  # flags as 'True'/'False', so both tables use the source-controlled SQL
+  # reader: read every column as VARCHAR, then rename and cast.
+  discover_sql: |
+    SELECT 'donations' AS name,
+           'sql' AS reader,
+           'SELECT ECRef AS ec_ref, RegulatedEntityName AS regulated_entity_name, RegulatedEntityType AS regulated_entity_type, RegulatedEntityId AS regulated_entity_id, RegulatedDoneeType AS regulated_donee_type, AccountingUnitName AS accounting_unit_name, AccountingUnitId AS accounting_unit_id, CAST(AccountingUnitsAsCentralParty AS BOOLEAN) AS accounting_units_as_central_party, trim(DonorName) AS donor_name, DonorId AS donor_id, DonorStatus AS donor_status, CompanyRegistrationNumber AS company_registration_number, Postcode AS postcode, CAST(replace(replace(Value, ''£'', ''''), '','', '''') AS DECIMAL(14,2)) AS value_gbp, DonationType AS donation_type, NatureOfDonation AS nature_of_donation, PurposeOfVisit AS purpose_of_visit, DonationAction AS donation_action, CAST(IsSponsorship AS BOOLEAN) AS is_sponsorship, CAST(IsBequest AS BOOLEAN) AS is_bequest, CAST(IsAggregation AS BOOLEAN) AS is_aggregation, CAST(strptime(AcceptedDate, ''%d/%m/%Y'') AS DATE) AS accepted_date, CAST(strptime(ReceivedDate, ''%d/%m/%Y'') AS DATE) AS received_date, CAST(strptime(ReportedDate, ''%d/%m/%Y'') AS DATE) AS reported_date, ReportingPeriodName AS reporting_period_name, CAST(IsReportedPrePoll AS BOOLEAN) AS is_reported_pre_poll, RegisterName AS register_name, CAST(IsIrishSource AS BOOLEAN) AS is_irish_source, CampaigningName AS campaigning_name FROM read_csv(''https://search.electoralcommission.org.uk/api/csv/Donations?query=&sort=AcceptedDate&order=desc&date=Accepted&from=2025-01-01&to=2025-12-31&prePoll=true&postPoll=true&register=gb&register=ni&register=none&isIrishSourceYes=true&isIrishSourceNo=true&includeOutsideSection75=true'', header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'loans',
+           'sql',
+           'SELECT ECRef AS ec_ref, RegulatedEntityName AS regulated_entity_name, RegulatedEntityType AS regulated_entity_type, RegulatedEntityId AS regulated_entity_id, AccountingUnitName AS accounting_unit_name, AccountingUnitId AS accounting_unit_id, trim(LoanParticipantName) AS loan_participant_name, LoanParticipantId AS loan_participant_id, LoanParticipantType AS loan_participant_type, CompanyRegistrationNumber AS company_registration_number, Postcode AS postcode, LoanType AS loan_type, LoanStatus AS loan_status, CAST(replace(replace(Value, ''£'', ''''), '','', '''') AS DECIMAL(14,2)) AS value_gbp, RateOfInterestDescription AS rate_of_interest_description, CAST(replace(replace(AmountRepaid, ''£'', ''''), '','', '''') AS DECIMAL(14,2)) AS amount_repaid_gbp, CAST(replace(replace(AmountConverted, ''£'', ''''), '','', '''') AS DECIMAL(14,2)) AS amount_converted_gbp, CAST(replace(replace(AmountOutstanding, ''£'', ''''), '','', '''') AS DECIMAL(14,2)) AS amount_outstanding_gbp, CAST(strptime(StartDate, ''%d/%m/%Y'') AS DATE) AS start_date, CAST(strptime(EndDate, ''%d/%m/%Y'') AS DATE) AS end_date, CAST(strptime(DateRepaid, ''%d/%m/%Y'') AS DATE) AS date_repaid, CAST(strptime(DateEcLastNotified, ''%d/%m/%Y'') AS DATE) AS date_ec_last_notified, ReportingPeriodName AS reporting_period_name, CAST(IsReportedPrePoll AS BOOLEAN) AS is_reported_pre_poll, CAST(IsAggregation AS BOOLEAN) AS is_aggregation, RegisterName AS register_name, CAST(IsIrishSource AS BOOLEAN) AS is_irish_source, CampaigningName AS campaigning_name FROM read_csv(''https://search.electoralcommission.org.uk/api/csv/Loans?query=&sort=StartDate&order=desc'', header = true, all_varchar = true)';
