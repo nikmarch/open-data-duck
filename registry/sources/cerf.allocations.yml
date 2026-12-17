@@ -1,0 +1,88 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cerf.allocations
+name: UN OCHA CERF allocations - every Central Emergency Response Fund grant since 2006
+status: candidate
+source_type: ckan
+authority: UN OCHA Central Emergency Response Fund (CERF), the UN General Assembly-mandated global emergency pooled fund managed by OCHA; published by CERF on OCHA's Humanitarian Data Exchange (HDX) from the CERF grant management system
+license_url: https://creativecommons.org/licenses/by/3.0/igo/legalcode
+attribution: "UN OCHA Central Emergency Response Fund (CERF) allocations (https://cerf.un.org), via HDX (https://data.humdata.org/dataset/cerf-allocations), CC BY-IGO 3.0. Changes: ODD casts projectID, dateUSGSignature, totalAmountApproved and year to typed columns."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: allocations
+  ref: odd.cerf.latest.allocations
+  rows_estimate: 8706
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Every CERF-funded project grant, from the weekly rolling HDX CSV. One row is one grant: one UN agency x one country x one allocation window (Rapid Response or Underfunded Emergencies), with emergency type, sectors, the approved amount in USD and the date the grant was signed. 8,706 rows (8,706 distinct projectCode), signature dates 2006-03-15 to 2026-12-08, 117 countries, 21 agencies and USD 10.43 billion approved in total as of 2026-12-17."
+  columns_hint:
+    projectCode: "Unique grant code, for example 24-UF-FAO-009 (RR = Rapid Response, UF = Underfunded Emergencies). Use this as the key."
+    projectID: "Grant id in its source system (BIGINT). Not unique; see warnings."
+    tableName: "Source system: M = legacy system (2006-2014), P = current system (2014 onwards)."
+    agencyName: "Recipient UN agency, for example World Food Programme. Apostrophes are typographic (Children’s), not ASCII."
+    countryCode: "ISO 3166-1 alpha-3 country code, always three letters."
+    countryName: "Country name."
+    regionName: "UN M49 sub-region, for example Eastern Africa."
+    continentName: "Continent, for example Africa."
+    dateUSGSignature: "Date the Under-Secretary-General signed the grant (DATE)."
+    year: "Allocation year (INTEGER)."
+    emergencyTypeName: "Emergency type, for example Displacement, Drought, Flood, Violence/Clashes, Storm, Disease outbreak."
+    windowFullName: "Allocation window: Rapid Response or Underfunded Emergencies."
+    projectTitle: "Project title."
+    totalAmountApproved: "Approved grant amount in current USD (DOUBLE); never NULL or zero."
+    projectsectors: "Sector or sectors, comma-separated text whose names can contain commas; NULL on some rows."
+    projectclusters: "Humanitarian cluster or clusters, same text shape as projectsectors."
+    projectgroupings: "Named emergency the grant belongs to, for example Haiti cholera 2010-2019; NULL on most rows."
+    projectcapcodes: "Humanitarian appeal code when the grant is linked to an appeal; NULL on most rows."
+  ask_for:
+  - year or signature-date range
+  - country
+  - agency
+  - emergency type or window (Rapid Response vs Underfunded Emergencies)
+  warnings:
+  - "projectID repeats across the M and P systems (tableName): 8,706 rows but only about 5,600 distinct ids. Use projectCode as the key."
+  - "projectsectors and projectclusters can list more than one sector, but sector names contain commas themselves (Water, Sanitation and Hygiene). Do not split on commas; filter with LIKE or contains on a known sector name."
+  - "Amounts are approved grant amounts in current USD, not disbursements and not inflation-adjusted. Projects still under review are not included."
+  - "HDX replaces the CSV in place every week, so past rows can be revised. Compare against a direct read in the same run instead of hard-coding totals."
+  - "Each query downloads the whole 2.5 MB CSV through an HDX redirect to a short-lived signed S3 URL; the facade stores only the stable HDX resource URL."
+  - "Overlap: hdx_hapi.funding has OCHA FTS appeal requirements and funding by country x appeal x year, with no agency, sector, emergency type or grant date. CERF also funds underfunded crises that have no appeal."
+  validations:
+  - id: odd.cerf.latest.allocations
+    description: Compare the first five Sudan grants of 2024 through a direct read_csv of the HDX resource and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT projectCode, CAST(dateUSGSignature AS DATE) AS dateUSGSignature, agencyName, emergencyTypeName,
+             CAST(totalAmountApproved AS DOUBLE) AS totalAmountApproved
+      FROM read_csv('https://data.humdata.org/dataset/29d1cc01-cc72-4249-ab15-a01b6d10bfe9/resource/d984b2ac-9a5d-4571-a7da-937f27283600/download/cerf-allocations.csv', all_varchar = true)
+      WHERE countryCode = 'SDN' AND CAST(year AS INTEGER) = 2024
+      ORDER BY dateUSGSignature, projectCode
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT projectCode, dateUSGSignature, agencyName, emergencyTypeName, totalAmountApproved
+      FROM odd.cerf.latest.allocations
+      WHERE countryCode = 'SDN' AND year = 2024
+      ORDER BY dateUSGSignature, projectCode
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - dateUSGSignature
+    - projectCode
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://data.humdata.org/dataset/29d1cc01-cc72-4249-ab15-a01b6d10bfe9/resource/d984b2ac-9a5d-4571-a7da-937f27283600/download/cerf-allocations.csv
+discovery:
+  namespace: odd.cerf.latest
+  # One rolling CSV. Read every column as VARCHAR and cast explicitly, so a
+  # weekly republish cannot flip sniffed types under the facade.
+  discover_sql: |
+    SELECT 'allocations' AS name,
+           'sql' AS reader,
+           'SELECT tableName, CAST(projectID AS BIGINT) AS projectID, agencyName, continentName, countryCode, countryName, CAST(dateUSGSignature AS DATE) AS dateUSGSignature, emergencyTypeName, projectCode, projectTitle, regionName, CAST(totalAmountApproved AS DOUBLE) AS totalAmountApproved, windowFullName, CAST(year AS INTEGER) AS year, projectsectors, projectclusters, projectgroupings, projectcapcodes FROM read_csv(''https://data.humdata.org/dataset/29d1cc01-cc72-4249-ab15-a01b6d10bfe9/resource/d984b2ac-9a5d-4571-a7da-937f27283600/download/cerf-allocations.csv'', header = true, all_varchar = true)' AS path;
