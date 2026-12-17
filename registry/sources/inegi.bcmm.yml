@@ -1,0 +1,193 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: inegi.bcmm
+name: INEGI Mexico merchandise trade (Balanza Comercial de Mercancías de México, BCMM) - annual exports/imports by tariff code x partner country 2025 and monthly partner x goods type 2015-2026
+status: candidate
+source_type: other
+authority: Instituto Nacional de Estadística y Geografía (INEGI), Mexico - Balanza Comercial de Mercancías de México, a joint program of SAT, Secretaría de Economía, Banco de México and INEGI built from customs declarations (Información de Interés Nacional, identifier MEX-INEGI.EEC6.03-BCMM-2025)
+license_url: https://www.inegi.org.mx/inegi/terminos.html
+attribution: 'Fuente: INEGI con base en SAT, SE, BANXICO, INEGI. Balanza Comercial de Mercancías de México. SNIEG. Información de Interés Nacional. Used under the Términos de Libre Uso de la Información del INEGI; ODD lower-cases and renames columns, casts values to integers and drops constant label columns; this does not imply INEGI endorsement.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: tariff_country_annual
+  ref: odd.inegi_bcmm.x2025.tariff_country_annual
+  rows_estimate: 832759
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Mexico merchandise trade for calendar year 2025 from INEGI's BCMM annual open-data file (member conjunto_de_datos/bcmm_anual_tr_cifra_2025.csv in conjunto_de_datos_bcmm_anual_csv.zip). One row is one flow (Exportaciones or Importaciones) x tariff code x partner country, with quantity, value in Mexican pesos and value in US dollars. Rows exist at every tariff level at once (2-digit chapter, 4-digit heading, 6-digit subheading, 8-digit fracción and 10-digit fracción+NICO), and rows with pais_o_d NULL are world totals for that code. 832,759 rows; chapter-level world totals are 664,266,697,904 USD of exports and 664,057,250,625 USD of imports."
+  columns_hint:
+    tipo: "Trade flow: 'Exportaciones' (exports) or 'Importaciones' (imports)."
+    anio: "Calendar year as INTEGER; always 2025 in this release."
+    tarifa: "Mexican tariff (TIGIE) code as VARCHAR with leading zeros kept, for example '87' (vehicles chapter), '8703' (cars), '2709' (crude oil), '0804' (avocados heading). Its length (2, 4, 6, 8 or 10) is the tariff level."
+    umed: "Unit of measure of cantidad ('Kg', 'L', 'Pza', 'Par', 'M²', 'KWH', 'Barr', 'NA', ...); NULL on chapter and heading rows."
+    pais_o_d: "Partner country as ISO 3166-1 alpha-3 (destination for exports, origin for imports); NULL = all partners (world total). Join countries.pais_o_d for the Spanish name."
+    cantidad: "Quantity in umed units (BIGINT); NULL on chapter/heading rows and on confidential cells."
+    val_mxn: "Value in Mexican pesos (BIGINT); NULL on confidential cells."
+    val_usd: "Value in US dollars, units not thousands (BIGINT); NULL on confidential cells."
+    estatus_cifra: "'Disponible' (published) or 'Confidencial' (suppressed; quantity and values NULL)."
+    estatus: "Revision status of the figures, for example 'Cifras Ajustadas.' (2023-2025 were revised on 2026-10-27) or 'Cifras Definitivas.'."
+  ask_for:
+  - flow (exports or imports)
+  - tariff level or code prefix, for example 87 vehicles, 8703 cars, 2709 crude oil, 0804 avocados
+  - partner country (ISO3), or world totals only
+  - whether confidential cells should be shown
+  warnings:
+  - "The facade reads one CSV member of the official 129 MB INEGI ZIP through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform. Each query streams the 2025 member (about 120 MB uncompressed), roughly 60-70 s remotely; filter tarifa and pais_o_d early and materialize if you query repeatedly."
+  - "Always filter one tariff level, for example length(tarifa) = 2. Chapter, heading, subheading, 8-digit and 10-digit rows are all in the same table, so summing across levels double-counts."
+  - "Rows with pais_o_d NULL are world totals for that code; exclude them when summing partner countries."
+  - "Confidential cells: 457,573 of 832,759 rows (55%) have estatus_cifra = 'Confidencial' and NULL cantidad, val_mxn and val_usd. INEGI uses cover records, so partner rows at fine levels do not add up to the published world totals (chapter-level exports 2025: 664,266,697,904 USD world total vs 662,672,797,561 USD summed over partner rows)."
+  - "tarifa is VARCHAR so leading zeros survive ('0804'); filter with tarifa LIKE '8703%' or tarifa = '87'. Never cast it to a number."
+  - "Never sum cantidad across different umed values."
+  - "Tariff codes follow the TIGIE version in force each year (HS amendments 2007, 2012, 2017, 2022 and a new Mexican tariff on 2020-12-28); 10-digit NICO codes exist only from 2021. The code descriptions are in catalogos/tc_tigie.csv in the same ZIP, not exposed here."
+  - "val_usd here is in US dollars; country_goods_type_monthly.val_usd_thousands is in thousands of US dollars. Do not mix them without scaling."
+  - "Petroleum exports come from PMI (Pemex) operating figures and are broken down by continent, not country, per INEGI methodology."
+  - "This release is calendar year 2025. The same ZIP holds identical-layout members for 2003-2024 (bcmm_anual_tr_cifra_<YYYY>.csv) that are future releases; INEGI re-issues the whole ZIP in place when it revises figures, so refresh the pinned validation if the values change."
+  - "Overlap: cepii.baci gives reconciled world bilateral trade at annual HS6 with a two-year lag, and census.foreign-trade is the US-side view; prefer this source for Mexico's own customs-declared 8- and 10-digit detail by partner."
+  validations:
+  - id: odd.inegi_bcmm.x2025.tariff_country_annual
+    description: Compare 2025 chapter 87 (vehicles) exports and imports with four partners through a direct zipfs read_csv and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT tipo, pais_o_d, val_usd, estatus_cifra
+      FROM (SELECT TIPO AS tipo, CAST(ANIO AS INTEGER) AS anio, TARIFA AS tarifa, UMED AS umed, PAIS_O_D AS pais_o_d, CAST(CANTIDAD AS BIGINT) AS cantidad, CAST(VAL_MNX AS BIGINT) AS val_mxn, CAST(VAL_USD AS BIGINT) AS val_usd, ESTATUS_CIFRA AS estatus_cifra, ESTATUS AS estatus FROM read_csv('zip://https://www.inegi.org.mx/contenidos/programas/comext/datosabiertos/conjunto_de_datos_bcmm_anual_csv.zip/conjunto_de_datos/bcmm_anual_tr_cifra_2025.csv', header = true, all_varchar = true))
+      WHERE tarifa = '87' AND pais_o_d IN ('USA', 'CAN', 'DEU', 'CHN')
+      ORDER BY tipo, pais_o_d
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT tipo, pais_o_d, val_usd, estatus_cifra
+      FROM odd.inegi_bcmm.x2025.tariff_country_annual
+      WHERE tarifa = '87' AND pais_o_d IN ('USA', 'CAN', 'DEU', 'CHN')
+      ORDER BY tipo, pais_o_d
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - tipo
+    - pais_o_d
+    limit: 8
+- id: country_goods_type_monthly
+  ref: odd.inegi_bcmm.x2025.country_goods_type_monthly
+  rows_estimate: 218340
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Mexico monthly merchandise trade by partner geography and goods type from INEGI's BCMM open data (the three members conjunto_de_datos/bcmm_paises_bien_mensual_tr_cifra_*.csv in conjunto_de_datos_bcmm_mensual_paises_bien_csv.zip), January 2015 to September 2026. One row is one year x month x flow x goods type (Consumo, Intermedio, Capital) x geography, where the geography is the national total (clave_continente, clave_region and pais_o_d all NULL), a continent (clave_continente), a region (clave_region, for example R01 América del Norte, R09 Unión Europea) or a country (pais_o_d). Values are thousands of US dollars. 218,340 rows."
+  columns_hint:
+    anio: "Calendar year as INTEGER (2015-2026)."
+    mes: "Month number 1-12 as INTEGER."
+    tipo: "Trade flow: 'Exportaciones' or 'Importaciones'."
+    tipo_bien: "Goods type by economic use: 'Consumo' (consumer), 'Intermedio' (intermediate) or 'Capital'."
+    clave_continente: "Continent code C01 América, C02 Europa, C03 Asia, C04 África, C05 Oceanía; NULL on non-continent rows."
+    clave_region: "Region code such as R01 América del Norte or R09 Unión Europea (UE); NULL on non-region rows."
+    pais_o_d: "Partner country ISO3 code (destination for exports, origin for imports); NULL on total, continent and region rows. Join countries.pais_o_d for the Spanish name."
+    val_usd_thousands: "Value in THOUSANDS of US dollars (BIGINT); NULL on confidential cells."
+    estatus_cifra: "'Disponible' or 'Confidencial'."
+    estatus: "Revision status: 'Cifras Definitivas.' (2015-2022), 'Cifras Ajustadas.' (2023-2025) or 'Cifras Revisadas.' (2026)."
+  ask_for:
+  - year and month range (2015-01 to 2026-09)
+  - flow (exports or imports)
+  - goods type (Consumo, Intermedio, Capital) or all three
+  - geography level (national total, continent, region or country) and the code
+  warnings:
+  - "The facade reads three CSV members of the 1.7 MB official INEGI ZIP through DuckDB community zipfs with a member glob; a query takes about 2-3 s."
+  - "Always filter one geography level. National totals (all geography codes NULL), continents (clave_continente), regions (clave_region) and countries (pais_o_d) are in the same table, so unfiltered sums count the same trade several times."
+  - "val_usd_thousands is in THOUSANDS of US dollars, unlike tariff_country_annual.val_usd, which is in US dollars."
+  - "Some cells are confidential (estatus_cifra = 'Confidencial', val_usd_thousands NULL), so country rows do not always add up to region, continent or national totals."
+  - "Petroleum exports are broken down by continent, not country, per INEGI methodology, so country rows understate exports to oil buyers."
+  - "This table floats: INEGI rebuilds the ZIP in place each month with new 2026 months and may revise recent figures (2023-2025 were revised on 2026-10-27). The x2025 release label names the BCMM edition, not the end of the time range."
+  - "Overlap: census.foreign-trade (US side, monthly by partner) and cepii.baci (annual HS6); this table is Mexico's own monthly partner view split by goods type."
+  validations:
+  - id: odd.inegi_bcmm.x2025.country_goods_type_monthly
+    description: Compare January 2025 Mexico trade with the United States by flow and goods type through a direct zipfs read_csv and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT tipo, tipo_bien, val_usd_thousands, estatus_cifra
+      FROM (SELECT CAST(ANIO AS INTEGER) AS anio, CAST(MES AS INTEGER) AS mes, TIPO AS tipo, TIPO_BIEN AS tipo_bien, CLAVE_CONTINENTE AS clave_continente, CLAVE_REGION AS clave_region, PAIS_O_D AS pais_o_d, CAST(VAL_USD AS BIGINT) AS val_usd_thousands, ESTATUS_CIFRA AS estatus_cifra, ESTATUS AS estatus FROM read_csv('zip://https://www.inegi.org.mx/contenidos/programas/comext/datosabiertos/conjunto_de_datos_bcmm_mensual_paises_bien_csv.zip/conjunto_de_datos/bcmm_paises_bien_mensual_tr_cifra_*.csv', header = true, all_varchar = true))
+      WHERE anio = 2025 AND mes = 1 AND pais_o_d = 'USA'
+      ORDER BY tipo, tipo_bien
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT tipo, tipo_bien, val_usd_thousands, estatus_cifra
+      FROM odd.inegi_bcmm.x2025.country_goods_type_monthly
+      WHERE anio = 2025 AND mes = 1 AND pais_o_d = 'USA'
+      ORDER BY tipo, tipo_bien
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - tipo
+    - tipo_bien
+    limit: 6
+- id: countries
+  ref: odd.inegi_bcmm.x2025.countries
+  rows_estimate: 263
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "INEGI BCMM partner-country catalog (catalogos/tc_pais.csv in the monthly partner ZIP). One row is one partner code with its Spanish name; 263 rows, mostly ISO 3166-1 alpha-3 codes plus INEGI aggregates such as AME (América), ASI (Asia) and ZZZ (Países no identificados)."
+  columns_hint:
+    pais_o_d: "Partner code, ISO3 for countries (for example 'USA', 'CHN', 'DEU'), INEGI codes for aggregates (for example 'AME', 'ASI', 'ZZZ')."
+    pais_inegi: "Spanish partner name, for example 'Estados Unidos', 'China', 'Países no identificados'."
+  ask_for:
+  - partner code(s) or a name fragment
+  warnings:
+  - "Names are in Spanish. Codes are mostly ISO3 but also include INEGI aggregate codes (AME, ASI, ZZZ and others) that are not countries."
+  - "The annual ZIP has its own catalog (catalogos/tc_codigo_pais.csv); this facade reads the smaller monthly ZIP's catalog, which uses the same codes."
+  validations:
+  - id: odd.inegi_bcmm.x2025.countries
+    description: Compare five INEGI partner codes and names through a direct zipfs read_csv of the catalog and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT pais_o_d, pais_inegi
+      FROM (SELECT PAIS_O_D AS pais_o_d, PAIS_INEGI AS pais_inegi FROM read_csv('zip://https://www.inegi.org.mx/contenidos/programas/comext/datosabiertos/conjunto_de_datos_bcmm_mensual_paises_bien_csv.zip/catalogos/tc_pais.csv', header = true, all_varchar = true))
+      WHERE pais_o_d IN ('AME', 'CHN', 'MEX', 'USA', 'ZZZ')
+      ORDER BY pais_o_d
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT pais_o_d, pais_inegi
+      FROM odd.inegi_bcmm.x2025.countries
+      WHERE pais_o_d IN ('AME', 'CHN', 'MEX', 'USA', 'ZZZ')
+      ORDER BY pais_o_d
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - pais_o_d
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://www.inegi.org.mx/contenidos/programas/comext/datosabiertos/conjunto_de_datos_bcmm_anual_csv.zip
+    source_release: "2025"
+discovery:
+  namespace: odd.inegi_bcmm.x2025
+  # Comma CSVs in UTF-8 inside the official INEGI ZIPs, read through zipfs.
+  # Every table uses the source-controlled SQL reader so codes stay VARCHAR
+  # (tarifa keeps leading zeros), values become BIGINT and constant label
+  # columns (PROD_EST, COBERTURA, annual MES = '01-12') are dropped.
+  discover_sql: |
+    SELECT 'tariff_country_annual' AS name,
+           'sql' AS reader,
+           'SELECT TIPO AS tipo, CAST(ANIO AS INTEGER) AS anio, TARIFA AS tarifa, UMED AS umed, PAIS_O_D AS pais_o_d, CAST(CANTIDAD AS BIGINT) AS cantidad, CAST(VAL_MNX AS BIGINT) AS val_mxn, CAST(VAL_USD AS BIGINT) AS val_usd, ESTATUS_CIFRA AS estatus_cifra, ESTATUS AS estatus FROM read_csv(''zip://https://www.inegi.org.mx/contenidos/programas/comext/datosabiertos/conjunto_de_datos_bcmm_anual_csv.zip/conjunto_de_datos/bcmm_anual_tr_cifra_2025.csv'', header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'country_goods_type_monthly',
+           'sql',
+           'SELECT CAST(ANIO AS INTEGER) AS anio, CAST(MES AS INTEGER) AS mes, TIPO AS tipo, TIPO_BIEN AS tipo_bien, CLAVE_CONTINENTE AS clave_continente, CLAVE_REGION AS clave_region, PAIS_O_D AS pais_o_d, CAST(VAL_USD AS BIGINT) AS val_usd_thousands, ESTATUS_CIFRA AS estatus_cifra, ESTATUS AS estatus FROM read_csv(''zip://https://www.inegi.org.mx/contenidos/programas/comext/datosabiertos/conjunto_de_datos_bcmm_mensual_paises_bien_csv.zip/conjunto_de_datos/bcmm_paises_bien_mensual_tr_cifra_*.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'countries',
+           'sql',
+           'SELECT PAIS_O_D AS pais_o_d, PAIS_INEGI AS pais_inegi FROM read_csv(''zip://https://www.inegi.org.mx/contenidos/programas/comext/datosabiertos/conjunto_de_datos_bcmm_mensual_paises_bien_csv.zip/catalogos/tc_pais.csv'', header = true, all_varchar = true)';
