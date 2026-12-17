@@ -51,7 +51,7 @@ def test_iom_missing_migrants_is_a_keyless_attribution_licensed_hdx_source() -> 
     assert source["source_type"] == "ckan"
     assert source["authority"].startswith("International Organization for Migration (IOM)")
     assert "SDG indicator 10.7.3" in source["authority"]
-    assert source["license_url"] == "http://creativecommons.org/licenses/by/3.0/igo/legalcode"
+    assert source["license_url"] == "https://creativecommons.org/licenses/by/3.0/igo/legalcode"
     assert "CC BY-IGO 3.0 / CC BY 4.0" in source["attribution"]
     assert source["requirements"] == {"duckdb_extensions": ["httpfs"]}
     assert "auth" not in source
