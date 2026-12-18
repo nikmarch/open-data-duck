@@ -1,0 +1,138 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: istat.regional_trade
+name: Istat Italy foreign trade by region — exports and imports in euro by Italian region x CPA-Ateco 2007 section x partner country, annual 2020 onwards plus regional history 1991–2023 (SDMX)
+status: candidate
+source_type: other
+authority: Istat – Istituto Nazionale di Statistica (Italian National Institute of Statistics), Statistiche del commercio estero, published through the Istat SDMX REST web service (esploradati.istat.it)
+license_url: https://www.istat.it/en/legal-notice/
+attribution: 'Source: Istat, Statistiche del commercio estero (dataflows DF_DCSE_CPA_ATECO2007_COE_A_Q_CONJ_REG and DF_DCSE_CPA_AT2007_COE_OPT_A_REG_ALL_REG), https://esploradati.istat.it/, licensed under Creative Commons Attribution 4.0 (CC BY 4.0).'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: regional_trade
+  ref: odd.istat.latest.regional_trade
+  description: Istat SDMX dataflow DF_DCSE_CPA_ATECO2007_COE_A_Q_CONJ_REG read as CSV with the key A..EV+IV.N.ALL. (annual, all regions, both flows, all products, every partner). One row is one Italian region or autonomous province (REF_AREA) x flow (EV exports / IV imports) x partner country or area x year, with the value in euro; 22 areas x 286 partner codes x 2020 onwards (52,888 rows on 2026-12-18).
+  columns_hint:
+    FREQ: "Frequency; always 'A' (annual) in this facade."
+    REF_AREA: "Istat trade region code, NUTS-2010 style: ITC1 Piemonte, ITC4 Lombardia, ITD3 Veneto, ITD5 Emilia-Romagna, ITE4 Lazio, ITF3 Campania, ITDA Trentino-Alto Adige, ITD10 Bolzano, ITD20 Trento, and so on. Not NUTS-2021."
+    DATA_TYPE: "Flow: 'EV' export value or 'IV' import value."
+    ADJUSTMENT: "Adjustment code; always 'N' (not adjusted)."
+    CPA_ATECO2007_COE: "CPA-Ateco 2007 product section; always 'ALL' (total goods) in this facade."
+    PARTNER_COUNTRY: "Partner as an ISO 3166 alpha-2 code (for example 'US', 'DE', 'CN') or an aggregate code such as 'WORLD', 'EU27_2020', 'EXT_EU27_2020', 'EUR', 'ASI', 'OPEC'."
+    TIME_PERIOD: "Reference year as BIGINT, 2020 onwards."
+    OBS_VALUE: "Trade value in euro as BIGINT."
+    OBS_STATUS: "SDMX observation status flag; usually empty."
+  ask_for:
+  - Italian region (REF_AREA code)
+  - partner country or area
+  - flow (EV exports or IV imports)
+  - year range
+  warnings:
+  - "esploradati.istat.it answers HEAD with HTTP 405 and range GETs with HTTP 416; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement)."
+  - "The Istat SDMX service is slow: every query downloads the whole annual cube (about 52,900 rows, 25-45 s on 2026-12-18). Quarterly data (FREQ=Q, 214,012 rows, about 90 s) and per-section CPA-Ateco detail are in the same dataflow but are not exposed until ODD supports parameterized table arguments; read the SDMX URL directly with a narrower key for those."
+  - "ITDA (Trentino-Alto Adige) is the sum of ITD10 (Bolzano) and ITD20 (Trento). Drop ITDA, or drop ITD10 and ITD20, before summing regions."
+  - "PARTNER_COUNTRY mixes single countries with aggregates (WORLD, EU27_2020, EU28, EXT_EU27_2020, EUR, ASI, OPEC, ...). Filter to one level before summing partners."
+  - "The sum of regions is lower than Italy's national total because some trade is not assigned to a region (province diverse e non specificate); use eurostat.comext for national totals."
+  - "Region codes are Istat trade codes (NUTS-2010 style, ITD*, ITDA), not NUTS-2021 (ITH*, ITI*); joining to NUTS-2021 geometry needs a crosswalk."
+  - "The latest year and quarters are provisional and Istat revises them in place."
+  - "Overlap: eurostat.comext has Italy's national trade by CN8 x partner but no region of origin; douane.regional is the French analogue of this table."
+  - "Smoke sample on 2026-12-18: Lombardy (ITC4) exports in 2023 were 5,681,343,373 EUR to CN, 19,897,707,532 EUR to DE and 14,222,362,831 EUR to US."
+  validations:
+  - id: odd.istat.latest.regional_trade
+    description: Compare Lombardy's 2023 exports to China, Germany and the United States through direct httpfs read_csv_auto of the Istat SDMX CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT REF_AREA, DATA_TYPE, PARTNER_COUNTRY, TIME_PERIOD, OBS_VALUE
+      FROM read_csv_auto('https://esploradati.istat.it/SDMXWS/rest/data/IT1,DF_DCSE_CPA_ATECO2007_COE_A_Q_CONJ_REG,1.0/A..EV+IV.N.ALL.?format=csv', header = true)
+      WHERE REF_AREA = 'ITC4' AND DATA_TYPE = 'EV' AND PARTNER_COUNTRY IN ('CN', 'DE', 'US') AND TIME_PERIOD = 2023
+      ORDER BY PARTNER_COUNTRY
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT REF_AREA, DATA_TYPE, PARTNER_COUNTRY, TIME_PERIOD, OBS_VALUE
+      FROM odd.istat.latest.regional_trade
+      WHERE REF_AREA = 'ITC4' AND DATA_TYPE = 'EV' AND PARTNER_COUNTRY IN ('CN', 'DE', 'US') AND TIME_PERIOD = 2023
+      ORDER BY PARTNER_COUNTRY
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - PARTNER_COUNTRY
+    limit: 3
+- id: regional_trade_history
+  ref: odd.istat.latest.regional_trade_history
+  description: Istat SDMX dataflow DF_DCSE_CPA_AT2007_COE_OPT_A_REG_ALL_REG read as CSV with the key A..EV+IV.N.ALL.WORLD+EU27_2020+EXT_EU27_2020+US+CN+DE+FR+GB+ES+CH (annual regional history, total goods, world plus EU aggregates plus eight major partners). One row is one Italian region x flow (EV exports / IV imports) x partner x year, with the value in euro; 19 areas x 10 partners x 1991-2023.
+  columns_hint:
+    FREQ: "Frequency; always 'A' (annual)."
+    REF_AREA: "Istat trade region code (19 areas in this flow): ITC1 Piemonte, ITC4 Lombardia, ITD3 Veneto, ITF51 Basilicata, and so on. There is no Bolzano/Trento split in this flow."
+    DATA_TYPE: "Flow: 'EV' export value or 'IV' import value."
+    ADJUSTMENT: "Adjustment code; always 'N'."
+    CPA_ATECO2007_COE: "CPA-Ateco 2007 product section; always 'ALL' (total goods) in this facade."
+    PARTNER_COUNTRY: "One of WORLD, EU27_2020, EXT_EU27_2020, US, CN, DE, FR, GB, ES, CH in this facade."
+    TIME_PERIOD: "Reference year as BIGINT, 1991 to 2023."
+    OBS_VALUE: "Trade value in euro as DOUBLE (pre-2002 lira values converted to euro, so fractional cents appear)."
+  ask_for:
+  - Italian region (REF_AREA code)
+  - partner (world, EU, extra-EU or one of the eight facade countries)
+  - flow (EV exports or IV imports)
+  - year range
+  warnings:
+  - "esploradati.istat.it answers HEAD with HTTP 405 and range GETs with HTTP 416; run `SET force_download = true;` first."
+  - "The facade is a fixed bounded partner slice (WORLD, EU27_2020, EXT_EU27_2020, US, CN, DE, FR, GB, ES, CH) because the all-partner annual history is about 247,300 rows and takes about 90 s from the Istat SDMX service. Other partners and per-section CPA-Ateco detail are future work until ODD supports parameterized table arguments; read the SDMX URL directly with a narrower key for those."
+  - "This flow has 19 region codes, not the 22 of odd.istat.latest.regional_trade (no ITDA/ITD10/ITD20 split, Basilicata as ITF51), so do not stitch the two tables by region without checking the codes."
+  - "The 1991-2001 values are lira amounts converted to euro; they are nominal and not deflated."
+  - "Region codes are Istat trade codes (NUTS-2010 style), not NUTS-2021."
+  - "Smoke sample on 2026-12-18: Lombardy (ITC4) exports to the US were 1,877,420,527.1 EUR in 1991, 5,877,445,109 EUR in 2008 and 14,222,362,831 EUR in 2023."
+  validations:
+  - id: odd.istat.latest.regional_trade_history
+    description: Compare Lombardy's exports to the United States in 1991, 2008 and 2023 through direct httpfs read_csv_auto of the Istat SDMX CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT REF_AREA, DATA_TYPE, PARTNER_COUNTRY, TIME_PERIOD, OBS_VALUE
+      FROM read_csv_auto('https://esploradati.istat.it/SDMXWS/rest/data/IT1,DF_DCSE_CPA_AT2007_COE_OPT_A_REG_ALL_REG,1.0/A..EV+IV.N.ALL.WORLD+EU27_2020+EXT_EU27_2020+US+CN+DE+FR+GB+ES+CH?format=csv', header = true)
+      WHERE REF_AREA = 'ITC4' AND DATA_TYPE = 'EV' AND PARTNER_COUNTRY = 'US' AND TIME_PERIOD IN (1991, 2008, 2023)
+      ORDER BY TIME_PERIOD
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT REF_AREA, DATA_TYPE, PARTNER_COUNTRY, TIME_PERIOD, OBS_VALUE
+      FROM odd.istat.latest.regional_trade_history
+      WHERE REF_AREA = 'ITC4' AND DATA_TYPE = 'EV' AND PARTNER_COUNTRY = 'US' AND TIME_PERIOD IN (1991, 2008, 2023)
+      ORDER BY TIME_PERIOD
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - TIME_PERIOD
+    limit: 3
+release:
+  latest:
+    method: static-api-sample
+    url: https://esploradati.istat.it/SDMXWS/rest/data/IT1,DF_DCSE_CPA_ATECO2007_COE_A_Q_CONJ_REG,1.0/A..EV+IV.N.ALL.?format=csv
+discovery:
+  namespace: odd.istat.latest
+  # Istat SDMX REST (.Stat Suite NSI) CSV output. The server rejects HEAD and
+  # range requests, so readers need force_download; keys stay bounded because
+  # the service takes tens of seconds per request.
+  discover_sql: |
+    SELECT 'regional_trade' AS name,
+           'read_csv_auto' AS reader,
+           'https://esploradati.istat.it/SDMXWS/rest/data/IT1,DF_DCSE_CPA_ATECO2007_COE_A_Q_CONJ_REG,1.0/A..EV+IV.N.ALL.?format=csv' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options
+    UNION ALL
+    SELECT 'regional_trade_history' AS name,
+           'read_csv_auto' AS reader,
+           'https://esploradati.istat.it/SDMXWS/rest/data/IT1,DF_DCSE_CPA_AT2007_COE_OPT_A_REG_ALL_REG,1.0/A..EV+IV.N.ALL.WORLD+EU27_2020+EXT_EU27_2020+US+CN+DE+FR+GB+ES+CH?format=csv' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options
