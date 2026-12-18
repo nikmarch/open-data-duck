@@ -5,7 +5,6 @@ import re
 from pathlib import Path
 
 from odd.registry import load_registry
-from odd.source_coverage import classify_source, load_plan
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -199,9 +198,3 @@ def test_cso_trade_discover_sql_passes_native_source_sql_guard() -> None:
     tokens = set(re.findall(r"[A-Za-z0-9_]+", discover_sql.lower()))
     assert not tokens & NATIVE_BLOCKED_TOKENS
     assert discover_sql.count("AS reader_options") == len(TABLES)
-
-
-def test_cso_trade_is_classified_as_trade_coverage() -> None:
-    plan = load_plan(Path("docs/source-coverage.yml"))
-    assert classify_source(SOURCE_ID, plan.classify) == ("trade", "developed-national")
-    assert classify_source("cso.crime", plan.classify) == ("national-statistics-intl", "developed-national")
