@@ -1,0 +1,268 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: scb.trade
+name: Statistics Sweden (SCB) foreign trade in goods by trading partner and SITC commodity group (PxWebApi v2 tables TAB3195, TAB3196, TAB3197, TAB3198)
+status: candidate
+source_type: other
+authority: Statistics Sweden (SCB, Statistiska centralbyrån) — Foreign trade in goods statistics (product HA0201) disseminated through the Statistical Database PxWebApi v2; compiled from customs declarations (extra-EU) and the Intrastat survey (intra-EU)
+license_url: https://creativecommons.org/publicdomain/zero/1.0/
+attribution: 'Source: Statistics Sweden, Statistical Database tables TAB3195 / TAB3196 / TAB3197 / TAB3198 (Foreign trade in goods, CC0 1.0; attribution recommended, not required)'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: partner_annual
+  ref: odd.scb_trade.latest.partner_annual
+  description: SCB Statistical Database table TAB3195 (Imports and exports of goods, total values by trading partner, adjusted for non response) read as one full-table PxWebApi v2 CSV query. One row is one trading partner (TOT = world total plus 262 countries and territories) x one year from 1998, with imports of goods from the country of consignment and exports to the country of destination, total goods, in nominal SEK thousand. 7,364 rows for 1998 to 2025 on 2026-12-18.
+  columns_hint:
+    Handelspartner: 'Trading partner code as VARCHAR: TOT = world total; ISO-2-style country codes (DE, NO, US, CN, GB = United Kingdom); Eurostat geonomenclature specials LX = Belgium and Luxembourg (early years), XB = Canary Islands, XC = Ceuta, XL = Melilla, XK = Kosovo, XA/XO/XZ = American/Australian/New Zealand Oceania, XR = Polar regions, XP = West Bank/Gaza Strip, QU-QZ = countries not specified (intra-EU, third-country, commercial/military buckets), QP = high seas, QQ/QR/QS = stores and provisions.'
+    Tid: Year as VARCHAR (1998 onward).
+    HA0201J8: Imports of goods from countries of consignment, total values, SEK thousand (BIGINT); NULL where SCB writes '..'.
+    HA0201J9: Exports of goods to countries of destination, total values, SEK thousand (BIGINT); NULL where SCB writes '..'.
+  ask_for:
+  - trading partner (Handelspartner ISO-2-style code, or TOT for the world total)
+  - year or year range (Tid as a 4-digit string)
+  - flow (HA0201J8 imports or HA0201J9 exports)
+  warnings:
+  - TOT is already the world total; never sum across Handelspartner, filter on the partner you need.
+  - Values are nominal SEK thousand and are not inflation-adjusted or converted to another currency.
+  - Adjusted for non response means intra-EU figures include SCB estimates for firms under the Intrastat reporting threshold; from 2025 the dispatch threshold rose to SEK 12.0 million, so 2025 onward exports rely more on estimation.
+  - The latest year is revised in place with every monthly release; the facade always reads the current cube.
+  - GB is the whole United Kingdom; there is no separate Northern Ireland partner in SCB trade tables.
+  - "SCB writes '..' for cells with no value (45 cells on 2026-12-18, all small partners in 1998-1999); the facade reads it as NULL (nullstr), and without it the BIGINT cast fails."
+  - Measure columns keep SCB ContentsCode ids (HA0201J8, HA0201J9), as scb.statbank and ssb.statbank keep theirs; see columns_hint for meanings.
+  - The facade pins Tid as VARCHAR through an explicit columns schema; read_csv auto-sniffing types it BIGINT, so filter with string literals such as '2025'.
+  - PxWebApi allows 30 calls per 10 s per IP and 150,000 data cells per request; the full table is 263 x 2 x 28 = 14,728 cells, so one GET is enough.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - The endpoint answers HEAD with 405 Method Not Allowed; DuckDB read_csv still reads it with GET.
+  - 'Smoke sample on 2026-12-18 (DuckDB 2.0.0): 7,364 rows, 263 partners, Tid 1998-2025, about 2 s; 2025 imports/exports in SEK thousand were TOT 1,988,635,051/2,037,886,537, DE 315,670,354/200,801,101, NO 185,186,877/203,010,905, US 87,139,421/169,226,291, CN 103,639,740/65,499,584.'
+  validations:
+  - id: odd.scb_trade.latest.partner_annual
+    description: Compare total imports and exports with the world, Germany, Norway, the USA and China in 2000 and 2025 through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Handelspartner, Tid, HA0201J8, HA0201J9
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB3195/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BHandelspartner%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Handelspartner,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = '..',
+        columns = {'Handelspartner': 'VARCHAR', 'Tid': 'VARCHAR', 'HA0201J8': 'BIGINT', 'HA0201J9': 'BIGINT'}
+      )
+      WHERE Handelspartner IN ('TOT', 'DE', 'NO', 'US', 'CN') AND Tid IN ('2000', '2025')
+      ORDER BY Handelspartner, Tid
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Handelspartner, Tid, HA0201J8, HA0201J9
+      FROM odd.scb_trade.latest.partner_annual
+      WHERE Handelspartner IN ('TOT', 'DE', 'NO', 'US', 'CN') AND Tid IN ('2000', '2025')
+      ORDER BY Handelspartner, Tid
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - Handelspartner
+    - Tid
+    limit: 10
+- id: partner_monthly
+  ref: odd.scb_trade.latest.partner_monthly
+  description: SCB Statistical Database table TAB3196 (Imports and exports of goods, total values by trading partner, adjusted for non response, monthly) read as one PxWebApi v2 CSV query over the latest 280 months (valueCodes[Tid]=top(280)). One row is one trading partner (TOT plus 262 countries and territories) x one month, with total goods imports and exports in nominal SEK thousand. 73,640 rows for 2003M06 to 2026M09 on 2026-12-18.
+  columns_hint:
+    Handelspartner: Trading partner code as VARCHAR; same 263 members as partner_annual (TOT = world total, ISO-2-style codes, Eurostat geonomenclature specials such as QU-QZ, QP, QQ-QS).
+    Tid: Month as VARCHAR in SCB's YYYYMnn form, for example '2025M06'; string order equals chronological order.
+    HA0201G7: Imports of goods from countries of consignment, total values, SEK thousand (BIGINT); NULL where SCB writes '..'.
+    HA0201G8: Exports of goods to countries of destination, total values, SEK thousand (BIGINT); NULL where SCB writes '..'.
+  ask_for:
+  - trading partner (Handelspartner ISO-2-style code, or TOT for the world total)
+  - month range (Tid as YYYYMnn strings, for example '2025M01' to '2025M12')
+  - flow (HA0201G7 imports or HA0201G8 exports)
+  warnings:
+  - 'Rolling window: the full table (1998M01 onward, 181,470 cells) exceeds the 150,000-cell PxWebApi limit, so the facade requests top(280) months; the earliest month moves forward one month per release (2003M06 on 2026-12-18). For 1998-2003 use partner_annual or query the API with a narrower partner list.'
+  - TOT is already the world total; never sum across Handelspartner.
+  - Values are nominal SEK thousand, not seasonally adjusted and not inflation-adjusted.
+  - Adjusted for non response means intra-EU figures include SCB estimates for firms under the Intrastat threshold; recent months are provisional and revised in place, and the facade always reads the current cube.
+  - GB is the whole United Kingdom; there is no separate Northern Ireland partner.
+  - "SCB writes '..' for suppressed or missing cells; the facade reads it as NULL (nullstr). The 2026-12-18 extract had none, but keep the option because SCB uses '..' elsewhere in the database."
+  - Measure codes differ from the annual table (HA0201G7/G8 here, HA0201J8/J9 in partner_annual); do not reuse column names between the two.
+  - The facade pins Tid as VARCHAR through an explicit columns schema; filter with string literals such as '2025M06'.
+  - PxWebApi allows 30 calls per 10 s per IP and 150,000 data cells per request; 263 x 2 x 280 = 147,280 cells fits in one GET. Do not loop per partner.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - The endpoint answers HEAD with 405 Method Not Allowed; DuckDB read_csv still reads it with GET; the ~1.8 MB response takes about 7-13 s.
+  - 'Smoke sample on 2026-12-18 (DuckDB 2.0.0): 73,640 rows, 263 partners, Tid 2003M06-2026M09, 0 NULL cells; TOT 2025M01 imports/exports 168,862,768/179,845,425 and NO 2025M06 14,778,052/17,007,163 (SEK thousand).'
+  validations:
+  - id: odd.scb_trade.latest.partner_monthly
+    description: Compare total imports and exports with the world and Norway in 2025M01 and 2025M06 through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Handelspartner, Tid, HA0201G7, HA0201G8
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB3196/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BHandelspartner%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=top(280)&stub=Handelspartner,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = '..',
+        columns = {'Handelspartner': 'VARCHAR', 'Tid': 'VARCHAR', 'HA0201G7': 'BIGINT', 'HA0201G8': 'BIGINT'}
+      )
+      WHERE Handelspartner IN ('TOT', 'NO') AND Tid IN ('2025M01', '2025M06')
+      ORDER BY Handelspartner, Tid
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Handelspartner, Tid, HA0201G7, HA0201G8
+      FROM odd.scb_trade.latest.partner_monthly
+      WHERE Handelspartner IN ('TOT', 'NO') AND Tid IN ('2025M01', '2025M06')
+      ORDER BY Handelspartner, Tid
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - Handelspartner
+    - Tid
+    limit: 4
+- id: sitc1_partner_annual
+  ref: odd.scb_trade.latest.sitc1_partner_annual
+  description: SCB Statistical Database table TAB3197 (Imports and exports of goods by trading partner and commodity groups according to SITC rev3/rev4, not adjusted for non response, confidential data excluded, annual) read as one PxWebApi v2 CSV query using the 1-digit SITC valueset (codelist vs_VarugruppSITCrev3A) and years from 2000. One row is one trading partner (TOT plus 262 countries and territories) x one SITC section 0-9 x one year, with imports and exports in nominal SEK thousand. 68,380 rows for 2000 to 2025 on 2026-12-18.
+  columns_hint:
+    Handelspartner: Trading partner code as VARCHAR; same 263 members as partner_annual (TOT = world total, ISO-2-style codes, Eurostat geonomenclature specials).
+    VarugruppSITCrev3: 'SITC rev.3/rev.4 section as VARCHAR: 0 = food and live animals, 1 = beverages and tobacco, 2 = crude materials except fuels, 3 = mineral fuels and lubricants, 4 = animal and vegetable oils and fats, 5 = chemicals, 6 = manufactured goods classified by material, 7 = machinery and transport equipment, 8 = miscellaneous manufactured articles, 9 = goods not classified elsewhere.'
+    Tid: Year as VARCHAR (2000 onward).
+    HA0201CE: Imports of goods from country of consignment, SEK thousand (BIGINT); NULL where SCB writes '..'.
+    HA0201CG: Exports of goods to country of destination, SEK thousand (BIGINT); NULL where SCB writes '..'.
+  ask_for:
+  - trading partner (Handelspartner ISO-2-style code, or TOT for the world total)
+  - SITC section (VarugruppSITCrev3 '0' to '9')
+  - year or year range (Tid as a 4-digit string, 2000 onward)
+  - flow (HA0201CE imports or HA0201CG exports)
+  warnings:
+  - Not adjusted for non response and confidential cells excluded, so section sums are below the partner_annual totals (TOT 2025 sections sum to 1,902,603,395 imports vs 1,988,635,051 in partner_annual); do not reconcile across the two tables.
+  - TOT is already the world total; never sum across Handelspartner. Summing the ten sections for one partner gives that partner's unadjusted total.
+  - Values are nominal SEK thousand and are not inflation-adjusted.
+  - 'Years start at 2000 because 263 partners x 10 sections x 2 measures x 31 years exceeds the 150,000-cell PxWebApi limit; the facade requests valueCodes[Tid]=from(2000) (136,760 cells). 1995-1999 is available only by querying the API with a narrower partner list.'
+  - The metric-ton measures HA0201CD and HA0201CF exist in TAB3197 but are deliberately excluded to stay under the cell limit; use sitc2_total_monthly for tonnage.
+  - The full VarugruppSITCrev3 dimension has 4,344 codes down to 5 digits; the facade selects only the 10 sections through codelist vs_VarugruppSITCrev3A, so finer SITC detail needs a manual API query.
+  - The latest year is revised in place with every monthly release; the facade always reads the current cube.
+  - GB is the whole United Kingdom; there is no separate Northern Ireland partner.
+  - "SCB writes '..' for suppressed or missing cells; the facade reads it as NULL (nullstr). The 2026-12-18 extract had none, but keep the option because SCB uses '..' elsewhere in the database."
+  - The facade pins VarugruppSITCrev3 and Tid as VARCHAR through an explicit columns schema; read_csv auto-sniffing types both BIGINT, so filter with string literals such as '7' and '2025'.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - The endpoint answers HEAD with 405 Method Not Allowed; DuckDB read_csv still reads it with GET; the ~1.7 MB response takes about 6-11 s.
+  - 'Smoke sample on 2026-12-18 (DuckDB 2.0.0): 68,380 rows, 263 partners, 10 sections, Tid 2000-2025, 0 NULL cells; 2025 section 7 (machinery and transport) imports/exports were DE 157,965,982/61,118,166 and US 35,069,012/89,585,032, section 5 (chemicals) DE 44,189,019/38,551,691 (SEK thousand).'
+  validations:
+  - id: odd.scb_trade.latest.sitc1_partner_annual
+    description: Compare 2025 chemicals (5) and machinery (7) imports and exports with Germany and the USA through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Handelspartner, VarugruppSITCrev3, Tid, HA0201CE, HA0201CG
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB3197/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BHandelspartner%5D=%2A&codelist%5BVarugruppSITCrev3%5D=vs_VarugruppSITCrev3A&valueCodes%5BVarugruppSITCrev3%5D=%2A&valueCodes%5BContentsCode%5D=HA0201CE,HA0201CG&valueCodes%5BTid%5D=from(2000)&stub=Handelspartner,VarugruppSITCrev3,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = '..',
+        columns = {'Handelspartner': 'VARCHAR', 'VarugruppSITCrev3': 'VARCHAR', 'Tid': 'VARCHAR', 'HA0201CE': 'BIGINT', 'HA0201CG': 'BIGINT'}
+      )
+      WHERE Handelspartner IN ('DE', 'US') AND VarugruppSITCrev3 IN ('5', '7') AND Tid = '2025'
+      ORDER BY Handelspartner, VarugruppSITCrev3
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Handelspartner, VarugruppSITCrev3, Tid, HA0201CE, HA0201CG
+      FROM odd.scb_trade.latest.sitc1_partner_annual
+      WHERE Handelspartner IN ('DE', 'US') AND VarugruppSITCrev3 IN ('5', '7') AND Tid = '2025'
+      ORDER BY Handelspartner, VarugruppSITCrev3
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - Handelspartner
+    - VarugruppSITCrev3
+    limit: 4
+- id: sitc2_total_monthly
+  ref: odd.scb_trade.latest.sitc2_total_monthly
+  description: SCB Statistical Database table TAB3198 (Imports and exports of goods by trading partner and commodity groups according to SITC rev3/rev4, not adjusted for non response, confidential data excluded, monthly) read as one PxWebApi v2 CSV query for the world total (Handelspartner = TOT) using the 2-digit SITC valueset (codelist vs_VarugruppSITCrev3B). One row is Sweden's total trade x one SITC division (66 two-digit divisions) x one month from 1995M01, with imports and exports in both metric tons and nominal SEK thousand. 25,146 rows for 1995M01 to 2026M09 on 2026-12-18.
+  columns_hint:
+    Handelspartner: Trading partner code as VARCHAR; always TOT (world total) in this facade.
+    VarugruppSITCrev3: SITC rev.3/rev.4 two-digit division as VARCHAR with the leading zero kept ('00' to '97', 66 divisions, for example '54' = medicinal and pharmaceutical products, '78' = road vehicles, '33' = petroleum and petroleum products).
+    Tid: Month as VARCHAR in SCB's YYYYMnn form, for example '2025M06'; string order equals chronological order.
+    HA0201CI: Imports of goods from country of consignment, metric ton (BIGINT); NULL where SCB writes '..'.
+    HA0201CJ: Imports of goods from country of consignment, SEK thousand (BIGINT); NULL where SCB writes '..'.
+    HA0201CK: Exports of goods to country of destination, metric ton (BIGINT); NULL where SCB writes '..'.
+    HA0201CL: Exports of goods to country of destination, SEK thousand (BIGINT); NULL where SCB writes '..'.
+  ask_for:
+  - SITC division (VarugruppSITCrev3 two-digit string such as '54' or '78')
+  - month range (Tid as YYYYMnn strings, for example '2025M01' to '2025M12')
+  - measure (value in SEK thousand HA0201CJ/HA0201CL, or weight in metric tons HA0201CI/HA0201CK)
+  - flow (imports CI/CJ or exports CK/CL)
+  warnings:
+  - 'World total only: partner x SITC-2 x month would be 263 x 66 x 4 x 381 cells, far beyond the 150,000-cell PxWebApi limit. For one partner, replace valueCodes%5BHandelspartner%5D=TOT with the partner code (for example =DE) in the TAB3198 URL and read it with the same read_csv options; one partner is 66 x 4 x 381 = 100,584 cells.'
+  - Weights in metric tons are not comparable across divisions (a ton of pharmaceuticals and a ton of ore are different economic quantities); use them within one division or for unit values (SEK per ton) only.
+  - Not adjusted for non response and confidential cells excluded, so monthly division sums are below the partner_monthly TOT totals; do not reconcile across tables.
+  - Values are nominal SEK thousand, not seasonally adjusted and not inflation-adjusted; recent months are provisional and revised in place, and the facade always reads the current cube.
+  - The full VarugruppSITCrev3 dimension has 4,344 codes down to 5 digits (4- and 5-digit values from 2007 only); the facade selects only the 66 two-digit divisions through codelist vs_VarugruppSITCrev3B, so finer SITC detail needs a manual API query.
+  - "SCB writes '..' for suppressed or missing cells; the facade reads it as NULL (nullstr). The 2026-12-18 extract had none, but keep the option because SCB uses '..' elsewhere in the database."
+  - The facade pins VarugruppSITCrev3 and Tid as VARCHAR through an explicit columns schema; read_csv auto-sniffing types the division BIGINT and drops the leading zero of '00'-'09', so filter with string literals such as '54'.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - The endpoint answers HEAD with 405 Method Not Allowed; DuckDB read_csv still reads it with GET; the ~1.2 MB response takes about 8 s.
+  - 'Smoke sample on 2026-12-18 (DuckDB 2.0.0): 25,146 rows, 66 divisions, 381 months Tid 1995M01-2026M09, 0 NULL cells; 2025M06 imports/exports in SEK thousand were division 54 (pharma) 6,348,262/13,263,030 and division 78 (road vehicles) 18,834,963/24,016,673, with road vehicles weighing 148,660/165,179 metric tons.'
+  validations:
+  - id: odd.scb_trade.latest.sitc2_total_monthly
+    description: Compare pharmaceuticals (54) and road vehicles (78) imports and exports in tons and SEK thousand for 2025M01 and 2025M06 through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Handelspartner, VarugruppSITCrev3, Tid, HA0201CI, HA0201CJ, HA0201CK, HA0201CL
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB3198/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BHandelspartner%5D=TOT&codelist%5BVarugruppSITCrev3%5D=vs_VarugruppSITCrev3B&valueCodes%5BVarugruppSITCrev3%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Handelspartner,VarugruppSITCrev3,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = '..',
+        columns = {'Handelspartner': 'VARCHAR', 'VarugruppSITCrev3': 'VARCHAR', 'Tid': 'VARCHAR', 'HA0201CI': 'BIGINT', 'HA0201CJ': 'BIGINT', 'HA0201CK': 'BIGINT', 'HA0201CL': 'BIGINT'}
+      )
+      WHERE VarugruppSITCrev3 IN ('54', '78') AND Tid IN ('2025M01', '2025M06')
+      ORDER BY VarugruppSITCrev3, Tid
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Handelspartner, VarugruppSITCrev3, Tid, HA0201CI, HA0201CJ, HA0201CK, HA0201CL
+      FROM odd.scb_trade.latest.sitc2_total_monthly
+      WHERE VarugruppSITCrev3 IN ('54', '78') AND Tid IN ('2025M01', '2025M06')
+      ORDER BY VarugruppSITCrev3, Tid
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - VarugruppSITCrev3
+    - Tid
+    limit: 4
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://statistikdatabasen.scb.se/api/v2/tables/TAB3195/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BHandelspartner%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Handelspartner,Tid&heading=ContentsCode
+discovery:
+  namespace: odd.scb_trade.latest
+  discover_sql: |
+    SELECT 'partner_annual' AS name,
+           'read_csv' AS reader,
+           'https://statistikdatabasen.scb.se/api/v2/tables/TAB3195/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BHandelspartner%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Handelspartner,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":"..","columns":{"Handelspartner":"VARCHAR","Tid":"VARCHAR","HA0201J8":"BIGINT","HA0201J9":"BIGINT"}}' AS reader_options
+    UNION ALL
+    SELECT 'partner_monthly' AS name,
+           'read_csv' AS reader,
+           'https://statistikdatabasen.scb.se/api/v2/tables/TAB3196/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BHandelspartner%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=top(280)&stub=Handelspartner,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":"..","columns":{"Handelspartner":"VARCHAR","Tid":"VARCHAR","HA0201G7":"BIGINT","HA0201G8":"BIGINT"}}' AS reader_options
+    UNION ALL
+    SELECT 'sitc1_partner_annual' AS name,
+           'read_csv' AS reader,
+           'https://statistikdatabasen.scb.se/api/v2/tables/TAB3197/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BHandelspartner%5D=%2A&codelist%5BVarugruppSITCrev3%5D=vs_VarugruppSITCrev3A&valueCodes%5BVarugruppSITCrev3%5D=%2A&valueCodes%5BContentsCode%5D=HA0201CE,HA0201CG&valueCodes%5BTid%5D=from(2000)&stub=Handelspartner,VarugruppSITCrev3,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":"..","columns":{"Handelspartner":"VARCHAR","VarugruppSITCrev3":"VARCHAR","Tid":"VARCHAR","HA0201CE":"BIGINT","HA0201CG":"BIGINT"}}' AS reader_options
+    UNION ALL
+    SELECT 'sitc2_total_monthly' AS name,
+           'read_csv' AS reader,
+           'https://statistikdatabasen.scb.se/api/v2/tables/TAB3198/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BHandelspartner%5D=TOT&codelist%5BVarugruppSITCrev3%5D=vs_VarugruppSITCrev3B&valueCodes%5BVarugruppSITCrev3%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Handelspartner,VarugruppSITCrev3,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":"..","columns":{"Handelspartner":"VARCHAR","VarugruppSITCrev3":"VARCHAR","Tid":"VARCHAR","HA0201CI":"BIGINT","HA0201CJ":"BIGINT","HA0201CK":"BIGINT","HA0201CL":"BIGINT"}}' AS reader_options

@@ -1,0 +1,68 @@
+# name: test/sql/sources/scb_trade_network.test
+# description: scb.trade source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.scb_trade.latest.%'
+ORDER BY table_reference;
+----
+odd.scb_trade.latest.partner_annual	read_csv
+odd.scb_trade.latest.partner_monthly	read_csv
+odd.scb_trade.latest.sitc1_partner_annual	read_csv
+odd.scb_trade.latest.sitc2_total_monthly	read_csv
+
+# The explicit columns schema must keep Tid as VARCHAR (the sniffer would make it BIGINT)
+# and the SEK-thousand measures as integers in the small annual partner table.
+query TTT
+SELECT typeof(Handelspartner), typeof(Tid), typeof(HA0201J8)
+FROM odd.scb_trade.latest.partner_annual
+LIMIT 1;
+----
+VARCHAR	VARCHAR	BIGINT
+
+# New years get appended and the latest year is revised in place, so assert stable invariants.
+query I
+SELECT min(Tid) = '1998'
+   AND max(Tid) >= '2025'
+   AND count(DISTINCT Handelspartner) = 263
+   AND count(*) FILTER (WHERE Handelspartner = 'TOT') = count(DISTINCT Tid)
+FROM odd.scb_trade.latest.partner_annual;
+----
+true
+
+# 2000 is final; pin Sweden's total trade with Germany and the world.
+query TTII
+SELECT Handelspartner, Tid, HA0201J8, HA0201J9
+FROM odd.scb_trade.latest.partner_annual
+WHERE Handelspartner IN ('TOT', 'DE') AND Tid = '2000'
+ORDER BY Handelspartner;
+----
+DE	2000	118068250	87766353
+TOT	2000	672411917	804055527
+
+# The SITC-2 world-total cube must keep the leading zero on division '00' and expose
+# the four value/weight measures; 1995M01 is the fixed start of the full-history query.
+query I
+SELECT min(Tid) = '1995M01'
+   AND max(Tid) >= '2026M09'
+   AND count(DISTINCT VarugruppSITCrev3) = 66
+   AND min(VarugruppSITCrev3) = '00'
+   AND bool_and(Handelspartner = 'TOT')
+FROM odd.scb_trade.latest.sitc2_total_monthly;
+----
+true
+
+query TTTT
+SELECT typeof(VarugruppSITCrev3), typeof(Tid), typeof(HA0201CI), typeof(HA0201CL)
+FROM odd.scb_trade.latest.sitc2_total_monthly
+LIMIT 1;
+----
+VARCHAR	VARCHAR	BIGINT	BIGINT
