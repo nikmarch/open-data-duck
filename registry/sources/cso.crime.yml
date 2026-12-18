@@ -1,0 +1,133 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cso.crime
+name: CSO Ireland recorded crime incidents (Garda station annual CJA11, Garda division quarterly CJQ06)
+status: candidate
+source_type: other
+authority: Central Statistics Office Ireland (CSO) — PxStat open data dissemination database (data.cso.ie), from Garda Síochána PULSE data
+license_url: https://www.cso.ie/en/aboutus/whoweare/copyrightpolicy/
+attribution: 'Source: Central Statistics Office Ireland, PxStat table CJA11 / CJQ06 (Recorded crime incidents), licensed under Creative Commons Attribution 4.0 (CC BY 4.0). CSO publishes these as Statistics Under Reservation. The CSO logo is not covered by the licence.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: station_annual
+  ref: odd.cso_crime.latest.station_annual
+  description: CSO PxStat cube CJA11 (Recorded crime incidents, New Garda Operating Model) as CSV from the PxStat RESTful ReadDataset API. One row is one Garda station x ICCS offence group x year with the number of recorded crime incidents; 564 stations x 14 offence groups x 2003-2025 (181,608 rows on 2026-12-18). CSO publishes these figures as Statistics Under Reservation.
+  columns_hint:
+    STATISTIC: PxStat statistic code; always CJA11C01 in this table.
+    Statistic Label: Human-readable statistic label (Recorded crime incidents).
+    TLIST(A1): Year as BIGINT; same value as Year.
+    Year: Reference year as BIGINT, 2003 to the latest full year.
+    C03037V05454: Garda station code as BIGINT (for example 61202 for Pearse Street); join and filter on this, not on the label.
+    Garda Station: Station label with station name, Garda division and code in one string, for example 'Pearse Street, D.M.R. South Central Division (61202)'.
+    C02480V03003: Two-digit ICCS offence group code as VARCHAR ('03' to '16').
+    Type of Offence: Offence group label such as 'Burglary and related offences (07)'.
+    UNIT: Unit label, always 'Number'.
+    VALUE: Recorded crime incidents as BIGINT; NULL where CSO does not publish a value.
+  ask_for:
+  - Garda station (C03037V05454 code) or division named in the Garda Station label
+  - offence group (C02480V03003, '03' to '16')
+  - year range
+  warnings:
+  - Column names contain spaces and parentheses and CSO-internal dimension codes such as C03037V05454; double-quote them in SQL.
+  - Counts are incidents, not rates; there is no population column.
+  - 'Fraud (offence group 09): from Q3 2023 CSO counts only incidents reported by the public because of a financial-institution reporting backlog, so fraud is not comparable across 2023.'
+  - Station labels were rewritten to the New Garda Operating Model divisions; filter and join on the station code C03037V05454, not the label string.
+  - 1,692 VALUE cells are NULL (not published).
+  - Statistics Under Reservation; CSO revises figures in place each release and the facade always reads the current cube.
+  - The PxStat API answers HEAD with content-length 0 and ignores Range, so every read downloads the full ~20 MB cube (about 5-7 s on 2026-12-18).
+  - 'Smoke sample on 2026-12-18: 181,608 rows and 10 columns; Pearse Street (61202) in 2022 had 824 incidents in group 03, 121 in 04, 3 in 05, 214 in 06 and 362 in 07.'
+  validations:
+  - id: odd.cso_crime.latest.station_annual
+    description: Compare five 2022 offence-group counts for Pearse Street Garda station through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "Year", "C03037V05454", "Garda Station", "C02480V03003", "Type of Offence", "VALUE"
+      FROM read_csv_auto('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/CJA11/CSV/1.0/en', header = true)
+      WHERE "C03037V05454" = 61202 AND "Year" = 2022
+      ORDER BY "C02480V03003"
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "Year", "C03037V05454", "Garda Station", "C02480V03003", "Type of Offence", "VALUE"
+      FROM odd.cso_crime.latest.station_annual
+      WHERE "C03037V05454" = 61202 AND "Year" = 2022
+      ORDER BY "C02480V03003"
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - C02480V03003
+    limit: 5
+- id: division_quarterly
+  ref: odd.cso_crime.latest.division_quarterly
+  description: CSO PxStat cube CJQ06 (Recorded crime incidents, archived) as CSV from the PxStat RESTful ReadDataset API. One row is one Garda division (old 28-division structure) x offence category x quarter with the number of recorded crime incidents; 28 divisions x 85 offence categories x 2003 Q1-2025 Q4 (218,960 rows on 2026-12-18). CSO publishes these figures as Statistics Under Reservation.
+  columns_hint:
+    STATISTIC: PxStat statistic code; always CJQ06 in this table.
+    Statistic Label: Human-readable statistic label (Recorded crime incidents).
+    TLIST(Q1): Quarter as a YYYYQ BIGINT, for example 20244; use it for ordering and range filters.
+    Quarter: Quarter label such as '2024Q4'.
+    C02481V03160: Garda division code as BIGINT (for example 61 for D.M.R. South Central).
+    Garda Division: Division label such as 'D.M.R. South Central Garda Division'.
+    C02480V03003: ICCS offence code as VARCHAR; 2 digits = offence group, 3 digits = subgroup, 4 digits = detailed offence, plus '0412_13' for intoxicated driving.
+    Type of Offence: Offence label such as 'Murder (0111)'.
+    UNIT: Unit label, always 'Number'.
+    VALUE: Recorded crime incidents as BIGINT; NULL where CSO does not publish a value.
+  ask_for:
+  - Garda division (C02481V03160 code)
+  - offence code (C02480V03003) at one hierarchy level
+  - quarter range as TLIST(Q1) values
+  warnings:
+  - The offence column mixes hierarchy levels (2-digit groups, 3-digit subgroups, 4-digit detailed offences); never sum across levels, filter on length("C02480V03003") first.
+  - CJQ06 is a frozen archive table on the old 28-division structure and ends at 2025 Q4; CSO's replacement CJQ10 (new division model) only has values from 2025 Q1.
+  - 'Fraud (offence group 09): from Q3 2023 CSO counts only incidents reported by the public because of a financial-institution reporting backlog, so fraud is not comparable across 2023.'
+  - Counts are incidents, not rates; there is no population column.
+  - Column names contain spaces and parentheses and CSO-internal dimension codes; double-quote them in SQL.
+  - Statistics Under Reservation; the archived cube could be withdrawn by CSO later.
+  - The PxStat API answers HEAD with content-length 0 and ignores Range, so every read downloads the full ~33 MB cube (about 5 s on 2026-12-18).
+  - 'Smoke sample on 2026-12-18: 218,960 rows and 10 columns; D.M.R. South Central (61) in 2024Q4 had 0 incidents for codes 01, 0111, 0112, 0113 and 012.'
+  validations:
+  - id: odd.cso_crime.latest.division_quarterly
+    description: Compare five 2024Q4 homicide-related counts for D.M.R. South Central Garda division through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "TLIST(Q1)", "Quarter", "C02481V03160", "Garda Division", "C02480V03003", "Type of Offence", "VALUE"
+      FROM read_csv_auto('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/CJQ06/CSV/1.0/en', header = true)
+      WHERE "C02481V03160" = 61 AND "TLIST(Q1)" = 20244
+      ORDER BY "C02480V03003"
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "TLIST(Q1)", "Quarter", "C02481V03160", "Garda Division", "C02480V03003", "Type of Offence", "VALUE"
+      FROM odd.cso_crime.latest.division_quarterly
+      WHERE "C02481V03160" = 61 AND "TLIST(Q1)" = 20244
+      ORDER BY "C02480V03003"
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - C02480V03003
+    limit: 5
+release:
+  latest:
+    method: static-pxstat-restful-csv
+    url: https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/CJA11/CSV/1.0/en
+discovery:
+  namespace: odd.cso_crime.latest
+  discover_sql: |
+    SELECT 'station_annual' AS name,
+           'read_csv_auto' AS reader,
+           'https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/CJA11/CSV/1.0/en' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options
+    UNION ALL
+    SELECT 'division_quarterly' AS name,
+           'read_csv_auto' AS reader,
+           'https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/CJQ06/CSV/1.0/en' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options

@@ -1,0 +1,136 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: eurostat.crime
+name: Eurostat police-recorded offences by ICCS category (crim_gen_reg regional, crim_off_cat national)
+status: candidate
+source_type: other
+authority: Eurostat / European Commission (crime and criminal justice statistics, joint Eurostat-UNODC data collection from national police and justice authorities)
+license_url: https://ec.europa.eu/eurostat/en/help/copyright-notice
+attribution: "Source: Eurostat, Recorded offences by offence category - police data (crim_gen_reg, crim_off_cat), ICCS classification, reused under CC BY 4.0 per Commission Decision 2011/833/EU; cite the dataset code, selected dimensions, access date, and any changes made."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: crime_regional
+  ref: odd.eurostat_crime.latest.crime_regional
+  description: Eurostat SDMX-CSV fixed sample of police-recorded offences by NUTS region (crim_gen_reg). One row is one ICCS offence x unit (count or rate per 100,000 inhabitants) x NUTS region x year. The full dataset covers 7 headline offences for 1,451 NUTS-3 regions plus NUTS 0/1/2 rollups in 35 European countries, annual 2008-2024, about 300k values. The fixed sample is intentional homicide (ICCS0101) counts and rates in Berlin (DE300), Madrid (ES300), Paris (FR101) and Roma (ITI43), 2023 (8 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:CRIM_GEN_REG(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form (for example 29/06/26 23:00:00 is 29 June 2026); kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual).
+    unit: Unit code; NR = number of offences, P_HTHAB = offences per 100,000 inhabitants.
+    iccs: ICCS offence code; ICCS0101 intentional homicide, ICCS02011 assault, ICCS0401 robbery, ICCS0501 burglary, ICCS05012 burglary of private residential premises, ICCS0502 theft, ICCS050211 theft of a motorized land vehicle.
+    geo: NUTS region code; 2 characters = country (Greece is EL), 3 = NUTS-1, 4 = NUTS-2, 5 = NUTS-3 (for example DE300 Berlin).
+    time_period: Year as text (YYYY).
+    obs_value: Observation value as DOUBLE; a count when unit is NR, a rate per 100,000 inhabitants when unit is P_HTHAB. NULL when obs_flag is m.
+    obs_flag: Observation flag; m = missing (obs_value NULL, a handful of rows), empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - offence as an ICCS code (ICCS0101 homicide, ICCS02011 assault, ICCS0401 robbery, ICCS0501 burglary, ICCS0502 theft)
+  - unit (NR number of offences or P_HTHAB per 100,000 inhabitants)
+  - countries or NUTS regions (NUTS codes such as DE300, FR101, or a country code such as PL)
+  - year range as startPeriod / endPeriod (YYYY, 2008 onward)
+  warnings:
+  - The SDMX key for crim_gen_reg is freq.unit.iccs.geo (for example A.NR.ICCS0101.DE300); join several codes in one slot with + and leave a slot empty for all values of that dimension.
+  - NR and P_HTHAB share obs_value. Always filter unit and never sum counts with rates.
+  - Coverage differs by country. NUTS-3 series start between 2008 and 2018 (for example DE 2012+, FR 2016+, PL 2013+, HR and EE 2018+), and CY, LI, LU and ME stop at 2022.
+  - Recording rules (counting units and legal definitions) differ by country. Eurostat warns against ranking countries on totals; rates and trends within one country are safer.
+  - NUTS codes follow the current NUTS version; some older regions are recoded. Small rural NUTS-3 regions can swing a lot from year to year.
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column VARCHAR.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result.
+  - The facade is a fixed sample (ICCS0101 x NR/P_HTHAB x DE300/ES300/FR101/ITI43, 2023) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read, or the full gzip bulk file with &compressed=true.
+  - 'Smoke sample: 8 rows on 2026-12-17; 2023 intentional homicides count / per 100k: Berlin 45 / 1.24, Madrid 33 / 0.48, Paris 23 / 1.09, Roma 26 / 0.62.'
+  validations:
+  - id: odd.eurostat_crime.latest.crime_regional
+    description: Compare the fixed regional homicide sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - geo
+    - unit
+    limit: 8
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, iccs, unit, time_period, obs_value
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/crim_gen_reg/A.NR+P_HTHAB.ICCS0101.DE300+ES300+FR101+ITI43?startPeriod=2023&endPeriod=2023&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'unit': 'VARCHAR', 'iccs': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, unit
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, iccs, unit, time_period, obs_value
+      FROM odd.eurostat_crime.latest.crime_regional
+      ORDER BY geo, unit
+      LIMIT 8;
+- id: offences_by_category
+  ref: odd.eurostat_crime.latest.offences_by_category
+  description: Eurostat SDMX-CSV fixed sample of national police-recorded offences by ICCS category (crim_off_cat). One row is one ICCS offence category x unit (count or rate per 100,000 inhabitants) x country x year. The full dataset covers 25 ICCS categories for 41 European countries, annual 2008-2024, about 21k values. The fixed sample is intentional homicide (ICCS0101) and robbery (ICCS0401) counts in Germany, France, Italy and Spain, 2023 (8 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:CRIM_OFF_CAT(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual).
+    iccs: ICCS offence code; adds sexual violence, rape and sexual assault, kidnapping, fraud, corruption, money laundering, participation in an organized criminal group, drug offences, child pornography and cybercrime categories (ICCS0301 to ICCS1004) to the headline offences.
+    unit: Unit code; NR = number of offences, P_HTHAB = offences per 100,000 inhabitants.
+    geo: Country code (ISO-2 style; Greece is EL, Kosovo is XK). The United Kingdom is split into UKC-L (England and Wales), UKM (Scotland) and UKN (Northern Ireland).
+    time_period: Year as text (YYYY).
+    obs_value: Observation value as DOUBLE; a count when unit is NR, a rate per 100,000 inhabitants when unit is P_HTHAB.
+    obs_flag: Observation flag; empty in the current release, kept for future provisional or estimated markers.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - offence category as an ICCS code (for example ICCS0101 homicide, ICCS0301 sexual violence, ICCS0701 fraud, ICCS0601 drug offences)
+  - unit (NR number of offences or P_HTHAB per 100,000 inhabitants)
+  - countries (country codes such as DE, FR, PL, NO, TR)
+  - year range as startPeriod / endPeriod (YYYY, 2008 onward)
+  warnings:
+  - The SDMX key for crim_off_cat is freq.iccs.unit.geo (for example A.ICCS0101.NR.DE), a different dimension order from crim_gen_reg; the facade columns follow that raw order.
+  - NR and P_HTHAB share obs_value. Always filter unit and never sum counts with rates.
+  - Recording rules (counting units and legal definitions) differ by country. Eurostat warns against ranking countries on totals; rates and trends within one country are safer.
+  - Not every country reports every ICCS category or year; missing combinations are absent rows, not zeros.
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column VARCHAR.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result.
+  - The facade is a fixed sample (ICCS0101/ICCS0401 x NR x DE/FR/IT/ES, 2023) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 8 rows on 2026-12-17; 2023 homicides DE 661, FR 887, ES 333, IT 338; robberies DE 44857, FR 62934, ES 64711, IT 28710.'
+  validations:
+  - id: odd.eurostat_crime.latest.offences_by_category
+    description: Compare the fixed national homicide and robbery sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - geo
+    - iccs
+    limit: 8
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, iccs, unit, time_period, obs_value
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/crim_off_cat/A.ICCS0101+ICCS0401.NR.DE+FR+IT+ES?startPeriod=2023&endPeriod=2023&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'iccs': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, iccs
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, iccs, unit, time_period, obs_value
+      FROM odd.eurostat_crime.latest.offences_by_category
+      ORDER BY geo, iccs
+      LIMIT 8;
+release:
+  latest:
+    method: static-sdmx-api-csv-sample
+    url: https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/crim_gen_reg/A.NR+P_HTHAB.ICCS0101.DE300+ES300+FR101+ITI43?startPeriod=2023&endPeriod=2023&format=SDMX-CSV
+discovery:
+  namespace: odd.eurostat_crime.latest
+  discover_sql: |
+    SELECT 'crime_regional' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/crim_gen_reg/A.NR+P_HTHAB.ICCS0101.DE300+ES300+FR101+ITI43?startPeriod=2023&endPeriod=2023&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","unit":"VARCHAR","iccs":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'offences_by_category' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/crim_off_cat/A.ICCS0101+ICCS0401.NR.DE+FR+IT+ES?startPeriod=2023&endPeriod=2023&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","iccs":"VARCHAR","unit":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options;

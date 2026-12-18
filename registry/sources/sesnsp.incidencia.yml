@@ -1,0 +1,214 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: sesnsp.incidencia
+name: Mexico SESNSP incidencia delictiva del fuero común - monthly police-reported crimes by state (2015-present) and municipality (2026-present)
+status: candidate
+source_type: other
+authority: Secretariado Ejecutivo del Sistema Nacional de Seguridad Pública (SESNSP), Government of Mexico - official national crime statistics compiled from the investigation files (carpetas de investigación) opened by the 32 state prosecutors' offices; published on gob.mx and catalogued on datos.gob.mx
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Secretariado Ejecutivo del Sistema Nacional de Seguridad Pública (SESNSP), Incidencia delictiva del fuero común, CC BY 4.0. Changes: ODD renames columns to snake_case and zero-pads state and municipality codes."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: delitos_estatal
+  ref: odd.sesnsp.latest.delitos_estatal
+  rows_estimate: 34496
+  rows_as_of: '2026-12-18'
+  rows_basis: full
+  description: "Mexican police-reported crimes (fuero común) by state, 2015-2025 methodology, from the SESNSP file Estatal-Delitos-2015-2025. One row is one year x state x offence (bien jurídico > tipo > subtipo > modalidad), with the number of investigation files (carpetas de investigación) opened in each month as 12 wide columns enero-diciembre. 34,496 rows, 32 states, 2015-2025, 55 offence subtypes, 59 modalities."
+  columns_hint:
+    anio: "Calendar year as INTEGER, 2015-2025."
+    clave_ent: "2-digit INEGI state code as VARCHAR, zero-padded by ODD ('01' Aguascalientes, '09' Ciudad de México, '25' Sinaloa)."
+    entidad: "State name in Spanish, for example 'Ciudad de México', 'Veracruz de Ignacio de la Llave'."
+    bien_juridico: "Legal interest affected, the top of the offence hierarchy, for example 'La vida y la Integridad corporal', 'El patrimonio'."
+    tipo_delito: "Offence type, for example 'Homicidio', 'Robo', 'Lesiones'."
+    subtipo_delito: "Offence subtype, for example 'Homicidio doloso', 'Feminicidio', 'Robo a transeúnte en vía pública'."
+    modalidad: "Modality, for example 'Con arma de fuego', 'Con violencia'; use it to split a subtype, never to filter it out."
+    enero: "Investigation files opened in January (BIGINT); one column per month continues through diciembre."
+    diciembre: "Investigation files opened in December (BIGINT)."
+  ask_for:
+  - state (name or 2-digit INEGI code)
+  - offence subtype (for example Homicidio doloso, Feminicidio, Extorsión)
+  - year(s) and month(s)
+  warnings:
+  - "Months are 12 wide columns (enero ... diciembre). For an annual total add them; for a monthly series UNPIVOT them."
+  - "Counts are investigation files opened, not victims; one file can cover several victims. The SESNSP victims files (with sex and age band) are not exposed yet because their ZIP member names are not UTF-8 and community zipfs cannot open them."
+  - "Methodology break: this table stops at 2025. From 2026 SESNSP uses the new RNID offence catalogue (delitos_estatal_2026, 79 subtypes instead of 55). Do not union the two blindly; SESNSP publishes a comparability note."
+  - "Data are revised retroactively every month, so past months can change between reads."
+  - "Each SESNSP monthly refresh (around the 20th) re-uploads the ZIPs on SharePoint. ODD globs the member name (it carries the cut month, for example _oct2026), but if SESNSP issues new share links the facade must be updated."
+  - "Each query downloads the whole 0.5 MB ZIP (about 5-10 s)."
+  - "zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  validations:
+  - id: odd.sesnsp.latest.delitos_estatal
+    description: Compare national intentional homicide investigation files (Homicidio doloso) per year for 2023-2025 through a direct zipfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT "Año" AS anio,
+             sum(Enero + Febrero + Marzo + Abril + Mayo + Junio + Julio + Agosto + Septiembre + Octubre + Noviembre + Diciembre) AS homicidios_dolosos
+      FROM read_csv('zip://https://sspcgob-my.sharepoint.com/personal/cni_sspc_gob_mx/_layouts/15/download.aspx?share=IQBfCWBy6I_sSbT6zeQdZvGnAcoyxjlWCljbFWtdTXk0iIY&file=x.zip/*.csv', encoding = 'latin-1')
+      WHERE "Subtipo de delito" = 'Homicidio doloso' AND "Año" BETWEEN 2023 AND 2025
+      GROUP BY 1
+      ORDER BY 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT anio,
+             sum(enero + febrero + marzo + abril + mayo + junio + julio + agosto + septiembre + octubre + noviembre + diciembre) AS homicidios_dolosos
+      FROM odd.sesnsp.latest.delitos_estatal
+      WHERE subtipo_delito = 'Homicidio doloso' AND anio BETWEEN 2023 AND 2025
+      GROUP BY 1
+      ORDER BY 1;
+    compare: exact
+    order_by:
+    - anio
+    limit: 3
+- id: delitos_estatal_2026
+  ref: odd.sesnsp.latest.delitos_estatal_2026
+  rows_estimate: 3648
+  rows_as_of: '2026-12-18'
+  rows_basis: full
+  description: "Mexican police-reported crimes (fuero común) by state for the current year under the 2026 RNID methodology, from the SESNSP file RNID-Delitos_Estatal-2026. One row is one year x state x offence (bien jurídico > tipo > subtipo > modalidad), with investigation files opened in each month as 12 wide columns enero-diciembre. 3,648 rows, 32 states, 79 offence subtypes, 63 modalities."
+  columns_hint:
+    anio: "Calendar year as INTEGER (2026)."
+    clave_ent: "2-digit INEGI state code as VARCHAR ('01' ... '32')."
+    entidad: "State name in Spanish."
+    bien_juridico: "Legal interest affected (top of the offence hierarchy)."
+    tipo_delito: "Offence type, for example 'Homicidio', 'Robo', 'Extorsión'."
+    subtipo_delito: "Offence subtype under the RNID catalogue, for example 'Homicidio doloso', 'Tentativa de homicidio doloso', 'Extorsión presencial'."
+    modalidad: "Modality, for example 'Con arma de fuego'."
+    enero: "Investigation files opened in January (BIGINT); one column per month continues through diciembre."
+    diciembre: "Investigation files opened in December (BIGINT); 0 until the month has been published."
+  ask_for:
+  - state (name or 2-digit INEGI code)
+  - offence subtype
+  - month(s)
+  warnings:
+  - "Months not yet published are 0, not NULL. Check the latest cut month (in the source file name, for example _oct2026) before reading a zero as no crime."
+  - "New RNID catalogue from 2026 (79 subtypes, for example extortion and attempted homicide split out). Not directly comparable with delitos_estatal (2015-2025); SESNSP publishes a comparability note."
+  - "Overlap: delitos_municipal_2026 has the same counts by municipality and adds up to this table (12,389 intentional homicide files in January-October 2026 in both)."
+  - "Data are revised retroactively every month. Each monthly refresh re-uploads the ZIP; if SESNSP issues new share links the facade must be updated."
+  - "zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  validations:
+  - id: odd.sesnsp.latest.delitos_estatal_2026
+    description: Compare the five states with the most intentional homicide investigation files in January 2026 through a direct zipfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT Clave_Ent AS clave_ent, Entidad AS entidad, sum(Enero) AS enero
+      FROM read_csv('zip://https://sspcgob-my.sharepoint.com/personal/cni_sspc_gob_mx/_layouts/15/download.aspx?share=IQD-Db0pnC0iRIETf72wSrfJAQ22dOZ-Tfwpk5BpmNz3S9E&file=x.zip/*.csv')
+      WHERE "Subtipo de delito" = 'Homicidio doloso'
+      GROUP BY 1, 2
+      ORDER BY enero DESC, clave_ent
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT clave_ent, entidad, sum(enero) AS enero
+      FROM odd.sesnsp.latest.delitos_estatal_2026
+      WHERE subtipo_delito = 'Homicidio doloso'
+      GROUP BY 1, 2
+      ORDER BY enero DESC, clave_ent
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - enero DESC
+    - clave_ent
+    limit: 5
+- id: delitos_municipal_2026
+  ref: odd.sesnsp.latest.delitos_municipal_2026
+  rows_estimate: 286140
+  rows_as_of: '2026-12-18'
+  rows_basis: full
+  description: "Mexican police-reported crimes (fuero común) by municipality for the current year under the 2026 RNID methodology, from the SESNSP file RNID-Delitos_Municipal-2026. One row is one year x municipality x offence (bien jurídico > tipo > subtipo > modalidad), with investigation files opened in each month as 12 wide columns enero-diciembre. 286,140 rows, 2,510 municipality codes (including one 'No especificado' bucket per state), 79 offence subtypes."
+  columns_hint:
+    anio: "Calendar year as INTEGER (2026)."
+    clave_ent: "2-digit INEGI state code as VARCHAR ('01' ... '32')."
+    entidad: "State name in Spanish."
+    cve_municipio: "5-digit INEGI municipality code (state + municipality) as VARCHAR, zero-padded by ODD, for example '25006' (Culiacán), '02004' (Tijuana). Joins to INEGI census ENTIDAD || MUN. Codes ending in 999 are 'No especificado'."
+    municipio: "Municipality name in Spanish; 'No especificado' for files whose municipality is unknown."
+    bien_juridico: "Legal interest affected (top of the offence hierarchy)."
+    tipo_delito: "Offence type."
+    subtipo_delito: "Offence subtype under the RNID catalogue, for example 'Homicidio doloso'."
+    modalidad: "Modality, for example 'Con arma de fuego'."
+    enero: "Investigation files opened in January (BIGINT); one column per month continues through diciembre."
+    diciembre: "Investigation files opened in December (BIGINT); 0 until the month has been published."
+  ask_for:
+  - state and municipality (name or 5-digit INEGI code)
+  - offence subtype
+  - month(s)
+  warnings:
+  - "Keep clave_ent and cve_municipio as VARCHAR; the leading zero is part of the INEGI code ('02004'). The source file stores the municipality code as a number; ODD zero-pads it to 5 digits."
+  - "Each state has a 'No especificado' bucket (cve_municipio ending in 999) for files with unknown municipality. Include it when adding municipalities up to a state total."
+  - "Months not yet published are 0, not NULL. Check the latest cut month before reading a zero as no crime."
+  - "Municipal coverage starts in 2026 (RNID methodology). The SESNSP municipal 2015-2025 history ZIP uses Deflate64 compression, which community zipfs cannot read, so it is not exposed."
+  - "Data are revised retroactively every month. Each monthly refresh re-uploads the ZIP; if SESNSP issues new share links the facade must be updated."
+  - "Each query downloads the whole 2.2 MB ZIP (44 MB CSV, about 15-30 s); filter on clave_ent or cve_municipio early."
+  - "zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  validations:
+  - id: odd.sesnsp.latest.delitos_municipal_2026
+    description: Compare January-March 2026 intentional homicide investigation files in Tijuana, Ciudad Juárez and Culiacán through a direct zipfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT lpad(CAST("Cve. Municipio" AS VARCHAR), 5, '0') AS cve_municipio, Municipio AS municipio,
+             sum(Enero + Febrero + Marzo) AS homicidios_t1
+      FROM read_csv('zip://https://sspcgob-my.sharepoint.com/personal/cni_sspc_gob_mx/_layouts/15/download.aspx?share=IQCILXOik4fkS60ulnYa_soUAWjpPy6K_BptP7ZYmtnIOjU&file=x.zip/*.csv')
+      WHERE "Subtipo de delito" = 'Homicidio doloso' AND "Cve. Municipio" IN (2004, 8037, 25006)
+      GROUP BY 1, 2
+      ORDER BY 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT cve_municipio, municipio, sum(enero + febrero + marzo) AS homicidios_t1
+      FROM odd.sesnsp.latest.delitos_municipal_2026
+      WHERE subtipo_delito = 'Homicidio doloso' AND cve_municipio IN ('02004', '08037', '25006')
+      GROUP BY 1, 2
+      ORDER BY 1;
+    compare: exact
+    order_by:
+    - cve_municipio
+    limit: 3
+release:
+  latest:
+    method: static-zip-member
+    url: https://www.gob.mx/sesnsp/acciones-y-programas/datos-abiertos-de-incidencia-delictiva
+discovery:
+  namespace: odd.sesnsp.latest
+  # SharePoint share links: the download.aspx form answers DuckDB httpfs (the
+  # :u:/g/ share URL returns 403), and zipfs only recognises the archive when
+  # the URL contains .zip, hence the dummy &file=x.zip. The member name carries
+  # the monthly cut (_oct2026), so it is globbed. The 2015-2025 file is
+  # Latin-1 with a numeric state code; the 2026 files are UTF-8 with a BOM.
+  # Explicit column types keep the codes as text so they can be zero-padded.
+  discover_sql: |
+    WITH files(name, share, encoding, municipal) AS (
+      VALUES ('delitos_estatal', 'IQBfCWBy6I_sSbT6zeQdZvGnAcoyxjlWCljbFWtdTXk0iIY', 'latin-1', false),
+             ('delitos_estatal_2026', 'IQD-Db0pnC0iRIETf72wSrfJAQ22dOZ-Tfwpk5BpmNz3S9E', 'utf-8', false),
+             ('delitos_municipal_2026', 'IQCILXOik4fkS60ulnYa_soUAWjpPy6K_BptP7ZYmtnIOjU', 'utf-8', true)
+    )
+    SELECT name,
+           'sql' AS reader,
+           'SELECT c00 AS anio, lpad(c01, 2, ''0'') AS clave_ent, c02 AS entidad, '
+           || CASE WHEN municipal THEN 'lpad(c03, 5, ''0'') AS cve_municipio, c04 AS municipio, ' ELSE '' END
+           || 'c05 AS bien_juridico, c06 AS tipo_delito, c07 AS subtipo_delito, c08 AS modalidad, '
+           || 'c09 AS enero, c10 AS febrero, c11 AS marzo, c12 AS abril, c13 AS mayo, c14 AS junio, '
+           || 'c15 AS julio, c16 AS agosto, c17 AS septiembre, c18 AS octubre, c19 AS noviembre, c20 AS diciembre '
+           || 'FROM read_csv(''zip://https://sspcgob-my.sharepoint.com/personal/cni_sspc_gob_mx/_layouts/15/download.aspx?share='
+           || share || '&file=x.zip/*.csv'', header = true, encoding = ''' || encoding || ''', columns = {'
+           || '''c00'': ''INTEGER'', ''c01'': ''VARCHAR'', ''c02'': ''VARCHAR'', '
+           || CASE WHEN municipal THEN '''c03'': ''VARCHAR'', ''c04'': ''VARCHAR'', ' ELSE '' END
+           || '''c05'': ''VARCHAR'', ''c06'': ''VARCHAR'', ''c07'': ''VARCHAR'', ''c08'': ''VARCHAR'', '
+           || '''c09'': ''BIGINT'', ''c10'': ''BIGINT'', ''c11'': ''BIGINT'', ''c12'': ''BIGINT'', ''c13'': ''BIGINT'', ''c14'': ''BIGINT'', '
+           || '''c15'': ''BIGINT'', ''c16'': ''BIGINT'', ''c17'': ''BIGINT'', ''c18'': ''BIGINT'', ''c19'': ''BIGINT'', ''c20'': ''BIGINT''})' AS path
+    FROM files
+    ORDER BY name;
