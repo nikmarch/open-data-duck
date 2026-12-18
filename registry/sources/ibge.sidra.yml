@@ -1,0 +1,130 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ibge.sidra
+name: IBGE SIDRA Brazil municipal population estimates (table 6579) and municipal GDP (table 5938) via the Agregados v3 JSON API
+status: candidate
+source_type: other
+authority: Instituto Brasileiro de Geografia e Estatística (IBGE), Brazilian federal government — SIDRA aggregate tables API (servicodados.ibge.gov.br/api/v3/agregados)
+license_url: https://dados.gov.br/dados/conjuntos-dados/xf-estimativas-de-populacao
+attribution: 'Source: IBGE, SIDRA table 6579 (Estimativas de População) / table 5938 (PIB dos Municípios). Brazilian federal open data (Lei 12.527/2011, Decreto 8.777/2016), free reuse including commercial use with IBGE cited as the source; give the table number, variable, period and access date, and note any transformation.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: population_estimates_municipality
+  ref: odd.ibge_sidra.latest.population_estimates_municipality
+  description: IBGE SIDRA table 6579 (Estimativas de População), variable 9324. One row is the estimated resident population (1 July reference date, the estimate sent to the TCU) of one Brazilian municipality in one year. The fixed facade holds the six most recent estimate years for all 5,571 municipalities.
+  columns_hint:
+    municipality_code: 7-digit IBGE municipality code as VARCHAR (for example 3550308 São Paulo); the first two digits are the state (UF) code. Join on this, never on the name.
+    municipality_name: 'Municipality name with state abbreviation, for example "São Paulo - SP". The format depends on the request (single-period requests return "São Paulo (SP)").'
+    year: Estimate year as VARCHAR (for example 2025).
+    resident_population: Estimated resident population (BIGINT, persons); NULL where IBGE publishes '...' (not applicable or suppressed).
+  ask_for:
+  - municipality (7-digit IBGE code or name)
+  - state (UF; the first two digits of the municipality code)
+  - year or years of interest
+  warnings:
+  - The facade requests periodos/-6, so it holds only the six most recent estimate years (2019-2021 and 2024-2026 as of the 2026 release) and moves forward each August when IBGE publishes a new estimate.
+  - 2022 and 2023 have no estimates because 2022 was a Census year; use SIDRA table 4714 for the 2022 Census count.
+  - Municipalities created after an estimate year (for example Boa Esperança do Norte - MT, 5101837) have NULL resident_population for earlier years, because IBGE publishes '...' for them.
+  - The facade is a fixed municipal sample until ODD supports parameterized table arguments; other SIDRA tables, variables, periods, or territorial levels (N1 Brazil, N3 state) need a direct read on servicodados.ibge.gov.br/api/v3/agregados/<table>/periodos/<periods>/variaveis/<variable>?localidades=<level>%5Ball%5D&view=flat.
+  - 'Direct reads: periodos/all at municipal level returns HTTP 500 (server-side size limit), so keep the period window bounded; keep the brackets in localidades percent-encoded (%5B, %5D); the raw view=flat array starts with a header row (filter NC = ''6'') and every value is VARCHAR.'
+  - Use servicodados.ibge.gov.br, not apisidra.ibge.gov.br/values; the apisidra host reports a 247-byte HEAD size and fails in DuckDB httpfs without force_download.
+  - 'Smoke sample on 2026-12-15 (DuckDB 2.0.0): 33,426 municipality rows, 5,571 municipalities, 4 NULL values; São Paulo (3550308) 2025 = 11,904,961, Rio de Janeiro (3304557) 2025 = 6,730,729.'
+  validations:
+  - id: odd.ibge_sidra.latest.population_estimates_municipality
+    description: Compare 2024-2025 population estimates for Rio de Janeiro, São Paulo, and Brasília through a direct httpfs read_json on the SIDRA Agregados v3 flat JSON endpoint and the ODD facade. Stable until 2024 drops out of the periodos/-6 window (about 2030).
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT D1C AS municipality_code, D2C AS year, TRY_CAST(V AS BIGINT) AS resident_population
+      FROM read_json(
+        'https://servicodados.ibge.gov.br/api/v3/agregados/6579/periodos/-6/variaveis/9324?localidades=N6%5Ball%5D&view=flat',
+        columns = {NC: 'VARCHAR', NN: 'VARCHAR', MC: 'VARCHAR', MN: 'VARCHAR', V: 'VARCHAR', D1C: 'VARCHAR', D1N: 'VARCHAR', D2C: 'VARCHAR', D2N: 'VARCHAR', D3C: 'VARCHAR', D3N: 'VARCHAR'}
+      )
+      WHERE NC = '6' AND D1C IN ('3304557', '3550308', '5300108') AND D2C IN ('2024', '2025')
+      ORDER BY municipality_code, year
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT municipality_code, year, resident_population
+      FROM odd.ibge_sidra.latest.population_estimates_municipality
+      WHERE municipality_code IN ('3304557', '3550308', '5300108') AND year IN ('2024', '2025')
+      ORDER BY municipality_code, year
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - municipality_code
+    - year
+    limit: 6
+- id: gdp_municipality
+  ref: odd.ibge_sidra.latest.gdp_municipality
+  description: IBGE SIDRA table 5938 (PIB dos Municípios), variable 37. One row is the gross domestic product at current prices, in thousands of BRL, of one Brazilian municipality in one year. The fixed facade holds the six most recent years (2018-2023 as of 2026; the series lags about two years).
+  columns_hint:
+    municipality_code: 7-digit IBGE municipality code as VARCHAR (for example 3550308 São Paulo); the first two digits are the state (UF) code. Join on this, never on the name.
+    municipality_name: 'Municipality name with state abbreviation, for example "São Paulo - SP". The format depends on the request.'
+    year: Reference year as VARCHAR (for example 2023).
+    gdp_brl_thousands: GDP at current prices (BIGINT) in thousands of BRL (unit Mil Reais); multiply by 1,000 for BRL. NULL where IBGE publishes '...'.
+  ask_for:
+  - municipality (7-digit IBGE code or name) or state (UF)
+  - year or years of interest
+  warnings:
+  - Values are nominal (current prices), in thousands of BRL, and not deflated.
+  - The facade requests periodos/-6, so it holds only the six most recent years and moves forward when IBGE publishes a new PIB dos Municípios release (usually December, about two years after the reference year).
+  - The facade exposes only variable 37 (total GDP). Gross value added by sector, taxes, and the other table 5938 variables need a direct read with variaveis/<id> on servicodados.ibge.gov.br/api/v3/agregados/5938.
+  - 'Direct reads: periodos/all at municipal level returns HTTP 500, so keep the period window bounded; keep the brackets in localidades percent-encoded (%5B, %5D); the raw view=flat array starts with a header row (filter NC = ''6'') and every value is VARCHAR.'
+  - 'Smoke sample on 2026-12-15 (DuckDB 2.0.0): 33,420 municipality rows, 5,570 municipalities, years 2018-2023; São Paulo (3550308) 2023 = 1,066,825,105 thousand BRL.'
+  validations:
+  - id: odd.ibge_sidra.latest.gdp_municipality
+    description: Compare 2022-2023 municipal GDP for Rio de Janeiro, São Paulo, and Brasília through a direct httpfs read_json on the SIDRA Agregados v3 flat JSON endpoint and the ODD facade. Stable until 2022 drops out of the periodos/-6 window.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT D1C AS municipality_code, D2C AS year, TRY_CAST(V AS BIGINT) AS gdp_brl_thousands
+      FROM read_json(
+        'https://servicodados.ibge.gov.br/api/v3/agregados/5938/periodos/-6/variaveis/37?localidades=N6%5Ball%5D&view=flat',
+        columns = {NC: 'VARCHAR', NN: 'VARCHAR', MC: 'VARCHAR', MN: 'VARCHAR', V: 'VARCHAR', D1C: 'VARCHAR', D1N: 'VARCHAR', D2C: 'VARCHAR', D2N: 'VARCHAR', D3C: 'VARCHAR', D3N: 'VARCHAR'}
+      )
+      WHERE NC = '6' AND D1C IN ('3304557', '3550308', '5300108') AND D2C IN ('2022', '2023')
+      ORDER BY municipality_code, year
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT municipality_code, year, gdp_brl_thousands
+      FROM odd.ibge_sidra.latest.gdp_municipality
+      WHERE municipality_code IN ('3304557', '3550308', '5300108') AND year IN ('2022', '2023')
+      ORDER BY municipality_code, year
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - municipality_code
+    - year
+    limit: 6
+release:
+  latest:
+    method: static-sidra-agregados-v3-flat-json
+    url: https://servicodados.ibge.gov.br/api/v3/agregados/6579/periodos/-6/variaveis/9324?localidades=N6%5Ball%5D&view=flat
+discovery:
+  namespace: odd.ibge_sidra.latest
+  discover_sql: |
+    SELECT 'population_estimates_municipality' AS name,
+           'sql' AS reader,
+           'SELECT D1C AS municipality_code,
+                   D1N AS municipality_name,
+                   D2C AS year,
+                   TRY_CAST(V AS BIGINT) AS resident_population
+            FROM read_json(''https://servicodados.ibge.gov.br/api/v3/agregados/6579/periodos/-6/variaveis/9324?localidades=N6%5Ball%5D&view=flat'',
+                           columns = {NC: ''VARCHAR'', V: ''VARCHAR'', D1C: ''VARCHAR'', D1N: ''VARCHAR'', D2C: ''VARCHAR''})
+            WHERE NC = ''6''' AS path
+    UNION ALL
+    SELECT 'gdp_municipality' AS name,
+           'sql' AS reader,
+           'SELECT D1C AS municipality_code,
+                   D1N AS municipality_name,
+                   D2C AS year,
+                   TRY_CAST(V AS BIGINT) AS gdp_brl_thousands
+            FROM read_json(''https://servicodados.ibge.gov.br/api/v3/agregados/5938/periodos/-6/variaveis/37?localidades=N6%5Ball%5D&view=flat'',
+                           columns = {NC: ''VARCHAR'', V: ''VARCHAR'', D1C: ''VARCHAR'', D1N: ''VARCHAR'', D2C: ''VARCHAR''})
+            WHERE NC = ''6''' AS path;
