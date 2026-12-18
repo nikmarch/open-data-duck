@@ -1,0 +1,164 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: singstat.trade
+name: Singapore merchandise trade by HS8 product and market, monthly domestic exports, re-exports and imports in value and quantity (Enterprise Singapore via SingStat Table Builder T010001/T010002)
+status: candidate
+source_type: other
+authority: Enterprise Singapore (data source), published by the Singapore Department of Statistics (DOS) through the SingStat Table Builder JSON API
+license_url: https://data.gov.sg/open-data-licence
+attribution: "Contains information from 'Merchandise Trade Value by Commodity and Market, Monthly' (T010001) and 'Merchandise Trade Volume by Commodity and Market, Monthly' (T010002), Enterprise Singapore / Department of Statistics Singapore, SingStat Table Builder, accessed on <date>, made available under the terms of the Singapore Open Data Licence version 1.0 (https://data.gov.sg/open-data-licence)"
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: trade_value
+  ref: odd.singstat.latest.trade_value
+  description: Singapore merchandise trade value from SingStat Table Builder T010001, as a fixed bounded sample (October 2025, market MALAYSIA, product search 8542 electronic integrated circuits, all four trade types; 48 rows). One row is one product node (HS2, HS4, HS6 or HS8 level) for one market, one trade type and one month, with the value in thousand SGD.
+  columns_hint:
+    hs2_product: "VARCHAR HS2 chapter as '<code> - <DESCRIPTION>', for example '85 - ELECTRICAL MACHINERY ...'; always set."
+    hs4_product: "VARCHAR HS4 heading as '<code> - <DESCRIPTION>'; NULL on HS2 subtotal rows."
+    hs6_product: "VARCHAR HS6 subheading as '<code> - <DESCRIPTION>'; NULL on HS2 and HS4 subtotal rows."
+    hs8_product: "VARCHAR AHTN 2022 HS8 line as '<code> - <DESCRIPTION> (<UNIT>)', for example '85423200 - MEMORIES (MIL)'; NULL on subtotal rows."
+    market: "VARCHAR partner market in upper case, for example 'MALAYSIA' or 'MAINLAND CHINA'; the API also has groupings such as 'WORLD', 'ASEAN' and 'EUROPEAN UNION'."
+    trade_type: "VARCHAR one of 'DOMESTIC EXPORTS', 'RE-EXPORTS', 'MERCHANDISE EXPORTS' (= domestic exports + re-exports) or 'MERCHANDISE IMPORTS'."
+    period: "VARCHAR month as 'YYYY Mon', for example '2025 Oct'."
+    value_sgd_thousand: BIGINT trade value in thousand Singapore dollars; NULL where upstream publishes a non-numeric marker.
+  ask_for:
+  - month or months
+  - market (country or grouping)
+  - trade type (domestic exports, re-exports, total exports or imports)
+  - product (HS code or keyword)
+  warnings:
+  - "The facade is a fixed bounded validation sample: October 2025, market MALAYSIA, product search '8542', all trade types. Other months, markets or products are future work until ODD supports parameterized table arguments; read the T010001 tabledata endpoint directly with timeFilter, markets, tradeTypes and search for other slices."
+  - "tablebuilder.singstat.gov.sg answers GET but returns HTTP 404 to DuckDB's HEAD probe; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement)."
+  - "Direct API reads need timeFilter (a month like '2026 Oct' or a comma list; a bare year returns 0 rows). The server caps one response at 5,000 rows and pages with a nextCursor that plain SQL cannot follow, so filter by markets, tradeTypes and search until Data.isMore is false. One month x one market x all products is already over 5,000 rows."
+  - "Rows mix hierarchy levels (HS2, HS4, HS6 and HS8 subtotals). Filter to one level, for example `hs8_product IS NOT NULL`, before summing or totals are double-counted."
+  - "MERCHANDISE EXPORTS is DOMESTIC EXPORTS plus RE-EXPORTS; do not sum all four trade types."
+  - "The market list mixes countries and groupings (WORLD, ASEAN, EUROPEAN UNION, APEC and others); do not sum across them."
+  - "Codes are AHTN 2022 for the whole Jan 2003 onward series. Upstream labels the API functions for this table as beta, so parameter names may change. The documented rate limit is 100 calls per minute per IP."
+  - "Past months can be revised; pin period for reproducible results."
+  - "Overlap: cepii.baci has world bilateral trade at HS6 annual grain; this is Singapore's own monthly HS8 customs data and the only ODD trade source with a domestic exports vs re-exports split."
+  validations:
+  - id: odd.singstat.latest.trade_value
+    description: Compare October 2025 HS8 electronic integrated circuit (8542) trade with Malaysia, all trade types, through the direct Table Builder JSON read and the ODD facade.
+    release: latest
+    source_release: 2025 Oct
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT r.hs8Products AS hs8_product,
+             r.market,
+             r.tradeType AS trade_type,
+             r.period,
+             TRY_CAST(r.value AS BIGINT) AS value_sgd_thousand
+      FROM (
+        SELECT unnest(Data.rows) AS r
+        FROM read_json_auto('https://tablebuilder.singstat.gov.sg/api/table/tabledata/T010001?timeFilter=2025%20Oct&markets=MALAYSIA&search=8542&limit=5000')
+      )
+      WHERE r.hs8Products <> ''
+      ORDER BY hs8_product, trade_type
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT hs8_product, market, trade_type, period, value_sgd_thousand
+      FROM odd.singstat.latest.trade_value
+      WHERE hs8_product IS NOT NULL
+      ORDER BY hs8_product, trade_type
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - hs8_product
+    - trade_type
+    limit: 20
+- id: trade_volume
+  ref: odd.singstat.latest.trade_volume
+  description: Singapore merchandise trade quantity from SingStat Table Builder T010002, as a fixed bounded sample (October 2025, market MALAYSIA, product search 8542, all four trade types; 20 rows). One row is one HS8 product for one market, one trade type and one month, with the quantity in the unit shown in the HS8 label.
+  columns_hint:
+    hs8_product: "VARCHAR AHTN 2022 HS8 line as '<code> - <DESCRIPTION> (<UNIT>)'; the unit in parentheses (MIL thousand units, KGM kilograms, ...) applies to quantity."
+    market: "VARCHAR partner market in upper case, for example 'MALAYSIA'; includes groupings such as 'WORLD'."
+    trade_type: "VARCHAR one of 'DOMESTIC EXPORTS', 'RE-EXPORTS', 'MERCHANDISE EXPORTS' or 'MERCHANDISE IMPORTS'."
+    period: "VARCHAR month as 'YYYY Mon', for example '2025 Oct'."
+    quantity: BIGINT quantity in the unit of the HS8 line; NULL where upstream publishes a non-numeric marker.
+  ask_for:
+  - month or months
+  - market (country or grouping)
+  - trade type
+  - product (HS code or keyword)
+  warnings:
+  - "The facade is a fixed bounded validation sample: October 2025, market MALAYSIA, product search '8542', all trade types. Read the T010002 tabledata endpoint directly with timeFilter, markets, tradeTypes and search for other slices."
+  - "Same HEAD-blocked API as trade_value: run `SET force_download = true;` first. Same 5,000-row page cap and required timeFilter."
+  - "Units differ per HS8 code (the unit is in the hs8_product label); never sum quantities across codes."
+  - "MERCHANDISE EXPORTS is DOMESTIC EXPORTS plus RE-EXPORTS; markets include groupings like WORLD and ASEAN; do not sum across them."
+  validations:
+  - id: odd.singstat.latest.trade_volume
+    description: Compare October 2025 HS8 electronic integrated circuit (8542) quantities traded with Malaysia, all trade types, through the direct Table Builder JSON read and the ODD facade.
+    release: latest
+    source_release: 2025 Oct
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT r.hs8Products AS hs8_product,
+             r.market,
+             r.tradeType AS trade_type,
+             r.period,
+             TRY_CAST(r.quantity AS BIGINT) AS quantity
+      FROM (
+        SELECT unnest(Data.rows) AS r
+        FROM read_json_auto('https://tablebuilder.singstat.gov.sg/api/table/tabledata/T010002?timeFilter=2025%20Oct&markets=MALAYSIA&search=8542&limit=5000')
+      )
+      ORDER BY hs8_product, trade_type
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT hs8_product, market, trade_type, period, quantity
+      FROM odd.singstat.latest.trade_volume
+      ORDER BY hs8_product, trade_type
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - hs8_product
+    - trade_type
+    limit: 20
+release:
+  latest:
+    method: static-api-sample
+    url: https://tablebuilder.singstat.gov.sg/table/TS/T010001
+    source_release: 2025 Oct
+discovery:
+  namespace: odd.singstat.latest
+  # GET-only Table Builder API (HEAD returns 404): each table is a
+  # source-controlled SELECT that unnests Data.rows for one bounded slice that
+  # fits in a single 5,000-row page.
+  discover_sql: |
+    SELECT 'trade_value' AS name,
+           'sql' AS reader,
+           'SELECT r.hs2Products AS hs2_product,
+                   nullif(r.hs4Products, '''') AS hs4_product,
+                   nullif(r.hs6Products, '''') AS hs6_product,
+                   nullif(r.hs8Products, '''') AS hs8_product,
+                   r.market AS market,
+                   r.tradeType AS trade_type,
+                   r.period AS period,
+                   TRY_CAST(r.value AS BIGINT) AS value_sgd_thousand
+            FROM (
+              SELECT unnest(Data.rows) AS r
+              FROM read_json_auto(''https://tablebuilder.singstat.gov.sg/api/table/tabledata/T010001?timeFilter=2025%20Oct&markets=MALAYSIA&search=8542&limit=5000'')
+            )' AS path
+    UNION ALL
+    SELECT 'trade_volume' AS name,
+           'sql' AS reader,
+           'SELECT r.hs8Products AS hs8_product,
+                   r.market AS market,
+                   r.tradeType AS trade_type,
+                   r.period AS period,
+                   TRY_CAST(r.quantity AS BIGINT) AS quantity
+            FROM (
+              SELECT unnest(Data.rows) AS r
+              FROM read_json_auto(''https://tablebuilder.singstat.gov.sg/api/table/tabledata/T010002?timeFilter=2025%20Oct&markets=MALAYSIA&search=8542&limit=5000'')
+            )' AS path;

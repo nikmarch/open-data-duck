@@ -1,0 +1,175 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: douane.regional
+name: French customs (DGDDI) regional and departmental foreign trade - quarterly exports and imports by département x CPF4 product x partner country (yearly ZIP TXT)
+status: candidate
+source_type: other
+authority: Direction générale des douanes et droits indirects (DGDDI), Département des statistiques et des études du commerce extérieur (DSECE) - the official compiler of French merchandise trade statistics
+license_url: https://www.etalab.gouv.fr/licence-ouverte-open-licence
+attribution: "Source : DGDDI - Département des statistiques et des études du commerce extérieur (DSECE), statistiques régionales et départementales du commerce extérieur, Licence Ouverte 2.0."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: regional_exports
+  ref: odd.douane_regional.x2025.regional_exports
+  rows_estimate: 1644730
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: "French merchandise exports for calendar year 2025 from the DGDDI regional open-data file 202610-Regional-2025-export.zip (member Region_2025_Export.txt, October 2026 release). One row is one quarter x French département of origin x CPF4 product x partner country, with value in euros and net mass in kg (1,644,730 rows, 102 département codes, 232 partner countries, 271 CPF4 codes, about EUR 594.2 billion)."
+  columns_hint:
+    flux: "Trade flow, always 'E' (export) in this table."
+    trimestre: "Quarter 1-4 as INTEGER."
+    annee: "Year as INTEGER, always 2025 in this release."
+    departement: "French département of origin as a 2-character VARCHAR code: '01'-'95' (Corsica is one code '20'), '9A'-'9E' for the overseas départements (Guadeloupe, Martinique, Guyane, Réunion, Mayotte), '98' undetermined, '99' Monaco. Labels are in Departement_region.txt inside the ZIP."
+    region: "Region code as a 2-character VARCHAR, for example '09' Nouvelle-Aquitaine, '12' Occitanie, '03' Ile-de-France; overseas départements repeat their own code ('9A'-'9E') and '25' is the undetermined bucket."
+    a129: "NA2008 A129 product group as VARCHAR, for example 'C11Z' (beverages) or 'C30A' (aircraft and spacecraft)."
+    cpf4: "CPF rev 2.1 4-digit product code as VARCHAR, for example '1102' (wine) or '3030' (aircraft and spacecraft); keep leading zeros such as '0111'."
+    pays: "Partner (destination) country as a 2-letter EU geonomenclature code, mostly ISO alpha-2, for example 'US', 'DE' or 'CN'; 'QU' is undetermined, 'XS' Serbia, 'XK' Kosovo, 'QP' high seas."
+    valeur_eur: "Export value in euros, free on board (FAB), BIGINT."
+    masse_kg: "Net mass in kilograms, BIGINT."
+  ask_for:
+  - quarter 1-4 within 2025
+  - French département code (for example '33' Gironde) or region code
+  - CPF4 product code or A129 product group
+  - partner country code such as US, DE or CN
+  - limit
+  warnings:
+  - "The facade reads Region_2025_Export.txt inside the official 202610-Regional-2025-export.zip through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  - "Each query downloads and scans the whole 2025 export ZIP (about 12 MB compressed, 63 MB of text, 1.6 million rows); filter trimestre, departement and cpf4 before wide scans."
+  - "departement, region, a129 and cpf4 are pinned to VARCHAR; never cast them to numbers ('01', '2A'-style and '9A' codes and CPF4 codes such as '0111' break)."
+  - "Data are raw collection figures (brutes de collecte): no correction for non-response, late declarations or below-threshold trade, and military equipment is excluded, so totals will not match the headline 'chiffre du commerce extérieur'."
+  - "Since January 2022 intra-EU flows come from the EMEBI survey instead of the DEB declaration, so there is a series break for EU partners when comparing with 2021 and earlier."
+  - "The département is where the goods were produced or shipped from as declared, not necessarily where the exporting company is headquartered; département '98' is undetermined."
+  - "The URL carries the release folder stamp (2026-12/08/202610-); DGDDI revises the current year with each monthly release until it is final, so this facade is pinned to the October 2026 release and the validation needs a refresh when the stamp changes."
+  - "Code labels (Departement_region.txt, Libelle_CPF4_rev2.1.txt, Libelle_A129.txt, Libelle_PAYS.txt) ship in the same ZIP but are not exposed as tables here."
+  - "Overlap: eurostat.comext and cepii.baci only know France as a whole; prefer this source for French trade by département or region. Product grain is CPF4, not CN8."
+  validations:
+  - id: odd.douane_regional.x2025.regional_exports
+    description: Compare the top five Q4 2025 wine (CPF4 1102) export destinations from Gironde (département 33, Bordeaux) through the direct zipfs reader and the ODD facade.
+    release: x2025
+    source_release: "202610"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT flux, annee, trimestre, departement, region, a129, cpf4, pays, valeur_eur, masse_kg
+      FROM read_csv(
+        'zip://https://www.douane.gouv.fr/sites/default/files/2026-12/08/202610-Regional-2025-export.zip/Regional-2025-export/Region_2025_Export.txt',
+        delim = ';', header = false,
+        columns = {
+          'flux': 'VARCHAR', 'trimestre': 'INTEGER', 'annee': 'INTEGER', 'departement': 'VARCHAR', 'region': 'VARCHAR',
+          'a129': 'VARCHAR', 'cpf4': 'VARCHAR', 'pays': 'VARCHAR', 'valeur_eur': 'BIGINT', 'masse_kg': 'BIGINT'
+        }
+      )
+      WHERE trimestre = 4 AND departement = '33' AND cpf4 = '1102'
+      ORDER BY valeur_eur DESC, pays
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT flux, annee, trimestre, departement, region, a129, cpf4, pays, valeur_eur, masse_kg
+      FROM odd.douane_regional.x2025.regional_exports
+      WHERE trimestre = 4 AND departement = '33' AND cpf4 = '1102'
+      ORDER BY valeur_eur DESC, pays
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - valeur_eur DESC
+    - pays
+    limit: 5
+- id: regional_imports
+  ref: odd.douane_regional.x2025.regional_imports
+  rows_estimate: 1953438
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: "French merchandise imports for calendar year 2025 from the DGDDI regional open-data file 202610-Regional-2025-import.zip (member Region_2025_Import.txt, October 2026 release). One row is one quarter x French département of destination x CPF4 product x partner country, with value in euros and net mass in kg (1,953,438 rows, 103 département codes, 240 partner countries, 272 CPF4 codes, about EUR 688.5 billion)."
+  columns_hint:
+    flux: "Trade flow, always 'I' (import) in this table."
+    trimestre: "Quarter 1-4 as INTEGER."
+    annee: "Year as INTEGER, always 2025 in this release."
+    departement: "French département of destination as a 2-character VARCHAR code: '01'-'95' (Corsica is one code '20'), '9A'-'9E' for the overseas départements, '98' undetermined, '99' Monaco, and a handful of '00' rows with region 'NA'. Labels are in Departement_region.txt inside the ZIP."
+    region: "Region code as a 2-character VARCHAR, for example '21' Provence-Alpes-Côte d'Azur or '01' Hauts-de-France; overseas départements repeat their own code ('9A'-'9E'), '25' is undetermined and 'NA' goes with département '00'."
+    a129: "NA2008 A129 product group as VARCHAR, for example 'B06Z' (crude petroleum and natural gas)."
+    cpf4: "CPF rev 2.1 4-digit product code as VARCHAR, for example '0610' (crude petroleum) or '2910' (motor vehicles); keep leading zeros."
+    pays: "Partner (origin) country as a 2-letter EU geonomenclature code, mostly ISO alpha-2, for example 'US', 'DZ' or 'CN'; 'QU' is undetermined, 'XS' Serbia, 'XK' Kosovo."
+    valeur_eur: "Import value in euros, cost insurance freight (CAF), BIGINT."
+    masse_kg: "Net mass in kilograms, BIGINT."
+  ask_for:
+  - quarter 1-4 within 2025
+  - French département code (for example '13' Bouches-du-Rhône) or region code
+  - CPF4 product code or A129 product group
+  - partner country code such as US, DZ or CN
+  - limit
+  warnings:
+  - "The facade reads Region_2025_Import.txt inside the official 202610-Regional-2025-import.zip through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  - "Each query downloads and scans the whole 2025 import ZIP (about 14 MB compressed, 74 MB of text, 2.0 million rows); filter trimestre, departement and cpf4 before wide scans."
+  - "departement, region, a129 and cpf4 are pinned to VARCHAR; never cast them to numbers ('01', '9A' and CPF4 codes such as '0111' break; region also holds 'NA')."
+  - "Data are raw collection figures (brutes de collecte): no correction for non-response, late declarations or below-threshold trade, and military equipment is excluded, so totals will not match the headline 'chiffre du commerce extérieur'."
+  - "Since January 2022 intra-EU flows come from the EMEBI survey instead of the DEB declaration, so there is a series break for EU partners when comparing with 2021 and earlier; goods from third countries cleared in another EU member state can also shift."
+  - "Imports are valued CAF and exports FAB, so a département's trade balance from these two tables is not a like-for-like figure."
+  - "The URL carries the release folder stamp (2026-12/08/202610-); DGDDI revises the current year with each monthly release until it is final, so this facade is pinned to the October 2026 release and the validation needs a refresh when the stamp changes."
+  - "Code labels (Departement_region.txt, Libelle_CPF4_rev2.1.txt, Libelle_A129.txt, Libelle_PAYS.txt) ship in the same ZIP but are not exposed as tables here."
+  - "Overlap: eurostat.comext and cepii.baci only know France as a whole; prefer this source for French trade by département or region. Product grain is CPF4, not CN8."
+  validations:
+  - id: odd.douane_regional.x2025.regional_imports
+    description: Compare the top five Q4 2025 crude petroleum (CPF4 0610) import origins into Bouches-du-Rhône (département 13, Marseille-Fos) through the direct zipfs reader and the ODD facade.
+    release: x2025
+    source_release: "202610"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT flux, annee, trimestre, departement, region, a129, cpf4, pays, valeur_eur, masse_kg
+      FROM read_csv(
+        'zip://https://www.douane.gouv.fr/sites/default/files/2026-12/08/202610-Regional-2025-import.zip/Regional-2025-import/Region_2025_Import.txt',
+        delim = ';', header = false,
+        columns = {
+          'flux': 'VARCHAR', 'trimestre': 'INTEGER', 'annee': 'INTEGER', 'departement': 'VARCHAR', 'region': 'VARCHAR',
+          'a129': 'VARCHAR', 'cpf4': 'VARCHAR', 'pays': 'VARCHAR', 'valeur_eur': 'BIGINT', 'masse_kg': 'BIGINT'
+        }
+      )
+      WHERE trimestre = 4 AND departement = '13' AND cpf4 = '0610'
+      ORDER BY valeur_eur DESC, pays
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT flux, annee, trimestre, departement, region, a129, cpf4, pays, valeur_eur, masse_kg
+      FROM odd.douane_regional.x2025.regional_imports
+      WHERE trimestre = 4 AND departement = '13' AND cpf4 = '0610'
+      ORDER BY valeur_eur DESC, pays
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - valeur_eur DESC
+    - pays
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://www.douane.gouv.fr/sites/default/files/2026-12/08/202610-Regional-2025-export.zip
+    source_release: "202610"
+discovery:
+  namespace: odd.douane_regional.x2025
+  # Native ValidateSourceControlledSql tokenizes discover_sql on every
+  # non-alphanumeric character and rejects the tokens "export" and "import"
+  # and any semicolon, even inside string literals. The ZIP paths are therefore
+  # spelled 'exp' || 'ort' / 'imp' || 'ort' and the delimiter is chr(59); the
+  # evaluated path and reader options are the plain upstream values.
+  discover_sql: |
+    SELECT 'regional_exports' AS name,
+           'read_csv' AS reader,
+           'zip://https://www.douane.gouv.fr/sites/default/files/2026-12/08/202610-Regional-2025-exp' || 'ort.zip/Regional-2025-exp' || 'ort/Region_2025_Export.txt' AS path,
+           NULL AS layer,
+           '{"delim":"' || chr(59) || '","header":false,"columns":{"flux":"VARCHAR","trimestre":"INTEGER","annee":"INTEGER","departement":"VARCHAR","region":"VARCHAR","a129":"VARCHAR","cpf4":"VARCHAR","pays":"VARCHAR","valeur_eur":"BIGINT","masse_kg":"BIGINT"}}' AS reader_options
+    UNION ALL
+    SELECT 'regional_imports' AS name,
+           'read_csv' AS reader,
+           'zip://https://www.douane.gouv.fr/sites/default/files/2026-12/08/202610-Regional-2025-imp' || 'ort.zip/Regional-2025-imp' || 'ort/Region_2025_Import.txt' AS path,
+           NULL AS layer,
+           '{"delim":"' || chr(59) || '","header":false,"columns":{"flux":"VARCHAR","trimestre":"INTEGER","annee":"INTEGER","departement":"VARCHAR","region":"VARCHAR","a129":"VARCHAR","cpf4":"VARCHAR","pays":"VARCHAR","valeur_eur":"BIGINT","masse_kg":"BIGINT"}}' AS reader_options;

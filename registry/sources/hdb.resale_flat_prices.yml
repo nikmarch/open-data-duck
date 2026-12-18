@@ -1,0 +1,101 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: hdb.resale_flat_prices
+name: Singapore HDB resale flat prices, transaction-level public-housing resales from data.gov.sg (latest 10,000 transactions)
+status: candidate
+source_type: ckan
+authority: Housing & Development Board (HDB), Singapore, published through the Government of Singapore open data portal data.gov.sg (GovTech) datastore API
+license_url: https://data.gov.sg/open-data-licence
+attribution: "Contains information from 'Resale Flat Prices' accessed on <date> from data.gov.sg (Housing & Development Board) which is made available under the terms of the Singapore Open Data Licence version 1.0 (https://data.gov.sg/open-data-licence)"
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: resale_flat_prices
+  ref: odd.hdb.latest.resale_flat_prices
+  rows_estimate: 10000
+  rows_as_of: '2026-12-18'
+  rows_basis: sample
+  description: Singapore HDB public-housing resale transactions from the live 2017-onward data.gov.sg resource. One row is one resale flat transaction with its registration month, town, flat type, block and street, storey band, floor area, flat model, lease start year, remaining lease and resale price in SGD. The facade holds the newest 10,000 transactions (sorted by month, then _id, descending), which is about the latest four to five months of resales; the full resource had 247,197 rows from 2017-01 to 2026-12 on 2026-12-18.
+  columns_hint:
+    _id: BIGINT data.gov.sg datastore row id. The whole resource is republished in town and flat-type order as it updates, so ids shift when new resales land; do not store them as keys.
+    month: VARCHAR resale registration month as 'YYYY-MM'.
+    town: VARCHAR HDB town name in upper case, for example 'BISHAN' or 'ANG MO KIO'.
+    flat_type: VARCHAR flat type from '1 ROOM' to '5 ROOM', 'EXECUTIVE' or 'MULTI-GENERATION'.
+    block: VARCHAR HDB block number, for example '273B'.
+    street_name: VARCHAR street name in upper case.
+    storey_range: VARCHAR three-storey band such as '10 TO 12'; the exact floor is not published.
+    floor_area_sqm: DOUBLE floor area in square metres.
+    flat_model: VARCHAR flat model such as 'Improved', 'Model A' or 'DBSS'.
+    lease_commence_date: INTEGER year the 99-year lease started.
+    remaining_lease: "VARCHAR remaining lease at sale as text, for example '61 years 04 months'."
+    resale_price: DOUBLE resale price in SGD.
+  ask_for:
+  - town
+  - flat type
+  - month or month range within the latest few months
+  warnings:
+  - "Fixed bounded slice: the facade reads only the newest 10,000 transactions because data.gov.sg datastore_search returns HTTP 413 above limit=10000. It is not full history; the oldest month in the slice is usually partial, so do not compute monthly totals for it."
+  - The slice moves every day as HDB registers new resales, so pin month and town in queries and compare direct and facade reads in the same session.
+  - The 2017-onward resource has about 247,000 rows; resales from 1990 to 2016 live in four frozen data.gov.sg resources (d_ebc5ab87086db484f88045b47411ebc5, d_43f493c6c50d54243cc1eab0df142d6a, d_2d5ff9ea31397b66239f245f57751537, d_ea9ed51da2787afaf8e51f827c304208) that this facade does not read.
+  - "Upstream publishes every field except resale_price as text; the facade casts floor_area_sqm and resale_price to DOUBLE and lease_commence_date to INTEGER, while direct datastore_search reads stay VARCHAR."
+  - Normalise flat_model with upper() before grouping, because casing differs between eras of the HDB data.
+  - Anonymous data.gov.sg API calls are rate-limited and can return HTTP 429 TOO_MANY_REQUESTS; retry after about 10 seconds. No API key is required.
+  - The resource_id d_8b84c4ee58e3cfc0ece0d773c8ca6abc is tied to this data.gov.sg dataset version; HDB has split the series before (at 2012, 2015 and 2017), and a new split would freeze this facade.
+  - Block, street and storey band identify a building floor band, not a unit or a person.
+  validations:
+  - id: odd.hdb.latest.resale_flat_prices
+    description: Compare the five newest HDB resale transactions through a direct datastore_search JSON read and the ODD facade, run in the same session because the resource updates daily.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT CAST(_id AS BIGINT) AS _id, month, town, flat_type, block, street_name, storey_range,
+             CAST(floor_area_sqm AS DOUBLE) AS floor_area_sqm,
+             CAST(resale_price AS DOUBLE) AS resale_price
+      FROM (
+        SELECT unnest(result.records, recursive := true)
+        FROM read_json_auto('https://data.gov.sg/api/action/datastore_search?resource_id=d_8b84c4ee58e3cfc0ece0d773c8ca6abc&limit=10000&sort=month%20desc%2C_id%20desc')
+      )
+      ORDER BY month DESC, _id DESC
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT _id, month, town, flat_type, block, street_name, storey_range, floor_area_sqm, resale_price
+      FROM odd.hdb.latest.resale_flat_prices
+      ORDER BY month DESC, _id DESC
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - month
+    - _id
+    limit: 5
+release:
+  latest:
+    method: static-api-smoke
+    url: https://data.gov.sg/datasets/d_8b84c4ee58e3cfc0ece0d773c8ca6abc/view
+discovery:
+  namespace: odd.hdb.latest
+  # datastore_search caps limit at 10000 (HTTP 413 above), so the facade reads the newest 10,000 rows.
+  discover_sql: |
+    SELECT 'resale_flat_prices' AS name,
+           'sql' AS reader,
+           'SELECT CAST(_id AS BIGINT) AS _id,
+                   month,
+                   town,
+                   flat_type,
+                   block,
+                   street_name,
+                   storey_range,
+                   CAST(floor_area_sqm AS DOUBLE) AS floor_area_sqm,
+                   flat_model,
+                   CAST(lease_commence_date AS INTEGER) AS lease_commence_date,
+                   remaining_lease,
+                   CAST(resale_price AS DOUBLE) AS resale_price
+            FROM (
+              SELECT unnest(result.records, recursive := true)
+              FROM read_json_auto(''https://data.gov.sg/api/action/datastore_search?resource_id=d_8b84c4ee58e3cfc0ece0d773c8ca6abc&limit=10000&sort=month%20desc%2C_id%20desc'')
+            )
+            ORDER BY month DESC, _id DESC' AS path;

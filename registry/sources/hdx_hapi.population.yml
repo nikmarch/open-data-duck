@@ -1,0 +1,149 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: hdx_hapi.population
+name: OCHA HDX HAPI Baseline Population (COD-PS) - subnational admin-1/admin-2 population by sex and age (global)
+status: candidate
+source_type: ckan
+authority: UN OCHA Centre for Humanitarian Data - HDX Humanitarian API (HDX HAPI); upstream figures from the national COD-PS common operational datasets (OCHA field offices with national statistics offices, UNFPA and others)
+license_url: https://creativecommons.org/licenses/by/4.0/legalcode
+attribution: "OCHA COD-PS subnational population statistics via HDX HAPI (https://data.humdata.org/dataset/hdx-hapi-population), CC BY 4.0. HDX terms: https://data.humdata.org/faqs/terms"
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: population_hrp
+  ref: odd.hdx_hapi.latest.population_hrp
+  description: HDX HAPI baseline population (COD-PS) for the 15 countries with a Humanitarian Response Plan (hdx_hapi_population_global_hrp.csv, about 24 MB, 136,008 rows). One row is one people count for one country x admin unit (admin_level 0, 1 or 2) x gender x age range x reference year. This is the per-capita denominator for the other hdx_hapi tables, keyed on the same location_code, admin1_code and admin2_code.
+  columns_hint: &population_columns_hint
+    location_code: "ISO3 country code, for example SDN or KEN."
+    has_hrp: "Y when the country has a Humanitarian Response Plan."
+    in_gho: "Y when the country is part of the Global Humanitarian Overview."
+    provider_admin1_name: "Admin-1 name as the COD-PS provider spells it."
+    provider_admin2_name: "Admin-2 name as the COD-PS provider spells it."
+    admin1_code: "Admin-1 COD p-code, for example SD01 (Khartoum); NULL on admin_level 0 rows."
+    admin1_name: "Standardized admin-1 name."
+    admin2_code: "Admin-2 COD p-code, for example SD01001; NULL on admin_level 0 and 1 rows."
+    admin2_name: "Standardized admin-2 name."
+    admin_level: "Admin level of the row (BIGINT): 0 country, 1 admin-1, 2 admin-2. Each level is a full partition; always filter it."
+    gender: "f, m, or all (all is the total of the f and m rows)."
+    age_range: "Age band such as 0-4, 15-64, 80+ or all (all is the total of the bands); bands differ by country."
+    min_age: "Lower bound of age_range (BIGINT); NULL for all."
+    max_age: "Upper bound of age_range (BIGINT); NULL for open-ended bands such as 80+ and for all."
+    population: "Number of people (BIGINT)."
+    reference_period_start: "Start of the COD-PS reference year (DATE)."
+    reference_period_end: "End of the COD-PS reference year (DATE)."
+    dataset_hdx_id: "HDX dataset id of the upstream country COD-PS dataset."
+    resource_hdx_id: "HDX resource id of the upstream country COD-PS resource."
+    warning: "HAPI data-quality warning; rows with a warning are still usable."
+    error: "HAPI data-quality error, for example Duplicate row; non-NULL rows are excluded from the HAPI API and should be filtered out."
+  ask_for: &population_ask_for
+  - country (ISO3 location_code)
+  - admin level (admin_level 0, 1 or 2)
+  - whether a gender or age breakdown is needed, otherwise gender = 'all' AND age_range = 'all'
+  - year (reference_period_start) if the country has more than one COD-PS vintage
+  warnings: &population_warnings
+  - "Always filter admin_level. Each admin level is a full partition of the country (SDN admin0, admin1 and admin2 rows each sum to 47,514,529), so summing across levels double- or triple-counts."
+  - "Never sum across gender or age_range without excluding the 'all' rows; the 'all' rows are totals of the breakdown rows."
+  - "Age bands are not harmonised across countries (0-4, 0-0, 15-64, 80+, 100+, ...). Compare age groups only inside one country."
+  - "Filter error IS NULL. A few rows (6 HRP, about 1,020 non-HRP) are flagged Duplicate row. Rows with a warning are still usable."
+  - "Each country is one COD-PS vintage (a projection for its reference year, 2001-2025 depending on the country), not an annual series. Use undesa.wpp for national time series."
+  - "The facade reads a global CSV that HDX refreshes in place; latest means the current snapshot and figures can change when a country publishes a new COD-PS."
+  - "The HDX download URL 302-redirects to a short-lived signed S3 URL; DuckDB follows the redirect on every read. Do not store the signed S3 URL."
+  - "Joins to the other hdx_hapi tables (humanitarian_needs, food_security, operational_presence, returnees) on location_code plus admin1_code or admin2_code for per-capita rates."
+  validations:
+  - id: odd.hdx_hapi.latest.population_hrp
+    description: Compare the first five Sudan admin-1 population totals through the direct HDX CSV reader and the ODD facade.
+    release: latest
+    source_release: "2026-12-17"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT location_code, admin1_code, admin1_name, population
+      FROM read_csv('https://data.humdata.org/dataset/9b2e1d5b-0d0b-49a7-9668-c8f5e2ee9081/resource/7c19c43f-c9ee-4039-a0cd-99b3914eff1b/download/hdx_hapi_population_global_hrp.csv',
+                    header = true,
+                    quote = '"',
+                    escape = '"',
+                    columns = {'location_code': 'VARCHAR', 'has_hrp': 'VARCHAR', 'in_gho': 'VARCHAR',
+                               'provider_admin1_name': 'VARCHAR', 'provider_admin2_name': 'VARCHAR',
+                               'admin1_code': 'VARCHAR', 'admin1_name': 'VARCHAR', 'admin2_code': 'VARCHAR', 'admin2_name': 'VARCHAR',
+                               'admin_level': 'BIGINT', 'gender': 'VARCHAR', 'age_range': 'VARCHAR',
+                               'min_age': 'BIGINT', 'max_age': 'BIGINT', 'population': 'BIGINT',
+                               'reference_period_start': 'DATE', 'reference_period_end': 'DATE',
+                               'dataset_hdx_id': 'VARCHAR', 'resource_hdx_id': 'VARCHAR',
+                               'warning': 'VARCHAR', 'error': 'VARCHAR'})
+      WHERE location_code = 'SDN' AND admin_level = 1
+        AND gender = 'all' AND age_range = 'all' AND error IS NULL
+      ORDER BY admin1_code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT location_code, admin1_code, admin1_name, population
+      FROM odd.hdx_hapi.latest.population_hrp
+      WHERE location_code = 'SDN' AND admin_level = 1
+        AND gender = 'all' AND age_range = 'all' AND error IS NULL
+      ORDER BY admin1_code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - admin1_code
+    limit: 5
+- id: population_non_hrp
+  ref: odd.hdx_hapi.latest.population_non_hrp
+  description: HDX HAPI baseline population (COD-PS) for about 127 countries without a Humanitarian Response Plan (hdx_hapi_population_global_non_hrp.csv, about 176 MB, 963,714 rows; admin0 for 124 countries, admin1 for 108, admin2 for 64). Same columns and row grain as population_hrp. A full scan takes about a minute, so filter location_code early and prefer population_hrp for demos.
+  columns_hint: *population_columns_hint
+  ask_for: *population_ask_for
+  warnings: *population_warnings
+  validations:
+  - id: odd.hdx_hapi.latest.population_non_hrp
+    description: Compare the first five Kenya county (admin-1) population totals through the direct HDX CSV reader and the ODD facade.
+    release: latest
+    source_release: "2026-12-17"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT location_code, admin1_code, admin1_name, population
+      FROM read_csv('https://data.humdata.org/dataset/9b2e1d5b-0d0b-49a7-9668-c8f5e2ee9081/resource/dc73bc7d-5487-45a7-b614-bd17dec75569/download/hdx_hapi_population_global_non_hrp.csv',
+                    header = true,
+                    quote = '"',
+                    escape = '"',
+                    columns = {'location_code': 'VARCHAR', 'has_hrp': 'VARCHAR', 'in_gho': 'VARCHAR',
+                               'provider_admin1_name': 'VARCHAR', 'provider_admin2_name': 'VARCHAR',
+                               'admin1_code': 'VARCHAR', 'admin1_name': 'VARCHAR', 'admin2_code': 'VARCHAR', 'admin2_name': 'VARCHAR',
+                               'admin_level': 'BIGINT', 'gender': 'VARCHAR', 'age_range': 'VARCHAR',
+                               'min_age': 'BIGINT', 'max_age': 'BIGINT', 'population': 'BIGINT',
+                               'reference_period_start': 'DATE', 'reference_period_end': 'DATE',
+                               'dataset_hdx_id': 'VARCHAR', 'resource_hdx_id': 'VARCHAR',
+                               'warning': 'VARCHAR', 'error': 'VARCHAR'})
+      WHERE location_code = 'KEN' AND admin_level = 1
+        AND gender = 'all' AND age_range = 'all' AND error IS NULL
+      ORDER BY admin1_code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT location_code, admin1_code, admin1_name, population
+      FROM odd.hdx_hapi.latest.population_non_hrp
+      WHERE location_code = 'KEN' AND admin_level = 1
+        AND gender = 'all' AND age_range = 'all' AND error IS NULL
+      ORDER BY admin1_code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - admin1_code
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://data.humdata.org/dataset/9b2e1d5b-0d0b-49a7-9668-c8f5e2ee9081/resource/7c19c43f-c9ee-4039-a0cd-99b3914eff1b/download/hdx_hapi_population_global_hrp.csv
+    source_release: "2026-12-17"
+discovery:
+  namespace: odd.hdx_hapi.latest
+  discover_sql: |
+    SELECT name,
+           'read_csv' AS reader,
+           path,
+           NULL AS layer,
+           '{"header":true,"quote":"\"","escape":"\"","columns":{"location_code":"VARCHAR","has_hrp":"VARCHAR","in_gho":"VARCHAR","provider_admin1_name":"VARCHAR","provider_admin2_name":"VARCHAR","admin1_code":"VARCHAR","admin1_name":"VARCHAR","admin2_code":"VARCHAR","admin2_name":"VARCHAR","admin_level":"BIGINT","gender":"VARCHAR","age_range":"VARCHAR","min_age":"BIGINT","max_age":"BIGINT","population":"BIGINT","reference_period_start":"DATE","reference_period_end":"DATE","dataset_hdx_id":"VARCHAR","resource_hdx_id":"VARCHAR","warning":"VARCHAR","error":"VARCHAR"}}' AS reader_options
+    FROM (VALUES
+      ('population_hrp', 'https://data.humdata.org/dataset/9b2e1d5b-0d0b-49a7-9668-c8f5e2ee9081/resource/7c19c43f-c9ee-4039-a0cd-99b3914eff1b/download/hdx_hapi_population_global_hrp.csv'),
+      ('population_non_hrp', 'https://data.humdata.org/dataset/9b2e1d5b-0d0b-49a7-9668-c8f5e2ee9081/resource/dc73bc7d-5487-45a7-b614-bd17dec75569/download/hdx_hapi_population_global_non_hrp.csv')
+    ) AS t(name, path);
