@@ -1,0 +1,138 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: dst.statbank.trade
+name: Statistics Denmark StatBank external trade in goods — monthly imports and exports in DKK thousand by SITC Rev.4 division x partner country, border-crossing vs change-of-ownership principle 2022-present (SITC2R4) plus archived 2007-2021 history (SITC2R4M) (StatBank API v1 BULK CSV)
+status: candidate
+source_type: other
+authority: Statistics Denmark (Danmarks Statistik) — StatBank Denmark API v1, external trade in goods compiled from customs declarations (extra-EU) and Intrastat (intra-EU)
+license_url: https://www.dst.dk/en/presse/kildeangivelse
+attribution: 'Source: Statistics Denmark – StatBank.dk/SITC2R4 and StatBank.dk/SITC2R4M (free reuse with source reference, equivalent to CC BY 4.0)'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: sitc_partner_monthly
+  ref: odd.dst_statbank.latest.sitc_partner_monthly
+  description: Value of Denmark's goods imports and exports in DKK thousand from StatBank table SITC2R4, read as one full-table BULK CSV call (about 4.2 million rows, 95 MB). One row is one SITC Rev.4 code (TOT plus 74 two-character division and confidentiality codes) x one of 241 partner codes (ISO-2 countries, W1 world total) x flow (INDUD 1 imports, 2 exports) x valuation principle (UHBEGREB GP border-crossing, ES change-of-ownership) x month from 2022M01; the cube is dense, so zero cells are present.
+  columns_hint:
+    SITC: "SITC Rev.4 code as VARCHAR (keep leading zeros): TOT = all commodities, two-digit divisions 00-97 (03 fish, 54 medicinal and pharmaceutical products, 71 power generating machinery, 78 road vehicles), plus confidentiality buckets such as 0H (confidential commodities under section 0). Labels at https://api.statbank.dk/v1/tableinfo/SITC2R4?lang=en&format=JSON."
+    LAND: "Partner code as VARCHAR: ISO 3166-1 alpha-2 country codes (DE, US, CN, SE), W1 = all countries total (the API label says 'REST OF THE WORLD' but it is the world total and exceeds the sum of named partners by the confidential/unallocated trade), 4A/4F/4S = EU institutions, 9A = international organisations, QX = confidential partners."
+    INDUD: "Flow as VARCHAR: '1' = imports, '2' = exports."
+    UHBEGREB: "Valuation principle as VARCHAR: GP = border-crossing principle (traditional external trade, matches Eurostat Comext), ES = change-of-ownership principle (balance-of-payments concept, includes merchanting and processing abroad)."
+    TID: "Month as VARCHAR in YYYYMmm form, for example '2026M10'; sorts correctly as text."
+    INDHOLD: Trade value in DKK thousand at current prices (BIGINT). Zero cells are present; a handful of 2022 export corrections are negative.
+  ask_for:
+  - partner country (ISO-2 code, or W1 for the world total)
+  - SITC Rev.4 division code or TOT
+  - flow (imports or exports)
+  - valuation principle (GP border-crossing by default, ES for balance-of-payments-consistent figures)
+  - month range
+  warnings:
+  - "Always filter UHBEGREB to one principle and SITC to one code: GP and ES are two views of the same trade, and the divisions sum to TOT, so summing across either double counts. W1 is the world total, so never sum across LAND either."
+  - "GP and ES differ a lot for merchanting-heavy products: pharmaceuticals (SITC 54) imports from the USA in 2026M09 were 1,839,107 under GP but 2,999,653 under ES. State which principle a figure uses."
+  - "Values are current-price DKK thousand, provisional for recent months and revised in place; new months are appended monthly. Does not cover the Faroe Islands and Greenland."
+  - "The cube is dense: 3.1 of 4.2 million rows are 0, unlike the sparse STRAF11 crime table. Four 2022 rows (SITC 33 exports to CZ/GR) are negative corrections."
+  - "The facade reads the whole table (about 95 MB, 60-100 s) on every query; materialize it with CREATE TABLE AS when running many queries, or read the StatBank BULK endpoint directly with explicit codes (SITC=TOT&LAND=US&UHBEGREB=GP&Tid=2026M09%2C2026M10) for a small slice in about 1 s."
+  - "URL wildcards must stay percent-encoded (%2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail."
+  - "History before 2022 lives in sitc_partner_monthly_2007_2021 (archived table SITC2R4M, border-crossing principle only); stitch it with the GP rows of this table for a 2007-2026 series."
+  - "Overlap: eurostat.comext.ds-045409 has Denmark as an EU reporter by CN8 in euro (border-crossing only); ssb.statbank.trade (Norway), scb.trade (Sweden) and cbs.trade (Netherlands) are neighbouring national sources in their own currencies and classifications."
+  - "Smoke sample on 2026-12-18 (DuckDB 2.0.1): 4,193,400 rows, 75 SITC codes, 241 partners, TID 2022M01-2026M10, no NULL INDHOLD; W1 GP exports 2026M09 = 93,134,276; Germany GP imports 2026M10 = 16,423,190; US TOT GP imports/exports 2026M10 = 3,403,243 / 8,122,812."
+  validations:
+  - id: odd.dst_statbank.latest.sitc_partner_monthly
+    description: Compare Denmark's total goods imports and exports with the USA under the border-crossing principle for 2026M09 and 2026M10 through direct httpfs read_csv on the StatBank BULK endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT SITC, LAND, INDUD, UHBEGREB, TID, INDHOLD
+      FROM read_csv(
+        'https://api.statbank.dk/v1/data/SITC2R4/BULK?lang=en&valuePresentation=Code&SITC=%2A&LAND=%2A&INDUD=%2A&UHBEGREB=%2A&Tid=%2A',
+        delim = ';', header = true,
+        columns = {'SITC': 'VARCHAR', 'LAND': 'VARCHAR', 'INDUD': 'VARCHAR', 'UHBEGREB': 'VARCHAR', 'TID': 'VARCHAR', 'INDHOLD': 'BIGINT'}
+      )
+      WHERE SITC = 'TOT' AND LAND = 'US' AND UHBEGREB = 'GP' AND TID IN ('2026M09', '2026M10')
+      ORDER BY INDUD, TID
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT SITC, LAND, INDUD, UHBEGREB, TID, INDHOLD
+      FROM odd.dst_statbank.latest.sitc_partner_monthly
+      WHERE SITC = 'TOT' AND LAND = 'US' AND UHBEGREB = 'GP' AND TID IN ('2026M09', '2026M10')
+      ORDER BY INDUD, TID
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - INDUD
+    - TID
+    limit: 4
+- id: sitc_partner_monthly_2007_2021
+  ref: odd.dst_statbank.latest.sitc_partner_monthly_2007_2021
+  description: Archived history of the same statistic from StatBank table SITC2R4M, read as one full-table BULK CSV call (about 1.7 million rows, 36 MB). One row is one SITC Rev.4 code (same 75 codes) x one of 243 partner codes x flow (INDUD 1 imports, 2 exports) x month 2007M01-2021M12, DKK thousand, border-crossing principle only (no UHBEGREB column). Static table last updated 2025-06-06.
+  columns_hint:
+    SITC: "SITC Rev.4 code as VARCHAR (keep leading zeros): TOT or two-character division/confidentiality code, same list as sitc_partner_monthly. Labels at https://api.statbank.dk/v1/tableinfo/SITC2R4M?lang=en&format=JSON."
+    LAND: "Partner code as VARCHAR: ISO 3166-1 alpha-2 country codes plus aggregates such as QW (countries not stated). There is NO W1 world-total row in this table."
+    INDUD: "Flow as VARCHAR: '1' = imports, '2' = exports."
+    TID: "Month as VARCHAR in YYYYMmm form, for example '2021M12'; sorts correctly as text."
+    INDHOLD: Trade value in DKK thousand at current prices, border-crossing principle (BIGINT).
+  ask_for:
+  - partner country (ISO-2 code)
+  - SITC Rev.4 division code or TOT
+  - flow (imports or exports)
+  - month range within 2007M01-2021M12
+  warnings:
+  - "Static archive (2007M01-2021M12) that will not be updated; the live series continues in sitc_partner_monthly from 2022M01 under the GP principle. The 2022 methodology change moved the live table to a new id, so check for small level shifts when stitching."
+  - "No W1 world-total row exists here (verified 2026-12-18): compute a world total by summing all LAND codes for one SITC x INDUD x TID."
+  - "Always filter SITC to one code: divisions sum to TOT, so summing across SITC double counts."
+  - "The facade reads the whole table (about 36 MB, 25-50 s) on every query; materialize it with CREATE TABLE AS when running many queries, or read the StatBank BULK endpoint directly with explicit codes for a small slice."
+  - "URL wildcards must stay percent-encoded (%2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail."
+  - "If Statistics Denmark removes the archived SITC2R4M table, this facade table should be dropped rather than the whole source."
+  - "Smoke sample on 2026-12-18 (DuckDB 2.0.1): 1,703,829 rows, 75 SITC codes, 243 partners, TID 2007M01-2021M12; US TOT imports/exports 2021M12 = 2,779,358 / 6,072,342."
+  validations:
+  - id: odd.dst_statbank.latest.sitc_partner_monthly_2007_2021
+    description: Compare Denmark's total goods imports and exports with the USA for 2021M11 and 2021M12 in the archived SITC2R4M table through direct httpfs read_csv on the StatBank BULK endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT SITC, LAND, INDUD, TID, INDHOLD
+      FROM read_csv(
+        'https://api.statbank.dk/v1/data/SITC2R4M/BULK?lang=en&valuePresentation=Code&SITC=%2A&LAND=%2A&INDUD=%2A&Tid=%2A',
+        delim = ';', header = true,
+        columns = {'SITC': 'VARCHAR', 'LAND': 'VARCHAR', 'INDUD': 'VARCHAR', 'TID': 'VARCHAR', 'INDHOLD': 'BIGINT'}
+      )
+      WHERE SITC = 'TOT' AND LAND = 'US' AND TID IN ('2021M11', '2021M12')
+      ORDER BY INDUD, TID
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT SITC, LAND, INDUD, TID, INDHOLD
+      FROM odd.dst_statbank.latest.sitc_partner_monthly_2007_2021
+      WHERE SITC = 'TOT' AND LAND = 'US' AND TID IN ('2021M11', '2021M12')
+      ORDER BY INDUD, TID
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - INDUD
+    - TID
+    limit: 4
+release:
+  latest:
+    method: static-statbank-api-bulk-csv
+    url: https://api.statbank.dk/v1/data/SITC2R4/BULK?lang=en&valuePresentation=Code&SITC=%2A&LAND=%2A&INDUD=%2A&UHBEGREB=%2A&Tid=%2A
+discovery:
+  namespace: odd.dst_statbank.latest
+  # Native source SQL validation rejects any semicolon, hence chr(59) for the delimiter.
+  discover_sql: |
+    SELECT 'sitc_partner_monthly' AS name,
+           'read_csv' AS reader,
+           'https://api.statbank.dk/v1/data/SITC2R4/BULK?lang=en&valuePresentation=Code&SITC=%2A&LAND=%2A&INDUD=%2A&UHBEGREB=%2A&Tid=%2A' AS path,
+           NULL AS layer,
+           '{"delim":"' || chr(59) || '","header":true,"columns":{"SITC":"VARCHAR","LAND":"VARCHAR","INDUD":"VARCHAR","UHBEGREB":"VARCHAR","TID":"VARCHAR","INDHOLD":"BIGINT"}}' AS reader_options
+    UNION ALL
+    SELECT 'sitc_partner_monthly_2007_2021' AS name,
+           'read_csv' AS reader,
+           'https://api.statbank.dk/v1/data/SITC2R4M/BULK?lang=en&valuePresentation=Code&SITC=%2A&LAND=%2A&INDUD=%2A&Tid=%2A' AS path,
+           NULL AS layer,
+           '{"delim":"' || chr(59) || '","header":true,"columns":{"SITC":"VARCHAR","LAND":"VARCHAR","INDUD":"VARCHAR","TID":"VARCHAR","INDHOLD":"BIGINT"}}' AS reader_options;
