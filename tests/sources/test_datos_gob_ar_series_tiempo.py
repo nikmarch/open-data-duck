@@ -129,7 +129,10 @@ def test_datos_gob_ar_discovery_pins_paths_and_column_types() -> None:
     assert discover_sql.count("'read_csv' AS reader") == 2
 
     options = _discover_options()
-    assert options["series_catalog"] == (CATALOG_URL, {"header": True, "columns": CATALOG_COLUMNS})
+    assert options["series_catalog"] == (
+        CATALOG_URL,
+        {"header": True, "delim": ",", "quote": '"', "escape": '"', "columns": CATALOG_COLUMNS},
+    )
     assert options["ipc_nacional_monthly"] == (CPI_URL, {"header": True, "columns": CPI_COLUMNS})
 
     tables = _tables()
