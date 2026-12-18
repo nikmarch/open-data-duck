@@ -1,0 +1,190 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: aec.federal-elections
+name: Australian Electoral Commission federal election results - House first preferences by candidate and polling place, and geocoded polling places (CSV)
+status: candidate
+source_type: other
+authority: Australian Electoral Commission (Commonwealth of Australia), official Tally Room results site results.aec.gov.au (Phase FinalResults)
+license_url: https://www.aec.gov.au/footer/Copyright.htm
+attribution: "© Commonwealth of Australia (Australian Electoral Commission), licensed under Creative Commons Attribution 4.0 International. Cite the federal election (AEC event id, for example 31496 = 2025 federal election), the file name and the access date. Do not imply AEC endorsement."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: house_first_prefs_by_candidate
+  ref: odd.aec.latest.house_first_prefs_by_candidate
+  description: "AEC 2025 federal election House of Representatives first preferences by candidate by vote type (HouseFirstPrefsByCandidateByVoteTypeDownload-31496.csv). One row is one candidate, or the Informal row, in one electoral division, with first-preference votes split into ordinary, absent, provisional, pre-poll and postal votes (1,276 rows, 150 divisions, 16,409,748 total votes including informal)."
+  columns_hint:
+    StateAb: "State or territory abbreviation: NSW, VIC, QLD, WA, SA, TAS, ACT or NT."
+    DivisionID: "AEC electoral division id (BIGINT), for example 318 = Bean (ACT); stable across elections but boundaries change at redistributions."
+    CandidateID: "AEC candidate id (BIGINT); the Informal row has its own id."
+    Surname: "Candidate surname in upper case; 'Informal' on the informal-votes row."
+    Elected: "Y when the candidate won the division, otherwise N."
+    HistoricElected: "Y when the candidate was elected for this division at the previous federal election."
+    PartyAb: "Party abbreviation such as ALP, LP, LNP, NP, GRN or IND; NULL on the Informal row."
+    TotalVotes: "First-preference votes across all vote types (BIGINT)."
+    Swing: "Change in first-preference percentage since the previous election, in percentage points (DOUBLE)."
+  ask_for:
+  - division (name or DivisionID) or state
+  - party (PartyAb)
+  - whether first preferences are enough or two-candidate-preferred results are needed
+  warnings:
+  - "The facade is pinned to the 2025-05-03 federal election (AEC event 31496). The 2022 (27966), 2019 (24310) and 2016 (20499) elections use the same file names under https://results.aec.gov.au/{event_id}/Website/Downloads/ and need a direct read; event ids are not sequential by year."
+  - "Every division has an Informal row (Surname = 'Informal', NULL PartyAb). Exclude it when summing formal votes."
+  - "Each AEC CSV starts with a title line before the header; the facade skips it, a direct read needs read_csv(..., skip = 1, header = true)."
+  - "Two-candidate-preferred and Senate results are separate AEC files and are not exposed yet."
+  - "Candidate names come from the AEC's published electoral record; keep reuse to that record."
+  validations:
+  - id: odd.aec.latest.house_first_prefs_by_candidate
+    description: Compare the 2025 first preferences in the division of Bean (ACT, DivisionID 318) through the direct AEC CSV reader and the ODD facade.
+    release: latest
+    source_release: "2025-05-03"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT DivisionID, DivisionNm, Surname, PartyAb, TotalVotes
+      FROM read_csv('https://results.aec.gov.au/31496/Website/Downloads/HouseFirstPrefsByCandidateByVoteTypeDownload-31496.csv',
+                    skip = 1, header = true)
+      WHERE DivisionID = 318
+      ORDER BY TotalVotes DESC, CandidateID
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT DivisionID, DivisionNm, Surname, PartyAb, TotalVotes
+      FROM odd.aec.latest.house_first_prefs_by_candidate
+      WHERE DivisionID = 318
+      ORDER BY TotalVotes DESC, CandidateID
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - TotalVotes DESC
+    - CandidateID
+    limit: 5
+- id: house_first_prefs_by_polling_place
+  ref: odd.aec.latest.house_first_prefs_by_polling_place
+  description: "AEC 2025 federal election House of Representatives first preferences by polling place, the eight per-state HouseStateFirstPrefsByPollingPlaceDownload-31496-{STATE}.csv files read as one table. One row is one candidate, or the Informal row, at one polling place, with ordinary first-preference votes (77,684 rows, 8,940 polling places, 150 divisions)."
+  columns_hint:
+    StateAb: "State or territory abbreviation of the division."
+    DivisionID: "AEC electoral division id (BIGINT)."
+    PollingPlaceID: "AEC polling place id (BIGINT); joins to polling_places.PollingPlaceID."
+    PollingPlace: "Polling place name, for example Chapman."
+    CandidateID: "AEC candidate id (BIGINT); joins to house_first_prefs_by_candidate.CandidateID."
+    PartyAb: "Party abbreviation; NULL on the Informal row."
+    OrdinaryVotes: "Ordinary first-preference votes cast at this polling place (BIGINT)."
+    Swing: "Change in first-preference percentage at this polling place since the previous election, in percentage points (DOUBLE)."
+  ask_for:
+  - division (name or DivisionID), state or polling place
+  - party (PartyAb)
+  warnings:
+  - "Polling-place rows carry ordinary votes only. Postal, pre-poll, absent and provisional votes are only in house_first_prefs_by_candidate, so polling-place totals do not add up to division totals."
+  - "The facade reads all eight state and territory files (about 77,684 rows) on every query; filter by StateAb or DivisionID early."
+  - "Every polling place has an Informal row (Surname = 'Informal', NULL PartyAb). Exclude it when summing formal votes."
+  - "The facade is pinned to the 2025-05-03 federal election (AEC event 31496); other elections need a direct read of their own event-id files."
+  validations:
+  - id: odd.aec.latest.house_first_prefs_by_polling_place
+    description: Compare the 2025 first preferences at the Chapman polling place (PollingPlaceID 8761, division of Bean) through the direct AEC CSV readers and the ODD facade.
+    release: latest
+    source_release: "2025-05-03"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT DivisionNm, PollingPlaceID, PollingPlace, Surname, PartyAb, OrdinaryVotes
+      FROM read_csv(['https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-NSW.csv',
+                     'https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-VIC.csv',
+                     'https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-QLD.csv',
+                     'https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-WA.csv',
+                     'https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-SA.csv',
+                     'https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-TAS.csv',
+                     'https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-ACT.csv',
+                     'https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-NT.csv'],
+                    skip = 1, header = true)
+      WHERE PollingPlaceID = 8761
+      ORDER BY OrdinaryVotes DESC, CandidateID
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT DivisionNm, PollingPlaceID, PollingPlace, Surname, PartyAb, OrdinaryVotes
+      FROM odd.aec.latest.house_first_prefs_by_polling_place
+      WHERE PollingPlaceID = 8761
+      ORDER BY OrdinaryVotes DESC, CandidateID
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - OrdinaryVotes DESC
+    - CandidateID
+    limit: 10
+- id: polling_places
+  ref: odd.aec.latest.polling_places
+  description: "AEC 2025 federal election polling places (GeneralPollingPlacesDownload-31496.csv). One row is one polling place used at the election, with its division, premises name and address, postcode and latitude/longitude (8,940 rows, 150 divisions)."
+  columns_hint:
+    State: "State or territory abbreviation of the division."
+    DivisionID: "AEC electoral division id (BIGINT)."
+    PollingPlaceID: "AEC polling place id (BIGINT), unique in this file."
+    PollingPlaceTypeID: "AEC polling place type code (BIGINT); mobile and special hospital teams have their own types."
+    PremisesPostCode: "Premises postcode as VARCHAR."
+    Latitude: "WGS84 latitude (DOUBLE); NULL for 584 polling places such as mobile and special hospital teams."
+    Longitude: "WGS84 longitude (DOUBLE); NULL when Latitude is NULL."
+  ask_for:
+  - division (name or DivisionID), state, suburb or postcode
+  warnings:
+  - "584 of 8,940 polling places have NULL Latitude/Longitude (mobile teams, special hospital teams and similar); filter them before mapping."
+  - "The facade is pinned to the 2025-05-03 federal election (AEC event 31496); polling places and their ids change between elections."
+  - "The AEC's maps are excluded from its CC BY licence; these coordinates come from the AEC results CSV, not from AEC maps."
+  validations:
+  - id: odd.aec.latest.polling_places
+    description: Compare the first five 2025 polling places in the division of Bean (ACT, DivisionID 318) through the direct AEC CSV reader and the ODD facade.
+    release: latest
+    source_release: "2025-05-03"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT PollingPlaceID, PollingPlaceNm, PremisesSuburb, PremisesPostCode, Latitude, Longitude
+      FROM read_csv('https://results.aec.gov.au/31496/Website/Downloads/GeneralPollingPlacesDownload-31496.csv',
+                    skip = 1, header = true)
+      WHERE DivisionID = 318
+      ORDER BY PollingPlaceID
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT PollingPlaceID, PollingPlaceNm, PremisesSuburb, PremisesPostCode, Latitude, Longitude
+      FROM odd.aec.latest.polling_places
+      WHERE DivisionID = 318
+      ORDER BY PollingPlaceID
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - PollingPlaceID
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://results.aec.gov.au/31496/Website/Downloads/HouseFirstPrefsByCandidateByVoteTypeDownload-31496.csv
+    source_release: "2025-05-03"
+discovery:
+  namespace: odd.aec.latest
+  discover_sql: |
+    SELECT 'house_first_prefs_by_candidate' AS name,
+           'read_csv' AS reader,
+           'https://results.aec.gov.au/31496/Website/Downloads/HouseFirstPrefsByCandidateByVoteTypeDownload-31496.csv' AS path,
+           NULL AS layer,
+           '{"skip":1,"header":true}' AS reader_options
+    UNION ALL
+    SELECT 'house_first_prefs_by_polling_place' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_csv([''https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-NSW.csv'',
+                                    ''https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-VIC.csv'',
+                                    ''https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-QLD.csv'',
+                                    ''https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-WA.csv'',
+                                    ''https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-SA.csv'',
+                                    ''https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-TAS.csv'',
+                                    ''https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-ACT.csv'',
+                                    ''https://results.aec.gov.au/31496/Website/Downloads/HouseStateFirstPrefsByPollingPlaceDownload-31496-NT.csv''],
+                                   skip = 1, header = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'polling_places' AS name,
+           'read_csv' AS reader,
+           'https://results.aec.gov.au/31496/Website/Downloads/GeneralPollingPlacesDownload-31496.csv' AS path,
+           NULL AS layer,
+           '{"skip":1,"header":true}' AS reader_options;
