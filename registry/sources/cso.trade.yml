@@ -1,0 +1,255 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cso.trade
+name: CSO Ireland goods exports and imports by SITC commodity group and partner country (PxStat TSM10, TSM13, TSA10, TSA14)
+status: candidate
+source_type: other
+authority: Central Statistics Office Ireland (CSO) — International Trade in Goods statistics disseminated through the PxStat open data database (data.cso.ie); compiled from Revenue customs declarations (extra-EU) and the Intrastat survey (intra-EU)
+license_url: https://www.cso.ie/en/aboutus/whoweare/copyrightpolicy/
+attribution: 'Source: Central Statistics Office Ireland, PxStat tables TSM10 / TSM13 / TSA10 / TSA14 (Goods Exports and Imports), licensed under Creative Commons Attribution 4.0 (CC BY 4.0). The CSO logo is not covered by the licence.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: sitc_partner_monthly
+  ref: odd.cso_trade.latest.sitc_partner_monthly
+  description: CSO PxStat cube TSM10 (Goods Exports and Imports by commodity group and country) as CSV from the PxStat RESTful ReadDataset API. One row is one month x one SITC commodity group (66 members - total merchandise trade '00101', section 9 '010', unclassified estimates '012', and 63 two-digit divisions as six-digit codes) x one of 49 partner countries and areas (main trading partners, Great Britain XB and Northern Ireland XI separately, 'EU country not specified' and 'Other countries' residuals) x statistic (Value of Imports TSM10C01 / Value of Exports TSM10C02), in euro thousand. 918,456 rows for 2015 January to 2026 October on 2026-12-18.
+  columns_hint:
+    STATISTIC: PxStat statistic code; TSM10C01 = Value of Imports, TSM10C02 = Value of Exports.
+    Statistic Label: Human-readable statistic label ('Value of Imports' or 'Value of Exports').
+    TLIST(M1): Month as a YYYYMM BIGINT, for example 202510; use it for ordering and range filters.
+    Month: Month label such as '2026 October'.
+    C02487V03011: SITC commodity group code as VARCHAR with leading zeros; '00101' = total merchandise trade (0-9), '010' = section 9 commodities and transactions n.e.s., '012' = unclassified estimates, six-digit codes such as '006004' = two-digit divisions (here medicinal and pharmaceutical products, SITC 54).
+    Commodity group: Commodity group label with the SITC code in brackets, for example 'Medicinal and pharmaceutical products (54)'.
+    C03409V04104: Partner country or area code as VARCHAR; ISO-2-style for countries (US, DE, CN), XB = Great Britain, XI = Northern Ireland, ZZEU99 = EU country not specified, ZZWORX27 = Other countries.
+    Countries and Territories: Partner label such as 'USA', 'Great Britain' or 'Northern Ireland'.
+    UNIT: Unit label, always 'Euro Thousand'.
+    VALUE: Trade value in euro thousand as BIGINT; NULL where CSO does not publish a value.
+  ask_for:
+  - partner country or area (C03409V04104 code, for example US, XB for Great Britain, XI for Northern Ireland)
+  - SITC commodity group (C02487V03011 code; '00101' for total merchandise trade)
+  - month range as TLIST(M1) YYYYMM values
+  - flow (STATISTIC TSM10C01 imports or TSM10C02 exports)
+  warnings:
+  - Column names contain spaces and parentheses and CSO-internal dimension codes such as C02487V03011; double-quote them in SQL.
+  - C02487V03011 mixes hierarchy levels (total '00101', section '010', unclassified '012', two-digit divisions as six-digit codes); never sum across commodity groups, filter on one code.
+  - The partner list includes the residual buckets ZZEU99 (EU country not specified) and ZZWORX27 (Other countries); never sum across C03409V04104 to get a world total, use the partner you need.
+  - Great Britain (XB) and Northern Ireland (XI) are separate partners; there is no United Kingdom aggregate in this cube.
+  - CSO notes that China includes Hong Kong and Macao in this table.
+  - Values are current-price euro thousand from customs declarations (extra-EU) and the Intrastat survey (intra-EU); recent months are provisional and revised in place, and partner totals do not match the partner's mirror statistics exactly.
+  - 257,434 of 918,456 VALUE cells are NULL (not published).
+  - The facade pins every column type through an explicit columns schema so commodity codes keep their leading zeros; the direct read with read_csv_auto sniffs the same types on 2026-12-18.
+  - The PxStat API answers HEAD with content-length 0 and ignores Range, so every read downloads the full ~134 MB cube (about 20-30 s on 2026-12-18); always filter.
+  - 'Smoke sample on 2026-12-18: 918,456 rows and 10 columns, TLIST(M1) 201501 to 202610, 66 commodity groups and 49 partners; total trade with the USA in 2025 March was 1,756,769 imports and 25,455,491 exports (euro thousand).'
+  validations:
+  - id: odd.cso_trade.latest.sitc_partner_monthly
+    description: Compare total merchandise imports and exports with the USA for 2025 January to March through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "TLIST(M1)", "C02487V03011", "Commodity group", "C03409V04104", "Countries and Territories", "STATISTIC", "VALUE"
+      FROM read_csv_auto('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/TSM10/CSV/1.0/en', header = true)
+      WHERE "C03409V04104" = 'US' AND "C02487V03011" = '00101' AND "TLIST(M1)" BETWEEN 202501 AND 202503
+      ORDER BY "TLIST(M1)", "STATISTIC"
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "TLIST(M1)", "C02487V03011", "Commodity group", "C03409V04104", "Countries and Territories", "STATISTIC", "VALUE"
+      FROM odd.cso_trade.latest.sitc_partner_monthly
+      WHERE "C03409V04104" = 'US' AND "C02487V03011" = '00101' AND "TLIST(M1)" BETWEEN 202501 AND 202503
+      ORDER BY "TLIST(M1)", "STATISTIC"
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - TLIST(M1)
+    - STATISTIC
+    limit: 6
+- id: partner_monthly
+  ref: odd.cso_trade.latest.partner_monthly
+  description: CSO PxStat cube TSM13 (Goods Exports and Imports by country) as CSV from the PxStat RESTful ReadDataset API. One row is one month x one of 246 partner countries and territories x statistic (Value of Imports TSM13C01 / Value of Exports TSM13C02), total merchandise trade in euro thousand with no commodity dimension. 40,344 rows for 2020 January to 2026 October on 2026-12-18.
+  columns_hint:
+    STATISTIC: PxStat statistic code; TSM13C01 = Value of Imports, TSM13C02 = Value of Exports.
+    Statistic Label: Human-readable statistic label ('Value of Imports' or 'Value of Exports').
+    TLIST(M1): Month as a YYYYMM BIGINT, for example 202510; use it for ordering and range filters.
+    Month: Month label such as '2026 October'.
+    C03599V04340: Partner country or territory code as VARCHAR (a different PxStat dimension than C03409V04104 in the SITC tables); ISO-2-style for countries (US, DE, CN), XB = Great Britain, XI = Northern Ireland.
+    Countries and Territories: Partner label such as 'United States', 'Great Britain' or 'Northern Ireland'.
+    UNIT: Unit label, always 'Euro Thousand'.
+    VALUE: Trade value in euro thousand as BIGINT; NULL where CSO does not publish a value.
+  ask_for:
+  - partner country or territory (C03599V04340 code, for example US, XB for Great Britain, XI for Northern Ireland)
+  - month range as TLIST(M1) YYYYMM values
+  - flow (STATISTIC TSM13C01 imports or TSM13C02 exports)
+  warnings:
+  - Column names contain spaces and parentheses and CSO-internal dimension codes such as C03599V04340; double-quote them in SQL.
+  - The partner dimension code is C03599V04340 here, not C03409V04104 as in sitc_partner_monthly and sitc_partner_annual; do not reuse filters between the tables without renaming the column.
+  - No commodity dimension; use sitc_partner_monthly for the SITC breakdown of the 49 main partners.
+  - Great Britain (XB) and Northern Ireland (XI) are separate partners; there is no United Kingdom aggregate in this cube.
+  - 6,482 of 40,344 VALUE cells are NULL (small partners with no published trade in a month).
+  - Recent months are provisional and revised in place; the facade always reads the current cube.
+  - The PxStat API answers HEAD with content-length 0 and ignores Range, so every read downloads the full ~3.8 MB cube (about 3 s on 2026-12-18).
+  - 'Smoke sample on 2026-12-18: 40,344 rows and 8 columns, TLIST(M1) 202001 to 202610, 246 partners; in 2025 October imports/exports were USA 1,952,466/4,241,681, Great Britain 1,442,566/1,274,495, Germany 1,108,686/1,326,973 and China 1,075,029/557,504 (euro thousand).'
+  validations:
+  - id: odd.cso_trade.latest.partner_monthly
+    description: Compare 2025 October imports and exports with China, Germany, the USA and Great Britain through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "TLIST(M1)", "C03599V04340", "Countries and Territories", "STATISTIC", "VALUE"
+      FROM read_csv_auto('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/TSM13/CSV/1.0/en', header = true)
+      WHERE "C03599V04340" IN ('CN', 'DE', 'US', 'XB') AND "TLIST(M1)" = 202510
+      ORDER BY "C03599V04340", "STATISTIC"
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "TLIST(M1)", "C03599V04340", "Countries and Territories", "STATISTIC", "VALUE"
+      FROM odd.cso_trade.latest.partner_monthly
+      WHERE "C03599V04340" IN ('CN', 'DE', 'US', 'XB') AND "TLIST(M1)" = 202510
+      ORDER BY "C03599V04340", "STATISTIC"
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - C03599V04340
+    - STATISTIC
+    limit: 8
+- id: sitc_partner_annual
+  ref: odd.cso_trade.latest.sitc_partner_annual
+  description: CSO PxStat cube TSA10 (Goods Exports and Imports by commodity group and country, annual) as CSV from the PxStat RESTful ReadDataset API. Annual version of sitc_partner_monthly - one row is one year x one of 66 SITC commodity groups x one of 49 partner countries and areas x statistic (Value of Imports TSA10C01 / Value of Exports TSA10C02), in euro thousand. 168,168 rows for 2000 to 2025 on 2026-12-18.
+  columns_hint:
+    STATISTIC: PxStat statistic code; TSA10C01 = Value of Imports, TSA10C02 = Value of Exports.
+    Statistic Label: Human-readable statistic label ('Value of Imports' or 'Value of Exports').
+    TLIST(A1): Year as BIGINT; same value as Year.
+    Year: Reference year as BIGINT, 2000 to the latest year.
+    C02487V03011: SITC commodity group code as VARCHAR with leading zeros; '00101' = total merchandise trade (0-9), '010' = section 9, '012' = unclassified estimates, six-digit codes = two-digit divisions.
+    Commodity Group: Commodity group label with the SITC code in brackets (capital G in this cube).
+    C03409V04104: Partner country or area code as VARCHAR; same 49 members as sitc_partner_monthly (US, DE, CN, XB Great Britain, XI Northern Ireland, ZZEU99, ZZWORX27).
+    Countries and Territories: Partner label such as 'USA', 'Great Britain' or 'Northern Ireland'.
+    UNIT: Unit label, always 'Euro Thousand'.
+    VALUE: Trade value in euro thousand as BIGINT; NULL where CSO does not publish a value.
+  ask_for:
+  - partner country or area (C03409V04104 code)
+  - SITC commodity group (C02487V03011 code; '00101' for total merchandise trade)
+  - year range
+  - flow (STATISTIC TSA10C01 imports or TSA10C02 exports)
+  warnings:
+  - Column names contain spaces and parentheses and CSO-internal dimension codes; double-quote them in SQL, and note the label column is 'Commodity Group' with a capital G here.
+  - C02487V03011 mixes hierarchy levels (total, section, unclassified, two-digit divisions); never sum across commodity groups.
+  - The partner list includes residual buckets (ZZEU99, ZZWORX27); never sum across C03409V04104 for a world total.
+  - Great Britain (XB) and Northern Ireland (XI) are separate partners for the whole 2000-2025 span.
+  - The latest year is a provisional full year until CSO's annual revision; the facade always reads the current cube.
+  - 32,513 of 168,168 VALUE cells are NULL (not published).
+  - The PxStat API answers HEAD with content-length 0 and ignores Range, so every read downloads the full ~23 MB cube (about 6 s on 2026-12-18).
+  - 'Smoke sample on 2026-12-18: 168,168 rows and 10 columns, years 2000 to 2025, 66 commodity groups and 49 partners; 2024 total trade imports/exports were USA 22,995,925/73,511,907, Great Britain 16,175,798/15,452,398 and Northern Ireland 5,482,429/5,200,676 (euro thousand).'
+  validations:
+  - id: odd.cso_trade.latest.sitc_partner_annual
+    description: Compare 2024 total merchandise imports and exports with the USA, Great Britain and Northern Ireland through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "TLIST(A1)", "C02487V03011", "C03409V04104", "Countries and Territories", "STATISTIC", "VALUE"
+      FROM read_csv_auto('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/TSA10/CSV/1.0/en', header = true)
+      WHERE "C03409V04104" IN ('US', 'XB', 'XI') AND "C02487V03011" = '00101' AND "TLIST(A1)" = 2024
+      ORDER BY "C03409V04104", "STATISTIC"
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "TLIST(A1)", "C02487V03011", "C03409V04104", "Countries and Territories", "STATISTIC", "VALUE"
+      FROM odd.cso_trade.latest.sitc_partner_annual
+      WHERE "C03409V04104" IN ('US', 'XB', 'XI') AND "C02487V03011" = '00101' AND "TLIST(A1)" = 2024
+      ORDER BY "C03409V04104", "STATISTIC"
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - C03409V04104
+    - STATISTIC
+    limit: 6
+- id: sitc_country_annual
+  ref: odd.cso_trade.latest.sitc_country_annual
+  description: CSO PxStat cube TSA14 (Goods Exports and Imports by country and commodity group, annual) as CSV from the PxStat RESTful ReadDataset API. One row is one year x one of 246 partner countries and territories x one of 65 SITC commodity groups (no total row) x statistic (Value of Imports TSA14C01 / Value of Exports TSA14C02), in euro thousand with decimals. 95,940 rows for 2023 to 2025 on 2026-12-18.
+  columns_hint:
+    STATISTIC: PxStat statistic code; TSA14C01 = Value of Imports, TSA14C02 = Value of Exports.
+    Statistic Label: Human-readable statistic label ('Value of Imports' or 'Value of Exports').
+    TLIST(A1): Year as BIGINT; same value as Year.
+    Year: Reference year as BIGINT, 2023 to the latest year.
+    C03409V04104: Partner country or territory code as VARCHAR; 246 members, ISO-2-style for countries (US, DE, CN), XB = Great Britain, XI = Northern Ireland. This column comes before the commodity columns in this cube.
+    Countries and Territories: Partner label such as 'USA', 'Great Britain' or 'Northern Ireland'.
+    C02487V03011: SITC commodity group code as VARCHAR with leading zeros; '010' = section 9, '012' = unclassified estimates, six-digit codes = two-digit divisions. There is no '00101' total row in this cube.
+    Commodity Group: Commodity group label with the SITC code in brackets (capital G in this cube).
+    UNIT: Unit label, always 'Euro Thousand'.
+    VALUE: Trade value in euro thousand as DOUBLE (this cube carries decimals, for example 105833.686); NULL where CSO does not publish a value.
+  ask_for:
+  - partner country or territory (C03409V04104 code)
+  - SITC commodity group (C02487V03011 code, no total row - use sitc_partner_annual for totals)
+  - year (2023 onward)
+  - flow (STATISTIC TSA14C01 imports or TSA14C02 exports)
+  warnings:
+  - Column names contain spaces and parentheses and CSO-internal dimension codes; double-quote them in SQL. The column order differs from the other SITC tables (country before commodity) and the label column is 'Commodity Group' with a capital G.
+  - No total merchandise trade row ('00101') in this cube and C02487V03011 still mixes section-level ('010', '012') and division-level codes; never sum across commodity groups.
+  - VALUE is DOUBLE with decimals here, unlike the BIGINT values in the other three tables; cast before comparing with them.
+  - Only three years (2023 onward) are published so far; 54,497 of 95,940 VALUE cells are NULL (sparse small-country x commodity cells).
+  - Great Britain (XB) and Northern Ireland (XI) are separate partners among the 246; there is no United Kingdom aggregate in this cube.
+  - CSO offers 8-digit CN commodity detail only on request from trade@cso.ie; it is not part of this open cube.
+  - The latest year is provisional until CSO's annual revision; the facade always reads the current cube.
+  - The PxStat API answers HEAD with content-length 0 and ignores Range, so every read downloads the full ~13 MB cube (about 4 s on 2026-12-18).
+  - 'Smoke sample on 2026-12-18: 95,940 rows and 10 columns, years 2023 to 2025, 246 partners and 65 commodity groups; 2024 non-ferrous metals (68) trade with the USA was 105,833.686 imports and 26,473.737 exports (euro thousand).'
+  validations:
+  - id: odd.cso_trade.latest.sitc_country_annual
+    description: Compare 2024 imports and exports with the USA for three SITC divisions through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "TLIST(A1)", "C03409V04104", "Countries and Territories", "C02487V03011", "Commodity Group", "STATISTIC", "VALUE"
+      FROM read_csv_auto('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/TSA14/CSV/1.0/en', header = true)
+      WHERE "C03409V04104" = 'US' AND "C02487V03011" IN ('006004', '007008', '009006') AND "TLIST(A1)" = 2024
+      ORDER BY "C02487V03011", "STATISTIC"
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "TLIST(A1)", "C03409V04104", "Countries and Territories", "C02487V03011", "Commodity Group", "STATISTIC", "VALUE"
+      FROM odd.cso_trade.latest.sitc_country_annual
+      WHERE "C03409V04104" = 'US' AND "C02487V03011" IN ('006004', '007008', '009006') AND "TLIST(A1)" = 2024
+      ORDER BY "C02487V03011", "STATISTIC"
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - C02487V03011
+    - STATISTIC
+    limit: 6
+release:
+  latest:
+    method: static-pxstat-restful-csv
+    url: https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/TSM10/CSV/1.0/en
+discovery:
+  namespace: odd.cso_trade.latest
+  discover_sql: |
+    SELECT 'sitc_partner_monthly' AS name,
+           'read_csv_auto' AS reader,
+           'https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/TSM10/CSV/1.0/en' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"STATISTIC":"VARCHAR","Statistic Label":"VARCHAR","TLIST(M1)":"BIGINT","Month":"VARCHAR","C02487V03011":"VARCHAR","Commodity group":"VARCHAR","C03409V04104":"VARCHAR","Countries and Territories":"VARCHAR","UNIT":"VARCHAR","VALUE":"BIGINT"}}' AS reader_options
+    UNION ALL
+    SELECT 'partner_monthly' AS name,
+           'read_csv_auto' AS reader,
+           'https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/TSM13/CSV/1.0/en' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"STATISTIC":"VARCHAR","Statistic Label":"VARCHAR","TLIST(M1)":"BIGINT","Month":"VARCHAR","C03599V04340":"VARCHAR","Countries and Territories":"VARCHAR","UNIT":"VARCHAR","VALUE":"BIGINT"}}' AS reader_options
+    UNION ALL
+    SELECT 'sitc_partner_annual' AS name,
+           'read_csv_auto' AS reader,
+           'https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/TSA10/CSV/1.0/en' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"STATISTIC":"VARCHAR","Statistic Label":"VARCHAR","TLIST(A1)":"BIGINT","Year":"BIGINT","C02487V03011":"VARCHAR","Commodity Group":"VARCHAR","C03409V04104":"VARCHAR","Countries and Territories":"VARCHAR","UNIT":"VARCHAR","VALUE":"BIGINT"}}' AS reader_options
+    UNION ALL
+    SELECT 'sitc_country_annual' AS name,
+           'read_csv_auto' AS reader,
+           'https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/TSA14/CSV/1.0/en' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"STATISTIC":"VARCHAR","Statistic Label":"VARCHAR","TLIST(A1)":"BIGINT","Year":"BIGINT","C03409V04104":"VARCHAR","Countries and Territories":"VARCHAR","C02487V03011":"VARCHAR","Commodity Group":"VARCHAR","UNIT":"VARCHAR","VALUE":"DOUBLE"}}' AS reader_options
