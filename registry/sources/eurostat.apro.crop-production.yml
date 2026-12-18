@@ -1,0 +1,83 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: eurostat.apro.crop-production
+name: Eurostat annual crop statistics (apro_cpsh1) - area, harvested production and yield by crop and country
+status: candidate
+source_type: other
+authority: Eurostat / European Commission (annual crop statistics reported under Regulation (EU) 2022/2379)
+license_url: https://ec.europa.eu/eurostat/help/copyright-notice
+attribution: "Source: Eurostat, Crop production in EU standard humidity (apro_cpsh1), reused under CC BY 4.0 per Commission Decision 2011/833/EU; cite the dataset code, selected dimensions, access date, and any changes made."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: crop_production
+  ref: odd.eurostat_apro.latest.crop_production
+  rows_estimate: 30
+  rows_as_of: '2026-12-16'
+  rows_basis: sample
+  description: Eurostat apro_cpsh1 SDMX-CSV fixed sample of annual crop statistics. One row is one year x one country (geo) x one crop code (crops) x one structure/production measure (strucpro). The fixed sample is common wheat and spelt (C1110) area, harvested production and yield for France (FR) and Germany (DE), 2020 to 2024.
+  columns_hint:
+    dataflow: SDMX dataflow reference, ESTAT:APRO_CPSH1(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form (for example 11/12/26 23:00:00 is 11 December 2026); kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; A = annual.
+    crops: Eurostat crop code, hierarchical (C1000 cereals > C1100 wheat and spelt > C1110 common wheat and spelt; C1300 barley; I1110 rape and turnip rape seeds).
+    strucpro: Measure code with the unit in the name; AR_THS_HA = area (1000 ha), HPRD_HUMD_EU_THS_T = harvested production in EU standard humidity (1000 t), YLD_HUMD_EU_T_HA = yield (t/ha), HUMD_EU_PC = EU standard humidity (percent), MAR_THS_HA = main area (1000 ha).
+    geo: Country code (Eurostat two-letter, EL = Greece) or aggregate such as EU27_2020.
+    time_period: Crop year as BIGINT.
+    obs_value: Observation value as DOUBLE, in the unit named by strucpro.
+    obs_flag: Observation flag; p = provisional, e = estimated, c = confidential, NULL = none.
+    conf_status: SDMX confidentiality status; usually NULL.
+  ask_for:
+  - crop (name mapped to a Eurostat crop code such as C1110 common wheat)
+  - measure (area, harvested production, yield, main area)
+  - country or aggregate (geo code)
+  - year range as startPeriod / endPeriod
+  warnings:
+  - Always filter through the SDMX key in the URL path, freq.crops.strucpro.geo (for example A.C1300.AR_THS_HA+YLD_HUMD_EU_T_HA.ES+IT); query-string dimension filters such as &geo=FR are ignored and return the whole dataset (about 100,000 rows from 2020, about 11 s).
+  - Invalid dimension codes return HTTP 400 with an SDMX fault; the yield code is YLD_HUMD_EU_T_HA, not YI_HUMD_EU_T_HA, and area is AR_THS_HA, not AR. Valid codes are in the dataflow structure endpoint.
+  - Units are in the strucpro code (THS_HA = 1000 ha, THS_T = 1000 t, T_HA = t/ha); do not sum across measures.
+  - Crop codes are hierarchical (C1000 > C1100 > C1110), so do not sum across levels.
+  - Aggregates such as EU27_2020 appear alongside member states when the key includes them.
+  - Codes are returned, not labels; crop and measure labels need the codelists from the dataflow structure endpoint, which is not part of the facade.
+  - Recent years can be provisional (obs_flag p) and are revised; Eurostat updates the dataset several times a year and last_updated is on every row.
+  - The facade is a fixed sample (C1110 area, production and yield for FR and DE, 2020-2024) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 30 rows on 2026-12-16; FR C1110 2024 area 4214.57 thousand ha, production 25375.16 thousand t, yield 6.02 t/ha.'
+  validations:
+  - id: odd.eurostat_apro.latest.crop_production
+    description: Compare France common wheat area and harvested production 2020-2024 through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - strucpro
+    - time_period
+    limit: 10
+    direct_sql: |
+      LOAD httpfs;
+      SELECT crops, strucpro, geo, time_period, obs_value, obs_flag
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/apro_cpsh1/A.C1110.AR_THS_HA+HPRD_HUMD_EU_THS_T+YLD_HUMD_EU_T_HA.FR+DE?format=SDMX-CSV&startPeriod=2020&endPeriod=2024',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'crops': 'VARCHAR', 'strucpro': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'BIGINT', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      WHERE geo = 'FR' AND strucpro IN ('AR_THS_HA', 'HPRD_HUMD_EU_THS_T')
+      ORDER BY strucpro, time_period
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT crops, strucpro, geo, time_period, obs_value, obs_flag
+      FROM odd.eurostat_apro.latest.crop_production
+      WHERE geo = 'FR' AND strucpro IN ('AR_THS_HA', 'HPRD_HUMD_EU_THS_T')
+      ORDER BY strucpro, time_period
+      LIMIT 10;
+release:
+  latest:
+    method: static-sdmx-api-csv-sample
+    url: https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/apro_cpsh1/A.C1110.AR_THS_HA+HPRD_HUMD_EU_THS_T+YLD_HUMD_EU_T_HA.FR+DE?format=SDMX-CSV&startPeriod=2020&endPeriod=2024
+discovery:
+  namespace: odd.eurostat_apro.latest
+  discover_sql: |
+    SELECT 'crop_production' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/apro_cpsh1/A.C1110.AR_THS_HA+HPRD_HUMD_EU_THS_T+YLD_HUMD_EU_T_HA.FR+DE?format=SDMX-CSV&startPeriod=2020&endPeriod=2024' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","crops":"VARCHAR","strucpro":"VARCHAR","geo":"VARCHAR","time_period":"BIGINT","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options;

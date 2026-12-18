@@ -1,0 +1,90 @@
+name: Row-count refresh
+
+on:
+  schedule:
+    # Weekly, Monday. Counts are dated estimates; the daily schema canary stays separate.
+    - cron: "41 11 * * 1"
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Optional single source id to measure
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: row-count-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Refresh tables[].rows_* estimates
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      - name: Expose system CA bundle at rdf extension's libcurl path
+        # Same workaround as the source contract canary: the rdf extension's
+        # bundled libcurl only looks at /etc/pki/tls/certs/ca-bundle.crt.
+        run: |
+          sudo mkdir -p /etc/pki/tls/certs
+          sudo ln -sf /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt
+
+      - name: Measure row counts
+        env:
+          SOURCE_ID: ${{ inputs.source }}
+        run: |
+          args=()
+          if [ -n "${SOURCE_ID}" ]; then
+            args+=(--source "${SOURCE_ID}")
+          fi
+          uv run python scripts/row_count_refresh.py \
+            --report row-count-report.json \
+            --table-timeout-seconds 120 \
+            --jobs 4 \
+            --apply \
+            "${args[@]}"
+
+      - name: Validate registry
+        run: uv run odd validate
+
+      - name: Upload row-count report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: row-count-report
+          path: row-count-report.json
+          if-no-files-found: error
+
+      - name: Open or update the refresh PR
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: automation/row-count-refresh
+          delete-branch: true
+          add-paths: registry/sources/*.yml
+          commit-message: Refresh table row-count estimates
+          title: Refresh table row-count estimates
+          body: |
+            Weekly `scripts/row_count_refresh.py` run: updates `rows_estimate`, `rows_as_of` and `rows_basis` on measured tables.
+
+            - Timeouts and failures keep the previous values.
+            - `upstream-reported` tables are never overwritten.
+            - Per-table results: the `row-count-report` artifact of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
+          draft: true

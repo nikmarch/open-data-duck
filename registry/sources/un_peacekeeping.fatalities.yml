@@ -1,0 +1,83 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: un_peacekeeping.fatalities
+name: UN Peace and Security Data Hub - UN peacekeeper and mission-staff fatalities (1948-2026)
+status: candidate
+source_type: ckan
+authority: United Nations Peace and Security Pillar (DPPA / DPO), Peace and Security Data Hub (https://psdata.un.org); fatalities come from official Notifications of Casualties (NOTICAS) compiled by DPPA-DPO-SS-UNOCC; published on OCHA's Humanitarian Data Exchange (HDX) under the unpeacesecurity organization
+license_url: https://creativecommons.org/licenses/by/3.0/igo/legalcode
+attribution: "United Nations Peace and Security Data Hub (https://psdata.un.org), via HDX (https://data.humdata.org/dataset/peacekeeping-fatalities), CC BY-IGO 3.0. Changes: ODD casts m49_code to INTEGER."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: fatalities
+  ref: odd.un_peacekeeping.latest.fatalities
+  rows_estimate: 4524
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Every UN peacekeeper and mission staff member recorded as having died while serving in a UN peacekeeping operation or special political mission, from the daily rolling HDX CSV. One row is one person, with incident date, mission, nationality, personnel type and type of incident. 4,524 rows (4,524 distinct casualty_id), incident dates 1948-07-06 to 2026-12-03, 81 missions and 134 nationalities as of 2026-12-17."
+  columns_hint:
+    id: "Row number in the published file (BIGINT); not stable across daily refreshes."
+    incident_date: "Date of the incident that caused the death (DATE)."
+    casualty_id: "Unique casualty id, for example UNIFIL-2024-11-00009 (mission-year-month-sequence)."
+    mission_acronym: "Mission acronym, for example UNIFIL, MONUSCO, MINUSMA, UNTSO."
+    type_of_casualty: "Always Fatality."
+    gender: "M or F; NULL on about 150 rows."
+    casualty_nationality: "Nationality of the person, for example Nepal, France, ZZ [Undetermined]."
+    casualty_personnel_type: "Military, Police, Military Observer, International Civilian, Local (locally recruited staff) or Other."
+    type_of_incident: "Illness, Accident, Malicious Act, Self-Inflicted, To Be Determined or Unknown."
+    m49_code: "UN M49 code of the nationality (INTEGER, cast from the DOUBLE upstream auto-detects)."
+    isocode3: "ISO 3166-1 alpha-3 code of the nationality; NULL on 51 rows."
+    last_update: "Date the publisher last refreshed the file (DATE)."
+  ask_for:
+  - mission or incident_date range
+  - nationality
+  - all causes, or only type_of_incident = 'Malicious Act'
+  warnings:
+  - "Publisher note: data before 2000 may be incomplete, recent deaths can lag by several days, and staff of UN agencies, funds and programmes are not included."
+  - "isocode3 is NULL on 51 rows (ZZ [Undetermined], Côte dIvoire, Occupied Palestinian Territory, NULL nationality). Group by casualty_nationality when completeness matters."
+  - "gender is NULL on about 150 rows."
+  - "casualty_personnel_type = 'Local' means locally recruited mission staff, so a host-country nationality is expected."
+  - "HDX replaces the CSV in place every day; type_of_incident = 'To Be Determined' rows can later change. Compare against a direct read in the same run instead of hard-coding totals."
+  - "Each query downloads the whole 0.5 MB CSV through an HDX redirect to a short-lived signed S3 URL; the facade stores only the stable HDX resource URL."
+  - "Overlap: ucdp.ged and ucdp.acd count organized-violence deaths by event and conflict, not UN personnel; un_peacekeeping.uniformed_personnel gives the deployed headcount for rates."
+  validations:
+  - id: odd.un_peacekeeping.latest.fatalities
+    description: Compare the first five UNIFIL fatalities of 2024 through a direct read_csv of the HDX resource and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT casualty_id, incident_date, mission_acronym, casualty_nationality, casualty_personnel_type, type_of_incident
+      FROM read_csv('https://data.humdata.org/dataset/4ce16b45-5526-471d-8918-2ed76082f1c8/resource/4cfc43b6-cc9c-403b-966f-fc37b8dd7d4b/download/dppadposs-fatalities.csv', header = true)
+      WHERE mission_acronym = 'UNIFIL'
+        AND incident_date BETWEEN DATE '2024-01-01' AND DATE '2024-12-31'
+      ORDER BY incident_date, casualty_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT casualty_id, incident_date, mission_acronym, casualty_nationality, casualty_personnel_type, type_of_incident
+      FROM odd.un_peacekeeping.latest.fatalities
+      WHERE mission_acronym = 'UNIFIL'
+        AND incident_date BETWEEN DATE '2024-01-01' AND DATE '2024-12-31'
+      ORDER BY incident_date, casualty_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - incident_date
+    - casualty_id
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://data.humdata.org/dataset/4ce16b45-5526-471d-8918-2ed76082f1c8/resource/4cfc43b6-cc9c-403b-966f-fc37b8dd7d4b/download/dppadposs-fatalities.csv
+discovery:
+  namespace: odd.un_peacekeeping.latest
+  # One rolling CSV. Pin column types instead of trusting auto-detect, which
+  # reads m49_code as DOUBLE (250.0).
+  discover_sql: |
+    SELECT 'fatalities' AS name,
+           'sql' AS reader,
+           'SELECT CAST(id AS BIGINT) AS id, CAST(incident_date AS DATE) AS incident_date, casualty_id, mission_acronym, type_of_casualty, gender, casualty_nationality, casualty_personnel_type, type_of_incident, CAST(CAST(m49_code AS DOUBLE) AS INTEGER) AS m49_code, isocode3, CAST(last_update AS DATE) AS last_update FROM read_csv(''https://data.humdata.org/dataset/4ce16b45-5526-471d-8918-2ed76082f1c8/resource/4cfc43b6-cc9c-403b-966f-fc37b8dd7d4b/download/dppadposs-fatalities.csv'', header = true, all_varchar = true)' AS path;

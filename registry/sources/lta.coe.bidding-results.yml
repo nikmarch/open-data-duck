@@ -1,0 +1,96 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: lta.coe.bidding-results
+name: Singapore LTA Certificate of Entitlement (COE) bidding results by category and bidding exercise, 2010-present
+status: candidate
+source_type: ckan
+authority: Land Transport Authority (LTA), Singapore, published through the Government of Singapore open data portal data.gov.sg (GovTech) datastore API
+license_url: https://data.gov.sg/open-data-licence
+attribution: "Contains information from 'COE Bidding Results / Prices' accessed on <date> from data.gov.sg (Land Transport Authority) which is made available under the terms of the Singapore Open Data Licence version 1.0 (https://data.gov.sg/open-data-licence)"
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: coe_bidding_results
+  ref: odd.lta.latest.coe_bidding_results
+  rows_estimate: 2005
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: Singapore Certificate of Entitlement (COE) open-bidding results from the Land Transport Authority. One row is one vehicle category (A to E) in one COE bidding exercise (month x bidding round 1 or 2), with the quota, bids received, successful bids and the resulting quota premium in SGD. About 2,005 rows from 2010-01 to the latest exercise; the whole table is read in one datastore_search call.
+  columns_hint:
+    _id: BIGINT data.gov.sg datastore row id; increases with each published exercise.
+    month: VARCHAR bidding month as 'YYYY-MM'.
+    bidding_no: INTEGER bidding exercise within the month, 1 (first half) or 2 (second half).
+    vehicle_class: "VARCHAR COE category label: 'Category A' (smaller cars), 'Category B' (larger cars), 'Category C' (goods vehicles and buses), 'Category D' (motorcycles), 'Category E' (open category)."
+    quota: INTEGER number of COEs offered in the exercise for this category.
+    bids_success: INTEGER number of successful bids.
+    bids_received: INTEGER number of bids received; upstream sometimes writes thousands separators such as '1,880', which the facade strips.
+    premium: INTEGER quota premium (the clearing COE price) in SGD.
+  ask_for:
+  - vehicle category (Category A to E)
+  - month range
+  - premiums or bid and quota counts
+  warnings:
+  - "Do not sum or average premiums across categories: A/B are cars, C is goods vehicles and buses, D is motorcycles and E is the open category."
+  - Category A and B definitions changed from the May 2022 first exercise (power thresholds added for electric vehicles), so compare A/B across that date with care.
+  - Upstream publishes every field as text and writes some counts with thousands separators (for example bids_received '1,880' from 2023 to 2026); the facade strips commas and casts the counts and premium to INTEGER, while direct datastore_search reads stay VARCHAR.
+  - The facade reads the whole datastore resource with limit=10000; the table had 2,005 rows on 2026-12-16 and grows by 10 rows a month, so it stays well under the limit for decades.
+  - The resource_id d_69b3380ad7e51aff3a7dcc84eba52b8a is tied to this data.gov.sg dataset version; if LTA republishes the dataset under a new id the facade stops updating.
+  - The latest month can hold only round 1 until the second exercise of that month is published; pin month and bidding_no for reproducible results.
+  - Small table (about 2,005 rows); a full scan is safe.
+  validations:
+  - id: odd.lta.latest.coe_bidding_results
+    description: Compare the January 2024 second-round COE results (including a comma-formatted bids_received) through a direct datastore_search JSON read and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT month,
+             CAST(bidding_no AS INTEGER) AS bidding_no,
+             vehicle_class,
+             CAST(replace(quota, ',', '') AS INTEGER) AS quota,
+             CAST(replace(bids_success, ',', '') AS INTEGER) AS bids_success,
+             CAST(replace(bids_received, ',', '') AS INTEGER) AS bids_received,
+             CAST(replace(premium, ',', '') AS INTEGER) AS premium
+      FROM (
+        SELECT unnest(result.records, recursive := true)
+        FROM read_json_auto('https://data.gov.sg/api/action/datastore_search?resource_id=d_69b3380ad7e51aff3a7dcc84eba52b8a&limit=10000')
+      )
+      WHERE month = '2024-01' AND bidding_no = '2'
+      ORDER BY vehicle_class
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month, bidding_no, vehicle_class, quota, bids_success, bids_received, premium
+      FROM odd.lta.latest.coe_bidding_results
+      WHERE month = '2024-01' AND bidding_no = 2
+      ORDER BY vehicle_class
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - vehicle_class
+    limit: 5
+release:
+  latest:
+    method: static-api-smoke
+    url: https://data.gov.sg/datasets/d_69b3380ad7e51aff3a7dcc84eba52b8a/view
+discovery:
+  namespace: odd.lta.latest
+  # data.gov.sg datastore_search returns the whole 2,005-row resource in one call with limit=10000.
+  discover_sql: |
+    SELECT 'coe_bidding_results' AS name,
+           'sql' AS reader,
+           'SELECT _id,
+                   month,
+                   CAST(bidding_no AS INTEGER) AS bidding_no,
+                   vehicle_class,
+                   CAST(replace(quota, '','', '''') AS INTEGER) AS quota,
+                   CAST(replace(bids_success, '','', '''') AS INTEGER) AS bids_success,
+                   CAST(replace(bids_received, '','', '''') AS INTEGER) AS bids_received,
+                   CAST(replace(premium, '','', '''') AS INTEGER) AS premium
+            FROM (
+              SELECT unnest(result.records, recursive := true)
+              FROM read_json_auto(''https://data.gov.sg/api/action/datastore_search?resource_id=d_69b3380ad7e51aff3a7dcc84eba52b8a&limit=10000'')
+            )
+            ORDER BY _id' AS path;

@@ -1,0 +1,188 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: unhcr.asylum
+name: UNHCR Refugee Data Finder asylum applications and decisions API
+status: candidate
+source_type: other
+authority: UNHCR, the UN Refugee Agency — Refugee Population Statistics Database / Refugee Data Finder
+license_url: https://www.unhcr.org/refugee-statistics/file-download/#subpath=UNHCR_RefugeeDataFinder_Copyright.pdf
+attribution: UNHCR Refugee Data Finder / Refugee Population Statistics Database (https://www.unhcr.org/refugee-statistics/), CC BY 4.0; cite the access date and do not imply UNHCR endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: asylum_applications
+  ref: odd.unhcr.latest.asylum_applications
+  description: UNHCR asylum applications for the full 2024 reference year (all origins x all asylum countries, one API page with limit=100000). One row is one (year, country of origin, country of asylum, procedure type, application type, decision level, persons/cases) combination with the number of asylum applications lodged.
+  columns_hint:
+    year: Reference year of the application flow (the fixed facade covers 2024 only).
+    coo_iso: ISO3 code of the country of origin; legacy UNHCR codes in the raw API `coo` field are not ISO3 and are not exposed.
+    coo_name: UNHCR display name of the country of origin.
+    coa_iso: ISO3 code of the country of asylum.
+    coa_name: UNHCR display name of the country of asylum.
+    procedure_type: Who ran the procedure - G = government, U = UNHCR, J = joint.
+    app_type: Application type - N = new, R = repeat/re-opened, A = appeal, and other UNHCR codes.
+    dec_level: Procedure level - FI = first instance, AR = administrative review, JR = judicial review, RA = repeat/re-opened, and other UNHCR codes.
+    app_pc: Count unit - P = persons, C = cases; never sum P and C rows together.
+    applied: Number of asylum applications lodged (BIGINT).
+  ask_for:
+  - year or year range (yearFrom/yearTo); one year per request
+  - country of origin and/or country of asylum ISO3
+  - persons or cases (app_pc)
+  - application type and decision level (new first-instance claims vs appeals)
+  warnings:
+  - The facade is a fixed full-year sample for 2024 (yearFrom=2024&yearTo=2024, coo_all=true&coa_all=true, limit=100000, page 1 holds every row); other years need a direct read of the same endpoint with different yearFrom/yearTo.
+  - Request one year per call; an all-years request (yearFrom=1951&yearTo=2026, limit=200000) returned HTTP 502 during scouting. Data starts in 2000; earlier years return zero rows.
+  - Do not sum persons (P) and cases (C) rows, and do not sum across app_type/dec_level without intent - an appeal is a second count of the same person.
+  - Small values may be rounded or redacted per UNHCR confidentiality rules.
+  - 'Smoke sample (2024): 6092 rows, 195 origins x 154 asylum countries, applied sum 3421776 (matches the API total); SYR->DEU has 3 rows: (G,A,JR,P,10488), (G,N,FI,P,76765), (G,R,RA,P,2668).'
+  - Overlaps unhcr.population-statistics (same API, end-of-year stocks) and hdx_hapi.refugees (stocks by sex/age); this table is the yearly flow of new claims.
+  validations:
+  - id: odd.unhcr.latest.asylum_applications
+    description: Compare the 2024 Syria -> Germany asylum application rows through direct httpfs read_json_auto SQL and the ODD flattened facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(items) AS r
+        FROM read_json_auto('https://api.unhcr.org/population/v1/asylum-applications/?limit=100000&page=1&yearFrom=2024&yearTo=2024&coo_all=true&coa_all=true')
+      )
+      SELECT r.year AS year,
+             r.coo_iso AS coo_iso,
+             r.coa_iso AS coa_iso,
+             r.procedure_type AS procedure_type,
+             r.app_type AS app_type,
+             r.dec_level AS dec_level,
+             r.app_pc AS app_pc,
+             CAST(r.applied AS BIGINT) AS applied
+      FROM raw
+      WHERE r.coo_iso = 'SYR' AND r.coa_iso = 'DEU'
+      ORDER BY app_type, dec_level
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, coo_iso, coa_iso, procedure_type, app_type, dec_level, app_pc, applied
+      FROM odd.unhcr.latest.asylum_applications
+      WHERE year = 2024 AND coo_iso = 'SYR' AND coa_iso = 'DEU'
+      ORDER BY app_type, dec_level
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - app_type
+    - dec_level
+    limit: 5
+- id: asylum_decisions
+  ref: odd.unhcr.latest.asylum_decisions
+  description: UNHCR asylum decisions for the full 2024 reference year (all origins x all asylum countries, one API page with limit=100000). One row is one (year, country of origin, country of asylum, procedure type, decision level, persons/cases) combination with counts of recognized (Convention status), complementary protection, rejected, otherwise closed, and total decisions.
+  columns_hint:
+    year: Reference year of the decisions (the fixed facade covers 2024 only).
+    coo_iso: ISO3 code of the country of origin.
+    coo_name: UNHCR display name of the country of origin.
+    coa_iso: ISO3 code of the country of asylum.
+    coa_name: UNHCR display name of the country of asylum.
+    procedure_type: Who ran the procedure - G = government, U = UNHCR, J = joint.
+    dec_level: Decision level - FI = first instance, AR = administrative review, JR = judicial review, RA = repeat/re-opened, and other UNHCR codes.
+    dec_pc: Count unit - P = persons, C = cases; never sum P and C rows together.
+    dec_recognized: Decisions granting Convention refugee status, cast to BIGINT from the API JSON value.
+    dec_other: Decisions granting complementary protection, cast to BIGINT.
+    dec_rejected: Rejected claims, cast to BIGINT.
+    dec_closed: Claims otherwise closed (withdrawn, abandoned, administratively closed), cast to BIGINT.
+    dec_total: Total substantive and non-substantive decisions (BIGINT).
+  ask_for:
+  - year or year range (yearFrom/yearTo); one year per request
+  - country of origin and/or country of asylum ISO3
+  - persons or cases (dec_pc)
+  - decision level (first instance vs appeal/review)
+  warnings:
+  - The facade is a fixed full-year sample for 2024 (yearFrom=2024&yearTo=2024, coo_all=true&coa_all=true, limit=100000, page 1 holds every row); other years need a direct read of the same endpoint with different yearFrom/yearTo.
+  - dec_recognized, dec_other, dec_rejected, and dec_closed arrive as JSON numbers or the string '"0"' with embedded quote characters, so the facade strips quotes and uses TRY_CAST to BIGINT; dec_total is a plain BIGINT.
+  - Recognition rate is conventionally dec_recognized / dec_total (or excluding dec_closed for the substantive rate); state which one you use. Do not sum persons (P) and cases (C) rows or sum across dec_level without intent.
+  - Request one year per call; an all-years request returned HTTP 502 during scouting. Data starts in 2000; earlier years return zero rows.
+  - Small values may be rounded or redacted per UNHCR confidentiality rules.
+  - 'Smoke sample (2024): 5410 rows, 185 origins x 152 asylum countries, dec_recognized sum 549896, dec_total sum 2164386 (matches the API total); SYR->DEU FI = 6946 recognized, 70045 other, 20 rejected, 14073 closed, 91084 total.'
+  validations:
+  - id: odd.unhcr.latest.asylum_decisions
+    description: Compare the 2024 Syria -> Germany asylum decision rows through direct httpfs read_json_auto SQL and the ODD flattened facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(items) AS r
+        FROM read_json_auto('https://api.unhcr.org/population/v1/asylum-decisions/?limit=100000&page=1&yearFrom=2024&yearTo=2024&coo_all=true&coa_all=true')
+      )
+      SELECT r.year AS year,
+             r.coo_iso AS coo_iso,
+             r.coa_iso AS coa_iso,
+             r.procedure_type AS procedure_type,
+             r.dec_level AS dec_level,
+             r.dec_pc AS dec_pc,
+             TRY_CAST(replace(CAST(r.dec_recognized AS VARCHAR), '"', '') AS BIGINT) AS dec_recognized,
+             TRY_CAST(replace(CAST(r.dec_other AS VARCHAR), '"', '') AS BIGINT) AS dec_other,
+             TRY_CAST(replace(CAST(r.dec_rejected AS VARCHAR), '"', '') AS BIGINT) AS dec_rejected,
+             TRY_CAST(replace(CAST(r.dec_closed AS VARCHAR), '"', '') AS BIGINT) AS dec_closed,
+             CAST(r.dec_total AS BIGINT) AS dec_total
+      FROM raw
+      WHERE r.coo_iso = 'SYR' AND r.coa_iso = 'DEU'
+      ORDER BY dec_level, procedure_type, dec_pc
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, coo_iso, coa_iso, procedure_type, dec_level, dec_pc,
+             dec_recognized, dec_other, dec_rejected, dec_closed, dec_total
+      FROM odd.unhcr.latest.asylum_decisions
+      WHERE year = 2024 AND coo_iso = 'SYR' AND coa_iso = 'DEU'
+      ORDER BY dec_level, procedure_type, dec_pc
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - dec_level
+    - procedure_type
+    - dec_pc
+    limit: 5
+release:
+  latest:
+    method: static-unhcr-api-json-sample
+    url: https://api.unhcr.org/population/v1/asylum-applications/?limit=100000&page=1&yearFrom=2024&yearTo=2024&coo_all=true&coa_all=true
+discovery:
+  namespace: odd.unhcr.latest
+  discover_sql: |
+    SELECT 'asylum_applications' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(items) AS r
+              FROM read_json_auto(''https://api.unhcr.org/population/v1/asylum-applications/?limit=100000&page=1&yearFrom=2024&yearTo=2024&coo_all=true&coa_all=true'')
+            )
+            SELECT r.year AS year,
+                   r.coo_iso AS coo_iso,
+                   r.coo_name AS coo_name,
+                   r.coa_iso AS coa_iso,
+                   r.coa_name AS coa_name,
+                   r.procedure_type AS procedure_type,
+                   r.app_type AS app_type,
+                   r.dec_level AS dec_level,
+                   r.app_pc AS app_pc,
+                   CAST(r.applied AS BIGINT) AS applied
+            FROM raw' AS path
+    UNION ALL
+    SELECT 'asylum_decisions' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(items) AS r
+              FROM read_json_auto(''https://api.unhcr.org/population/v1/asylum-decisions/?limit=100000&page=1&yearFrom=2024&yearTo=2024&coo_all=true&coa_all=true'')
+            )
+            SELECT r.year AS year,
+                   r.coo_iso AS coo_iso,
+                   r.coo_name AS coo_name,
+                   r.coa_iso AS coa_iso,
+                   r.coa_name AS coa_name,
+                   r.procedure_type AS procedure_type,
+                   r.dec_level AS dec_level,
+                   r.dec_pc AS dec_pc,
+                   TRY_CAST(replace(CAST(r.dec_recognized AS VARCHAR), ''"'', '''') AS BIGINT) AS dec_recognized,
+                   TRY_CAST(replace(CAST(r.dec_other AS VARCHAR), ''"'', '''') AS BIGINT) AS dec_other,
+                   TRY_CAST(replace(CAST(r.dec_rejected AS VARCHAR), ''"'', '''') AS BIGINT) AS dec_rejected,
+                   TRY_CAST(replace(CAST(r.dec_closed AS VARCHAR), ''"'', '''') AS BIGINT) AS dec_closed,
+                   CAST(r.dec_total AS BIGINT) AS dec_total
+            FROM raw' AS path;

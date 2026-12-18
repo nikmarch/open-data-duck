@@ -1,0 +1,79 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: scb.statbank
+name: Statistics Sweden (SCB) Statistical Database table TAB1169 sold one- and two-dwelling buildings by municipality PxWebApi v2 CSV
+status: candidate
+source_type: other
+authority: Statistics Sweden (SCB, Statistiska centralbyrån) — Statistical Database PxWebApi v2
+license_url: https://creativecommons.org/publicdomain/zero/1.0/
+attribution: 'Source: Statistics Sweden, Statistical Database table TAB1169 (CC0 1.0; attribution recommended, not required)'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: sold_one_two_dwelling_buildings
+  ref: odd.scb_statbank.latest.sold_one_two_dwelling_buildings
+  description: Sales of one- and two-dwelling buildings in Sweden from SCB Statistical Database table TAB1169, read as one full-table PxWebApi v2 CSV query. One row is one region (Sweden, one of 21 counties, or one of 290 municipalities) x one property type (permanent home or holiday home) x one year from 1981, with the number of arm's-length sales, the average purchase price, the average tax-assessed value, and the average purchase-price coefficient (K/T).
+  columns_hint:
+    Region: 'Region code as VARCHAR (keep leading zeros): 00 = Sweden, 2-digit county codes (01 = Stockholm county), 4-digit municipality codes (0180 = Stockholm, 1480 = Göteborg, 1280 = Malmö).'
+    Fastighetstyp: 'Property type as VARCHAR: 220 = one- or two-dwelling building for permanent living (no site leasehold), 221 = building for seasonal and secondary use (holiday home).'
+    Tid: Year as VARCHAR (1981 onward).
+    BO0501C1: Number of sales (BIGINT); NULL where SCB suppresses the cell.
+    BO0501C2: Average purchase price in 1,000 SEK, nominal (BIGINT); NULL where suppressed.
+    BO0501C3: Average tax-assessed value in 1,000 SEK, nominal (BIGINT); NULL where suppressed.
+    BO0501C4: Average purchase-price coefficient K/T, purchase price divided by assessed value, unweighted average (DOUBLE); NULL where suppressed.
+  ask_for:
+  - municipality or county (name or SCB code)
+  - property type (permanent home 220 or holiday home 221)
+  - year or year range
+  warnings:
+  - Prices and assessed values are nominal 1,000 SEK and are not inflation-adjusted.
+  - "SCB writes '..' for suppressed cells (small municipalities, early years); the facade reads it as NULL (nullstr), and without it the BIGINT cast fails."
+  - 'Region mixes country (00), county (2-digit) and municipality (4-digit) rows in one column, so filter by length(Region) or a code list; summing all rows double counts.'
+  - Municipality boundaries changed after 1981 (Salem, Österåker, Knivsta, Nykvarn and others were split off), so early years are NULL for newer municipalities, and some pre-1990 figures were re-estimated.
+  - Measure columns keep SCB ContentsCode ids (BO0501C1-C4), as ssb.statbank keeps its codes; see columns_hint for meanings.
+  - PxWebApi allows 30 calls per 10 s per IP and 150,000 data cells per request; the full table is 312 x 2 x 45 x 4 = 112,320 cells, so one GET is enough. Do not loop per municipality.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - The endpoint answers HEAD with 405 Method Not Allowed; DuckDB read_csv still reads it with GET.
+  - 'Smoke sample on 2026-12-16 (DuckDB 1.4.2): 28,080 rows, 312 regions (290 municipalities), Tid 1981-2025, 408 fully suppressed rows, about 6 s; Sweden permanent homes 2024: 52,797 sales, average price 3,758 thousand SEK, K/T 1.33.'
+  validations:
+  - id: odd.scb_statbank.latest.sold_one_two_dwelling_buildings
+    description: Compare permanent-home sales, prices, assessed values and K/T for Sweden, Stockholm, Malmö and Göteborg in 2000 and 2024 through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region, Fastighetstyp, Tid, BO0501C1, BO0501C2, BO0501C3, BO0501C4
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB1169/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BFastighetstyp%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Fastighetstyp,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = '..',
+        columns = {'Region': 'VARCHAR', 'Fastighetstyp': 'VARCHAR', 'Tid': 'VARCHAR', 'BO0501C1': 'BIGINT', 'BO0501C2': 'BIGINT', 'BO0501C3': 'BIGINT', 'BO0501C4': 'DOUBLE'}
+      )
+      WHERE Region IN ('00', '0180', '1280', '1480') AND Fastighetstyp = '220' AND Tid IN ('2000', '2024')
+      ORDER BY Region, Tid
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Region, Fastighetstyp, Tid, BO0501C1, BO0501C2, BO0501C3, BO0501C4
+      FROM odd.scb_statbank.latest.sold_one_two_dwelling_buildings
+      WHERE Region IN ('00', '0180', '1280', '1480') AND Fastighetstyp = '220' AND Tid IN ('2000', '2024')
+      ORDER BY Region, Tid
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - Region
+    - Tid
+    limit: 10
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://statistikdatabasen.scb.se/api/v2/tables/TAB1169/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BFastighetstyp%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Fastighetstyp,Tid&heading=ContentsCode
+discovery:
+  namespace: odd.scb_statbank.latest
+  discover_sql: |
+    SELECT 'sold_one_two_dwelling_buildings' AS name,
+           'read_csv' AS reader,
+           'https://statistikdatabasen.scb.se/api/v2/tables/TAB1169/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BFastighetstyp%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Fastighetstyp,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":"..","columns":{"Region":"VARCHAR","Fastighetstyp":"VARCHAR","Tid":"VARCHAR","BO0501C1":"BIGINT","BO0501C2":"BIGINT","BO0501C3":"BIGINT","BO0501C4":"DOUBLE"}}' AS reader_options;

@@ -1,0 +1,315 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: indec.comex
+name: INDEC Argentina merchandise trade (COMEX base usuario) - exports and imports by NCM-8 product x partner country, annual and monthly 2025
+status: candidate
+source_type: other
+authority: Instituto Nacional de Estadística y Censos (INDEC), República Argentina - the official statistics agency (Ley 17.622) that compiles merchandise trade statistics from customs declarations; Sistema de consulta de comercio exterior de bienes (COMEX)
+license_url: https://creativecommons.org/licenses/by-sa/4.0/
+attribution: "Fuente: INDEC, Sistema de consulta de comercio exterior de bienes (base usuario). Licencia CC BY-SA 4.0. Changes: ODD parses decimal commas to DECIMAL and renames columns."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: exports_ncm_country
+  ref: odd.indec_comex.x2025.exports_ncm_country
+  rows_estimate: 41057
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: "Argentine merchandise exports for calendar year 2025 from INDEC's COMEX base usuario, annual product-first file expona25.csv in exports_2025_Y.zip. One row is one 8-digit NCM product x destination country, with net weight (kg) and FOB value (USD). 41,057 rows, 28,823 of them masked; the control file etotna25.csv reports the same row count and a FOB total of 87,111,196,818.26 USD, which the facade sums to exactly."
+  columns_hint:
+    anio: "Calendar year as INTEGER; always 2025 in this release."
+    ncm: "8-digit Mercosur Common Nomenclature (NCM) product code as VARCHAR, for example '12019000' (soybeans) or '23040010' (soybean meal). '99999999' and '9998xxxx' hold confidential or special-regime products."
+    pdes: "INDEC destination-country code as VARCHAR, for example '310' (China) or '203' (Brazil); '999' = confidential partner (ZZ). Join partner_countries.partner_code for ISO2."
+    pnet_kg: "Net weight in kilograms (DECIMAL); NULL when the cell is masked for statistical secrecy."
+    fob_usd: "Free-on-board export value in US dollars (DECIMAL); NULL when the cell is masked."
+    fob_band: "Secrecy band of a masked cell ('s1' < 5 thousand USD up to 's10' > 500 million USD); NULL when fob_usd is published."
+  ask_for:
+  - NCM code or chapter/heading prefix such as 1201 (soybeans), 2304 (soybean meal) or 1005 (corn)
+  - destination country (ISO2, mapped to INDEC codes through partner_countries)
+  - whether masked cells (fob_band) should be shown or only published values
+  - limit
+  warnings:
+  - "The facade reads the CSV member inside the official INDEC ZIP through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  - "ncm is the 8-digit Mercosur (NCM) code kept as VARCHAR so leading zeros survive ('01012100'); filter chapters or headings with ncm LIKE '1201%'. Never cast it to a number."
+  - "pdes is an INDEC partner code, not ISO; join partner_countries on partner_code for ISO2 (203 = BR, 212 = US, 310 = CN). Several INDEC codes share one ISO2 (free-trade zones; AR has 17 codes and UY 12), so check before grouping by iso2."
+  - "Statistical secrecy: most export rows are masked. Masked cells have pnet_kg and fob_usd NULL and fob_band set to a USD range band ('s1' < 5 thousand ... 's10' > 500 million). The masked value still counts in the file total through partner 999 (ZZ, confidential) or product codes 99999999/9998xxxx. Do not drop masked rows silently; report fob_band when it matters."
+  - "INDEC ships two exports layouts: the product-first files (expon*) used here keep each product's total complete and fold small partner cells into partner 999; the country-first files (expop*) keep partner totals complete and fold small products into 'NNcccccc' chapter codes. Only the product-first file is exposed; never add the two together."
+  - "Values are US dollars FOB and net weight in kg, parsed from a decimal comma to DECIMAL; no other quantity units are published in this base."
+  - "This release is the closed calendar year 2025. Other years (2002 onward, same URL pattern) and the current-year monthly ZIPs (rebuilt each month under the same file name, now January-October 2026) are future releases; the 2002-2017 ZIPs use an older layout (u$s headers, padded values)."
+  - "INDEC publishes amendment files (enmienda_*) and may re-issue closed years; refresh the pinned validation if the 2025 ZIP changes."
+  - "Overlap: cepii.baci gives reconciled world bilateral trade at annual HS6 with a two-year lag; prefer this source for Argentina's own customs-declared NCM-8 detail by partner."
+  - "Each query downloads the whole 12 MB exports_2025_Y.zip (it also carries a large .xlsb) and scans 41,057 rows, about 5 s."
+  validations:
+  - id: odd.indec_comex.x2025.exports_ncm_country
+    description: Compare the top five 2025 soybean (NCM 1201) and soybean-meal (NCM 2304) export cells by FOB value through a direct zipfs read_csv and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT anio, ncm, pdes, pnet_kg, fob_usd
+      FROM (SELECT anio, ncm, pdes, TRY_CAST(replace(pnet, ',', '.') AS DECIMAL(18,3)) AS pnet_kg, TRY_CAST(replace(fob, ',', '.') AS DECIMAL(18,2)) AS fob_usd, CASE WHEN fob LIKE 's%' THEN fob END AS fob_band FROM read_csv('zip://https://comex.indec.gob.ar/files/zips/exports_2025_Y.zip/expona25.csv', delim = ';', header = true, encoding = 'latin-1', columns = {'anio': 'INTEGER', 'ncm': 'VARCHAR', 'pdes': 'VARCHAR', 'pnet': 'VARCHAR', 'fob': 'VARCHAR'}))
+      WHERE ncm LIKE '1201%' OR ncm LIKE '2304%'
+      ORDER BY fob_usd DESC NULLS LAST, ncm, pdes
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT anio, ncm, pdes, pnet_kg, fob_usd
+      FROM odd.indec_comex.x2025.exports_ncm_country
+      WHERE ncm LIKE '1201%' OR ncm LIKE '2304%'
+      ORDER BY fob_usd DESC NULLS LAST, ncm, pdes
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - fob_usd DESC NULLS LAST
+    - ncm
+    - pdes
+    limit: 5
+- id: exports_ncm_country_monthly
+  ref: odd.indec_comex.x2025.exports_ncm_country_monthly
+  rows_estimate: 164310
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: "Argentine merchandise exports by month for 2025 from INDEC's COMEX base usuario, monthly product-first file exponm25.csv in exports_2025_M.zip. One row is one month x 8-digit NCM product x destination country, with net weight (kg) and FOB value (USD). 164,310 rows, 124,586 of them masked; FOB sums to 87,111,196,818.03 USD, matching the control file etotnm25.csv."
+  columns_hint:
+    anio: "Calendar year as INTEGER; always 2025 in this release."
+    mes: "Month number 1-12 (INTEGER)."
+    ncm: "8-digit Mercosur Common Nomenclature (NCM) product code as VARCHAR, for example '12019000' (soybeans) or '23040010' (soybean meal). '99999999' and '9998xxxx' hold confidential or special-regime products."
+    pdes: "INDEC destination-country code as VARCHAR, for example '310' (China) or '203' (Brazil); '999' = confidential partner (ZZ). Join partner_countries.partner_code for ISO2."
+    pnet_kg: "Net weight in kilograms (DECIMAL); NULL when the cell is masked for statistical secrecy."
+    fob_usd: "Free-on-board export value in US dollars (DECIMAL); NULL when the cell is masked."
+    fob_band: "Secrecy band of a masked cell ('s1' < 5 thousand USD up to 's10' > 500 million USD); NULL when fob_usd is published."
+  ask_for:
+  - month or month range (1-12) within 2025
+  - NCM code or chapter/heading prefix
+  - destination country (ISO2, mapped to INDEC codes through partner_countries)
+  - whether masked cells (fob_band) should be shown
+  - limit
+  warnings:
+  - "The facade reads the CSV member inside the official INDEC ZIP through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  - "ncm is the 8-digit Mercosur (NCM) code kept as VARCHAR so leading zeros survive ('01012100'); filter chapters or headings with ncm LIKE '1201%'. Never cast it to a number."
+  - "pdes is an INDEC partner code, not ISO; join partner_countries on partner_code for ISO2 (203 = BR, 212 = US, 310 = CN). Several INDEC codes share one ISO2 (free-trade zones; AR has 17 codes and UY 12), so check before grouping by iso2."
+  - "Statistical secrecy: most export rows are masked. Masked cells have pnet_kg and fob_usd NULL and fob_band set to a USD range band ('s1' < 5 thousand ... 's10' > 500 million). The masked value still counts in the file total through partner 999 (ZZ, confidential) or product codes 99999999/9998xxxx. Do not drop masked rows silently; report fob_band when it matters."
+  - "INDEC ships two exports layouts: the product-first files (expon*) used here keep each product's total complete and fold small partner cells into partner 999; the country-first files (expop*) keep partner totals complete and fold small products into 'NNcccccc' chapter codes. Only the product-first file is exposed; never add the two together."
+  - "Values are US dollars FOB and net weight in kg, parsed from a decimal comma to DECIMAL; no other quantity units are published in this base."
+  - "This release is the closed calendar year 2025. Other years (2002 onward, same URL pattern) and the current-year monthly ZIPs (rebuilt each month under the same file name, now January-October 2026) are future releases; the 2002-2017 ZIPs use an older layout (u$s headers, padded values)."
+  - "INDEC publishes amendment files (enmienda_*) and may re-issue closed years; refresh the pinned validation if the 2025 ZIP changes."
+  - "Overlap: cepii.baci gives reconciled world bilateral trade at annual HS6 with a two-year lag; prefer this source for Argentina's own customs-declared NCM-8 detail by partner."
+  - "Monthly masking is heavier than annual (about 76% of rows), so twelve monthly cells do not add up to the annual cell for the same product and partner. Use exports_ncm_country for annual totals."
+  - "Each query downloads the 4 MB ZIP and scans 164,310 rows, about 8-20 s; filter mes and ncm early."
+  validations:
+  - id: odd.indec_comex.x2025.exports_ncm_country_monthly
+    description: Compare 2025 monthly soybean-meal (NCM 2304) export cell counts and FOB sums for January-May through a direct zipfs read_csv and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT mes, count(*) AS cells, sum(fob_usd) AS fob_usd
+      FROM (SELECT anio, mes, ncm, pdes, TRY_CAST(replace(pnet, ',', '.') AS DECIMAL(18,3)) AS pnet_kg, TRY_CAST(replace(fob, ',', '.') AS DECIMAL(18,2)) AS fob_usd, CASE WHEN fob LIKE 's%' THEN fob END AS fob_band FROM read_csv('zip://https://comex.indec.gob.ar/files/zips/exports_2025_M.zip/exponm25.csv', delim = ';', header = true, encoding = 'latin-1', columns = {'anio': 'INTEGER', 'mes': 'INTEGER', 'ncm': 'VARCHAR', 'pdes': 'VARCHAR', 'pnet': 'VARCHAR', 'fob': 'VARCHAR'}))
+      WHERE ncm LIKE '2304%'
+      GROUP BY mes
+      ORDER BY mes
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT mes, count(*) AS cells, sum(fob_usd) AS fob_usd
+      FROM odd.indec_comex.x2025.exports_ncm_country_monthly
+      WHERE ncm LIKE '2304%'
+      GROUP BY mes
+      ORDER BY mes
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - mes
+    limit: 5
+- id: imports_ncm_country
+  ref: odd.indec_comex.x2025.imports_ncm_country
+  rows_estimate: 76148
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: "Argentine merchandise imports for calendar year 2025 from INDEC's COMEX base usuario, annual file impoa25.csv in imports_2025_Y.zip. One row is one 8-digit NCM product x origin country, with net weight (kg) and FOB, freight, insurance and CIF values (USD). 76,148 rows, 7,988 NCM codes, 204 origin codes; CIF sums to 75,791,119,231.34 USD, matching the control file itota25.csv."
+  columns_hint:
+    anio: "Calendar year as INTEGER; always 2025 in this release."
+    ncm: "8-digit Mercosur Common Nomenclature (NCM) product code as VARCHAR, for example '87032310' (passenger cars 1,500-3,000 cc) or '27112100' (natural gas, gaseous)."
+    porg: "INDEC origin-country code as VARCHAR, for example '203' (Brazil) or '310' (China). Join partner_countries.partner_code for ISO2."
+    pnet_kg: "Net weight in kilograms (DECIMAL)."
+    fob_usd: "Free-on-board import value in US dollars (DECIMAL)."
+    flete_usd: "Freight cost in US dollars (DECIMAL)."
+    seguro_usd: "Insurance cost in US dollars (DECIMAL)."
+    cif_usd: "Cost, insurance and freight value in US dollars (DECIMAL) = fob_usd + flete_usd + seguro_usd."
+  ask_for:
+  - NCM code or chapter/heading prefix such as 8703 (cars) or 2711 (natural gas)
+  - origin country (ISO2, mapped to INDEC codes through partner_countries)
+  - FOB or CIF value, and whether freight and insurance are wanted
+  - limit
+  warnings:
+  - "The facade reads the CSV member inside the official INDEC ZIP through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  - "ncm is the 8-digit Mercosur (NCM) code kept as VARCHAR so leading zeros survive ('01012100'); filter chapters or headings with ncm LIKE '1201%'. Never cast it to a number."
+  - "porg is an INDEC partner code, not ISO; join partner_countries on partner_code for ISO2 (203 = BR, 212 = US, 310 = CN). Several INDEC codes share one ISO2 (free-trade zones; AR has 17 codes and UY 12), so check before grouping by iso2."
+  - "Imports are not masked in the 2025 files (no s bands); every row has numeric values."
+  - "Values are US dollars parsed from a decimal comma to DECIMAL: fob_usd at the foreign port, flete_usd freight, seguro_usd insurance, cif_usd = FOB + freight + insurance. Net weight is in kg."
+  - "This release is the closed calendar year 2025. Other years (2002 onward, same URL pattern) and the current-year monthly ZIPs (rebuilt each month under the same file name, now January-October 2026) are future releases; the 2002-2017 ZIPs use an older layout (u$s headers, padded values)."
+  - "INDEC publishes amendment files (enmienda_*) and may re-issue closed years; refresh the pinned validation if the 2025 ZIP changes."
+  - "Overlap: cepii.baci gives reconciled world bilateral trade at annual HS6 with a two-year lag; prefer this source for Argentina's own customs-declared NCM-8 detail by partner."
+  - "Each query downloads the 1.6 MB ZIP and scans 76,148 rows, about 12 s."
+  validations:
+  - id: odd.indec_comex.x2025.imports_ncm_country
+    description: Compare the top five 2025 passenger-car (NCM 8703) import cells by CIF value through a direct zipfs read_csv and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT anio, ncm, porg, fob_usd, flete_usd, seguro_usd, cif_usd
+      FROM (SELECT anio, ncm, porg, TRY_CAST(replace(pnet, ',', '.') AS DECIMAL(18,3)) AS pnet_kg, TRY_CAST(replace(fob, ',', '.') AS DECIMAL(18,2)) AS fob_usd, TRY_CAST(replace(flete, ',', '.') AS DECIMAL(18,2)) AS flete_usd, TRY_CAST(replace(seguro, ',', '.') AS DECIMAL(18,2)) AS seguro_usd, TRY_CAST(replace(cif, ',', '.') AS DECIMAL(18,2)) AS cif_usd FROM read_csv('zip://https://comex.indec.gob.ar/files/zips/imports_2025_Y.zip/impoa25.csv', delim = ';', header = true, encoding = 'latin-1', columns = {'anio': 'INTEGER', 'ncm': 'VARCHAR', 'porg': 'VARCHAR', 'pnet': 'VARCHAR', 'fob': 'VARCHAR', 'flete': 'VARCHAR', 'seguro': 'VARCHAR', 'cif': 'VARCHAR'}))
+      WHERE ncm LIKE '8703%'
+      ORDER BY cif_usd DESC, ncm, porg
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT anio, ncm, porg, fob_usd, flete_usd, seguro_usd, cif_usd
+      FROM odd.indec_comex.x2025.imports_ncm_country
+      WHERE ncm LIKE '8703%'
+      ORDER BY cif_usd DESC, ncm, porg
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - cif_usd DESC
+    - ncm
+    - porg
+    limit: 5
+- id: imports_ncm_country_monthly
+  ref: odd.indec_comex.x2025.imports_ncm_country_monthly
+  rows_estimate: 385930
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: "Argentine merchandise imports by month for 2025 from INDEC's COMEX base usuario, monthly file impom25.csv in imports_2025_M.zip. One row is one month x 8-digit NCM product x origin country, with net weight (kg) and FOB, freight, insurance and CIF values (USD). 385,930 rows; CIF sums to 75,791,119,231.34 USD, matching the control file itotm25.csv."
+  columns_hint:
+    anio: "Calendar year as INTEGER; always 2025 in this release."
+    mes: "Month number 1-12 (INTEGER)."
+    ncm: "8-digit Mercosur Common Nomenclature (NCM) product code as VARCHAR, for example '87032310' (passenger cars 1,500-3,000 cc) or '27112100' (natural gas, gaseous)."
+    porg: "INDEC origin-country code as VARCHAR, for example '203' (Brazil) or '310' (China). Join partner_countries.partner_code for ISO2."
+    pnet_kg: "Net weight in kilograms (DECIMAL)."
+    fob_usd: "Free-on-board import value in US dollars (DECIMAL)."
+    flete_usd: "Freight cost in US dollars (DECIMAL)."
+    seguro_usd: "Insurance cost in US dollars (DECIMAL)."
+    cif_usd: "Cost, insurance and freight value in US dollars (DECIMAL) = fob_usd + flete_usd + seguro_usd."
+  ask_for:
+  - month or month range (1-12) within 2025
+  - NCM code or chapter/heading prefix
+  - origin country (ISO2, mapped to INDEC codes through partner_countries)
+  - FOB or CIF value
+  - limit
+  warnings:
+  - "The facade reads the CSV member inside the official INDEC ZIP through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  - "ncm is the 8-digit Mercosur (NCM) code kept as VARCHAR so leading zeros survive ('01012100'); filter chapters or headings with ncm LIKE '1201%'. Never cast it to a number."
+  - "porg is an INDEC partner code, not ISO; join partner_countries on partner_code for ISO2 (203 = BR, 212 = US, 310 = CN). Several INDEC codes share one ISO2 (free-trade zones; AR has 17 codes and UY 12), so check before grouping by iso2."
+  - "Imports are not masked in the 2025 files (no s bands); every row has numeric values."
+  - "Values are US dollars parsed from a decimal comma to DECIMAL: fob_usd at the foreign port, flete_usd freight, seguro_usd insurance, cif_usd = FOB + freight + insurance. Net weight is in kg."
+  - "This release is the closed calendar year 2025. Other years (2002 onward, same URL pattern) and the current-year monthly ZIPs (rebuilt each month under the same file name, now January-October 2026) are future releases; the 2002-2017 ZIPs use an older layout (u$s headers, padded values)."
+  - "INDEC publishes amendment files (enmienda_*) and may re-issue closed years; refresh the pinned validation if the 2025 ZIP changes."
+  - "Overlap: cepii.baci gives reconciled world bilateral trade at annual HS6 with a two-year lag; prefer this source for Argentina's own customs-declared NCM-8 detail by partner."
+  - "Slow: every query inflates the whole 20 MB CSV member through zipfs, about 50 s even with filters. Prefer imports_ncm_country for annual questions."
+  validations:
+  - id: odd.indec_comex.x2025.imports_ncm_country_monthly
+    description: Compare 2025 monthly natural-gas (NCM 2711) import cell counts, FOB and CIF sums for January-May through a direct zipfs read_csv and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT mes, count(*) AS cells, sum(fob_usd) AS fob_usd, sum(cif_usd) AS cif_usd
+      FROM (SELECT anio, mes, ncm, porg, TRY_CAST(replace(pnet, ',', '.') AS DECIMAL(18,3)) AS pnet_kg, TRY_CAST(replace(fob, ',', '.') AS DECIMAL(18,2)) AS fob_usd, TRY_CAST(replace(flete, ',', '.') AS DECIMAL(18,2)) AS flete_usd, TRY_CAST(replace(seguro, ',', '.') AS DECIMAL(18,2)) AS seguro_usd, TRY_CAST(replace(cif, ',', '.') AS DECIMAL(18,2)) AS cif_usd FROM read_csv('zip://https://comex.indec.gob.ar/files/zips/imports_2025_M.zip/impom25.csv', delim = ';', header = true, encoding = 'latin-1', columns = {'anio': 'INTEGER', 'mes': 'INTEGER', 'ncm': 'VARCHAR', 'porg': 'VARCHAR', 'pnet': 'VARCHAR', 'fob': 'VARCHAR', 'flete': 'VARCHAR', 'seguro': 'VARCHAR', 'cif': 'VARCHAR'}))
+      WHERE ncm LIKE '2711%'
+      GROUP BY mes
+      ORDER BY mes
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT mes, count(*) AS cells, sum(fob_usd) AS fob_usd, sum(cif_usd) AS cif_usd
+      FROM odd.indec_comex.x2025.imports_ncm_country_monthly
+      WHERE ncm LIKE '2711%'
+      GROUP BY mes
+      ORDER BY mes
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - mes
+    limit: 5
+- id: partner_countries
+  ref: odd.indec_comex.x2025.partner_countries
+  rows_estimate: 280
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: "INDEC COMEX partner-country lookup from the public JSON endpoint comexbe.indec.gob.ar/public-api/report/countries. One row is one INDEC partner code with its ISO 3166-1 alpha-2 code (280 rows). Use it to translate pdes and porg codes in the trade tables."
+  columns_hint:
+    partner_code: "INDEC partner-country code as VARCHAR, for example '203' (Brazil), '212' (United States), '310' (China), '999' (confidential)."
+    iso2: "ISO 3166-1 alpha-2 code; 'ZZ' for confidential (999) and 'XR' for code 998. Some ISO2 codes repeat (free-trade zones and special areas, for example AR, UY, CL, BR)."
+  ask_for:
+  - INDEC partner code(s) or ISO2 code(s)
+  warnings:
+  - "The lookup has ISO2 codes only, not country names; several INDEC codes map to the same ISO2 (17 for AR, 12 for UY), so joins on iso2 can fan out."
+  - "Live endpoint without a version; INDEC may add codes. The similar /public-api/countries endpoint returns 401; this one is public."
+  validations:
+  - id: odd.indec_comex.x2025.partner_countries
+    description: Compare five INDEC partner codes and their ISO2 codes through a direct read_json of the public lookup and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT partner_code, iso2
+      FROM (SELECT CAST(c._id AS VARCHAR) AS partner_code, c.iso2 AS iso2 FROM (SELECT unnest(data) AS c FROM read_json('https://comexbe.indec.gob.ar/public-api/report/countries')))
+      WHERE partner_code IN ('203', '212', '310', '337', '999')
+      ORDER BY partner_code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT partner_code, iso2
+      FROM odd.indec_comex.x2025.partner_countries
+      WHERE partner_code IN ('203', '212', '310', '337', '999')
+      ORDER BY partner_code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - partner_code
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://comex.indec.gob.ar/files/zips/exports_2025_Y.zip
+    source_release: "2025"
+discovery:
+  namespace: odd.indec_comex.x2025
+  # Semicolon CSVs in Latin-1 with decimal commas and secrecy masks (s, s1-s10)
+  # in numeric columns, so every table uses the source-controlled SQL reader:
+  # read raw VARCHAR, keep the mask band, TRY_CAST values to DECIMAL.
+  # Native validation rejects any semicolon, hence delim = chr(59).
+  discover_sql: |
+    SELECT 'exports_ncm_country' AS name,
+           'sql' AS reader,
+           'SELECT anio, ncm, pdes, TRY_CAST(replace(pnet, '','', ''.'') AS DECIMAL(18,3)) AS pnet_kg, TRY_CAST(replace(fob, '','', ''.'') AS DECIMAL(18,2)) AS fob_usd, CASE WHEN fob LIKE ''s%'' THEN fob END AS fob_band FROM read_csv(''zip://https://comex.indec.gob.ar/files/zips/exports_2025_Y.zip/expona25.csv'', delim = chr(59), header = true, encoding = ''latin-1'', columns = {''anio'': ''INTEGER'', ''ncm'': ''VARCHAR'', ''pdes'': ''VARCHAR'', ''pnet'': ''VARCHAR'', ''fob'': ''VARCHAR''})' AS path
+    UNION ALL
+    SELECT 'exports_ncm_country_monthly',
+           'sql',
+           'SELECT anio, mes, ncm, pdes, TRY_CAST(replace(pnet, '','', ''.'') AS DECIMAL(18,3)) AS pnet_kg, TRY_CAST(replace(fob, '','', ''.'') AS DECIMAL(18,2)) AS fob_usd, CASE WHEN fob LIKE ''s%'' THEN fob END AS fob_band FROM read_csv(''zip://https://comex.indec.gob.ar/files/zips/exports_2025_M.zip/exponm25.csv'', delim = chr(59), header = true, encoding = ''latin-1'', columns = {''anio'': ''INTEGER'', ''mes'': ''INTEGER'', ''ncm'': ''VARCHAR'', ''pdes'': ''VARCHAR'', ''pnet'': ''VARCHAR'', ''fob'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'imports_ncm_country',
+           'sql',
+           'SELECT anio, ncm, porg, TRY_CAST(replace(pnet, '','', ''.'') AS DECIMAL(18,3)) AS pnet_kg, TRY_CAST(replace(fob, '','', ''.'') AS DECIMAL(18,2)) AS fob_usd, TRY_CAST(replace(flete, '','', ''.'') AS DECIMAL(18,2)) AS flete_usd, TRY_CAST(replace(seguro, '','', ''.'') AS DECIMAL(18,2)) AS seguro_usd, TRY_CAST(replace(cif, '','', ''.'') AS DECIMAL(18,2)) AS cif_usd FROM read_csv(''zip://https://comex.indec.gob.ar/files/zips/imports_2025_Y.zip/impoa25.csv'', delim = chr(59), header = true, encoding = ''latin-1'', columns = {''anio'': ''INTEGER'', ''ncm'': ''VARCHAR'', ''porg'': ''VARCHAR'', ''pnet'': ''VARCHAR'', ''fob'': ''VARCHAR'', ''flete'': ''VARCHAR'', ''seguro'': ''VARCHAR'', ''cif'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'imports_ncm_country_monthly',
+           'sql',
+           'SELECT anio, mes, ncm, porg, TRY_CAST(replace(pnet, '','', ''.'') AS DECIMAL(18,3)) AS pnet_kg, TRY_CAST(replace(fob, '','', ''.'') AS DECIMAL(18,2)) AS fob_usd, TRY_CAST(replace(flete, '','', ''.'') AS DECIMAL(18,2)) AS flete_usd, TRY_CAST(replace(seguro, '','', ''.'') AS DECIMAL(18,2)) AS seguro_usd, TRY_CAST(replace(cif, '','', ''.'') AS DECIMAL(18,2)) AS cif_usd FROM read_csv(''zip://https://comex.indec.gob.ar/files/zips/imports_2025_M.zip/impom25.csv'', delim = chr(59), header = true, encoding = ''latin-1'', columns = {''anio'': ''INTEGER'', ''mes'': ''INTEGER'', ''ncm'': ''VARCHAR'', ''porg'': ''VARCHAR'', ''pnet'': ''VARCHAR'', ''fob'': ''VARCHAR'', ''flete'': ''VARCHAR'', ''seguro'': ''VARCHAR'', ''cif'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'partner_countries',
+           'sql',
+           'SELECT CAST(c._id AS VARCHAR) AS partner_code, c.iso2 AS iso2 FROM (SELECT unnest(data) AS c FROM read_json(''https://comexbe.indec.gob.ar/public-api/report/countries''))';

@@ -1,0 +1,96 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ec_agridata.cereal_prices
+name: European Commission Agri-food Data Portal - weekly EU cereal prices by member state, market and delivery stage
+status: candidate
+source_type: other
+authority: European Commission, Directorate-General for Agriculture and Rural Development (DG AGRI), Agri-food Data Portal
+license_url: https://commission.europa.eu/legal-notice_en
+attribution: 'Source: European Commission, DG AGRI, Agri-food Data Portal - cereal prices (https://agridata.ec.europa.eu), accessed <date>. Licensed CC BY 4.0 under the Commission legal notice (https://commission.europa.eu/legal-notice_en).'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: cereal_prices
+  ref: odd.ec_agridata.latest.cereal_prices
+  rows_estimate: 3592
+  rows_as_of: '2026-12-16'
+  rows_basis: sample
+  description: DG AGRI Agri-food Data Portal cereal prices API for the fixed window 1 January - 31 March 2025, all member states. One row is one weekly price observation for one member state x product x market x delivery stage (for example FR, Durum wheat, La Pallice, Rendu Port - Delivered, week of 06/01/2025, 301.65 EUR per tonne). The facade adds price_eur parsed from the localised price string.
+  columns_hint:
+    memberStateCode: Member state code such as FR or DE; Greece is EL; also the aggregates EU and EU+UK.
+    memberStateName: Member state name in English.
+    beginDate: First day of the price week as a DD/MM/YYYY string; use strptime(beginDate, '%d/%m/%Y').
+    endDate: Last day of the price week as a DD/MM/YYYY string.
+    price: Upstream localised price string such as €217,58 (euro sign, decimal comma); NULL when the member state reported no price.
+    price_eur: Price parsed to DOUBLE in EUR per unit; added by the facade.
+    unit: Price unit, TONNES.
+    weekNumber: Marketing-year week number typed BIGINT; not the ISO week.
+    productName: Cereal product such as Breadmaking common wheat, Durum wheat, Feed barley, Feed maize or Malting barley.
+    marketName: Representative market such as La Pallice, Würzburg or Roma, or National Average.
+    stageName: Delivery stage such as Rendu Port - Delivered or Price at farm gate; National Average - Not Specified for national averages.
+    referencePeriod: Upstream reference date as a DD/MM/YYYY string.
+  ask_for:
+  - cereal product such as Durum wheat or Feed maize
+  - member state code (or EU / EU+UK aggregate)
+  - week or date window (the facade pins January-March 2025)
+  - market and delivery stage, or National Average
+  warnings:
+  - The facade is a fixed window sample (beginDate 01/01/2025 to endDate 31/03/2025, all member states); other windows need a direct read of https://api.tech.ec.europa.eu/agrifood/api/cereal/prices?memberStateCodes=<CC>&beginDate=DD/MM/YYYY&endDate=DD/MM/YYYY until ODD supports parameterized table inputs.
+  - price is a localised string (€217,58); use price_eur, or TRY_CAST(replace(replace(price, '€', ''), ',', '.') AS DOUBLE) on direct reads. Some rows have a NULL price.
+  - beginDate and endDate are DD/MM/YYYY strings; parse with strptime(beginDate, '%d/%m/%Y') before ordering or filtering by date.
+  - memberStateCode includes the aggregates EU and EU+UK; exclude them before summing across member states.
+  - weekNumber is the marketing-year week, not the ISO week.
+  - Direct reads must pass hive_partitioning=false; otherwise DuckDB parses the DD/MM/YYYY query string as a hive partition and adds a bogus 2025&endDate column.
+  - The API answers HEAD with HTTP 405; DuckDB httpfs falls back to GET and reads the JSON. The host moved from ec.europa.eu/agrifood/api to api.tech.ec.europa.eu in May 2026.
+  - "Smoke sample: 3,592 rows, 27 member state codes and 15 products for January-March 2025 on 2026-12-16."
+  validations:
+  - id: odd.ec_agridata.latest.cereal_prices
+    description: Compare the first five French durum wheat prices of January 2025 through direct httpfs read_json_auto and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT memberStateCode, beginDate, productName, marketName, stageName,
+             TRY_CAST(replace(replace(price, '€', ''), ',', '.') AS DOUBLE) AS price_eur, unit
+      FROM read_json_auto('https://api.tech.ec.europa.eu/agrifood/api/cereal/prices?memberStateCodes=FR&beginDate=01/01/2025&endDate=31/01/2025', hive_partitioning=false)
+      WHERE productName = 'Durum wheat'
+      ORDER BY strptime(beginDate, '%d/%m/%Y'), marketName
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT memberStateCode, beginDate, productName, marketName, stageName, price_eur, unit
+      FROM odd.ec_agridata.latest.cereal_prices
+      WHERE memberStateCode = 'FR' AND productName = 'Durum wheat'
+      ORDER BY strptime(beginDate, '%d/%m/%Y'), marketName
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - beginDate
+    - marketName
+    limit: 5
+release:
+  latest:
+    method: static-json-api-sample
+    url: https://api.tech.ec.europa.eu/agrifood/api/cereal/prices?beginDate=01/01/2025&endDate=31/03/2025
+discovery:
+  namespace: odd.ec_agridata.latest
+  discover_sql: |
+    SELECT 'cereal_prices' AS name,
+           'sql' AS reader,
+           'SELECT memberStateCode,
+                   memberStateName,
+                   beginDate,
+                   endDate,
+                   price,
+                   TRY_CAST(replace(replace(price, ''€'', ''''), '','', ''.'') AS DOUBLE) AS price_eur,
+                   unit,
+                   weekNumber,
+                   productName,
+                   marketName,
+                   stageName,
+                   referencePeriod
+            FROM read_json_auto(''https://api.tech.ec.europa.eu/agrifood/api/cereal/prices?beginDate=01/01/2025&endDate=31/03/2025'', hive_partitioning = false)' AS path,
+           NULL AS layer,
+           NULL AS reader_options

@@ -1,0 +1,78 @@
+# name: test/sql/sources/cms_provider_data_network.test
+# description: cms.provider-data network facade smoke through ODD's http.identify User-Agent
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT open_data_release('cms.provider-data') SIMILAR TO '[0-9]{4}-[0-9]{2}-[0-9]{2}';
+----
+true
+
+# Discovery resolves both hashed CSV URLs through the DKAN metastore, which 403s
+# without the identifying agent the engine attaches for https://data.cms.gov/.
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE source_id = 'cms.provider-data'
+ORDER BY table_reference;
+----
+odd.cms_provider_data.latest.hospital_general_information	read_csv
+odd.cms_provider_data.latest.nursing_home_provider_info	read_csv
+
+query I
+SELECT bool_and(path LIKE 'https://data.cms.gov/provider-data/sites/default/files/resources/%.csv')
+FROM odd.tables
+WHERE source_id = 'cms.provider-data';
+----
+true
+
+query I
+SELECT count(*) = 1
+FROM duckdb_secrets()
+WHERE name = 'open_data_duck_http_cms_provider_data_0'
+  AND list_contains(scope, 'https://data.cms.gov/');
+----
+true
+
+# Values float between CMS refreshes, so assert key shape rather than literals.
+query I
+SELECT count(*) = 5
+   AND count(DISTINCT "Facility ID") = 5
+   AND bool_and(regexp_full_match("Facility ID", '[0-9A-Z]{6}'))
+   AND bool_and(State = 'AK')
+FROM (
+  SELECT "Facility ID", State
+  FROM odd.cms_provider_data.latest.hospital_general_information
+  WHERE State = 'AK'
+  ORDER BY "Facility ID"
+  LIMIT 5
+);
+----
+true
+
+statement ok
+SET force_download = true;
+
+query I
+SELECT count(*) = 5
+   AND count(DISTINCT "CMS Certification Number (CCN)") = 5
+   AND bool_and(State = 'AK')
+FROM (
+  SELECT "CMS Certification Number (CCN)", State
+  FROM odd.cms_provider_data.latest.nursing_home_provider_info
+  WHERE State = 'AK'
+  ORDER BY "CMS Certification Number (CCN)"
+  LIMIT 5
+);
+----
+true
+
+statement ok
+RESET force_download;
