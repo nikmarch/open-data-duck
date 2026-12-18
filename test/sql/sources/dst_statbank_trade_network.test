@@ -1,0 +1,84 @@
+# name: test/sql/sources/dst_statbank_trade_network.test
+# description: dst.statbank.trade source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.dst_statbank.latest.sitc_partner_monthly%'
+ORDER BY table_reference;
+----
+odd.dst_statbank.latest.sitc_partner_monthly	read_csv
+odd.dst_statbank.latest.sitc_partner_monthly_2007_2021	read_csv
+
+# The explicit columns schema must keep SITC ('03') and INDUD ('1') as text and
+# the DKK-thousand value as an integer.
+query TTTTTT
+SELECT typeof(SITC), typeof(LAND), typeof(INDUD), typeof(UHBEGREB), typeof(TID), typeof(INDHOLD)
+FROM odd.dst_statbank.latest.sitc_partner_monthly
+LIMIT 1;
+----
+VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	BIGINT
+
+# New months get appended and recent months are revised in place, so assert stable invariants.
+# The cube is dense (zero cells present) and has exactly two valuation principles.
+query I
+SELECT min(TID) = '2022M01'
+   AND max(TID) >= '2026M10'
+   AND count(DISTINCT SITC) = 75
+   AND count(DISTINCT LAND) >= 240
+   AND count(DISTINCT UHBEGREB) = 2
+   AND count(*) FILTER (WHERE UHBEGREB = 'GP') = count(*) FILTER (WHERE UHBEGREB = 'ES')
+   AND count(*) FILTER (WHERE SITC = '03') > 0
+   AND count(*) FILTER (WHERE LAND = 'W1') > 0
+   AND count(*) FILTER (WHERE INDHOLD = 0) > 0
+   AND count(*) FILTER (WHERE INDHOLD IS NULL) = 0
+FROM odd.dst_statbank.latest.sitc_partner_monthly;
+----
+true
+
+# Imports and exports both exist for the world total under both principles.
+query TTTI
+SELECT UHBEGREB, INDUD, TID, INDHOLD > 0
+FROM odd.dst_statbank.latest.sitc_partner_monthly
+WHERE SITC = 'TOT' AND LAND = 'W1' AND TID = '2026M09'
+ORDER BY UHBEGREB, INDUD;
+----
+ES	1	2026M09	true
+ES	2	2026M09	true
+GP	1	2026M09	true
+GP	2	2026M09	true
+
+# The archived table is static (2007M01-2021M12), border-crossing only, and has no W1 row.
+query TTTTT
+SELECT typeof(SITC), typeof(LAND), typeof(INDUD), typeof(TID), typeof(INDHOLD)
+FROM odd.dst_statbank.latest.sitc_partner_monthly_2007_2021
+LIMIT 1;
+----
+VARCHAR	VARCHAR	VARCHAR	VARCHAR	BIGINT
+
+query I
+SELECT min(TID) = '2007M01'
+   AND max(TID) = '2021M12'
+   AND count(DISTINCT SITC) = 75
+   AND count(DISTINCT LAND) >= 240
+   AND count(*) FILTER (WHERE LAND = 'W1') = 0
+FROM odd.dst_statbank.latest.sitc_partner_monthly_2007_2021;
+----
+true
+
+# 2021 is final in the archive; pin Denmark's total trade with the USA.
+query TTTTI
+SELECT SITC, LAND, INDUD, TID, INDHOLD
+FROM odd.dst_statbank.latest.sitc_partner_monthly_2007_2021
+WHERE SITC = 'TOT' AND LAND = 'US' AND TID = '2021M12'
+ORDER BY INDUD;
+----
+TOT	US	1	2021M12	2779358
+TOT	US	2	2021M12	6072342
