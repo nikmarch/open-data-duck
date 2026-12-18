@@ -1,0 +1,425 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: tulli.uljas
+name: Finnish Customs (Tulli) Uljas international trade in goods — monthly imports (by origin and by consignment) and exports by CN2-CN8 product x 249 partner countries with euro value, net and supplementary quantity and year-to-date cumulatives, one bulk CSV per year 2022-2026 plus CN label and quantity-unit code sets (public Azure Blob, keyless)
+status: candidate
+source_type: other
+authority: Finnish Customs (Tulli), Statistics unit — Uljas international trade statistics database bulk download files; official Finnish international trade in goods statistics compiled from customs declarations (extra-EU) and Intrastat (intra-EU), supplied to Eurostat Comext
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: 'Source: Finnish Customs (Tulli), Uljas international trade statistics, CC BY 4.0'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: cn_monthly_2022
+  ref: odd.tulli_uljas.latest.cn_monthly_2022
+  description: Finland's goods imports and exports for reference year 2022 from the Uljas bulk file ULJASCN2022.csv (final statistics, about 9.2 million rows, 409 MB). One row is one month (period YYMM) x flow (1 imports by country of origin, 2 exports by country of destination, 3 imports by country of consignment) x CN code at one aggregation level (2, 4, 6 or 8 digits, or '00 - 99' total) x partner country (ISO-2, AA = all countries). Measures are statistical value in euro, net quantity with unit code, supplementary quantity with unit code, and year-to-date cumulatives of each; all measures are VARCHAR because '-' means no trade and '...' means confidential.
+  columns_hint:
+    period: "Reference month as VARCHAR in YYMM form, for example '2212' = December 2022; sorts correctly as text within a century. Derive year as '20' || period[1:2] and month as period[3:4]."
+    flow: "Trade flow as VARCHAR: '1' = imports by country of origin, '2' = exports by country of destination, '3' = imports by country of consignment. Flows 1 and 3 are two views of the same imports; never sum them."
+    cn: "Combined Nomenclature code as VARCHAR (keep leading zeros): '00 - 99' = all goods total, 2-digit chapters ('87'), 4-digit headings ('8703'), 6-digit HS subheadings ('870321'), 8-digit CN subheadings ('87032110'). Levels nest, so always filter to one length(cn) or one exact code. English labels are in cn_labels."
+    country: "Partner country as VARCHAR: ISO 3166-1 alpha-2 code (DE, SE, US, CN), AA = all countries together, plus Eurostat geonomenclature specials (XK Kosovo, XS Serbia, QU/QV/QW not specified, QP high seas, XX unknown)."
+    value_eur: "Statistical value in euro at current prices as VARCHAR: digits, '-' (no trade / not applicable) or '...' (confidential). Imports are CIF at the Finnish border, exports FOB. Use TRY_CAST(value_eur AS BIGINT)."
+    quantity: "Net quantity in the unit given by quantity_unit_code (usually '1' = kg) as VARCHAR: digits, '-' or '...'. Use TRY_CAST."
+    supp_quantity: "Supplementary quantity in the unit given by supp_unit_code (for example '33' = pieces for cars) as VARCHAR: digits, '-' or '...'. Use TRY_CAST."
+    cum_value_eur: Year-to-date cumulative value in euro from January of the file year through this period, as VARCHAR ('-' / '...' allowed). Use TRY_CAST.
+    cum_quantity: Year-to-date cumulative net quantity, as VARCHAR ('-' / '...' allowed). Use TRY_CAST.
+    cum_supp_quantity: Year-to-date cumulative supplementary quantity, as VARCHAR ('-' / '...' allowed). Use TRY_CAST.
+    quantity_unit_code: "Numeric unit code for quantity as VARCHAR ('1' = KGM kilogram, '-' for aggregate rows); join to quantity_units.unit_code for the unit label."
+    supp_unit_code: "Numeric unit code for supp_quantity as VARCHAR ('33' = NAR pieces, '26' = LTR litres, '-' when no supplementary unit); join to quantity_units.unit_code."
+  ask_for:
+  - CN code and level (2, 4, 6 or 8 digits, or '00 - 99' for total trade)
+  - partner country ISO-2 code (or AA for all countries)
+  - flow (1 imports by origin, 2 exports, 3 imports by consignment)
+  - month or month range as YYMM strings within 2201-2212
+  warnings:
+  - "Every query scans the whole 409 MB file (about 9.2 million rows, 20-50 s from a well-connected host). Always filter period, flow and length(cn) (or an exact cn), and materialize with CREATE TABLE AS for repeated analysis. For a different year use the sibling table for that year; never scan all five years for a one-off question."
+  - "The cube is hierarchical, not additive: '00 - 99' is the total, chapters contain headings contain subheadings contain CN8; AA is the world total; flows 1 and 3 are alternative import views. Summing across any of these double counts."
+  - "Measures are VARCHAR: '-' means no trade or not applicable and '...' means confidential (about 770,000 of 9.2 million rows in 2022). Use TRY_CAST(... AS BIGINT) and do not treat '...' as zero. The sum of partner rows is below AA by the confidential and unallocated trade."
+  - "Values are current-price euro; imports CIF, exports FOB. Intra-EU trade comes from Intrastat with reporting thresholds, extra-EU from customs declarations. Partner is country of origin for imports under flow 1 and country of consignment under flow 3."
+  - "Final statistics for 2022; the file was last modified 2024-04-26 and Finnish Customs may still revise it in place, so quote the file Last-Modified with any number."
+  - "URL paths contain spaces that must stay percent-encoded (01%20Ulkomaankauppatilastot/01%20CN)."
+  - "Overlap: eurostat.comext.ds-045409 carries Finland as an EU reporter by CN8 in euro at EU level; scb.trade (Sweden), ssb.statbank.trade (Norway), dst.statbank.trade (Denmark), cbs.trade (Netherlands) and cso.trade (Ireland) are neighbouring national sources in SITC or their own classifications."
+  - "Smoke sample on 2026-12-18 (DuckDB 2.0.1, 17 s): 9,211,752 rows, 15,393 CN codes, 249 partner codes, 3 flows, period 2201-2212; total imports Dec 2022 (AA, flow 1) = 7,275,182,018 euro, exports = 6,806,255,562; DE flow 1 / 2 = 902,839,050 / 604,557,798; SE flow 1 / 2 = 921,218,096 / 712,599,880."
+  validations:
+  - id: odd.tulli_uljas.latest.cn_monthly_2022
+    description: Compare Finland's total goods imports (by origin) and exports with Germany and Sweden in December 2022 through direct httpfs read_csv on the Uljas bulk file and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT period, flow, cn, country, TRY_CAST(value_eur AS BIGINT) AS value_eur
+      FROM read_csv(
+        'https://stttcglb01uljas001.blob.core.windows.net/uljas/Database/01%20Ulkomaankauppatilastot/01%20CN/ULJASCN2022.csv',
+        delim = ';', header = false,
+        columns = {'period': 'VARCHAR', 'flow': 'VARCHAR', 'cn': 'VARCHAR', 'country': 'VARCHAR', 'value_eur': 'VARCHAR', 'quantity': 'VARCHAR', 'supp_quantity': 'VARCHAR', 'cum_value_eur': 'VARCHAR', 'cum_quantity': 'VARCHAR', 'cum_supp_quantity': 'VARCHAR', 'quantity_unit_code': 'VARCHAR', 'supp_unit_code': 'VARCHAR'}
+      )
+      WHERE period = '2212' AND cn = '00 - 99' AND country IN ('DE', 'SE') AND flow IN ('1', '2')
+      ORDER BY country, flow
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period, flow, cn, country, TRY_CAST(value_eur AS BIGINT) AS value_eur
+      FROM odd.tulli_uljas.latest.cn_monthly_2022
+      WHERE period = '2212' AND cn = '00 - 99' AND country IN ('DE', 'SE') AND flow IN ('1', '2')
+      ORDER BY country, flow
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - country
+    - flow
+    limit: 4
+- id: cn_monthly_2023
+  ref: odd.tulli_uljas.latest.cn_monthly_2023
+  description: Finland's goods imports and exports for reference year 2023 from the Uljas bulk file ULJASCN2023.csv (final statistics, about 9.1 million rows, 404 MB). Same grain and columns as cn_monthly_2022; one row is one month (period YYMM 2301-2312) x flow x CN code at one aggregation level x partner country, with euro value, net and supplementary quantity and year-to-date cumulatives as VARCHAR.
+  columns_hint:
+    period: "Reference month as VARCHAR in YYMM form, for example '2312' = December 2023."
+    flow: "Trade flow as VARCHAR: '1' = imports by country of origin, '2' = exports by country of destination, '3' = imports by country of consignment. Never sum flows 1 and 3."
+    cn: "Combined Nomenclature code as VARCHAR (keep leading zeros): '00 - 99' total, 2/4/6/8-digit codes; levels nest, filter to one length(cn). Labels in cn_labels."
+    country: "Partner country as VARCHAR: ISO-2 code, AA = all countries, plus Eurostat specials (XK, XS, QU/QV/QW, QP, XX)."
+    value_eur: "Statistical value in euro as VARCHAR: digits, '-' (no trade) or '...' (confidential). Use TRY_CAST(value_eur AS BIGINT)."
+    quantity: "Net quantity in quantity_unit_code units as VARCHAR ('-' / '...' allowed). Use TRY_CAST."
+    supp_quantity: "Supplementary quantity in supp_unit_code units as VARCHAR ('-' / '...' allowed). Use TRY_CAST."
+    cum_value_eur: Year-to-date cumulative value in euro from January 2023, as VARCHAR. Use TRY_CAST.
+    cum_quantity: Year-to-date cumulative net quantity, as VARCHAR. Use TRY_CAST.
+    cum_supp_quantity: Year-to-date cumulative supplementary quantity, as VARCHAR. Use TRY_CAST.
+    quantity_unit_code: "Numeric unit code for quantity as VARCHAR ('1' = kg); join to quantity_units.unit_code."
+    supp_unit_code: "Numeric unit code for supp_quantity as VARCHAR ('33' = pieces, '-' when none); join to quantity_units.unit_code."
+  ask_for:
+  - CN code and level (2, 4, 6 or 8 digits, or '00 - 99' for total trade)
+  - partner country ISO-2 code (or AA for all countries)
+  - flow (1 imports by origin, 2 exports, 3 imports by consignment)
+  - month or month range as YYMM strings within 2301-2312
+  warnings:
+  - "Every query scans the whole 404 MB file (about 9.1 million rows, 20-50 s). Always filter period, flow and length(cn) or an exact cn, and materialize with CREATE TABLE AS for repeated analysis."
+  - "Hierarchical, not additive: '00 - 99' is the total, CN levels nest, AA is the world total, flows 1 and 3 are alternative import views. Summing across any of these double counts."
+  - "Measures are VARCHAR: '-' = no trade, '...' = confidential (about 719,000 rows in 2023). Use TRY_CAST and do not treat '...' as zero."
+  - "Values are current-price euro; imports CIF, exports FOB. Final statistics for 2023 (file last modified 2024-08-28), revisable in place."
+  - "URL paths contain spaces that must stay percent-encoded (01%20Ulkomaankauppatilastot/01%20CN)."
+  - "Smoke sample on 2026-12-18 (DuckDB 2.0.1, 21 s): 9,146,321 rows, 15,336 CN codes, 249 partner codes, period 2301-2312; total imports Dec 2023 (AA, flow 1) = 6,223,544,090 euro, exports = 5,703,988,915; DE flow 1 / 2 = 787,615,904 / 568,380,311; SE flow 1 / 2 = 719,270,972 / 657,469,831."
+  validations:
+  - id: odd.tulli_uljas.latest.cn_monthly_2023
+    description: Compare Finland's total goods imports (by origin) and exports with Germany and Sweden in December 2023 through direct httpfs read_csv on the Uljas bulk file and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT period, flow, cn, country, TRY_CAST(value_eur AS BIGINT) AS value_eur
+      FROM read_csv(
+        'https://stttcglb01uljas001.blob.core.windows.net/uljas/Database/01%20Ulkomaankauppatilastot/01%20CN/ULJASCN2023.csv',
+        delim = ';', header = false,
+        columns = {'period': 'VARCHAR', 'flow': 'VARCHAR', 'cn': 'VARCHAR', 'country': 'VARCHAR', 'value_eur': 'VARCHAR', 'quantity': 'VARCHAR', 'supp_quantity': 'VARCHAR', 'cum_value_eur': 'VARCHAR', 'cum_quantity': 'VARCHAR', 'cum_supp_quantity': 'VARCHAR', 'quantity_unit_code': 'VARCHAR', 'supp_unit_code': 'VARCHAR'}
+      )
+      WHERE period = '2312' AND cn = '00 - 99' AND country IN ('DE', 'SE') AND flow IN ('1', '2')
+      ORDER BY country, flow
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period, flow, cn, country, TRY_CAST(value_eur AS BIGINT) AS value_eur
+      FROM odd.tulli_uljas.latest.cn_monthly_2023
+      WHERE period = '2312' AND cn = '00 - 99' AND country IN ('DE', 'SE') AND flow IN ('1', '2')
+      ORDER BY country, flow
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - country
+    - flow
+    limit: 4
+- id: cn_monthly_2024
+  ref: odd.tulli_uljas.latest.cn_monthly_2024
+  description: Finland's goods imports and exports for reference year 2024 from the Uljas bulk file ULJASCN2024.csv (final statistics, about 8.9 million rows, 393 MB). Same grain and columns as cn_monthly_2022; one row is one month (period YYMM 2401-2412) x flow x CN code at one aggregation level x partner country, with euro value, net and supplementary quantity and year-to-date cumulatives as VARCHAR.
+  columns_hint:
+    period: "Reference month as VARCHAR in YYMM form, for example '2412' = December 2024."
+    flow: "Trade flow as VARCHAR: '1' = imports by country of origin, '2' = exports by country of destination, '3' = imports by country of consignment. Never sum flows 1 and 3."
+    cn: "Combined Nomenclature code as VARCHAR (keep leading zeros): '00 - 99' total, 2/4/6/8-digit codes; levels nest, filter to one length(cn). Labels in cn_labels."
+    country: "Partner country as VARCHAR: ISO-2 code, AA = all countries, plus Eurostat specials (XK, XS, QU/QV/QW, QP, XX)."
+    value_eur: "Statistical value in euro as VARCHAR: digits, '-' (no trade) or '...' (confidential). Use TRY_CAST(value_eur AS BIGINT)."
+    quantity: "Net quantity in quantity_unit_code units as VARCHAR ('-' / '...' allowed). Use TRY_CAST."
+    supp_quantity: "Supplementary quantity in supp_unit_code units as VARCHAR ('-' / '...' allowed). Use TRY_CAST."
+    cum_value_eur: Year-to-date cumulative value in euro from January 2024, as VARCHAR. Use TRY_CAST.
+    cum_quantity: Year-to-date cumulative net quantity, as VARCHAR. Use TRY_CAST.
+    cum_supp_quantity: Year-to-date cumulative supplementary quantity, as VARCHAR. Use TRY_CAST.
+    quantity_unit_code: "Numeric unit code for quantity as VARCHAR ('1' = kg); join to quantity_units.unit_code."
+    supp_unit_code: "Numeric unit code for supp_quantity as VARCHAR ('33' = pieces, '-' when none); join to quantity_units.unit_code."
+  ask_for:
+  - CN code and level (2, 4, 6 or 8 digits, or '00 - 99' for total trade)
+  - partner country ISO-2 code (or AA for all countries)
+  - flow (1 imports by origin, 2 exports, 3 imports by consignment)
+  - month or month range as YYMM strings within 2401-2412
+  warnings:
+  - "Every query scans the whole 393 MB file (about 8.9 million rows, 15-50 s). Always filter period, flow and length(cn) or an exact cn, and materialize with CREATE TABLE AS for repeated analysis."
+  - "Hierarchical, not additive: '00 - 99' is the total, CN levels nest, AA is the world total, flows 1 and 3 are alternative import views. Summing across any of these double counts."
+  - "Measures are VARCHAR: '-' = no trade, '...' = confidential (about 715,000 rows in 2024). Use TRY_CAST and do not treat '...' as zero."
+  - "Values are current-price euro; imports CIF, exports FOB. Final statistics for 2024 (file last modified 2025-08-28), revisable in place."
+  - "URL paths contain spaces that must stay percent-encoded (01%20Ulkomaankauppatilastot/01%20CN)."
+  - "Smoke sample on 2026-12-18 (DuckDB 2.0.1, 16 s): 8,888,706 rows, 15,244 CN codes, 249 partner codes, period 2401-2412; total imports Dec 2024 (AA, flow 1) = 6,223,754,357 euro, exports = 6,006,431,689; DE flow 1 / 2 = 749,464,802 / 525,982,198; SE flow 1 / 2 = 665,813,484 / 838,046,884; CN8 87032110 (new petrol cars <= 1,000 cm3) imports from all countries in 2412 = 15,944,316 euro, 1,160 pieces, YTD 10,855 pieces."
+  validations:
+  - id: odd.tulli_uljas.latest.cn_monthly_2024
+    description: Compare Finland's total goods imports (by origin) and exports with Germany and Sweden in December 2024 through direct httpfs read_csv on the Uljas bulk file and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT period, flow, cn, country, TRY_CAST(value_eur AS BIGINT) AS value_eur
+      FROM read_csv(
+        'https://stttcglb01uljas001.blob.core.windows.net/uljas/Database/01%20Ulkomaankauppatilastot/01%20CN/ULJASCN2024.csv',
+        delim = ';', header = false,
+        columns = {'period': 'VARCHAR', 'flow': 'VARCHAR', 'cn': 'VARCHAR', 'country': 'VARCHAR', 'value_eur': 'VARCHAR', 'quantity': 'VARCHAR', 'supp_quantity': 'VARCHAR', 'cum_value_eur': 'VARCHAR', 'cum_quantity': 'VARCHAR', 'cum_supp_quantity': 'VARCHAR', 'quantity_unit_code': 'VARCHAR', 'supp_unit_code': 'VARCHAR'}
+      )
+      WHERE period = '2412' AND cn = '00 - 99' AND country IN ('DE', 'SE') AND flow IN ('1', '2')
+      ORDER BY country, flow
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period, flow, cn, country, TRY_CAST(value_eur AS BIGINT) AS value_eur
+      FROM odd.tulli_uljas.latest.cn_monthly_2024
+      WHERE period = '2412' AND cn = '00 - 99' AND country IN ('DE', 'SE') AND flow IN ('1', '2')
+      ORDER BY country, flow
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - country
+    - flow
+    limit: 4
+- id: cn_monthly_2025
+  ref: odd.tulli_uljas.latest.cn_monthly_2025
+  description: Finland's goods imports and exports for reference year 2025 from the Uljas bulk file ULJASCN2025.csv (12 months 2501-2512, about 8.9 million rows, 393 MB, last modified 2026-09-09). Same grain and columns as cn_monthly_2022; one row is one month (period YYMM) x flow x CN code at one aggregation level x partner country, with euro value, net and supplementary quantity and year-to-date cumulatives as VARCHAR.
+  columns_hint:
+    period: "Reference month as VARCHAR in YYMM form, for example '2512' = December 2025."
+    flow: "Trade flow as VARCHAR: '1' = imports by country of origin, '2' = exports by country of destination, '3' = imports by country of consignment. Never sum flows 1 and 3."
+    cn: "Combined Nomenclature code as VARCHAR (keep leading zeros): '00 - 99' total, 2/4/6/8-digit codes; levels nest, filter to one length(cn). Labels in cn_labels."
+    country: "Partner country as VARCHAR: ISO-2 code, AA = all countries, plus Eurostat specials (XK, XS, QU/QV/QW, QP, XX)."
+    value_eur: "Statistical value in euro as VARCHAR: digits, '-' (no trade) or '...' (confidential). Use TRY_CAST(value_eur AS BIGINT)."
+    quantity: "Net quantity in quantity_unit_code units as VARCHAR ('-' / '...' allowed). Use TRY_CAST."
+    supp_quantity: "Supplementary quantity in supp_unit_code units as VARCHAR ('-' / '...' allowed). Use TRY_CAST."
+    cum_value_eur: Year-to-date cumulative value in euro from January 2025, as VARCHAR. Use TRY_CAST.
+    cum_quantity: Year-to-date cumulative net quantity, as VARCHAR. Use TRY_CAST.
+    cum_supp_quantity: Year-to-date cumulative supplementary quantity, as VARCHAR. Use TRY_CAST.
+    quantity_unit_code: "Numeric unit code for quantity as VARCHAR ('1' = kg); join to quantity_units.unit_code."
+    supp_unit_code: "Numeric unit code for supp_quantity as VARCHAR ('33' = pieces, '-' when none); join to quantity_units.unit_code."
+  ask_for:
+  - CN code and level (2, 4, 6 or 8 digits, or '00 - 99' for total trade)
+  - partner country ISO-2 code (or AA for all countries)
+  - flow (1 imports by origin, 2 exports, 3 imports by consignment)
+  - month or month range as YYMM strings within 2501-2512
+  warnings:
+  - "Every query scans the whole 393 MB file (about 8.9 million rows, 24-51 s). Always filter period, flow and length(cn) or an exact cn, and materialize with CREATE TABLE AS for repeated analysis."
+  - "Hierarchical, not additive: '00 - 99' is the total, CN levels nest, AA is the world total, flows 1 and 3 are alternative import views. Summing across any of these double counts."
+  - "Measures are VARCHAR: '-' = no trade, '...' = confidential (698,745 of 8,890,290 rows). Use TRY_CAST and do not treat '...' as zero."
+  - "Values are current-price euro; imports CIF, exports FOB. 2025 is complete (12 months) but may still be revised in place when final statistics are published (file last modified 2026-09-09); quote the file Last-Modified with any number."
+  - "URL paths contain spaces that must stay percent-encoded (01%20Ulkomaankauppatilastot/01%20CN)."
+  - "Smoke sample on 2026-12-18 (DuckDB 2.0.1, 26 s): 8,890,290 rows, 15,235 CN codes, 249 partner codes, 3 flows, period 2501-2512; total imports Dec 2025 (AA, flow 1) = 6,392,591,875 euro (YTD 75,805,583,529), exports = 6,055,260,256 (YTD 74,279,238,560); DE flow 1 / 2 = 826,023,254 / 506,668,893; SE flow 1 / 2 = 710,434,594 / 691,870,771; CN8 87032110 imports from CZ in 2512 = 1,634,255 euro, 102 pieces; CN8 08051022 (oranges) imports from ES in 2501 = 1,825,643 euro / 2,009,617 kg."
+  validations:
+  - id: odd.tulli_uljas.latest.cn_monthly_2025
+    description: Compare Finland's total goods imports (by origin) and exports with Germany and Sweden in December 2025 through direct httpfs read_csv on the Uljas bulk file and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT period, flow, cn, country, TRY_CAST(value_eur AS BIGINT) AS value_eur
+      FROM read_csv(
+        'https://stttcglb01uljas001.blob.core.windows.net/uljas/Database/01%20Ulkomaankauppatilastot/01%20CN/ULJASCN2025.csv',
+        delim = ';', header = false,
+        columns = {'period': 'VARCHAR', 'flow': 'VARCHAR', 'cn': 'VARCHAR', 'country': 'VARCHAR', 'value_eur': 'VARCHAR', 'quantity': 'VARCHAR', 'supp_quantity': 'VARCHAR', 'cum_value_eur': 'VARCHAR', 'cum_quantity': 'VARCHAR', 'cum_supp_quantity': 'VARCHAR', 'quantity_unit_code': 'VARCHAR', 'supp_unit_code': 'VARCHAR'}
+      )
+      WHERE period = '2512' AND cn = '00 - 99' AND country IN ('DE', 'SE') AND flow IN ('1', '2')
+      ORDER BY country, flow
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period, flow, cn, country, TRY_CAST(value_eur AS BIGINT) AS value_eur
+      FROM odd.tulli_uljas.latest.cn_monthly_2025
+      WHERE period = '2512' AND cn = '00 - 99' AND country IN ('DE', 'SE') AND flow IN ('1', '2')
+      ORDER BY country, flow
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - country
+    - flow
+    limit: 4
+- id: cn_monthly_2026
+  ref: odd.tulli_uljas.latest.cn_monthly_2026
+  description: Finland's goods imports and exports for the open reference year 2026 from the Uljas current-year bulk file ULJASCNMDE2026.csv (months 2601 onward, about 6.8 million rows and 302 MB covering 2601-2609 on 2026-12-18). Same grain and columns as cn_monthly_2022; one row is one month (period YYMM) x flow x CN code at one aggregation level x partner country, with euro value, net and supplementary quantity and year-to-date cumulatives as VARCHAR. The file is replaced twice a month as preliminary and detailed releases land.
+  columns_hint:
+    period: "Reference month as VARCHAR in YYMM form, for example '2609' = September 2026; the latest month moves forward with each release."
+    flow: "Trade flow as VARCHAR: '1' = imports by country of origin, '2' = exports by country of destination, '3' = imports by country of consignment. Never sum flows 1 and 3."
+    cn: "Combined Nomenclature code as VARCHAR (keep leading zeros): '00 - 99' total, 2/4/6/8-digit codes; levels nest, filter to one length(cn). Labels in cn_labels."
+    country: "Partner country as VARCHAR: ISO-2 code, AA = all countries, plus Eurostat specials (XK, XS, QU/QV/QW, QP, XX)."
+    value_eur: "Statistical value in euro as VARCHAR: digits, '-' (no trade) or '...' (confidential). Use TRY_CAST(value_eur AS BIGINT)."
+    quantity: "Net quantity in quantity_unit_code units as VARCHAR ('-' / '...' allowed). Use TRY_CAST."
+    supp_quantity: "Supplementary quantity in supp_unit_code units as VARCHAR ('-' / '...' allowed). Use TRY_CAST."
+    cum_value_eur: Year-to-date cumulative value in euro from January 2026, as VARCHAR. Use TRY_CAST.
+    cum_quantity: Year-to-date cumulative net quantity, as VARCHAR. Use TRY_CAST.
+    cum_supp_quantity: Year-to-date cumulative supplementary quantity, as VARCHAR. Use TRY_CAST.
+    quantity_unit_code: "Numeric unit code for quantity as VARCHAR ('1' = kg); join to quantity_units.unit_code."
+    supp_unit_code: "Numeric unit code for supp_quantity as VARCHAR ('33' = pieces, '-' when none); join to quantity_units.unit_code."
+  ask_for:
+  - CN code and level (2, 4, 6 or 8 digits, or '00 - 99' for total trade)
+  - partner country ISO-2 code (or AA for all countries)
+  - flow (1 imports by origin, 2 exports, 3 imports by consignment)
+  - month or month range as YYMM strings from 2601 to the latest published month (check max(period))
+  warnings:
+  - "Preliminary-to-detailed current-year data: the file is overwritten twice a month (preliminary release about 40 days after the reference month, detailed release later) and every number can change until 2026 is finalised. Quote the file Last-Modified (2026-11-27 on 2026-12-18) with any number and check max(period) before assuming a month exists."
+  - "Filename risk: Finnish Customs publishes the open year as ULJASCNMDE2026.csv; when 2026 is finalised the file will presumably be renamed to ULJASCN2026.csv (back years use that pattern) and this facade URL will need updating. The 2027 current-year file will likewise need a new table."
+  - "Every query scans the whole file (302 MB and growing through 2027, about 15-50 s). Always filter period, flow and length(cn) or an exact cn, and materialize with CREATE TABLE AS for repeated analysis."
+  - "Hierarchical, not additive: '00 - 99' is the total, CN levels nest, AA is the world total, flows 1 and 3 are alternative import views. Summing across any of these double counts."
+  - "Measures are VARCHAR: '-' = no trade, '...' = confidential (about 694,000 rows on 2026-12-18). Use TRY_CAST and do not treat '...' as zero."
+  - "Values are current-price euro; imports CIF, exports FOB."
+  - "URL paths contain spaces that must stay percent-encoded (01%20Ulkomaankauppatilastot/01%20CN)."
+  - "Smoke sample on 2026-12-18 (DuckDB 2.0.1, 19 s): 6,819,358 rows, 15,228 CN codes, 249 partner codes, 3 flows, period 2601-2609; total imports Sep 2026 (AA, flow 1) = 7,903,355,918 euro (YTD 65,434,679,634), exports = 6,744,925,070 (YTD 61,413,279,983)."
+  validations:
+  - id: odd.tulli_uljas.latest.cn_monthly_2026
+    description: Compare Finland's total goods imports (by origin) and exports with Germany and Sweden in January 2026 (the first month of the open year, present in every release) through direct httpfs read_csv on the Uljas current-year bulk file and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT period, flow, cn, country, TRY_CAST(value_eur AS BIGINT) AS value_eur
+      FROM read_csv(
+        'https://stttcglb01uljas001.blob.core.windows.net/uljas/Database/01%20Ulkomaankauppatilastot/01%20CN/ULJASCNMDE2026.csv',
+        delim = ';', header = false,
+        columns = {'period': 'VARCHAR', 'flow': 'VARCHAR', 'cn': 'VARCHAR', 'country': 'VARCHAR', 'value_eur': 'VARCHAR', 'quantity': 'VARCHAR', 'supp_quantity': 'VARCHAR', 'cum_value_eur': 'VARCHAR', 'cum_quantity': 'VARCHAR', 'cum_supp_quantity': 'VARCHAR', 'quantity_unit_code': 'VARCHAR', 'supp_unit_code': 'VARCHAR'}
+      )
+      WHERE period = '2601' AND cn = '00 - 99' AND country IN ('DE', 'SE') AND flow IN ('1', '2')
+      ORDER BY country, flow
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period, flow, cn, country, TRY_CAST(value_eur AS BIGINT) AS value_eur
+      FROM odd.tulli_uljas.latest.cn_monthly_2026
+      WHERE period = '2601' AND cn = '00 - 99' AND country IN ('DE', 'SE') AND flow IN ('1', '2')
+      ORDER BY country, flow
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - country
+    - flow
+    limit: 4
+- id: cn_labels
+  ref: odd.tulli_uljas.latest.cn_labels
+  description: Combined Nomenclature code list used by the Uljas CN tables, from the code set file KOODISTOT/CNnimike.csv (23,217 rows, 9.8 MB, pound-sign delimited, UTF-8 with BOM). One row is one CN code version with its aggregation level (2, 4, 6, 8, or 9 for the '00 - 99' total), validity dates (YYYYMMDD, '.' = still valid) and Finnish, Swedish and English labels. Codes are unique in the file, so it joins 1:1 to cn in the cn_monthly tables.
+  columns_hint:
+    cn: "CN code as VARCHAR (keep leading zeros), same coding as cn_monthly_*.cn: '00 - 99', 2-digit chapters, 4-digit headings, 6-digit HS subheadings, 8-digit CN subheadings."
+    level: "Code length / aggregation level as VARCHAR: '2', '4', '6', '8', or '9' for the '00 - 99' total row."
+    valid_from: Start of validity as VARCHAR YYYYMMDD (20020101 for codes that already existed when Uljas started).
+    valid_to: "End of validity as VARCHAR YYYYMMDD, or '.' when the code is still valid (16,961 of 23,217 rows on 2026-12-18)."
+    name_fi: Finnish label.
+    name_sv: Swedish label.
+    name_en: English label (never NULL on 2026-12-18); long CN8 descriptions are truncated by the publisher at about 230 characters.
+  ask_for:
+  - CN code or English label keyword
+  - level (2, 4, 6 or 8) when browsing chapters or headings
+  warnings:
+  - "Codes change over time: expired codes stay in the list with a valid_to date, so a CN8 traded in 2022 may be absent from 2025 data and vice versa. Filter valid_to = '.' for the current nomenclature."
+  - "The delimiter is the pound sign (U+00A3), not a comma or semicolon; the facade sets it for you, the direct read must pass delim = '£'."
+  - "Small file (about 4 s to read); join it to cn_monthly_* on cn after filtering the trade table, not before."
+  - "Smoke sample on 2026-12-18 (DuckDB 2.0.1): 23,217 rows and distinct codes; 99 two-digit, 1,271 four-digit, 6,536 six-digit, 15,310 eight-digit codes and one total row; 87032110 = 'Motor cars ... spark-ignition ... cylinder capacity <= 1.000 cm³' (new)."
+  validations:
+  - id: odd.tulli_uljas.latest.cn_labels
+    description: Compare the CN code labels for chapter 87, heading 8703 and the '00 - 99' total through direct httpfs read_csv on the Uljas code set file and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT cn, level, valid_from, valid_to, name_en
+      FROM read_csv(
+        'https://stttcglb01uljas001.blob.core.windows.net/uljas/KOODISTOT/CNnimike.csv',
+        delim = '£', header = false,
+        columns = {'cn': 'VARCHAR', 'level': 'VARCHAR', 'valid_from': 'VARCHAR', 'valid_to': 'VARCHAR', 'name_fi': 'VARCHAR', 'name_sv': 'VARCHAR', 'name_en': 'VARCHAR'}
+      )
+      WHERE cn IN ('00 - 99', '87', '8703')
+      ORDER BY cn
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT cn, level, valid_from, valid_to, name_en
+      FROM odd.tulli_uljas.latest.cn_labels
+      WHERE cn IN ('00 - 99', '87', '8703')
+      ORDER BY cn
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - cn
+    limit: 3
+- id: quantity_units
+  ref: odd.tulli_uljas.latest.quantity_units
+  description: Quantity unit code list used by the Uljas CN tables, from the code set file KOODISTOT/CNyksikot_nimi_jarj.csv (39 rows, semicolon delimited). One row is one unit with its alphabetic code, Finnish, Swedish and English abbreviations, and the numeric unit_code that appears in cn_monthly_*.quantity_unit_code and supp_unit_code.
+  columns_hint:
+    unit: "Alphabetic unit code as VARCHAR, mostly UN/ECE Recommendation 20 style: KGM kilogram, NAR number of items, LTR litre, MTQ cubic metre, MWH megawatt hour, NULL (literal text) = not applicable."
+    name_fi: Finnish abbreviation (kg, kpl, l).
+    name_sv: Swedish abbreviation (kg, p/st, l).
+    name_en: English abbreviation (kg, p/st, l, m3, MWh; 'n.a.' for NULL).
+    unit_code: "Numeric code as VARCHAR used in the trade tables: '1' = KGM, '33' = NAR pieces, '26' = LTR, '29' = MTQ, '32' = MWH, '0' = NULL not applicable."
+  ask_for:
+  - unit code from a cn_monthly_* row (quantity_unit_code or supp_unit_code)
+  warnings:
+  - "Join on unit_code (numeric text), not on unit: cn_monthly_* carries '1' and '33', not 'KGM' and 'NAR'. Aggregate rows carry '-' as the unit code, which matches nothing here."
+  - "The row with unit 'NULL' is the literal text NULL (not applicable), not a SQL NULL; read with all_varchar so it stays text."
+  - "Tiny static file (39 rows); safe to read on every query."
+  validations:
+  - id: odd.tulli_uljas.latest.quantity_units
+    description: Compare the kilogram, pieces and litre unit rows through direct httpfs read_csv on the Uljas unit code set file and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT unit, name_en, unit_code
+      FROM read_csv(
+        'https://stttcglb01uljas001.blob.core.windows.net/uljas/KOODISTOT/CNyksikot_nimi_jarj.csv',
+        delim = ';', header = false, all_varchar = true,
+        names = ['unit', 'name_fi', 'name_sv', 'name_en', 'unit_code']
+      )
+      WHERE unit_code IN ('1', '26', '33')
+      ORDER BY unit_code
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT unit, name_en, unit_code
+      FROM odd.tulli_uljas.latest.quantity_units
+      WHERE unit_code IN ('1', '26', '33')
+      ORDER BY unit_code
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - unit_code
+    limit: 3
+release:
+  latest:
+    method: static-azure-blob-csv
+    url: https://stttcglb01uljas001.blob.core.windows.net/uljas/Database/01%20Ulkomaankauppatilastot/01%20CN/ULJASCN2025.csv
+discovery:
+  namespace: odd.tulli_uljas.latest
+  # Native source SQL validation rejects any semicolon, hence chr(59) for the delimiter.
+  discover_sql: |
+    WITH years(name, file) AS (
+      VALUES ('cn_monthly_2022', 'ULJASCN2022.csv'),
+             ('cn_monthly_2023', 'ULJASCN2023.csv'),
+             ('cn_monthly_2024', 'ULJASCN2024.csv'),
+             ('cn_monthly_2025', 'ULJASCN2025.csv'),
+             ('cn_monthly_2026', 'ULJASCNMDE2026.csv')
+    )
+    SELECT name,
+           'read_csv' AS reader,
+           'https://stttcglb01uljas001.blob.core.windows.net/uljas/Database/01%20Ulkomaankauppatilastot/01%20CN/' || file AS path,
+           NULL AS layer,
+           '{"delim":"' || chr(59) || '","header":false,"columns":{"period":"VARCHAR","flow":"VARCHAR","cn":"VARCHAR","country":"VARCHAR","value_eur":"VARCHAR","quantity":"VARCHAR","supp_quantity":"VARCHAR","cum_value_eur":"VARCHAR","cum_quantity":"VARCHAR","cum_supp_quantity":"VARCHAR","quantity_unit_code":"VARCHAR","supp_unit_code":"VARCHAR"}}' AS reader_options
+    FROM years
+    UNION ALL
+    SELECT 'cn_labels' AS name,
+           'read_csv' AS reader,
+           'https://stttcglb01uljas001.blob.core.windows.net/uljas/KOODISTOT/CNnimike.csv' AS path,
+           NULL AS layer,
+           '{"delim":"£","header":false,"columns":{"cn":"VARCHAR","level":"VARCHAR","valid_from":"VARCHAR","valid_to":"VARCHAR","name_fi":"VARCHAR","name_sv":"VARCHAR","name_en":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'quantity_units' AS name,
+           'read_csv' AS reader,
+           'https://stttcglb01uljas001.blob.core.windows.net/uljas/KOODISTOT/CNyksikot_nimi_jarj.csv' AS path,
+           NULL AS layer,
+           '{"delim":"' || chr(59) || '","header":false,"all_varchar":true,"names":["unit","name_fi","name_sv","name_en","unit_code"]}' AS reader_options;
