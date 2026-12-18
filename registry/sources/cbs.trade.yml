@@ -1,0 +1,356 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cbs.trade
+name: Netherlands international trade in goods by partner country and SITC, monthly since 2015 — imports, exports, re-exports, Dutch-product exports and transit (CBS OData 85429ENG / 85428ENG / 85427ENG)
+status: candidate
+source_type: other
+authority: Centraal Bureau voor de Statistiek (CBS, Statistics Netherlands), the official compiler of Dutch international trade statistics
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Source: CBS (Statistics Netherlands), International trade in goods (85429ENG / 85428ENG / 85427ENG), https://opendata.cbs.nl/, CC BY 4.0."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: trade_border_crossing
+  ref: odd.cbs.latest.trade_border_crossing
+  description: Dutch trade in goods under the border-crossing concept from CBS OData table 85429ENG, as a fixed bounded sample (partner China L008575, total goods T001082, the 12 months of 2025, 12 rows). One row is one month x one partner country or group x one SITC section, with imports, inbound transit, total exports split into re-exports and exports of Dutch products, outbound transit and year-on-year changes. Values in million euros.
+  columns_hint:
+    country: "Partner country or group code, trimmed, for example 'T001047' total countries, 'L008575' China, 'L008592' Germany, 'L008778' United States; join to odd.cbs.latest.countries."
+    sitc: "SITC code, trimmed, for example 'T001082' total goods or 'A018524' 0 Food and live animals; join to odd.cbs.latest.sitc."
+    period: "Period code: 'YYYYMMmm' for a month (for example '2025MM01') or 'YYYYJJ00' for a year (the current year's JJ00 row is year-to-date)."
+    import_value_meur: "Total import value, million euros."
+    inbound_transit_value_meur: "Inbound transit value (goods passing through the Netherlands), million euros."
+    export_value_meur: "Total export value (re-exports plus exports of Dutch products), million euros."
+    reexport_value_meur: "Re-export value (imported goods exported again without substantial processing), million euros."
+    dutch_product_export_value_meur: "Export value of products made in the Netherlands, million euros."
+    outbound_transit_value_meur: "Outbound transit value, million euros."
+    import_value_yoy_pct: "Annual change in import value, percent; NULL for 2015."
+    export_value_yoy_pct: "Annual change in export value, percent; NULL for 2015."
+  ask_for:
+  - partner country or country group
+  - SITC product group
+  - month or year
+  - trade concept (border crossing vs change of ownership)
+  warnings:
+  - "The facade is a fixed bounded validation sample: China (L008575), total goods (T001082), 2025 months. Other partners, products or months are future work until ODD supports parameterized table arguments; read the 85429ENG TypedDataSet endpoint directly with a $filter for other slices."
+  - "opendata.cbs.nl answers GET but returns HTTP 404 to DuckDB's HEAD probe; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement)."
+  - "The API rejects any query returning more than 10,000 records. Always $filter on Countries plus Periods (or SITC) when reading the TypedDataSet directly."
+  - "Periods mixes months (YYYYMMmm), full years (YYYYJJ00) and a current-year year-to-date JJ00 row. Filter on 'MM' periods for monthly series and never sum JJ00 rows with MM rows. To select one year of months use `substring(Periods,0,6) eq 'YYYYMM'`; a `Periods ge ... and Periods le ...` range is not reliable (the upper bound is ignored upstream and later months plus JJ00 rows leak in)."
+  - "Border crossing (85429ENG, this table) and change of ownership (85427ENG / 85428ENG, the national-accounts concept) are different concepts with different totals. Do not mix them."
+  - "Transit is reported here but is not part of imports or exports; Rotterdam gateway flows show up as re-exports and transit, so total exports overstate Dutch production."
+  - "Figures stay provisional for a long time and become final in Q4 of the year after next; expect small revisions between monthly releases."
+  - "Overlap: eurostat.comext reports NL trade by CN8 x partner but without the re-export / Dutch-product split or transit; cepii.baci is annual and reconciled. Pre-2015 data lives in older-method CBS tables and is out of scope."
+  validations:
+  - id: odd.cbs.latest.trade_border_crossing
+    description: Compare Dutch trade with China, total goods, for the 12 months of 2025 through the direct OData read and the ODD facade.
+    release: latest
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Countries) AS country,
+             trim(v.SITC) AS sitc,
+             v.Periods AS period,
+             v.TotalImportValue_1 AS import_value_meur,
+             v.TotalExportValue_3 AS export_value_meur,
+             v.ReExportValue_4 AS reexport_value_meur
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85429ENG/TypedDataSet?$format=json&$filter=Countries%20eq%20%27L008575%27%20and%20SITC%20eq%20%27T001082%27%20and%20substring(Periods,0,6)%20eq%20%272025MM%27')
+      )
+      ORDER BY period
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT country, sitc, period, import_value_meur, export_value_meur, reexport_value_meur
+      FROM odd.cbs.latest.trade_border_crossing
+      WHERE country = 'L008575' AND sitc = 'T001082' AND period LIKE '2025MM%'
+      ORDER BY period
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - period
+    limit: 12
+- id: trade_ownership_sitc3
+  ref: odd.cbs.latest.trade_ownership_sitc3
+  description: Dutch trade in goods under the change-of-ownership concept (the national-accounts concept) from CBS OData table 85428ENG, as a fixed bounded sample (partner China L008575, all 341 SITC codes at levels 1 to 3, the 12 months of 2025, about 4,092 rows). One row is one month x one partner x one SITC code with import and export values in million euros.
+  columns_hint:
+    country: "Partner country or group code, trimmed; join to odd.cbs.latest.countries."
+    sitc: "SITC code at level 1, 2 or 3, trimmed, for example 'T001082' total goods; join to odd.cbs.latest.sitc for the '0', '01', '011' style title."
+    period: "Period code, for example '2025MM01' (month) or '2025JJ00' (year)."
+    import_value_meur: "Total import value, million euros."
+    export_value_meur: "Total export value, million euros."
+  ask_for:
+  - partner country or country group
+  - SITC product group (1 to 3 digit)
+  - month or year
+  warnings:
+  - "The facade is a fixed bounded validation sample: China (L008575), all SITC codes, 2025 months. Other partners or months are future work until ODD supports parameterized table arguments; read the 85428ENG TypedDataSet endpoint directly with a $filter for other slices."
+  - "opendata.cbs.nl answers GET but returns HTTP 404 to DuckDB's HEAD probe; run `SET force_download = true;` first."
+  - "The full table has about 13 million cells and the API rejects any query returning more than 10,000 records. One partner and one year of months is about 4,092 rows; always $filter on Countries plus Periods."
+  - "SITC levels 1, 2 and 3 are stacked in one column, so summing all codes multi-counts trade; pick one level (the title prefix length gives it)."
+  - "Change of ownership (this table) and border crossing (85429ENG) are different concepts with different totals. Do not mix them."
+  - "Some SITC titles are truncated upstream (for example '001 Live animals other than animals o...')."
+  - "Figures stay provisional for a long time; expect small revisions."
+  validations:
+  - id: odd.cbs.latest.trade_ownership_sitc3
+    description: Compare Dutch total-goods trade with China for the 12 months of 2025 (change of ownership) through the direct OData read and the ODD facade.
+    release: latest
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Countries) AS country,
+             trim(v.SITC) AS sitc,
+             v.Periods AS period,
+             v.TotalImportValue_1 AS import_value_meur,
+             v.TotalExportValue_2 AS export_value_meur
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85428ENG/TypedDataSet?$format=json&$filter=Countries%20eq%20%27L008575%27%20and%20substring(Periods,0,6)%20eq%20%272025MM%27')
+      )
+      WHERE sitc = 'T001082'
+      ORDER BY period
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT country, sitc, period, import_value_meur, export_value_meur
+      FROM odd.cbs.latest.trade_ownership_sitc3
+      WHERE country = 'L008575' AND sitc = 'T001082' AND period LIKE '2025MM%'
+      ORDER BY period
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - period
+    limit: 12
+- id: trade_ownership_key_figures
+  ref: odd.cbs.latest.trade_ownership_key_figures
+  description: Dutch trade in goods key figures under the change-of-ownership concept from CBS OData table 85427ENG, as a fixed bounded sample (partner China L008575, total goods T001082, the 12 months of 2025, 12 rows). One row is one month x one partner x one SITC section with imports, exports split into re-exports and Dutch-product exports, trade balance and year-on-year changes. Values in million euros.
+  columns_hint:
+    country: "Partner country or group code, trimmed; join to odd.cbs.latest.countries."
+    sitc: "SITC section code, trimmed; join to odd.cbs.latest.sitc."
+    period: "Period code, for example '2025MM01' (month) or '2025JJ00' (year)."
+    import_value_meur: "Total import value, million euros."
+    export_value_meur: "Total export value, million euros."
+    reexport_value_meur: "Re-export value, million euros."
+    dutch_product_export_value_meur: "Export value of Dutch products, million euros."
+    trade_balance_meur: "Trade balance (exports minus imports), million euros."
+    import_value_yoy_pct: "Annual change in import value, percent; NULL for 2015."
+    export_value_yoy_pct: "Annual change in export value, percent; NULL for 2015."
+  ask_for:
+  - partner country or country group
+  - SITC section
+  - month or year
+  warnings:
+  - "The facade is a fixed bounded validation sample: China (L008575), total goods (T001082), 2025 months. Read the 85427ENG TypedDataSet endpoint directly with a $filter for other slices."
+  - "opendata.cbs.nl answers GET but returns HTTP 404 to DuckDB's HEAD probe; run `SET force_download = true;` first."
+  - "The API rejects any query returning more than 10,000 records; always $filter on Countries plus Periods (or SITC)."
+  - "This table is usually one month fresher than 85428ENG / 85429ENG. Change of ownership and border crossing are different concepts; do not mix them."
+  - "Figures stay provisional for a long time; expect small revisions."
+  validations:
+  - id: odd.cbs.latest.trade_ownership_key_figures
+    description: Compare Dutch total-goods trade with China for the 12 months of 2025 (change of ownership key figures) through the direct OData read and the ODD facade.
+    release: latest
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Countries) AS country,
+             trim(v.SITC) AS sitc,
+             v.Periods AS period,
+             v.TotalExportValue_2 AS export_value_meur,
+             v.ReExportValue_3 AS reexport_value_meur,
+             v.TradeBalance_5 AS trade_balance_meur
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85427ENG/TypedDataSet?$format=json&$filter=Countries%20eq%20%27L008575%27%20and%20SITC%20eq%20%27T001082%27%20and%20substring(Periods,0,6)%20eq%20%272025MM%27')
+      )
+      ORDER BY period
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT country, sitc, period, export_value_meur, reexport_value_meur, trade_balance_meur
+      FROM odd.cbs.latest.trade_ownership_key_figures
+      WHERE country = 'L008575' AND sitc = 'T001082' AND period LIKE '2025MM%'
+      ORDER BY period
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - period
+    limit: 12
+- id: countries
+  ref: odd.cbs.latest.countries
+  description: Partner country and country-group lookup from the 85429ENG Countries endpoint (254 rows, one page; identical code list in 85427ENG and 85428ENG). One row is one partner code with its English title and description.
+  columns_hint:
+    country: "Partner code, trimmed, for example 'L008575'; matches the country column of the trade tables."
+    title: "English partner name, for example 'China' or 'EU (excl. the Netherlands)'."
+    description: "Notes such as ISO alpha-2 and GEO numeric codes or group membership; often empty."
+    category_group_id: "CBS category group id (continent or grouping level)."
+  ask_for:
+  - partner country or group name
+  warnings:
+  - "Same HEAD-blocked API as the trade tables: run `SET force_download = true;` first."
+  - "The list mixes countries with groups (total, EU, non-EU, continents); filter by code when summing."
+  validations:
+  - id: odd.cbs.latest.countries
+    description: Compare the China row (L008575) through the direct OData read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Key) AS country,
+             v.Title AS title
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85429ENG/Countries?$format=json')
+      )
+      WHERE country = 'L008575'
+      ORDER BY country
+      LIMIT 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT country, title
+      FROM odd.cbs.latest.countries
+      WHERE country = 'L008575'
+      ORDER BY country
+      LIMIT 1;
+    compare: exact
+    order_by:
+    - country
+    limit: 1
+- id: sitc
+  ref: odd.cbs.latest.sitc
+  description: SITC product lookup from the 85428ENG SITC endpoint (341 rows, one page, covering total goods plus SITC levels 1 to 3; the 11 section codes used by 85427ENG and 85429ENG are a subset). One row is one SITC code with its English title.
+  columns_hint:
+    sitc: "SITC code, trimmed, for example 'T001082' or 'A018524'; matches the sitc column of the trade tables."
+    title: "English SITC title with the SITC number prefix, for example '0 Food and live animals' or '024 Cheese and curd'."
+    description: "Longer SITC title; often equal to title."
+    category_group_id: "CBS category group id."
+  ask_for:
+  - product group name or SITC number
+  warnings:
+  - "Same HEAD-blocked API as the trade tables: run `SET force_download = true;` first."
+  - "Some titles are truncated upstream with '...'."
+  validations:
+  - id: odd.cbs.latest.sitc
+    description: Compare the total-goods row (T001082) through the direct OData read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Key) AS sitc,
+             v.Title AS title
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85428ENG/SITC?$format=json')
+      )
+      WHERE sitc = 'T001082'
+      ORDER BY sitc
+      LIMIT 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT sitc, title
+      FROM odd.cbs.latest.sitc
+      WHERE sitc = 'T001082'
+      ORDER BY sitc
+      LIMIT 1;
+    compare: exact
+    order_by:
+    - sitc
+    limit: 1
+release:
+  latest:
+    method: static-api-sample
+    url: https://opendata.cbs.nl/ODataApi/odata/85429ENG
+    source_release: "2025"
+discovery:
+  namespace: odd.cbs.latest
+  # GET-only CBS OData v3 API: each table is a source-controlled SELECT that
+  # unnests the OData `value` array, trims codes and renames CamelCase fields
+  # to snake_case. Fact tables are bounded by $filter (10,000-record API cap).
+  discover_sql: |
+    SELECT 'trade_border_crossing' AS name,
+           'sql' AS reader,
+           'SELECT trim(v.Countries) AS country,
+                   trim(v.SITC) AS sitc,
+                   v.Periods AS period,
+                   v.TotalImportValue_1 AS import_value_meur,
+                   v.InboundTransitValue_2 AS inbound_transit_value_meur,
+                   v.TotalExportValue_3 AS export_value_meur,
+                   v.ReExportValue_4 AS reexport_value_meur,
+                   v.ExportValueOfDutchProduct_5 AS dutch_product_export_value_meur,
+                   v.OutboundTransitValue_6 AS outbound_transit_value_meur,
+                   v.AnnualChangeInImportValue_7 AS import_value_yoy_pct,
+                   v.AnnualChangeInExportValue_8 AS export_value_yoy_pct
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85429ENG/TypedDataSet?$format=json&$filter=Countries%20eq%20%27L008575%27%20and%20SITC%20eq%20%27T001082%27%20and%20substring(Periods,0,6)%20eq%20%272025MM%27'')
+            )' AS path
+    UNION ALL
+    SELECT 'trade_ownership_sitc3' AS name,
+           'sql' AS reader,
+           'SELECT trim(v.Countries) AS country,
+                   trim(v.SITC) AS sitc,
+                   v.Periods AS period,
+                   v.TotalImportValue_1 AS import_value_meur,
+                   v.TotalExportValue_2 AS export_value_meur
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85428ENG/TypedDataSet?$format=json&$filter=Countries%20eq%20%27L008575%27%20and%20substring(Periods,0,6)%20eq%20%272025MM%27'')
+            )' AS path
+    UNION ALL
+    SELECT 'trade_ownership_key_figures' AS name,
+           'sql' AS reader,
+           'SELECT trim(v.Countries) AS country,
+                   trim(v.SITC) AS sitc,
+                   v.Periods AS period,
+                   v.TotalImportValue_1 AS import_value_meur,
+                   v.TotalExportValue_2 AS export_value_meur,
+                   v.ReExportValue_3 AS reexport_value_meur,
+                   v.ExportValueOfDutchProduct_4 AS dutch_product_export_value_meur,
+                   v.TradeBalance_5 AS trade_balance_meur,
+                   v.AnnualChangeInImportValue_6 AS import_value_yoy_pct,
+                   v.AnnualChangeInExportValue_7 AS export_value_yoy_pct
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85427ENG/TypedDataSet?$format=json&$filter=Countries%20eq%20%27L008575%27%20and%20SITC%20eq%20%27T001082%27%20and%20substring(Periods,0,6)%20eq%20%272025MM%27'')
+            )' AS path
+    UNION ALL
+    SELECT 'countries' AS name,
+           'sql' AS reader,
+           'SELECT trim(v.Key) AS country,
+                   v.Title AS title,
+                   v.Description AS description,
+                   v.CategoryGroupID AS category_group_id
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85429ENG/Countries?$format=json'')
+            )' AS path
+    UNION ALL
+    SELECT 'sitc' AS name,
+           'sql' AS reader,
+           'SELECT trim(v.Key) AS sitc,
+                   v.Title AS title,
+                   v.Description AS description,
+                   v.CategoryGroupID AS category_group_id
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85428ENG/SITC?$format=json'')
+            )' AS path;
