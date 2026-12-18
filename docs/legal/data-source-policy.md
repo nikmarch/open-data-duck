@@ -32,6 +32,10 @@ Do not add sources that require or encourage:
 
 If a source is valuable but the license or terms are unclear, mark it for license review and keep it blocked until a maintainer resolves it.
 
+## HTTP identification
+
+Open Data Duck identifies itself honestly. When a public host rejects DuckDB's default HTTP agent but accepts an identifying one, a source may declare `http.identify: true` with the `https://<host>/` scopes it needs; the extension then sends `open-data-duck/<version> (+https://github.com/nikmarch/open-data-duck)` for that host only. Sources cannot set an arbitrary `User-Agent` or other headers, and pretending to be a browser or `curl` is not allowed.
+
 ## Upstream terms control
 
 Open Data Duck records license URLs, attribution, and warnings to help users comply with source requirements. That metadata is not a legal opinion.

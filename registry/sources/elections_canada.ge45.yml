@@ -1,0 +1,148 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: elections_canada.ge45
+name: Elections Canada 45th general election (2025) official voting results - candidate votes by riding and by polling division
+status: candidate
+source_type: other
+authority: Elections Canada (Office of the Chief Electoral Officer of Canada), the independent federal agency that conducts federal elections; these are the validated Official Voting Results of the 45th general election of 28 April 2025
+license_url: https://open.canada.ca/en/open-government-licence-canada
+attribution: 'Contains information licensed under the Open Government Licence – Canada. Source: Elections Canada, Official Voting Results, 45th General Election (2025). The Official Voting Results series is published on open.canada.ca under ca-ogl-lgo (for example the 44th GE package https://open.canada.ca/data/dataset/065439a9-c194-4259-9c95-245a852be4a1); the GE45 files are read from elections.ca.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: candidate_results
+  ref: odd.elections_canada.ge45.candidate_results
+  rows_estimate: 1959
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: Official Voting Results Table 12 (table_tableau12.csv) of the 45th federal general election (28 April 2025). One row is one candidate in one electoral district (riding) - 1,959 candidates in 343 ridings, 19,641,663 valid votes. Bilingual source headers are aliased to snake_case.
+  columns_hint:
+    province: Province or territory, bilingual ('Ontario', 'Quebec/Québec', 'Newfoundland and Labrador/Terre-Neuve-et-Labrador').
+    district_name: Electoral district (riding) name, bilingual where the names differ, for example 'Oakville East/Oakville-Est'.
+    district_number: Five-digit electoral district number (BIGINT); the first two digits are the province code (10 NL, 11 PE, 12 NS, 13 NB, 24 QC, 35 ON, 46 MB, 47 SK, 48 AB, 59 BC, 60 YT, 61 NT, 62 NU). Joins poll_results.district_number.
+    candidate: "Candidate name followed by the bilingual party name in one string, for example 'Anita Anand ** Liberal/Libéral'; '**' marks the incumbent."
+    candidate_residence: Candidate's place of residence, bilingual.
+    candidate_occupation: Candidate's occupation, bilingual.
+    votes: Valid votes obtained by the candidate (BIGINT).
+    vote_pct: Share of the riding's valid votes, in percent (DOUBLE).
+    majority: Winner's lead over the runner-up in votes; set only on the winning candidate's row, NULL otherwise.
+    majority_pct: Winner's lead in percentage points; set only on the winner's row.
+  ask_for:
+  - riding (district_number or district_name) or province (district_number // 1000 province code, or province)
+  - party, if they need one (it has to be matched inside the candidate string)
+  warnings:
+  - "Party is not a separate column here; it is embedded in candidate after the name (for example 'Liberal/Libéral', 'NDP-New Democratic Party/NPD-Nouveau Parti démocratique'). Use poll_results.party_en for a clean party column."
+  - The winner is the row with a non-NULL majority (one per riding); majority is not a vote count to sum.
+  - "Smoke sample (2026-12-16): 1,959 rows, 343 ridings, sum(votes) = 19,641,663; riding 35075 Oakville East/Oakville-Est: Anita Anand ** Liberal 31,128, Ron Chhinzer Conservative 27,301."
+  - Overlap - uk_parliament.election_results (UK), bundeswahlleiterin.btw25 (Germany), medsl.elections_2024 (US) and datagouv.elections (France) cover other countries; this is the only Canadian election source.
+  validations:
+  - id: odd.elections_canada.ge45.candidate_results
+    description: Compare the top five candidates in riding 35075 Oakville East through a direct read_csv and the ODD facade.
+    release: ge45
+    source_release: '2025-11-05'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT district_number, district_name, candidate, votes, vote_pct
+      FROM (SELECT "Electoral District Number/Numéro de circonscription" AS district_number,
+                   "Electoral District Name/Nom de circonscription" AS district_name,
+                   "Candidate/Candidat" AS candidate,
+                   "Votes Obtained/Votes obtenus" AS votes,
+                   "Percentage of Votes Obtained /Pourcentage des votes obtenus" AS vote_pct
+            FROM read_csv('https://www.elections.ca/res/rep/off/ovrGE45/62/data_donnees/table_tableau12.csv', header = true))
+      WHERE district_number = 35075
+      ORDER BY votes DESC
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT district_number, district_name, candidate, votes, vote_pct
+      FROM odd.elections_canada.ge45.candidate_results
+      WHERE district_number = 35075
+      ORDER BY votes DESC
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - votes DESC
+    limit: 5
+- id: poll_results
+  ref: odd.elections_canada.ge45.poll_results
+  rows_estimate: 476685
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: Poll-by-poll official results (format 2) of the 45th federal general election, the 343 pollresults_resultatsbureau<district>.csv members of pollresults_resultatsbureauCanada.zip read through community zipfs. One row is one candidate in one polling division of one riding - 476,685 rows. Ordinary, advance (6xx) and special-voting-rules ('S/R n') polls are separate polling divisions; summing votes over all rows gives the official national total of 19,641,663.
+  columns_hint:
+    district_number: Five-digit electoral district number (BIGINT); joins candidate_results.district_number.
+    district_name_en: Electoral district name in English.
+    district_name_fr: Electoral district name in French.
+    polling_division: Polling division number as trimmed text, for example '1', '45A', '48-3', '601' (advance poll) or 'S/R 2' (special voting rules).
+    polling_division_name: Polling division name.
+    void_poll: TRUE when the poll was void (votes are 0).
+    no_poll_held: TRUE when no poll was held (votes are 0).
+    combined_with: Polling division number this poll's results are reported under; NULL when not combined.
+    rejected_ballots: Rejected ballots for the poll, repeated on every candidate row of the poll.
+    electors: Electors on the list for the poll, repeated on every candidate row of the poll.
+    family_name: Candidate's family name.
+    middle_name: Candidate's middle name.
+    first_name: Candidate's first name.
+    party_en: Political affiliation in English, for example 'Liberal', 'Conservative', 'Bloc Québécois', 'NDP-New Democratic Party', 'Green Party'.
+    party_fr: Political affiliation in French.
+    incumbent: TRUE when the candidate is the incumbent.
+    elected: TRUE when the candidate won the riding.
+    votes: Candidate vote count in the poll (BIGINT).
+  ask_for:
+  - riding (district_number) or province (first two digits of district_number)
+  - party (party_en) and whether to include advance and special-voting-rules polls
+  warnings:
+  - rejected_ballots and electors repeat on every candidate row of a poll; never sum them across candidates - take one value per (district_number, polling_division).
+  - Void polls, polls with no poll held and polls combined with another poll (combined_with not NULL) carry 0 votes; their votes are in the target poll.
+  - "Read cost: every query streams the 3.6 MB ZIP and opens all 343 CSV members through community zipfs, about 60 s per query even when filtered to one riding; materialize it (CREATE TABLE ... AS) before repeated queries. zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  - "Smoke sample (2026-12-16): 476,685 rows, 343 ridings, sum(votes) = 19,641,663 (equals candidate_results); Liberal 8,595,488, Conservative 8,113,484, Bloc Québécois 1,236,349, NDP-New Democratic Party 1,234,673."
+  validations:
+  - id: odd.elections_canada.ge45.poll_results
+    description: Compare national vote totals for the top five parties through a direct zipfs read_csv and the ODD facade.
+    release: ge45
+    source_release: '2026-03-10'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT party_en, count(*) AS candidate_polls, sum(votes) AS votes
+      FROM (SELECT "Political Affiliation Name_English/Appartenance politique_Anglais" AS party_en,
+                   "Candidate Vote Count/Votes du candidat" AS votes
+            FROM read_csv('zip://https://www.elections.ca/res/rep/off/ovrGE45/62/data_donnees/pollresults_resultatsbureauCanada.zip/*.csv', header = true))
+      GROUP BY party_en
+      ORDER BY votes DESC
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT party_en, count(*) AS candidate_polls, sum(votes) AS votes
+      FROM odd.elections_canada.ge45.poll_results
+      GROUP BY party_en
+      ORDER BY votes DESC
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - votes DESC
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://www.elections.ca/content.aspx?section=res&dir=rep/off/45gedata&document=bypro&lang=e
+    source_release: '2026-03-10'
+discovery:
+  namespace: odd.elections_canada.ge45
+  # Both files use long bilingual headers; the source-controlled SQL reader
+  # aliases them to snake_case. Poll members all share one header, so the
+  # glob is read without union_by_name (which is much slower over zipfs).
+  # Code columns are forced to VARCHAR so no member can be sniffed as BIGINT.
+  discover_sql: |
+    SELECT 'candidate_results' AS name,
+           'sql' AS reader,
+           'SELECT "Province" AS province, "Electoral District Name/Nom de circonscription" AS district_name, "Electoral District Number/Numéro de circonscription" AS district_number, "Candidate/Candidat" AS candidate, "Candidate Residence/Résidence du candidat" AS candidate_residence, "Candidate Occupation/Profession du candidat" AS candidate_occupation, "Votes Obtained/Votes obtenus" AS votes, "Percentage of Votes Obtained /Pourcentage des votes obtenus" AS vote_pct, "Majority/Majorité" AS majority, "Majority Percentage/Pourcentage de majorité" AS majority_pct FROM read_csv(''https://www.elections.ca/res/rep/off/ovrGE45/62/data_donnees/table_tableau12.csv'', header = true, types = {''Electoral District Number/Numéro de circonscription'': ''BIGINT'', ''Votes Obtained/Votes obtenus'': ''BIGINT'', ''Percentage of Votes Obtained /Pourcentage des votes obtenus'': ''DOUBLE'', ''Majority/Majorité'': ''BIGINT'', ''Majority Percentage/Pourcentage de majorité'': ''DOUBLE''})' AS path
+    UNION ALL
+    SELECT 'poll_results',
+           'sql',
+           'SELECT "Electoral District Number/Numéro de circonscription" AS district_number, "Electoral District Name_English/Nom de circonscription_Anglais" AS district_name_en, "Electoral District Name_French/Nom de circonscription_Français" AS district_name_fr, trim("Polling Division Number/Numéro de section de vote") AS polling_division, "Polling Division Name/Nom de section de vote" AS polling_division_name, "Void Poll Indicator/Indicateur de bureau supprimé" = ''Y'' AS void_poll, "No Poll Held Indicator/Indicateur de bureau sans scrutin" = ''Y'' AS no_poll_held, nullif(trim("Combined with No./Résultats combinés à ceux du n°"), '''') AS combined_with, "Rejected Ballots for poll/Bulletins rejetés du bureau" AS rejected_ballots, "Electors for poll/Électeurs du bureau" AS electors, "Candidate’s Family Name/Nom de famille du candidat" AS family_name, "Candidate’s Middle Name/Second prénom du candidat" AS middle_name, "Candidate’s First Name/Prénom du candidat" AS first_name, "Political Affiliation Name_English/Appartenance politique_Anglais" AS party_en, "Political Affiliation Name_French/Appartenance politique_Français" AS party_fr, "Incumbent Indicator/Indicateur_Candidat sortant" = ''Y'' AS incumbent, "Elected Candidate Indicator/Indicateur du candidat élu" = ''Y'' AS elected, "Candidate Vote Count/Votes du candidat" AS votes FROM read_csv(''zip://https://www.elections.ca/res/rep/off/ovrGE45/62/data_donnees/pollresults_resultatsbureauCanada.zip/*.csv'', header = true, types = {''Electoral District Number/Numéro de circonscription'': ''BIGINT'', ''Polling Division Number/Numéro de section de vote'': ''VARCHAR'', ''Combined with No./Résultats combinés à ceux du n°'': ''VARCHAR'', ''Rejected Ballots for poll/Bulletins rejetés du bureau'': ''BIGINT'', ''Electors for poll/Électeurs du bureau'': ''BIGINT'', ''Candidate’s Middle Name/Second prénom du candidat'': ''VARCHAR'', ''Candidate Vote Count/Votes du candidat'': ''BIGINT''})' AS path;

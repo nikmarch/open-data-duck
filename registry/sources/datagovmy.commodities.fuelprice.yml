@@ -1,0 +1,76 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: datagovmy.commodities.fuelprice
+name: Malaysia weekly retail fuel prices (RON95, RON97, diesel incl. East Malaysia and subsidy tiers), levels and weekly changes, 2017-present
+status: candidate
+source_type: parquet
+authority: Ministry of Finance Malaysia (weekly announced retail fuel prices), published by the Government of Malaysia open data portal data.gov.my
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Source: Ministry of Finance Malaysia via data.gov.my, Weekly Fuel Prices (https://data.gov.my/data-catalogue/fuelprice), CC BY 4.0. Cite with the access date; the file is refreshed in place every week."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: fuelprice
+  ref: odd.datagovmy.latest.fuelprice
+  rows_estimate: 981
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: Malaysia weekly announced retail fuel prices in RM per litre. One row is one announcement date x one series_type, where series_type 'level' holds the price and 'change_weekly' holds the week-on-week change in RM. Covers RON95, RON97, Peninsular and East Malaysia diesel, and the targeted-subsidy tier prices. About 981 rows (491 level + 490 change_weekly), 2017-03-30 to the latest Thursday announcement.
+  columns_hint:
+    series_type: VARCHAR 'level' (price in RM per litre) or 'change_weekly' (change versus the previous announcement, RM per litre). Both series share the same price columns.
+    date: DATE effective date of the announced price (usually a Thursday; a few announcements fall on other days).
+    ron95: DOUBLE RON95 petrol general retail price, RM per litre. Capped (2.08 in 2019, then 2.05 from 2021-02-27 to 2025-09-25); from 2025-09-30 it is the unsubsidised price and the subsidised price moves to ron95_budi95.
+    ron97: DOUBLE RON97 petrol, RM per litre (floating weekly price throughout).
+    diesel: DOUBLE diesel in Peninsular Malaysia, RM per litre. Capped at 2.15 from 2021-02-13 to 2024-06-06; floats weekly from 2024-06-10 (subsidy rationalisation) and the subsidised price is in diesel_skds.
+    diesel_eastmsia: DOUBLE diesel in Sabah, Sarawak and Labuan (East Malaysia), RM per litre. Capped at 2.15 from 2021-02-13 to 2026-06-25; floats with diesel from 2026-07-01.
+    ron95_budi95: DOUBLE BUDI95 targeted-subsidy RON95 price for eligible Malaysian citizens, RM per litre; NULL before 2025-09-30.
+    ron95_skps: DOUBLE RON95 price under the SKPS subsidised-petrol scheme, RM per litre; NULL before 2025-09-30.
+    diesel_skds: DOUBLE diesel price under the SKDS subsidised-diesel scheme, RM per litre; NULL before 2024-06-10.
+    diesel_budi: DOUBLE BUDI targeted-subsidy diesel price, RM per litre; NULL before 2026-07-01.
+  ask_for:
+  - date range
+  - fuel (ron95, ron97, diesel, diesel_eastmsia, or a subsidy-tier column)
+  - price level or week-on-week change (series_type)
+  warnings:
+  - "Always filter series_type: the 'level' and 'change_weekly' rows share the same columns, so unfiltered aggregates mix prices with price changes."
+  - Subsidy-tier columns (ron95_budi95, ron95_skps, diesel_skds, diesel_budi) are NULL before each scheme started; after that they are flat administered prices, not market prices.
+  - The headline ron95, diesel and diesel_eastmsia columns were government-capped prices for long stretches (2.05/2.15 from early 2021) and switch to floating prices at the subsidy rationalisation dates (2024-06-10 Peninsular diesel, 2025-09-30 RON95, 2026-07-01 East Malaysia diesel), so a long series shows policy level breaks, not market jumps.
+  - change_weekly values are DOUBLE differences and carry float noise (for example 0.6000000000000001); round to 2 decimals before comparing.
+  - The latest URL is overwritten every week, so row counts and the newest dates move; pin a date range for reproducible results.
+  - Tiny table (about 13 KB Parquet); a full scan is safe.
+  validations:
+  - id: odd.datagovmy.latest.fuelprice
+    description: Compare the five November-December 2026 weekly price levels through direct httpfs read_parquet and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT date, ron95, ron97, diesel
+      FROM read_parquet('https://storage.data.gov.my/commodities/fuelprice.parquet')
+      WHERE series_type = 'level' AND date BETWEEN DATE '2026-11-01' AND DATE '2026-12-10'
+      ORDER BY date DESC
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT date, ron95, ron97, diesel
+      FROM odd.datagovmy.latest.fuelprice
+      WHERE series_type = 'level' AND date BETWEEN DATE '2026-11-01' AND DATE '2026-12-10'
+      ORDER BY date DESC
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - date DESC
+    limit: 5
+release:
+  latest:
+    method: static-parquet
+    url: https://data.gov.my/data-catalogue/fuelprice
+discovery:
+  namespace: odd.datagovmy.latest
+  # data.gov.my lists this storage URL on the catalogue page and overwrites it weekly.
+  discover_sql: |
+    SELECT 'fuelprice' AS name,
+           'read_parquet' AS reader,
+           'https://storage.data.gov.my/commodities/fuelprice.parquet' AS path;

@@ -1,0 +1,100 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.crime
+name: Statistics Canada incident-based crime statistics by detailed violation (Table 35-10-0177-01)
+status: candidate
+source_type: other
+authority: Statistics Canada (Statistique Canada), Canadian Centre for Justice and Community Safety Statistics, Uniform Crime Reporting (UCR) Survey, Government of Canada
+license_url: https://www.statcan.gc.ca/en/reference/licence
+attribution: "Source: Statistics Canada, Table 35-10-0177-01 Incident-based crime statistics, by detailed violations, Canada, provinces, territories, Census Metropolitan Areas and Canadian Forces Military Police. DOI: https://doi.org/10.25318/3510017701-eng. Reproduced and distributed on an 'as is' basis with the permission of Statistics Canada."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: incident_based_crime
+  ref: odd.statcan.latest.incident_based_crime
+  description: Statistics Canada Table 35-10-0177-01 police-reported crime from the Uniform Crime Reporting (UCR) Survey, read from the official full-table CSV ZIP. One row is one reference year x one geography (Canada, the 13 provinces and territories, 41 Census Metropolitan Areas including the Ottawa-Gatineau parts, or Canadian Forces Military Police) x one of 314 violation codes x one of 17 statistics (actual incidents, rate per 100,000 population, percentage change in rate, Crime Severity Index contribution, unfounded incidents, cleared by charge or otherwise, and adult/youth persons charged counts and rates), with the value, the StatCan vector id and coordinate, and status/symbol/terminated flags. About 7.85 million rows from 1998 to the latest annual release.
+  columns_hint:
+    REF_DATE: Reference year as an INTEGER such as 2025; the table starts at 1998 and adds one year with each July release.
+    GEO: Geography label; Canada (no code), provinces and territories with the SGC code in brackets such as Ontario [35], CMAs such as Toronto, Ontario [35535], the three Ottawa-Gatineau variants, and Canadian Forces Military Police [99001].
+    DGUID: Statistics Canada dissemination geography unique identifier such as 2021A003535535 for Toronto; null for Canadian Forces Military Police.
+    Violations: Violation label with the UCR code in brackets, from Total, all violations [0] through subtotals such as Total violent Criminal Code violations to detailed codes such as Homicide [110].
+    Statistics: Measure dimension; Actual incidents, Rate per 100,000 population, Percentage change in rate, Percentage contribution to the Crime Severity Index (CSI), Unfounded incidents, Percent unfounded, Total cleared, Cleared by charge, Cleared otherwise, and the Total/Rate persons, adult, youth charged and youth not charged measures.
+    UOM: Unit of measure label; Number, Rate, or Percent.
+    UOM_ID: Statistics Canada numeric unit-of-measure identifier.
+    SCALAR_FACTOR: Scalar factor label; units for every row of this table.
+    SCALAR_ID: Statistics Canada numeric scalar factor identifier.
+    VECTOR: Statistics Canada vector id such as v44338889 for Canada Homicide [110] actual incidents; the stable time-series key.
+    COORDINATE: Dotted member coordinate (geography.violation.statistic), kept as VARCHAR because 1.1.10 and 1.1.1 are different members.
+    VALUE: Observation value as DOUBLE in the UOM of the row; null when STATUS is .. (not available) or 0s (rounded to zero).
+    STATUS: Statistics Canada status flag such as .. (not available), 0s (value rounded to zero, not a true zero), or empty.
+    SYMBOL: Statistics Canada symbol flag such as r (revised) or empty.
+    TERMINATED: t when the series is terminated and no longer updated, otherwise empty; kept as VARCHAR.
+    DECIMALS: Number of decimals published for VALUE.
+  ask_for:
+  - violation as the exact label with its bracketed UCR code, such as Homicide [110] or Total, all violations [0]
+  - geography such as Canada, a province or territory, or a Census Metropolitan Area
+  - statistic such as Actual incidents, Rate per 100,000 population, Total cleared, or Total, persons charged
+  - reference-year range
+  - limit
+  warnings:
+  - Statistics Canada full-table downloads are ZIP archives containing one CSV per table; ODD uses DuckDB community zipfs behind the facade to read 35100177.csv from 35100177-eng.zip (about 104 MB, fetched and scanned whole on every query, roughly 70 to 95 seconds). Always filter GEO, Violations and Statistics.
+  - Violations is a hierarchy; Total, all violations [0], subtotals such as Total violent Criminal Code violations, and detailed codes are all separate rows, so never sum across Violations.
+  - GEO mixes Canada, provinces and territories, and CMAs, and Ottawa-Gatineau appears as a whole and as Ontario and Quebec parts; never sum across GEO.
+  - Labels carry bracketed codes such as Homicide [110] and Ontario [35] (but Canada has none); filter on the exact label or use LIKE '%[110]'.
+  - About 2.66 million rows have STATUS .. (not available) and about 22,000 rows have STATUS 0s (rounded to zero, not a true zero); both have a null VALUE, so filter VALUE IS NOT NULL for aggregates.
+  - Recent years are revised with each July release (SYMBOL r); run direct and ODD comparisons in the same session and pin historical years for stable checks.
+  - COORDINATE and TERMINATED are pinned to VARCHAR because autodetection turns TERMINATED into BOOLEAN and could merge coordinates such as 1.1.10 and 1.1.1.
+  - "Overlap: police_uk.street_crimes (UK street-level points), ssmsi.delinquance (France), bjs.ncvs (US victim survey) and socrata.chicago.crimes (one city) cover other countries; statcan.full-table-csv uses the same reader for CPI; prefer this source for official Canadian national, provincial and CMA police-reported crime."
+  - Statistics Canada Open Licence allows use, reproduction, publication, distribution and sale with attribution; reproduce the required attribution statement.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  validations:
+  - id: odd.statcan.latest.incident_based_crime
+    description: Compare 2021 to 2025 Canada homicide actual incidents through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT REF_DATE, GEO, Violations, Statistics, VECTOR, VALUE
+      FROM read_csv(
+        'zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100177-eng.zip/35100177.csv',
+        header = true,
+        columns = {
+          'REF_DATE': 'INTEGER', 'GEO': 'VARCHAR', 'DGUID': 'VARCHAR', 'Violations': 'VARCHAR', 'Statistics': 'VARCHAR',
+          'UOM': 'VARCHAR', 'UOM_ID': 'INTEGER', 'SCALAR_FACTOR': 'VARCHAR', 'SCALAR_ID': 'INTEGER', 'VECTOR': 'VARCHAR',
+          'COORDINATE': 'VARCHAR', 'VALUE': 'DOUBLE', 'STATUS': 'VARCHAR', 'SYMBOL': 'VARCHAR', 'TERMINATED': 'VARCHAR', 'DECIMALS': 'INTEGER'
+        }
+      )
+      WHERE GEO = 'Canada' AND Violations = 'Homicide [110]' AND Statistics = 'Actual incidents'
+        AND REF_DATE BETWEEN 2021 AND 2025
+      ORDER BY REF_DATE
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT REF_DATE, GEO, Violations, Statistics, VECTOR, VALUE
+      FROM odd.statcan.latest.incident_based_crime
+      WHERE GEO = 'Canada' AND Violations = 'Homicide [110]' AND Statistics = 'Actual incidents'
+        AND REF_DATE BETWEEN 2021 AND 2025
+      ORDER BY REF_DATE
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - REF_DATE
+    limit: 5
+release:
+  latest:
+    method: static-zip-member
+    url: https://www150.statcan.gc.ca/n1/tbl/csv/35100177-eng.zip
+discovery:
+  namespace: odd.statcan.latest
+  discover_sql: |
+    SELECT 'incident_based_crime' AS name,
+           'read_csv' AS reader,
+           'zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100177-eng.zip/35100177.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"REF_DATE":"INTEGER","GEO":"VARCHAR","DGUID":"VARCHAR","Violations":"VARCHAR","Statistics":"VARCHAR","UOM":"VARCHAR","UOM_ID":"INTEGER","SCALAR_FACTOR":"VARCHAR","SCALAR_ID":"INTEGER","VECTOR":"VARCHAR","COORDINATE":"VARCHAR","VALUE":"DOUBLE","STATUS":"VARCHAR","SYMBOL":"VARCHAR","TERMINATED":"VARCHAR","DECIMALS":"INTEGER"}}' AS reader_options;

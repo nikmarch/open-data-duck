@@ -1,0 +1,564 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: policia_colombia.crime
+name: Colombia Policía Nacional (DIJIN) crime records - thefts, sexual offences, domestic violence, threats, injuries, traffic homicides and terrorism by municipality x day x victim sex/age x weapon, 2025
+status: candidate
+source_type: socrata
+authority: Policía Nacional de Colombia - Dirección de Investigación Criminal e Interpol (DIJIN), the national police criminal-statistics office (SIEDCO), published on the national open-data portal datos.gov.co (MinTIC)
+license_url: https://creativecommons.org/licenses/by-sa/4.0/
+attribution: "Fuente: DIJIN - Policía Nacional de Colombia, datos.gov.co (datasets 9vha-vh9n, 6sqw-8cg5, d4fr-sbn2, fpe5-yrmw, vuyt-mqpw, meew-mguv, 72sg-cybi, ha6j-pa2r, 37p5-impc). Licencia CC BY-SA 4.0. Cifras sujetas a variación. Changes: ODD filters calendar year 2025, parses fecha_hecho to DATE and cantidad to INTEGER, and renames grupo_etar_o and descripci_n_conducta."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: vehicle_thefts
+  ref: odd.policia_colombia.x2025.vehicle_thefts
+  rows_estimate: 44020
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Colombian National Police (DIJIN) motorcycle and car thefts (Penal Code art. 239, modalities HURTO MOTOCICLETAS and HURTO AUTOMOTORES), calendar year 2025, from datos.gov.co dataset 9vha-vh9n. One row is one victim/report record with department, municipality and DANE code, weapon/means and event date, victim sex and age group; cantidad is how many it counts. 44,020 rows in the 2026-12-03 extract."
+  columns_hint:
+    departamento: "Department name in police spelling, upper case, for example ANTIOQUIA, BOGOTA, VALLE, NARIÑO."
+    municipio: "Municipality name as published; department capitals carry a (CT) suffix, for example Barranquilla (CT)."
+    codigo_dane: "8-character code as VARCHAR: DANE DIVIPOLA municipality code (first 5, leading zeros) plus 3 digits, usually 000, for example 08001000."
+    armas_medios: "Weapon or means used, for example ARMA DE FUEGO, ARMA BLANCA / CORTOPUNZANTE, CONTUNDENTES, SIN EMPLEO DE ARMAS, NO REPORTADO."
+    fecha_hecho: "Date of the event (DATE), parsed from upstream text dd/mm/yyyy; always in 2025 in this release."
+    genero: "Victim sex: MASCULINO, FEMENINO, or NULL when not reported."
+    grupo_etario: "Victim age group: ADULTOS, ADOLESCENTES, MENORES, or NULL."
+    tipo_de_hurto: "Theft modality as published, for example 'ARTÍCULO 239. HURTO MOTOCICLETAS' or 'ARTÍCULO 239. HURTO AUTOMOTORES'."
+    cantidad: "Number of victims or events the record stands for (INTEGER, usually 1); add it up rather than counting rows."
+  ask_for:
+  - "municipality (codigo_dane or name) or department"
+  - "date range within 2025 (fecha_hecho)"
+  - "tipo_de_hurto values to include"
+  - "whether a breakdown by genero, grupo_etario or armas_medios is needed"
+  warnings:
+  - "Provisional figures: the publisher marks them \"Cifras sujetas a variación, en proceso de integración y consolidación\"; the dataset is re-extracted about quarterly and past months, including 2025, can still move slightly."
+  - "One row is one victim/report record and cantidad is the number of people or events it stands for; it is usually 1 but not always, so add up cantidad instead of counting rows."
+  - "The facade pins calendar year 2025 through a SoQL filter (fecha_hecho like '%/2025') because fecha_hecho is text dd/mm/yyyy upstream and SoQL date ranges do not work on it. ODD parses it to DATE. Other years (2010 to the latest extract) are future releases."
+  - "codigo_dane is 8 characters kept as VARCHAR: the first 5 are the DANE DIVIPOLA municipality code with leading zeros (08001 Barranquilla, 11001 Bogota), the last 3 are usually 000. Join on left(codigo_dane, 5) and never cast it to a number."
+  - "Text categories are upper-case Spanish as published (MASCULINO/FEMENINO, ADULTOS/ADOLESCENTES/MENORES, armas_medios like ARMA DE FUEGO or SIN EMPLEO DE ARMAS); empty upstream cells are NULL. departamento uses police spelling (BOGOTA, VALLE, GUAJIRA), not DANE names."
+  - "License CC BY-SA 4.0: credit DIJIN - Policía Nacional and datos.gov.co, and derived datasets you publish must carry the same share-alike license."
+  - "Overlap: snic.crime is Argentina and police_uk is England and Wales; ucdp.ged covers conflict deaths in Colombia only. This family has no intentional homicide table on datos.gov.co, only traffic homicides."
+  - "Each query pulls the whole 2025 slice (44,020 rows) as CSV from the Socrata API; about 1-5 s."
+  validations:
+  - id: odd.policia_colombia.x2025.vehicle_thefts
+    description: "Compare 2025 January-March record and cantidad totals by tipo_de_hurto through a direct SODA read_csv and the ODD facade."
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT tipo_de_hurto, count(*) AS records, sum(cantidad) AS cantidad
+      FROM (SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, '%d/%m/%Y') AS DATE) AS fecha_hecho, genero, grupo_etario, tipo_de_hurto, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv('https://www.datos.gov.co/resource/9vha-vh9n.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,tipo_de_hurto,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000', header = true, columns = {'departamento': 'VARCHAR', 'municipio': 'VARCHAR', 'codigo_dane': 'VARCHAR', 'armas_medios': 'VARCHAR', 'fecha_hecho': 'VARCHAR', 'genero': 'VARCHAR', 'grupo_etario': 'VARCHAR', 'tipo_de_hurto': 'VARCHAR', 'cantidad': 'VARCHAR'}))
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY tipo_de_hurto
+      ORDER BY tipo_de_hurto
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT tipo_de_hurto, count(*) AS records, sum(cantidad) AS cantidad
+      FROM odd.policia_colombia.x2025.vehicle_thefts
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY tipo_de_hurto
+      ORDER BY tipo_de_hurto
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - tipo_de_hurto
+    limit: 5
+- id: residential_commercial_thefts
+  ref: odd.policia_colombia.x2025.residential_commercial_thefts
+  rows_estimate: 52144
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Colombian National Police (DIJIN) thefts from residences and commercial premises (art. 239, HURTO RESIDENCIAS and HURTO ENTIDADES COMERCIALES), calendar year 2025, from datos.gov.co dataset 6sqw-8cg5. One row is one victim/report record with department, municipality and DANE code, weapon/means and event date, victim sex and age group; cantidad is how many it counts. 52,144 rows in the 2026-12-03 extract."
+  columns_hint:
+    departamento: "Department name in police spelling, upper case, for example ANTIOQUIA, BOGOTA, VALLE, NARIÑO."
+    municipio: "Municipality name as published; department capitals carry a (CT) suffix, for example Barranquilla (CT)."
+    codigo_dane: "8-character code as VARCHAR: DANE DIVIPOLA municipality code (first 5, leading zeros) plus 3 digits, usually 000, for example 08001000."
+    armas_medios: "Weapon or means used, for example ARMA DE FUEGO, ARMA BLANCA / CORTOPUNZANTE, CONTUNDENTES, SIN EMPLEO DE ARMAS, NO REPORTADO."
+    fecha_hecho: "Date of the event (DATE), parsed from upstream text dd/mm/yyyy; always in 2025 in this release."
+    genero: "Victim sex: MASCULINO, FEMENINO, or NULL when not reported."
+    grupo_etario: "Victim age group: ADULTOS, ADOLESCENTES, MENORES, or NULL."
+    tipo_de_hurto: "Theft modality as published, for example 'ARTÍCULO 239. HURTO RESIDENCIAS' or 'ARTÍCULO 239. HURTO ENTIDADES COMERCIALES'."
+    cantidad: "Number of victims or events the record stands for (INTEGER, usually 1); add it up rather than counting rows."
+  ask_for:
+  - "municipality (codigo_dane or name) or department"
+  - "date range within 2025 (fecha_hecho)"
+  - "tipo_de_hurto values to include"
+  - "whether a breakdown by genero, grupo_etario or armas_medios is needed"
+  warnings:
+  - "Provisional figures: the publisher marks them \"Cifras sujetas a variación, en proceso de integración y consolidación\"; the dataset is re-extracted about quarterly and past months, including 2025, can still move slightly."
+  - "One row is one victim/report record and cantidad is the number of people or events it stands for; it is usually 1 but not always, so add up cantidad instead of counting rows."
+  - "The facade pins calendar year 2025 through a SoQL filter (fecha_hecho like '%/2025') because fecha_hecho is text dd/mm/yyyy upstream and SoQL date ranges do not work on it. ODD parses it to DATE. Other years (2010 to the latest extract) are future releases."
+  - "codigo_dane is 8 characters kept as VARCHAR: the first 5 are the DANE DIVIPOLA municipality code with leading zeros (08001 Barranquilla, 11001 Bogota), the last 3 are usually 000. Join on left(codigo_dane, 5) and never cast it to a number."
+  - "Text categories are upper-case Spanish as published (MASCULINO/FEMENINO, ADULTOS/ADOLESCENTES/MENORES, armas_medios like ARMA DE FUEGO or SIN EMPLEO DE ARMAS); empty upstream cells are NULL. departamento uses police spelling (BOGOTA, VALLE, GUAJIRA), not DANE names."
+  - "License CC BY-SA 4.0: credit DIJIN - Policía Nacional and datos.gov.co, and derived datasets you publish must carry the same share-alike license."
+  - "Overlap: snic.crime is Argentina and police_uk is England and Wales; ucdp.ged covers conflict deaths in Colombia only. This family has no intentional homicide table on datos.gov.co, only traffic homicides."
+  - "genero is NULL on about half of the rows (mostly business thefts, where the victim is a company)."
+  - "Each query pulls the whole 2025 slice (52,144 rows) as CSV from the Socrata API; about 1-5 s."
+  validations:
+  - id: odd.policia_colombia.x2025.residential_commercial_thefts
+    description: "Compare 2025 January-March record and cantidad totals by tipo_de_hurto through a direct SODA read_csv and the ODD facade."
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT tipo_de_hurto, count(*) AS records, sum(cantidad) AS cantidad
+      FROM (SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, '%d/%m/%Y') AS DATE) AS fecha_hecho, genero, grupo_etario, tipo_de_hurto, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv('https://www.datos.gov.co/resource/6sqw-8cg5.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,tipo_de_hurto,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000', header = true, columns = {'departamento': 'VARCHAR', 'municipio': 'VARCHAR', 'codigo_dane': 'VARCHAR', 'armas_medios': 'VARCHAR', 'fecha_hecho': 'VARCHAR', 'genero': 'VARCHAR', 'grupo_etario': 'VARCHAR', 'tipo_de_hurto': 'VARCHAR', 'cantidad': 'VARCHAR'}))
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY tipo_de_hurto
+      ORDER BY tipo_de_hurto
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT tipo_de_hurto, count(*) AS records, sum(cantidad) AS cantidad
+      FROM odd.policia_colombia.x2025.residential_commercial_thefts
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY tipo_de_hurto
+      ORDER BY tipo_de_hurto
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - tipo_de_hurto
+    limit: 5
+- id: other_thefts
+  ref: odd.policia_colombia.x2025.other_thefts
+  rows_estimate: 957
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Colombian National Police (DIJIN) cattle rustling (HURTO ABIGEATO), bank thefts and road piracy, calendar year 2025, from datos.gov.co dataset d4fr-sbn2. One row is one victim/report record with department, municipality and DANE code, weapon/means and event date, victim sex and age group; cantidad is how many it counts. 957 rows in the 2026-12-03 extract."
+  columns_hint:
+    departamento: "Department name in police spelling, upper case, for example ANTIOQUIA, BOGOTA, VALLE, NARIÑO."
+    municipio: "Municipality name as published; department capitals carry a (CT) suffix, for example Barranquilla (CT)."
+    codigo_dane: "8-character code as VARCHAR: DANE DIVIPOLA municipality code (first 5, leading zeros) plus 3 digits, usually 000, for example 08001000."
+    armas_medios: "Weapon or means used, for example ARMA DE FUEGO, ARMA BLANCA / CORTOPUNZANTE, CONTUNDENTES, SIN EMPLEO DE ARMAS, NO REPORTADO."
+    fecha_hecho: "Date of the event (DATE), parsed from upstream text dd/mm/yyyy; always in 2025 in this release."
+    genero: "Victim sex: MASCULINO, FEMENINO, or NULL when not reported."
+    grupo_etario: "Victim age group: ADULTOS, ADOLESCENTES, MENORES, or NULL."
+    tipo_de_hurto: "Theft modality as published, for example 'HURTO ABIGEATO' (cattle), 'HURTO PIRATERÍA TERRESTRE' (road piracy) or 'HURTO ENTIDADES FINANCIERAS'."
+    cantidad: "Number of victims or events the record stands for (INTEGER, usually 1); add it up rather than counting rows."
+  ask_for:
+  - "municipality (codigo_dane or name) or department"
+  - "date range within 2025 (fecha_hecho)"
+  - "tipo_de_hurto values to include"
+  - "whether a breakdown by genero, grupo_etario or armas_medios is needed"
+  warnings:
+  - "Provisional figures: the publisher marks them \"Cifras sujetas a variación, en proceso de integración y consolidación\"; the dataset is re-extracted about quarterly and past months, including 2025, can still move slightly."
+  - "One row is one victim/report record and cantidad is the number of people or events it stands for; it is usually 1 but not always, so add up cantidad instead of counting rows."
+  - "The facade pins calendar year 2025 through a SoQL filter (fecha_hecho like '%/2025') because fecha_hecho is text dd/mm/yyyy upstream and SoQL date ranges do not work on it. ODD parses it to DATE. Other years (2010 to the latest extract) are future releases."
+  - "codigo_dane is 8 characters kept as VARCHAR: the first 5 are the DANE DIVIPOLA municipality code with leading zeros (08001 Barranquilla, 11001 Bogota), the last 3 are usually 000. Join on left(codigo_dane, 5) and never cast it to a number."
+  - "Text categories are upper-case Spanish as published (MASCULINO/FEMENINO, ADULTOS/ADOLESCENTES/MENORES, armas_medios like ARMA DE FUEGO or SIN EMPLEO DE ARMAS); empty upstream cells are NULL. departamento uses police spelling (BOGOTA, VALLE, GUAJIRA), not DANE names."
+  - "License CC BY-SA 4.0: credit DIJIN - Policía Nacional and datos.gov.co, and derived datasets you publish must carry the same share-alike license."
+  - "Overlap: snic.crime is Argentina and police_uk is England and Wales; ucdp.ged covers conflict deaths in Colombia only. This family has no intentional homicide table on datos.gov.co, only traffic homicides."
+  - "Each query pulls the whole 2025 slice (957 rows) as CSV from the Socrata API; about 1-5 s."
+  validations:
+  - id: odd.policia_colombia.x2025.other_thefts
+    description: "Compare 2025 January-March record and cantidad totals by tipo_de_hurto through a direct SODA read_csv and the ODD facade."
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT tipo_de_hurto, count(*) AS records, sum(cantidad) AS cantidad
+      FROM (SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, '%d/%m/%Y') AS DATE) AS fecha_hecho, genero, grupo_etario, tipo_de_hurto, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv('https://www.datos.gov.co/resource/d4fr-sbn2.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,tipo_de_hurto,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000', header = true, columns = {'departamento': 'VARCHAR', 'municipio': 'VARCHAR', 'codigo_dane': 'VARCHAR', 'armas_medios': 'VARCHAR', 'fecha_hecho': 'VARCHAR', 'genero': 'VARCHAR', 'grupo_etario': 'VARCHAR', 'tipo_de_hurto': 'VARCHAR', 'cantidad': 'VARCHAR'}))
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY tipo_de_hurto
+      ORDER BY tipo_de_hurto
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT tipo_de_hurto, count(*) AS records, sum(cantidad) AS cantidad
+      FROM odd.policia_colombia.x2025.other_thefts
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY tipo_de_hurto
+      ORDER BY tipo_de_hurto
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - tipo_de_hurto
+    limit: 5
+- id: sexual_offences
+  ref: odd.policia_colombia.x2025.sexual_offences
+  rows_estimate: 32985
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Colombian National Police (DIJIN) sexual offences (Penal Code Title IV, for example art. 205 ACCESO CARNAL VIOLENTO, art. 206 ACTO SEXUAL VIOLENTO, art. 210 A ACOSO SEXUAL), calendar year 2025, from datos.gov.co dataset fpe5-yrmw. One row is one victim/report record with department, municipality and DANE code, weapon/means and event date, victim sex and age group; cantidad is how many it counts. 32,985 rows in the 2026-12-03 extract."
+  columns_hint:
+    departamento: "Department name in police spelling, upper case, for example ANTIOQUIA, BOGOTA, VALLE, NARIÑO."
+    municipio: "Municipality name as published; department capitals carry a (CT) suffix, for example Barranquilla (CT)."
+    codigo_dane: "8-character code as VARCHAR: DANE DIVIPOLA municipality code (first 5, leading zeros) plus 3 digits, usually 000, for example 08001000."
+    armas_medios: "Weapon or means used, for example ARMA DE FUEGO, ARMA BLANCA / CORTOPUNZANTE, CONTUNDENTES, SIN EMPLEO DE ARMAS, NO REPORTADO."
+    fecha_hecho: "Date of the event (DATE), parsed from upstream text dd/mm/yyyy; always in 2025 in this release."
+    genero: "Victim sex: MASCULINO, FEMENINO, or NULL when not reported."
+    grupo_etario: "Victim age group: ADULTOS, ADOLESCENTES, MENORES, or NULL."
+    delito: "Penal Code offence, for example 'ARTÍCULO 205. ACCESO CARNAL VIOLENTO' or 'ARTÍCULO 209. ACTOS SEXUALES CON MENOR DE 14 AÑOS'."
+    cantidad: "Number of victims or events the record stands for (INTEGER, usually 1); add it up rather than counting rows."
+  ask_for:
+  - "municipality (codigo_dane or name) or department"
+  - "date range within 2025 (fecha_hecho)"
+  - "delito values to include"
+  - "whether a breakdown by genero, grupo_etario or armas_medios is needed"
+  warnings:
+  - "Provisional figures: the publisher marks them \"Cifras sujetas a variación, en proceso de integración y consolidación\"; the dataset is re-extracted about quarterly and past months, including 2025, can still move slightly."
+  - "One row is one victim/report record and cantidad is the number of people or events it stands for; it is usually 1 but not always, so add up cantidad instead of counting rows."
+  - "The facade pins calendar year 2025 through a SoQL filter (fecha_hecho like '%/2025') because fecha_hecho is text dd/mm/yyyy upstream and SoQL date ranges do not work on it. ODD parses it to DATE. Other years (2010 to the latest extract) are future releases."
+  - "codigo_dane is 8 characters kept as VARCHAR: the first 5 are the DANE DIVIPOLA municipality code with leading zeros (08001 Barranquilla, 11001 Bogota), the last 3 are usually 000. Join on left(codigo_dane, 5) and never cast it to a number."
+  - "Text categories are upper-case Spanish as published (MASCULINO/FEMENINO, ADULTOS/ADOLESCENTES/MENORES, armas_medios like ARMA DE FUEGO or SIN EMPLEO DE ARMAS); empty upstream cells are NULL. departamento uses police spelling (BOGOTA, VALLE, GUAJIRA), not DANE names."
+  - "License CC BY-SA 4.0: credit DIJIN - Policía Nacional and datos.gov.co, and derived datasets you publish must carry the same share-alike license."
+  - "Overlap: snic.crime is Argentina and police_uk is England and Wales; ucdp.ged covers conflict deaths in Colombia only. This family has no intentional homicide table on datos.gov.co, only traffic homicides."
+  - "Each query pulls the whole 2025 slice (32,985 rows) as CSV from the Socrata API; about 1-5 s."
+  validations:
+  - id: odd.policia_colombia.x2025.sexual_offences
+    description: "Compare 2025 January-March record and cantidad totals by delito through a direct SODA read_csv and the ODD facade."
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT delito, count(*) AS records, sum(cantidad) AS cantidad
+      FROM (SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, '%d/%m/%Y') AS DATE) AS fecha_hecho, genero, grupo_etario, delito, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv('https://www.datos.gov.co/resource/fpe5-yrmw.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,delito,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000', header = true, columns = {'departamento': 'VARCHAR', 'municipio': 'VARCHAR', 'codigo_dane': 'VARCHAR', 'armas_medios': 'VARCHAR', 'fecha_hecho': 'VARCHAR', 'genero': 'VARCHAR', 'grupo_etario': 'VARCHAR', 'delito': 'VARCHAR', 'cantidad': 'VARCHAR'}))
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY delito
+      ORDER BY delito
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT delito, count(*) AS records, sum(cantidad) AS cantidad
+      FROM odd.policia_colombia.x2025.sexual_offences
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY delito
+      ORDER BY delito
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - delito
+    limit: 5
+- id: domestic_violence
+  ref: odd.policia_colombia.x2025.domestic_violence
+  rows_estimate: 56404
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Colombian National Police (DIJIN) domestic violence (art. 229 VIOLENCIA INTRAFAMILIAR), calendar year 2025, from datos.gov.co dataset vuyt-mqpw. One row is one victim/report record with department, municipality and DANE code, weapon/means and event date, victim sex and age group; cantidad is how many it counts. 56,404 rows in the 2026-12-03 extract."
+  columns_hint:
+    departamento: "Department name in police spelling, upper case, for example ANTIOQUIA, BOGOTA, VALLE, NARIÑO."
+    municipio: "Municipality name as published; department capitals carry a (CT) suffix, for example Barranquilla (CT)."
+    codigo_dane: "8-character code as VARCHAR: DANE DIVIPOLA municipality code (first 5, leading zeros) plus 3 digits, usually 000, for example 08001000."
+    armas_medios: "Weapon or means used, for example ARMA DE FUEGO, ARMA BLANCA / CORTOPUNZANTE, CONTUNDENTES, SIN EMPLEO DE ARMAS, NO REPORTADO."
+    fecha_hecho: "Date of the event (DATE), parsed from upstream text dd/mm/yyyy; always in 2025 in this release."
+    genero: "Victim sex: MASCULINO, FEMENINO, or NULL when not reported."
+    grupo_etario: "Victim age group: ADULTOS, ADOLESCENTES, MENORES, or NULL."
+    cantidad: "Number of victims or events the record stands for (INTEGER, usually 1); add it up rather than counting rows."
+  ask_for:
+  - "municipality (codigo_dane or name) or department"
+  - "date range within 2025 (fecha_hecho)"
+  - "whether a breakdown by genero, grupo_etario or armas_medios is needed"
+  warnings:
+  - "Provisional figures: the publisher marks them \"Cifras sujetas a variación, en proceso de integración y consolidación\"; the dataset is re-extracted about quarterly and past months, including 2025, can still move slightly."
+  - "One row is one victim/report record and cantidad is the number of people or events it stands for; it is usually 1 but not always, so add up cantidad instead of counting rows."
+  - "The facade pins calendar year 2025 through a SoQL filter (fecha_hecho like '%/2025') because fecha_hecho is text dd/mm/yyyy upstream and SoQL date ranges do not work on it. ODD parses it to DATE. Other years (2010 to the latest extract) are future releases."
+  - "codigo_dane is 8 characters kept as VARCHAR: the first 5 are the DANE DIVIPOLA municipality code with leading zeros (08001 Barranquilla, 11001 Bogota), the last 3 are usually 000. Join on left(codigo_dane, 5) and never cast it to a number."
+  - "Text categories are upper-case Spanish as published (MASCULINO/FEMENINO, ADULTOS/ADOLESCENTES/MENORES, armas_medios like ARMA DE FUEGO or SIN EMPLEO DE ARMAS); empty upstream cells are NULL. departamento uses police spelling (BOGOTA, VALLE, GUAJIRA), not DANE names."
+  - "License CC BY-SA 4.0: credit DIJIN - Policía Nacional and datos.gov.co, and derived datasets you publish must carry the same share-alike license."
+  - "Overlap: snic.crime is Argentina and police_uk is England and Wales; ucdp.ged covers conflict deaths in Colombia only. This family has no intentional homicide table on datos.gov.co, only traffic homicides."
+  - "cantidad is text upstream (cast to INTEGER here) and is often above 1: 56,404 records carry 138,802 victims in 2025."
+  - "Each query pulls the whole 2025 slice (56,404 rows) as CSV from the Socrata API; about 1-5 s."
+  validations:
+  - id: odd.policia_colombia.x2025.domestic_violence
+    description: "Compare 2025 January-March monthly record and cantidad totals through a direct SODA read_csv and the ODD facade."
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT month(fecha_hecho) AS mes, count(*) AS records, sum(cantidad) AS cantidad
+      FROM (SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, '%d/%m/%Y') AS DATE) AS fecha_hecho, genero, grupo_etario, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv('https://www.datos.gov.co/resource/vuyt-mqpw.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000', header = true, columns = {'departamento': 'VARCHAR', 'municipio': 'VARCHAR', 'codigo_dane': 'VARCHAR', 'armas_medios': 'VARCHAR', 'fecha_hecho': 'VARCHAR', 'genero': 'VARCHAR', 'grupo_etario': 'VARCHAR', 'cantidad': 'VARCHAR'}))
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY mes
+      ORDER BY mes
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month(fecha_hecho) AS mes, count(*) AS records, sum(cantidad) AS cantidad
+      FROM odd.policia_colombia.x2025.domestic_violence
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY mes
+      ORDER BY mes
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - mes
+    limit: 5
+- id: threats
+  ref: odd.policia_colombia.x2025.threats
+  rows_estimate: 44904
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Colombian National Police (DIJIN) threats (art. 347 AMENAZAS), calendar year 2025, from datos.gov.co dataset meew-mguv. One row is one victim/report record with department, municipality and DANE code, weapon/means and event date, victim sex and age group; cantidad is how many it counts. 44,904 rows in the 2026-12-03 extract."
+  columns_hint:
+    departamento: "Department name in police spelling, upper case, for example ANTIOQUIA, BOGOTA, VALLE, NARIÑO."
+    municipio: "Municipality name as published; department capitals carry a (CT) suffix, for example Barranquilla (CT)."
+    codigo_dane: "8-character code as VARCHAR: DANE DIVIPOLA municipality code (first 5, leading zeros) plus 3 digits, usually 000, for example 08001000."
+    armas_medios: "Weapon or means used, for example ARMA DE FUEGO, ARMA BLANCA / CORTOPUNZANTE, CONTUNDENTES, SIN EMPLEO DE ARMAS, NO REPORTADO."
+    fecha_hecho: "Date of the event (DATE), parsed from upstream text dd/mm/yyyy; always in 2025 in this release."
+    genero: "Victim sex: MASCULINO, FEMENINO, or NULL when not reported."
+    grupo_etario: "Victim age group: ADULTOS, ADOLESCENTES, MENORES, or NULL."
+    cantidad: "Number of victims or events the record stands for (INTEGER, usually 1); add it up rather than counting rows."
+  ask_for:
+  - "municipality (codigo_dane or name) or department"
+  - "date range within 2025 (fecha_hecho)"
+  - "whether a breakdown by genero, grupo_etario or armas_medios is needed"
+  warnings:
+  - "Provisional figures: the publisher marks them \"Cifras sujetas a variación, en proceso de integración y consolidación\"; the dataset is re-extracted about quarterly and past months, including 2025, can still move slightly."
+  - "One row is one victim/report record and cantidad is the number of people or events it stands for; it is usually 1 but not always, so add up cantidad instead of counting rows."
+  - "The facade pins calendar year 2025 through a SoQL filter (fecha_hecho like '%/2025') because fecha_hecho is text dd/mm/yyyy upstream and SoQL date ranges do not work on it. ODD parses it to DATE. Other years (2010 to the latest extract) are future releases."
+  - "codigo_dane is 8 characters kept as VARCHAR: the first 5 are the DANE DIVIPOLA municipality code with leading zeros (08001 Barranquilla, 11001 Bogota), the last 3 are usually 000. Join on left(codigo_dane, 5) and never cast it to a number."
+  - "Text categories are upper-case Spanish as published (MASCULINO/FEMENINO, ADULTOS/ADOLESCENTES/MENORES, armas_medios like ARMA DE FUEGO or SIN EMPLEO DE ARMAS); empty upstream cells are NULL. departamento uses police spelling (BOGOTA, VALLE, GUAJIRA), not DANE names."
+  - "License CC BY-SA 4.0: credit DIJIN - Policía Nacional and datos.gov.co, and derived datasets you publish must carry the same share-alike license."
+  - "Overlap: snic.crime is Argentina and police_uk is England and Wales; ucdp.ged covers conflict deaths in Colombia only. This family has no intentional homicide table on datos.gov.co, only traffic homicides."
+  - "Each query pulls the whole 2025 slice (44,904 rows) as CSV from the Socrata API; about 1-5 s."
+  validations:
+  - id: odd.policia_colombia.x2025.threats
+    description: "Compare 2025 January-March monthly record and cantidad totals through a direct SODA read_csv and the ODD facade."
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT month(fecha_hecho) AS mes, count(*) AS records, sum(cantidad) AS cantidad
+      FROM (SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, '%d/%m/%Y') AS DATE) AS fecha_hecho, genero, grupo_etario, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv('https://www.datos.gov.co/resource/meew-mguv.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000', header = true, columns = {'departamento': 'VARCHAR', 'municipio': 'VARCHAR', 'codigo_dane': 'VARCHAR', 'armas_medios': 'VARCHAR', 'fecha_hecho': 'VARCHAR', 'genero': 'VARCHAR', 'grupo_etario': 'VARCHAR', 'cantidad': 'VARCHAR'}))
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY mes
+      ORDER BY mes
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month(fecha_hecho) AS mes, count(*) AS records, sum(cantidad) AS cantidad
+      FROM odd.policia_colombia.x2025.threats
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY mes
+      ORDER BY mes
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - mes
+    limit: 5
+- id: personal_injuries
+  ref: odd.policia_colombia.x2025.personal_injuries
+  rows_estimate: 79759
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Colombian National Police (DIJIN) personal injuries, intentional (art. 111 LESIONES PERSONALES) and negligent including traffic injuries (art. 120 LESIONES CULPOSAS), calendar year 2025, from datos.gov.co dataset 72sg-cybi. One row is one victim/report record with department, municipality and DANE code, weapon/means and event date, victim sex and age group; cantidad is how many it counts. 79,759 rows in the 2026-12-03 extract."
+  columns_hint:
+    departamento: "Department name in police spelling, upper case, for example ANTIOQUIA, BOGOTA, VALLE, NARIÑO."
+    municipio: "Municipality name as published; department capitals carry a (CT) suffix, for example Barranquilla (CT)."
+    codigo_dane: "8-character code as VARCHAR: DANE DIVIPOLA municipality code (first 5, leading zeros) plus 3 digits, usually 000, for example 08001000."
+    armas_medios: "Weapon or means used, for example ARMA DE FUEGO, ARMA BLANCA / CORTOPUNZANTE, CONTUNDENTES, SIN EMPLEO DE ARMAS, NO REPORTADO."
+    fecha_hecho: "Date of the event (DATE), parsed from upstream text dd/mm/yyyy; always in 2025 in this release."
+    genero: "Victim sex: MASCULINO, FEMENINO, or NULL when not reported."
+    grupo_etario: "Victim age group: ADULTOS, ADOLESCENTES, MENORES, or NULL."
+    descripcion_conducta: "Penal Code conduct (upstream column descripci_n_conducta), for example 'ARTÍCULO 111. LESIONES PERSONALES' or 'ARTÍCULO 120. LESIONES CULPOSAS ( EN ACCIDENTE DE TRANSITO )'."
+    cantidad: "Number of victims or events the record stands for (INTEGER, usually 1); add it up rather than counting rows."
+  ask_for:
+  - "municipality (codigo_dane or name) or department"
+  - "date range within 2025 (fecha_hecho)"
+  - "descripcion_conducta values to include"
+  - "whether a breakdown by genero, grupo_etario or armas_medios is needed"
+  warnings:
+  - "Provisional figures: the publisher marks them \"Cifras sujetas a variación, en proceso de integración y consolidación\"; the dataset is re-extracted about quarterly and past months, including 2025, can still move slightly."
+  - "One row is one victim/report record and cantidad is the number of people or events it stands for; it is usually 1 but not always, so add up cantidad instead of counting rows."
+  - "The facade pins calendar year 2025 through a SoQL filter (fecha_hecho like '%/2025') because fecha_hecho is text dd/mm/yyyy upstream and SoQL date ranges do not work on it. ODD parses it to DATE. Other years (2010 to the latest extract) are future releases."
+  - "codigo_dane is 8 characters kept as VARCHAR: the first 5 are the DANE DIVIPOLA municipality code with leading zeros (08001 Barranquilla, 11001 Bogota), the last 3 are usually 000. Join on left(codigo_dane, 5) and never cast it to a number."
+  - "Text categories are upper-case Spanish as published (MASCULINO/FEMENINO, ADULTOS/ADOLESCENTES/MENORES, armas_medios like ARMA DE FUEGO or SIN EMPLEO DE ARMAS); empty upstream cells are NULL. departamento uses police spelling (BOGOTA, VALLE, GUAJIRA), not DANE names."
+  - "License CC BY-SA 4.0: credit DIJIN - Policía Nacional and datos.gov.co, and derived datasets you publish must carry the same share-alike license."
+  - "Overlap: snic.crime is Argentina and police_uk is England and Wales; ucdp.ged covers conflict deaths in Colombia only. This family has no intentional homicide table on datos.gov.co, only traffic homicides."
+  - "Mixes intentional assault (art. 111-119) and negligent injuries, including traffic injuries (art. 120); filter descripcion_conducta before comparing with assault statistics."
+  - "cantidad is text upstream (cast to INTEGER here) and is often above 1: 79,759 records carry 136,448 victims in 2025."
+  - "Each query pulls the whole 2025 slice (79,759 rows) as CSV from the Socrata API; about 1-5 s."
+  validations:
+  - id: odd.policia_colombia.x2025.personal_injuries
+    description: "Compare 2025 January-March record and cantidad totals by descripcion_conducta through a direct SODA read_csv and the ODD facade."
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT descripcion_conducta, count(*) AS records, sum(cantidad) AS cantidad
+      FROM (SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, '%d/%m/%Y') AS DATE) AS fecha_hecho, genero, grupo_etario, descripci_n_conducta AS descripcion_conducta, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv('https://www.datos.gov.co/resource/72sg-cybi.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,descripci_n_conducta,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000', header = true, columns = {'departamento': 'VARCHAR', 'municipio': 'VARCHAR', 'codigo_dane': 'VARCHAR', 'armas_medios': 'VARCHAR', 'fecha_hecho': 'VARCHAR', 'genero': 'VARCHAR', 'grupo_etario': 'VARCHAR', 'descripci_n_conducta': 'VARCHAR', 'cantidad': 'VARCHAR'}))
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY descripcion_conducta
+      ORDER BY descripcion_conducta
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT descripcion_conducta, count(*) AS records, sum(cantidad) AS cantidad
+      FROM odd.policia_colombia.x2025.personal_injuries
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY descripcion_conducta
+      ORDER BY descripcion_conducta
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - descripcion_conducta
+    limit: 5
+- id: traffic_homicides
+  ref: odd.policia_colombia.x2025.traffic_homicides
+  rows_estimate: 7563
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Colombian National Police (DIJIN) traffic homicides (art. 109 HOMICIDIO CULPOSO EN ACCIDENTE DE TRANSITO), calendar year 2025, from datos.gov.co dataset ha6j-pa2r. One row is one victim/report record with department, municipality and DANE code, weapon/means and event date, victim sex and age group; cantidad is how many it counts. 7,563 rows in the 2026-12-03 extract."
+  columns_hint:
+    departamento: "Department name in police spelling, upper case, for example ANTIOQUIA, BOGOTA, VALLE, NARIÑO."
+    municipio: "Municipality name as published; department capitals carry a (CT) suffix, for example Barranquilla (CT)."
+    codigo_dane: "8-character code as VARCHAR: DANE DIVIPOLA municipality code (first 5, leading zeros) plus 3 digits, usually 000, for example 08001000."
+    armas_medios: "Weapon or means used, for example ARMA DE FUEGO, ARMA BLANCA / CORTOPUNZANTE, CONTUNDENTES, SIN EMPLEO DE ARMAS, NO REPORTADO."
+    fecha_hecho: "Date of the event (DATE), parsed from upstream text dd/mm/yyyy; always in 2025 in this release."
+    genero: "Victim sex: MASCULINO, FEMENINO, or NULL when not reported."
+    grupo_etario: "Victim age group: ADULTOS, ADOLESCENTES, MENORES, or NULL."
+    descripcion_conducta: "Penal Code conduct (upstream column descripci_n_conducta), for example 'ARTÍCULO 109. HOMICIDIO CULPOSO ( EN ACCIDENTE DE TRÁNSITO)'."
+    cantidad: "Number of victims or events the record stands for (INTEGER, usually 1); add it up rather than counting rows."
+  ask_for:
+  - "municipality (codigo_dane or name) or department"
+  - "date range within 2025 (fecha_hecho)"
+  - "descripcion_conducta values to include"
+  - "whether a breakdown by genero, grupo_etario or armas_medios is needed"
+  warnings:
+  - "Provisional figures: the publisher marks them \"Cifras sujetas a variación, en proceso de integración y consolidación\"; the dataset is re-extracted about quarterly and past months, including 2025, can still move slightly."
+  - "One row is one victim/report record and cantidad is the number of people or events it stands for; it is usually 1 but not always, so add up cantidad instead of counting rows."
+  - "The facade pins calendar year 2025 through a SoQL filter (fecha_hecho like '%/2025') because fecha_hecho is text dd/mm/yyyy upstream and SoQL date ranges do not work on it. ODD parses it to DATE. Other years (2010 to the latest extract) are future releases."
+  - "codigo_dane is 8 characters kept as VARCHAR: the first 5 are the DANE DIVIPOLA municipality code with leading zeros (08001 Barranquilla, 11001 Bogota), the last 3 are usually 000. Join on left(codigo_dane, 5) and never cast it to a number."
+  - "Text categories are upper-case Spanish as published (MASCULINO/FEMENINO, ADULTOS/ADOLESCENTES/MENORES, armas_medios like ARMA DE FUEGO or SIN EMPLEO DE ARMAS); empty upstream cells are NULL. departamento uses police spelling (BOGOTA, VALLE, GUAJIRA), not DANE names."
+  - "License CC BY-SA 4.0: credit DIJIN - Policía Nacional and datos.gov.co, and derived datasets you publish must carry the same share-alike license."
+  - "Overlap: snic.crime is Argentina and police_uk is England and Wales; ucdp.ged covers conflict deaths in Colombia only. This family has no intentional homicide table on datos.gov.co, only traffic homicides."
+  - "Negligent homicides in traffic only. The upstream age column is misspelled grupo_etar_o and is renamed grupo_etario; descripci_n_conducta is renamed descripcion_conducta."
+  - "cantidad is text upstream (cast to INTEGER here)."
+  - "Each query pulls the whole 2025 slice (7,563 rows) as CSV from the Socrata API; about 1-5 s."
+  validations:
+  - id: odd.policia_colombia.x2025.traffic_homicides
+    description: "Compare 2025 January-March record and cantidad totals by descripcion_conducta through a direct SODA read_csv and the ODD facade."
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT descripcion_conducta, count(*) AS records, sum(cantidad) AS cantidad
+      FROM (SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, '%d/%m/%Y') AS DATE) AS fecha_hecho, genero, grupo_etar_o AS grupo_etario, descripci_n_conducta AS descripcion_conducta, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv('https://www.datos.gov.co/resource/ha6j-pa2r.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etar_o,descripci_n_conducta,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000', header = true, columns = {'departamento': 'VARCHAR', 'municipio': 'VARCHAR', 'codigo_dane': 'VARCHAR', 'armas_medios': 'VARCHAR', 'fecha_hecho': 'VARCHAR', 'genero': 'VARCHAR', 'grupo_etar_o': 'VARCHAR', 'descripci_n_conducta': 'VARCHAR', 'cantidad': 'VARCHAR'}))
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY descripcion_conducta
+      ORDER BY descripcion_conducta
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT descripcion_conducta, count(*) AS records, sum(cantidad) AS cantidad
+      FROM odd.policia_colombia.x2025.traffic_homicides
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY descripcion_conducta
+      ORDER BY descripcion_conducta
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - descripcion_conducta
+    limit: 5
+- id: terrorism
+  ref: odd.policia_colombia.x2025.terrorism
+  rows_estimate: 234
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Colombian National Police (DIJIN) terrorism (art. 343 TERRORISMO), calendar year 2025, from datos.gov.co dataset 37p5-impc. One row is one event with department, municipality and DANE code, weapon/means and event date; cantidad is how many it counts. 234 rows in the 2026-12-03 extract."
+  columns_hint:
+    departamento: "Department name in police spelling, upper case, for example ANTIOQUIA, BOGOTA, VALLE, NARIÑO."
+    municipio: "Municipality name as published; department capitals carry a (CT) suffix, for example Barranquilla (CT)."
+    codigo_dane: "8-character code as VARCHAR: DANE DIVIPOLA municipality code (first 5, leading zeros) plus 3 digits, usually 000, for example 08001000."
+    armas_medios: "Weapon or means used, for example ARMA DE FUEGO, ARMA BLANCA / CORTOPUNZANTE, CONTUNDENTES, SIN EMPLEO DE ARMAS, NO REPORTADO."
+    fecha_hecho: "Date of the event (DATE), parsed from upstream text dd/mm/yyyy; always in 2025 in this release."
+    cantidad: "Number of victims or events the record stands for (INTEGER, usually 1); add it up rather than counting rows."
+  ask_for:
+  - "municipality (codigo_dane or name) or department"
+  - "date range within 2025 (fecha_hecho)"
+  - "whether a breakdown by armas_medios is needed"
+  warnings:
+  - "Provisional figures: the publisher marks them \"Cifras sujetas a variación, en proceso de integración y consolidación\"; the dataset is re-extracted about quarterly and past months, including 2025, can still move slightly."
+  - "One row is one victim/report record and cantidad is the number of people or events it stands for; it is usually 1 but not always, so add up cantidad instead of counting rows."
+  - "The facade pins calendar year 2025 through a SoQL filter (fecha_hecho like '%/2025') because fecha_hecho is text dd/mm/yyyy upstream and SoQL date ranges do not work on it. ODD parses it to DATE. Other years (2010 to the latest extract) are future releases."
+  - "codigo_dane is 8 characters kept as VARCHAR: the first 5 are the DANE DIVIPOLA municipality code with leading zeros (08001 Barranquilla, 11001 Bogota), the last 3 are usually 000. Join on left(codigo_dane, 5) and never cast it to a number."
+  - "Text categories are upper-case Spanish as published (MASCULINO/FEMENINO, ADULTOS/ADOLESCENTES/MENORES, armas_medios like ARMA DE FUEGO or SIN EMPLEO DE ARMAS); empty upstream cells are NULL. departamento uses police spelling (BOGOTA, VALLE, GUAJIRA), not DANE names."
+  - "License CC BY-SA 4.0: credit DIJIN - Policía Nacional and datos.gov.co, and derived datasets you publish must carry the same share-alike license."
+  - "Overlap: snic.crime is Argentina and police_uk is England and Wales; ucdp.ged covers conflict deaths in Colombia only. This family has no intentional homicide table on datos.gov.co, only traffic homicides."
+  - "No victim columns: this dataset has no genero or grupo_etario. One row is one terrorism event."
+  - "Each query pulls the whole 2025 slice (234 rows) as CSV from the Socrata API; about 1-5 s."
+  validations:
+  - id: odd.policia_colombia.x2025.terrorism
+    description: "Compare 2025 January-March monthly record and cantidad totals through a direct SODA read_csv and the ODD facade."
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT month(fecha_hecho) AS mes, count(*) AS records, sum(cantidad) AS cantidad
+      FROM (SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, '%d/%m/%Y') AS DATE) AS fecha_hecho, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv('https://www.datos.gov.co/resource/37p5-impc.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000', header = true, columns = {'departamento': 'VARCHAR', 'municipio': 'VARCHAR', 'codigo_dane': 'VARCHAR', 'armas_medios': 'VARCHAR', 'fecha_hecho': 'VARCHAR', 'cantidad': 'VARCHAR'}))
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY mes
+      ORDER BY mes
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month(fecha_hecho) AS mes, count(*) AS records, sum(cantidad) AS cantidad
+      FROM odd.policia_colombia.x2025.terrorism
+      WHERE fecha_hecho < DATE '2025-04-01'
+      GROUP BY mes
+      ORDER BY mes
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - mes
+    limit: 5
+release:
+  latest:
+    method: static-soda-export
+    url: https://www.datos.gov.co/resource/9vha-vh9n.csv
+    source_release: "2025"
+discovery:
+  namespace: odd.policia_colombia.x2025
+  # Socrata SODA CSV exports, one per DIJIN dataset, filtered to calendar
+  # year 2025 with fecha_hecho like '%/2025' (fecha_hecho is dd/mm/yyyy text,
+  # so SoQL date ranges do not work). Every column is read as VARCHAR, then
+  # fecha_hecho becomes DATE and cantidad INTEGER; two mangled upstream
+  # column names are renamed. $limit is set well above the yearly row count.
+  discover_sql: |
+    SELECT 'vehicle_thefts' AS name,
+           'sql' AS reader,
+           'SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, ''%d/%m/%Y'') AS DATE) AS fecha_hecho, genero, grupo_etario, tipo_de_hurto, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv(''https://www.datos.gov.co/resource/9vha-vh9n.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,tipo_de_hurto,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000'', header = true, columns = {''departamento'': ''VARCHAR'', ''municipio'': ''VARCHAR'', ''codigo_dane'': ''VARCHAR'', ''armas_medios'': ''VARCHAR'', ''fecha_hecho'': ''VARCHAR'', ''genero'': ''VARCHAR'', ''grupo_etario'': ''VARCHAR'', ''tipo_de_hurto'': ''VARCHAR'', ''cantidad'': ''VARCHAR''})' AS path
+    UNION ALL
+    SELECT 'residential_commercial_thefts',
+           'sql',
+           'SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, ''%d/%m/%Y'') AS DATE) AS fecha_hecho, genero, grupo_etario, tipo_de_hurto, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv(''https://www.datos.gov.co/resource/6sqw-8cg5.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,tipo_de_hurto,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000'', header = true, columns = {''departamento'': ''VARCHAR'', ''municipio'': ''VARCHAR'', ''codigo_dane'': ''VARCHAR'', ''armas_medios'': ''VARCHAR'', ''fecha_hecho'': ''VARCHAR'', ''genero'': ''VARCHAR'', ''grupo_etario'': ''VARCHAR'', ''tipo_de_hurto'': ''VARCHAR'', ''cantidad'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'other_thefts',
+           'sql',
+           'SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, ''%d/%m/%Y'') AS DATE) AS fecha_hecho, genero, grupo_etario, tipo_de_hurto, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv(''https://www.datos.gov.co/resource/d4fr-sbn2.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,tipo_de_hurto,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000'', header = true, columns = {''departamento'': ''VARCHAR'', ''municipio'': ''VARCHAR'', ''codigo_dane'': ''VARCHAR'', ''armas_medios'': ''VARCHAR'', ''fecha_hecho'': ''VARCHAR'', ''genero'': ''VARCHAR'', ''grupo_etario'': ''VARCHAR'', ''tipo_de_hurto'': ''VARCHAR'', ''cantidad'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'sexual_offences',
+           'sql',
+           'SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, ''%d/%m/%Y'') AS DATE) AS fecha_hecho, genero, grupo_etario, delito, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv(''https://www.datos.gov.co/resource/fpe5-yrmw.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,delito,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000'', header = true, columns = {''departamento'': ''VARCHAR'', ''municipio'': ''VARCHAR'', ''codigo_dane'': ''VARCHAR'', ''armas_medios'': ''VARCHAR'', ''fecha_hecho'': ''VARCHAR'', ''genero'': ''VARCHAR'', ''grupo_etario'': ''VARCHAR'', ''delito'': ''VARCHAR'', ''cantidad'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'domestic_violence',
+           'sql',
+           'SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, ''%d/%m/%Y'') AS DATE) AS fecha_hecho, genero, grupo_etario, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv(''https://www.datos.gov.co/resource/vuyt-mqpw.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000'', header = true, columns = {''departamento'': ''VARCHAR'', ''municipio'': ''VARCHAR'', ''codigo_dane'': ''VARCHAR'', ''armas_medios'': ''VARCHAR'', ''fecha_hecho'': ''VARCHAR'', ''genero'': ''VARCHAR'', ''grupo_etario'': ''VARCHAR'', ''cantidad'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'threats',
+           'sql',
+           'SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, ''%d/%m/%Y'') AS DATE) AS fecha_hecho, genero, grupo_etario, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv(''https://www.datos.gov.co/resource/meew-mguv.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000'', header = true, columns = {''departamento'': ''VARCHAR'', ''municipio'': ''VARCHAR'', ''codigo_dane'': ''VARCHAR'', ''armas_medios'': ''VARCHAR'', ''fecha_hecho'': ''VARCHAR'', ''genero'': ''VARCHAR'', ''grupo_etario'': ''VARCHAR'', ''cantidad'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'personal_injuries',
+           'sql',
+           'SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, ''%d/%m/%Y'') AS DATE) AS fecha_hecho, genero, grupo_etario, descripci_n_conducta AS descripcion_conducta, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv(''https://www.datos.gov.co/resource/72sg-cybi.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etario,descripci_n_conducta,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000'', header = true, columns = {''departamento'': ''VARCHAR'', ''municipio'': ''VARCHAR'', ''codigo_dane'': ''VARCHAR'', ''armas_medios'': ''VARCHAR'', ''fecha_hecho'': ''VARCHAR'', ''genero'': ''VARCHAR'', ''grupo_etario'': ''VARCHAR'', ''descripci_n_conducta'': ''VARCHAR'', ''cantidad'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'traffic_homicides',
+           'sql',
+           'SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, ''%d/%m/%Y'') AS DATE) AS fecha_hecho, genero, grupo_etar_o AS grupo_etario, descripci_n_conducta AS descripcion_conducta, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv(''https://www.datos.gov.co/resource/ha6j-pa2r.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,genero,grupo_etar_o,descripci_n_conducta,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000'', header = true, columns = {''departamento'': ''VARCHAR'', ''municipio'': ''VARCHAR'', ''codigo_dane'': ''VARCHAR'', ''armas_medios'': ''VARCHAR'', ''fecha_hecho'': ''VARCHAR'', ''genero'': ''VARCHAR'', ''grupo_etar_o'': ''VARCHAR'', ''descripci_n_conducta'': ''VARCHAR'', ''cantidad'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'terrorism',
+           'sql',
+           'SELECT departamento, municipio, codigo_dane, armas_medios, CAST(strptime(fecha_hecho, ''%d/%m/%Y'') AS DATE) AS fecha_hecho, CAST(cantidad AS INTEGER) AS cantidad FROM read_csv(''https://www.datos.gov.co/resource/37p5-impc.csv?$select=departamento,municipio,codigo_dane,armas_medios,fecha_hecho,cantidad&$where=fecha_hecho%20like%20%27%25/2025%27&$order=:id&$limit=500000'', header = true, columns = {''departamento'': ''VARCHAR'', ''municipio'': ''VARCHAR'', ''codigo_dane'': ''VARCHAR'', ''armas_medios'': ''VARCHAR'', ''fecha_hecho'': ''VARCHAR'', ''cantidad'': ''VARCHAR''})';

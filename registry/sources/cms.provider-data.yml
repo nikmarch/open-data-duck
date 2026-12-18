@@ -1,0 +1,209 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cms.provider-data
+name: CMS Provider Data Catalog hospital and nursing home provider files
+status: candidate
+source_type: other
+authority: Centers for Medicare & Medicaid Services (CMS), U.S. Department of Health and Human Services, Provider Data Catalog (the data behind Care Compare)
+license_url: https://www.usa.gov/government-works
+attribution: Centers for Medicare & Medicaid Services (CMS), Provider Data Catalog; cite CMS and the dataset title with the access date and do not imply CMS endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+http:
+  identify: true
+  scopes:
+  - https://data.cms.gov/
+tables:
+- id: hospital_general_information
+  ref: odd.cms_provider_data.latest.hospital_general_information
+  description: CMS Provider Data Catalog dataset xubh-q36u (Hospital General Information). One row is one Medicare-certified hospital identified by its CMS Certification Number (Facility ID) with address, hospital type, ownership, emergency-services flag, overall star rating, and the measure-group counts behind that rating. About 5,400 rows.
+  columns_hint:
+    Facility ID: Six-character CMS Certification Number (CCN) of the hospital; keep as text because of leading zeros.
+    Facility Name: Hospital name as registered with CMS.
+    City/Town: City or town of the hospital address.
+    State: Two-letter state or territory code.
+    ZIP Code: Five-digit ZIP code as text.
+    County/Parish: County or parish name.
+    Hospital Type: CMS hospital category such as Acute Care Hospitals, Critical Access Hospitals, Childrens, or Psychiatric.
+    Hospital Ownership: Ownership category such as Government - Local, Proprietary, or Voluntary non-profit - Church.
+    Emergency Services: "`Yes` or `No` text flag for an emergency department."
+    Hospital overall rating: "Overall star rating 1-5 as text, or `Not Available`; use TRY_CAST for arithmetic."
+    MORT Group Measure Count: Number of mortality measures in the rating group; several measure-count columns follow the same `<Group> Group Measure Count` / `Count of Facility <Group> Measures` pattern and contain `Not Available`.
+  ask_for:
+  - state or county filter
+  - hospital type and ownership filters
+  - "whether only rated hospitals are wanted (`\"Hospital overall rating\" <> 'Not Available'`)"
+  - limit
+  warnings:
+  - All columns are read as text (`all_varchar`) because ratings and measure counts mix numbers with `Not Available`; TRY_CAST before arithmetic.
+  - Column names contain spaces and slashes and must be double-quoted in SQL.
+  - "`latest` is a snapshot only: CMS republishes the file at a new hashed URL on each refresh and keeps no history in the file; the release id is the metastore `released` date."
+  - "data.cms.gov rejects DuckDB's default HTTP User-Agent; ODD sends its own identifying agent through `http.identify`, so direct reads need an equivalent scoped `CREATE SECRET (TYPE http, EXTRA_HTTP_HEADERS ...)`."
+  - U.S. federal government work in the public domain; cite CMS and do not imply endorsement.
+  validations:
+  - id: odd.cms_provider_data.latest.hospital_general_information
+    description: Compare the first five Alaska hospitals by CCN through a direct read_csv of the metastore-resolved Hospital General Information CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      CREATE OR REPLACE TEMP SECRET cms_provider_data_direct (
+        TYPE http,
+        EXTRA_HTTP_HEADERS MAP {'User-Agent': 'open-data-duck/dev (+https://github.com/nikmarch/open-data-duck)'},
+        SCOPE 'https://data.cms.gov/'
+      );
+      SET VARIABLE cms_hospital_url = (
+        SELECT dist.downloadURL
+        FROM (SELECT unnest(distribution) AS dist
+              FROM read_json('https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/xubh-q36u'))
+        LIMIT 1
+      );
+      SELECT "Facility ID" AS facility_id,
+             "Facility Name" AS facility_name,
+             "City/Town" AS city,
+             State AS state,
+             "Hospital Type" AS hospital_type,
+             "Hospital Ownership" AS hospital_ownership,
+             "Emergency Services" AS emergency_services,
+             "Hospital overall rating" AS overall_rating
+      FROM read_csv(getvariable('cms_hospital_url'), header = true, all_varchar = true)
+      WHERE State = 'AK'
+      ORDER BY facility_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "Facility ID" AS facility_id,
+             "Facility Name" AS facility_name,
+             "City/Town" AS city,
+             State AS state,
+             "Hospital Type" AS hospital_type,
+             "Hospital Ownership" AS hospital_ownership,
+             "Emergency Services" AS emergency_services,
+             "Hospital overall rating" AS overall_rating
+      FROM odd.cms_provider_data.latest.hospital_general_information
+      WHERE State = 'AK'
+      ORDER BY facility_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - facility_id
+    limit: 5
+- id: nursing_home_provider_info
+  ref: odd.cms_provider_data.latest.nursing_home_provider_info
+  description: CMS Provider Data Catalog dataset 4pq5-n9py (Nursing Home Provider Information). One row is one Medicare/Medicaid-certified nursing home identified by CCN with ownership, certified beds, chain, five-star ratings, staffing hours and turnover, and fine and penalty counts. About 14,700 rows and roughly 100 columns.
+  columns_hint:
+    CMS Certification Number (CCN): Six-character CMS Certification Number of the nursing home; keep as text because of leading zeros.
+    Provider Name: Nursing home name as registered with CMS.
+    City/Town: City or town of the provider address.
+    State: Two-letter state code.
+    ZIP Code: Five-digit ZIP code as text.
+    County/Parish: County or parish name.
+    Ownership Type: Ownership category such as For profit - Corporation, Non profit - Church related, or Government - State.
+    Number of Certified Beds: Certified bed count as text; TRY_CAST to INTEGER.
+    Average Number of Residents per Day: Average daily census as text; TRY_CAST to DOUBLE.
+    Chain Name: Name of the owning chain when CMS identifies one; empty for independents.
+    Overall Rating: "Five-star overall rating 1-5 as text; empty when suppressed, with the reason in `Overall Rating Footnote`."
+    Health Inspection Rating: Health inspection star rating as text.
+    Staffing Rating: Staffing star rating as text.
+    Special Focus Status: Special Focus Facility program status when applicable.
+    Total Amount of Fines in Dollars: Total fines as text; TRY_CAST to DOUBLE.
+  ask_for:
+  - state or county filter
+  - ownership type, chain, or rating filters
+  - which of the roughly 100 columns to return; select explicit columns
+  - limit
+  warnings:
+  - "The CMS server answers HTTP range requests with the whole 9 MB file, which makes DuckDB httpfs fail with `Server sent back more data than expected`; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement)."
+  - All columns are read as text (`all_varchar`); ratings are empty with a footnote code when suppressed; TRY_CAST before arithmetic.
+  - Very wide file (roughly 100 columns) with spaces and parentheses in names; double-quote names and select explicit columns.
+  - "`latest` is a snapshot only: CMS republishes the file at a new hashed URL (NH_ProviderInfo_<Mon><YYYY>.csv) on each refresh and keeps no history in the file."
+  - "data.cms.gov rejects DuckDB's default HTTP User-Agent; ODD sends its own identifying agent through `http.identify`, so direct reads need an equivalent scoped `CREATE SECRET (TYPE http, EXTRA_HTTP_HEADERS ...)`."
+  - U.S. federal government work in the public domain; cite CMS and do not imply endorsement.
+  validations:
+  - id: odd.cms_provider_data.latest.nursing_home_provider_info
+    description: Compare the first five Alaska nursing homes by CCN through a direct read_csv of the metastore-resolved Nursing Home Provider Information CSV with force_download and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      CREATE OR REPLACE TEMP SECRET cms_provider_data_direct (
+        TYPE http,
+        EXTRA_HTTP_HEADERS MAP {'User-Agent': 'open-data-duck/dev (+https://github.com/nikmarch/open-data-duck)'},
+        SCOPE 'https://data.cms.gov/'
+      );
+      SET VARIABLE cms_nursing_url = (
+        SELECT dist.downloadURL
+        FROM (SELECT unnest(distribution) AS dist
+              FROM read_json('https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/4pq5-n9py'))
+        LIMIT 1
+      );
+      SELECT "CMS Certification Number (CCN)" AS ccn,
+             "Provider Name" AS provider_name,
+             "City/Town" AS city,
+             State AS state,
+             "Ownership Type" AS ownership_type,
+             "Number of Certified Beds" AS certified_beds,
+             "Overall Rating" AS overall_rating
+      FROM read_csv(getvariable('cms_nursing_url'), header = true, all_varchar = true)
+      WHERE State = 'AK'
+      ORDER BY ccn
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT "CMS Certification Number (CCN)" AS ccn,
+             "Provider Name" AS provider_name,
+             "City/Town" AS city,
+             State AS state,
+             "Ownership Type" AS ownership_type,
+             "Number of Certified Beds" AS certified_beds,
+             "Overall Rating" AS overall_rating
+      FROM odd.cms_provider_data.latest.nursing_home_provider_info
+      WHERE State = 'AK'
+      ORDER BY ccn
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - ccn
+    limit: 5
+release:
+  latest:
+    method: dkan-metastore
+    url: https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/xubh-q36u
+    # The release id is the Hospital General Information dataset's metastore `released` date.
+    resolve_sql: |
+      SELECT strftime(CAST(released AS DATE), '%Y-%m-%d') AS release
+      FROM read_json('https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/xubh-q36u');
+  pinned:
+    duckdb_setting: cms_provider_data_release
+    example: '2026-11-12'
+discovery:
+  namespace: odd.cms_provider_data.latest
+  # Each dataset's current CSV lives at a hashed URL that changes on every refresh,
+  # so resolve both through the DKAN metastore instead of hardcoding paths.
+  discover_sql: |
+    WITH hospital AS (
+      SELECT 'hospital_general_information' AS name, dist.downloadURL AS path
+      FROM (SELECT unnest(distribution) AS dist
+            FROM read_json('https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/xubh-q36u'))
+      LIMIT 1
+    ),
+    nursing AS (
+      SELECT 'nursing_home_provider_info' AS name, dist.downloadURL AS path
+      FROM (SELECT unnest(distribution) AS dist
+            FROM read_json('https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/4pq5-n9py'))
+      LIMIT 1
+    )
+    SELECT name,
+           'read_csv' AS reader,
+           path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options
+    FROM (SELECT * FROM hospital UNION ALL SELECT * FROM nursing)
+    ORDER BY name

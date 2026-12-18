@@ -1,0 +1,129 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: abs.data-api.agriculture
+name: Australian Bureau of Statistics Data API agricultural commodities - broadacre crops and horticulture area, production, value and business counts by state, SA4 and SA2
+status: candidate
+source_type: other
+authority: Australian Bureau of Statistics (ABS), Australian Government
+license_url: https://www.abs.gov.au/website-privacy-copyright-and-disclaimer
+attribution: Based on Australian Bureau of Statistics data (Australian Agriculture - Broadacre Crops / Horticulture), used under CC BY 4.0; cite the dataflow (ABS,AG_BROADACRE,1.0.1 or ABS,AG_HORTICULTURE,1.0.1), the series key, and the access date.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: broadacre_crops
+  ref: odd.abs.latest.broadacre_crops
+  description: ABS Data API (SDMX-REST) AG_BROADACRE dataflow CSV, every data item and region from the 2022-23 financial year. One row is one data item (crop x measure, for example BroadWheat_Area_Total, BroadWheat_Prod_Levy, BroadBarley_Val_Local, BroadCanola_Count) for one region and one financial year.
+  columns_hint:
+    DATAFLOW: SDMX dataflow reference including the pinned structure version, ABS:AG_BROADACRE(1.0.1).
+    DATAITEM: Crop x measure code such as BroadWheat_Area_Total (hectares), BroadWheat_Prod_Levy (tonnes, levy based), BroadWheat_Val_Local (gross value AUD) or BroadWheat_Count (number of businesses).
+    REGION: Geography code typed VARCHAR; AUS = Australia, 1-8 = ASGS state/territory (1 NSW, 2 Vic, 3 Qld, 4 SA, 5 WA, 6 Tas, 7 NT, 8 ACT), 3-digit = SA4, 9-digit = SA2.
+    TIME_PERIOD: ISO-8601 financial-year interval starting 1 July, for example 2024-07-01/P1Y = 2024-25.
+    OBS_VALUE: Observation typed DOUBLE in the unit given by UNIT_MEASURE; NULL when suppressed.
+    UNIT_MEASURE: HA = hectares, T = tonnes, AUD = Australian dollars, NUM = number of businesses.
+    OBS_STATUS: SDMX observation status; n = not available (OBS_VALUE NULL), q, r, o = quality/revision flags, empty = normal.
+    OBS_COMMENT: Free-text observation comment; usually empty.
+  ask_for:
+  - crop (wheat, barley, canola, chickpeas, cotton, ...)
+  - measure (area, production, gross value, business count)
+  - geography level (Australia, state, SA4, SA2) or a specific region code
+  - financial year
+  warnings:
+  - REGION mixes Australia (AUS), state/territory (1-8), SA4 (3-digit) and SA2 (9-digit) codes in one column, so summing every row double counts; filter one geography level first. REGION = '1' is New South Wales, not Australia.
+  - OBS_VALUE is NULL when OBS_STATUS = 'n' (not available / suppressed); small-area rows are often suppressed.
+  - TIME_PERIOD is a financial-year interval starting 1 July (2024-07-01/P1Y = 2024-25); text order is chronological.
+  - The facade forces REGION to VARCHAR and OBS_VALUE to DOUBLE; DuckDB auto-detection types REGION as BIGINT on keyed pulls without AUS.
+  - Only the three latest financial years (2022-23 to 2024-25) are in this dataflow; older years are in archived ABS 7121.0 XLSX releases.
+  - The dataflow structure version is pinned in the URL (ABS,AG_BROADACRE,1.0.1); ABS changes it when the structure is republished, and the old version then returns 404.
+  - The ABS API rejects HEAD requests with HTTP 405; DuckDB httpfs falls back to GET, as with the other ABS sources.
+  - 'Smoke sample: 8 columns, 19,608 rows, 53 data items, 420 regions; Australia wheat 2024-25 = 34,779,179 t on 12,726,755 ha.'
+  validations:
+  - id: odd.abs.latest.broadacre_crops
+    description: Compare Australia wheat area and levy-based production for 2022-23 .. 2024-25 through a keyed direct httpfs read_csv and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT DATAITEM, REGION, TIME_PERIOD, OBS_VALUE, UNIT_MEASURE
+      FROM read_csv('https://data.api.abs.gov.au/rest/data/ABS,AG_BROADACRE,1.0.1/BroadWheat_Prod_Levy+BroadWheat_Area_Total.AUS+1+2+3+4+5?startPeriod=2022&format=csvfile', header = true, columns = {'DATAFLOW': 'VARCHAR', 'DATAITEM': 'VARCHAR', 'REGION': 'VARCHAR', 'TIME_PERIOD': 'VARCHAR', 'OBS_VALUE': 'DOUBLE', 'UNIT_MEASURE': 'VARCHAR', 'OBS_STATUS': 'VARCHAR', 'OBS_COMMENT': 'VARCHAR'})
+      WHERE REGION = 'AUS'
+      ORDER BY DATAITEM, TIME_PERIOD
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT DATAITEM, REGION, TIME_PERIOD, OBS_VALUE, UNIT_MEASURE
+      FROM odd.abs.latest.broadacre_crops
+      WHERE DATAITEM IN ('BroadWheat_Prod_Levy', 'BroadWheat_Area_Total') AND REGION = 'AUS'
+      ORDER BY DATAITEM, TIME_PERIOD
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - DATAITEM
+    - TIME_PERIOD
+    limit: 6
+- id: horticulture
+  ref: odd.abs.latest.horticulture
+  description: ABS Data API (SDMX-REST) AG_HORTICULTURE dataflow CSV, every data item and region from the 2022-23 financial year. One row is one horticulture data item (crop x measure, for example HortAvocados_Area_Bear, HortAvocados_Prod, HortMacadamias_Val_Local, HortWinegrape_Crush) for one region and one financial year.
+  columns_hint:
+    DATAFLOW: SDMX dataflow reference including the pinned structure version, ABS:AG_HORTICULTURE(1.0.1).
+    DATAITEM: Crop x measure code such as HortAvocados_Area_Total, HortAvocados_Area_Bear (bearing area), HortAvocados_Prod, HortAvocados_Val_Local or HortAvocados_Count.
+    REGION: Geography code typed VARCHAR; AUS = Australia, 1-8 = ASGS state/territory, 3-digit = SA4, 9-digit = SA2.
+    TIME_PERIOD: ISO-8601 financial-year interval starting 1 July, for example 2024-07-01/P1Y = 2024-25.
+    OBS_VALUE: Observation typed DOUBLE (areas carry one decimal) in the unit given by UNIT_MEASURE; NULL when suppressed.
+    UNIT_MEASURE: HA = hectares, T = tonnes, AUD = Australian dollars, NUM = number of businesses.
+    OBS_STATUS: SDMX observation status; r = revised, empty = normal.
+    OBS_COMMENT: Free-text observation comment; usually empty.
+  ask_for:
+  - crop (avocados, bananas, macadamias, wine grapes, ...)
+  - measure (total or bearing area, production, gross value, business count)
+  - geography level (Australia, state, SA4, SA2) or a specific region code
+  - financial year
+  warnings:
+  - REGION mixes Australia (AUS), state/territory (1-8), SA4 (3-digit) and SA2 (9-digit) codes in one column, so summing every row double counts; filter one geography level first.
+  - Not every crop has every year; bananas and wine grapes start in 2023-24 in this dataflow.
+  - TIME_PERIOD is a financial-year interval starting 1 July (2024-07-01/P1Y = 2024-25).
+  - The facade forces REGION to VARCHAR and OBS_VALUE to DOUBLE.
+  - The dataflow structure version is pinned in the URL (ABS,AG_HORTICULTURE,1.0.1); ABS changes it when the structure is republished.
+  - The ABS API rejects HEAD requests with HTTP 405; DuckDB httpfs falls back to GET.
+  - 'Smoke sample: 8 columns, 5,294 rows, 15 data items, 573 regions; Australia avocado production 2024-25 = 131,385 t.'
+  validations:
+  - id: odd.abs.latest.horticulture
+    description: Compare Australia avocado total and bearing area for 2022-23 .. 2024-25 through a keyed direct httpfs read_csv and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT DATAITEM, REGION, TIME_PERIOD, OBS_VALUE, UNIT_MEASURE
+      FROM read_csv('https://data.api.abs.gov.au/rest/data/ABS,AG_HORTICULTURE,1.0.1/HortAvocados_Area_Bear+HortAvocados_Area_Total.AUS?startPeriod=2022&format=csvfile', header = true, columns = {'DATAFLOW': 'VARCHAR', 'DATAITEM': 'VARCHAR', 'REGION': 'VARCHAR', 'TIME_PERIOD': 'VARCHAR', 'OBS_VALUE': 'DOUBLE', 'UNIT_MEASURE': 'VARCHAR', 'OBS_STATUS': 'VARCHAR', 'OBS_COMMENT': 'VARCHAR'})
+      ORDER BY DATAITEM, TIME_PERIOD
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT DATAITEM, REGION, TIME_PERIOD, OBS_VALUE, UNIT_MEASURE
+      FROM odd.abs.latest.horticulture
+      WHERE DATAITEM IN ('HortAvocados_Area_Bear', 'HortAvocados_Area_Total') AND REGION = 'AUS'
+      ORDER BY DATAITEM, TIME_PERIOD
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - DATAITEM
+    - TIME_PERIOD
+    limit: 6
+release:
+  latest:
+    method: static-sdmx-api-csv
+    url: https://data.api.abs.gov.au/rest/data/ABS,AG_BROADACRE,1.0.1/all?startPeriod=2022&format=csvfile
+discovery:
+  namespace: odd.abs.latest
+  discover_sql: |
+    SELECT 'broadacre_crops' AS name,
+           'read_csv' AS reader,
+           'https://data.api.abs.gov.au/rest/data/ABS,AG_BROADACRE,1.0.1/all?startPeriod=2022&format=csvfile' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"DATAFLOW":"VARCHAR","DATAITEM":"VARCHAR","REGION":"VARCHAR","TIME_PERIOD":"VARCHAR","OBS_VALUE":"DOUBLE","UNIT_MEASURE":"VARCHAR","OBS_STATUS":"VARCHAR","OBS_COMMENT":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'horticulture' AS name,
+           'read_csv' AS reader,
+           'https://data.api.abs.gov.au/rest/data/ABS,AG_HORTICULTURE,1.0.1/all?startPeriod=2022&format=csvfile' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"DATAFLOW":"VARCHAR","DATAITEM":"VARCHAR","REGION":"VARCHAR","TIME_PERIOD":"VARCHAR","OBS_VALUE":"DOUBLE","UNIT_MEASURE":"VARCHAR","OBS_STATUS":"VARCHAR","OBS_COMMENT":"VARCHAR"}}' AS reader_options;

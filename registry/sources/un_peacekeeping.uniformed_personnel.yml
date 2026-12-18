@@ -1,0 +1,81 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: un_peacekeeping.uniformed_personnel
+name: UN Peace and Security Data Hub - monthly uniformed personnel by contributing country, mission, category and sex (2010-2026)
+status: candidate
+source_type: ckan
+authority: United Nations Peace and Security Pillar (DPPA / DPO), Peace and Security Data Hub (https://psdata.un.org); the series behind the UN's monthly troop and police contributors reports; published on OCHA's Humanitarian Data Exchange (HDX) under the unpeacesecurity organization
+license_url: https://creativecommons.org/licenses/by/3.0/igo/legalcode
+attribution: "United Nations Peace and Security Data Hub (https://psdata.un.org), via HDX (https://data.humdata.org/dataset/peacekeeping-uniformed-contributions-by-gender), CC BY-IGO 3.0. Changes: ODD casts male_personnel and female_personnel to INTEGER."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: uniformed_personnel
+  ref: odd.un_peacekeeping.latest.uniformed_personnel
+  rows_estimate: 183719
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Monthly uniformed personnel in UN peacekeeping, from the rolling HDX CSV. One row is the number of uniformed personnel one contributing country deployed to one UN mission in one personnel category at one month end, split into men and women. 183,719 rows, 201 month ends from 2010-01-31 to 2026-09-30, 151 contributing countries and 38 missions as of 2026-12-17. The key (isocode3, mission_acronym, personnel_type, last_reporting_date) is unique."
+  columns_hint:
+    id: "Row number in the published file (BIGINT); not stable across refreshes."
+    contribution_id: "Publisher contribution record id (BIGINT)."
+    contributing_country: "Country that contributes the personnel, for example India, Nepal, Rwanda."
+    m49_code: "UN M49 code of the contributing country (INTEGER)."
+    isocode3: "ISO 3166-1 alpha-3 code of the contributing country."
+    mission_acronym: "Mission acronym, for example UNMISS, MINUSCA, UNIFIL."
+    personnel_type: "Troops, Staff Officer, Experts on Mission, Individual Police or Formed Police Units."
+    male_personnel: "Men deployed at the month end (INTEGER); NULL on 22 rows."
+    female_personnel: "Women deployed at the month end (INTEGER); NULL on 14 rows."
+    last_reporting_date: "Month-end reporting date (DATE)."
+  ask_for:
+  - month (last_reporting_date)
+  - contributing country or mission
+  - personnel category
+  warnings:
+  - "Counts are month-end stocks. Always filter one last_reporting_date; summing across months adds stocks together, which is meaningless."
+  - "male_personnel is NULL on 22 rows and female_personnel on 14 rows. Use coalesce(..., 0) before adding them."
+  - "Total uniformed personnel fell from 98,638 (2010-12-31) to 44,716 (2026-09-30). This is real (missions closed), not missing data."
+  - "The latest month lags about eight weeks behind the calendar and moves forward when HDX replaces the CSV; pin last_reporting_date in examples."
+  - "Pre-2010 history is a separate HDX dataset with a different wide schema and is not included."
+  - "Each query downloads the whole 13.6 MB CSV through an HDX redirect to a short-lived signed S3 URL; the facade stores only the stable HDX resource URL."
+  - "Overlap: un_peacekeeping.fatalities lists deaths of peacekeepers; hdx_hapi.operational_presence covers humanitarian agencies, not UN missions."
+  validations:
+  - id: odd.un_peacekeeping.latest.uniformed_personnel
+    description: Compare Nepal's first five mission x category contributions at 2026-09-30 through a direct read_csv of the HDX resource and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT mission_acronym, personnel_type, CAST(male_personnel AS INTEGER) AS male_personnel, CAST(female_personnel AS INTEGER) AS female_personnel
+      FROM read_csv('https://data.humdata.org/dataset/76d1790e-1303-4284-a245-e9093419e357/resource/ee990c5a-f9c0-418c-bc1c-de4d90b60544/download/dpo-uchistorical.csv', header = true)
+      WHERE isocode3 = 'NPL'
+        AND last_reporting_date = DATE '2026-09-30'
+      ORDER BY mission_acronym, personnel_type
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT mission_acronym, personnel_type, male_personnel, female_personnel
+      FROM odd.un_peacekeeping.latest.uniformed_personnel
+      WHERE isocode3 = 'NPL'
+        AND last_reporting_date = DATE '2026-09-30'
+      ORDER BY mission_acronym, personnel_type
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - mission_acronym
+    - personnel_type
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://data.humdata.org/dataset/76d1790e-1303-4284-a245-e9093419e357/resource/ee990c5a-f9c0-418c-bc1c-de4d90b60544/download/dpo-uchistorical.csv
+discovery:
+  namespace: odd.un_peacekeeping.latest
+  # One rolling CSV. Pin column types instead of trusting auto-detect, which
+  # reads the integral personnel counts as DOUBLE (2597.0).
+  discover_sql: |
+    SELECT 'uniformed_personnel' AS name,
+           'sql' AS reader,
+           'SELECT CAST(id AS BIGINT) AS id, CAST(contribution_id AS BIGINT) AS contribution_id, contributing_country, CAST(CAST(m49_code AS DOUBLE) AS INTEGER) AS m49_code, isocode3, mission_acronym, personnel_type, CAST(CAST(male_personnel AS DOUBLE) AS INTEGER) AS male_personnel, CAST(CAST(female_personnel AS DOUBLE) AS INTEGER) AS female_personnel, CAST(last_reporting_date AS DATE) AS last_reporting_date FROM read_csv(''https://data.humdata.org/dataset/76d1790e-1303-4284-a245-e9093419e357/resource/ee990c5a-f9c0-418c-bc1c-de4d90b60544/download/dpo-uchistorical.csv'', header = true, all_varchar = true)' AS path;

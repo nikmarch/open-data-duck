@@ -1,0 +1,107 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ocha_fts.flows
+name: UN OCHA Financial Tracking Service (FTS) - every reported humanitarian funding flow
+status: candidate
+source_type: ckan
+authority: UN OCHA Financial Tracking Service (FTS), OCHA's system of record for humanitarian funding used for appeal and Global Humanitarian Overview funding figures; daily export published by OCHA FTS on OCHA's Humanitarian Data Exchange (HDX)
+license_url: https://creativecommons.org/licenses/by/3.0/igo/legalcode
+attribution: "UN OCHA Financial Tracking Service (FTS) (https://fts.unocha.org), via HDX (https://data.humdata.org/dataset/global-requirements-and-funding-data), CC BY-IGO 3.0. Changes: ODD renames columns to snake_case and casts ids, dates, years and amounts to typed columns."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: flows
+  ref: odd.ocha_fts.latest.flows
+  rows_estimate: 380951
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: "Every humanitarian funding flow reported to FTS, from the daily HDX CSV (about 182 MB). One row is one flow (unique flow_id) from a source organization (donor government, pooled fund, agency, private donor) to a destination organization, with the optional destination plan/appeal, project, emergency, global cluster(s) and country(ies), the amount in USD and in the original currency, and its status (paid, commitment or pledge). 380,951 flows as of 2026-12-17, budget years 1980-2032 (mostly 1999-2026); for example budget year 2024 has 29,358 flows and USD 37.2 billion across all flow types."
+  columns_hint:
+    flow_id: "FTS flow id (BIGINT), unique. Use this as the key."
+    flow_date: "Flow date (DATE). Two rows carry the placeholder 1900-01-01."
+    decision_date: "Date the donor decided the contribution (DATE); NULL on about 23,000 rows."
+    first_reported_date: "Date the flow was first reported to FTS (DATE)."
+    budget_year: "Budget year the flow counts toward (INTEGER); NULL on about 84,000 mostly older rows."
+    amount_usd: "Amount in USD (DOUBLE). 0 or negative on Parked parent flows; see warnings."
+    original_amount: "Amount in original_currency (DOUBLE); NULL when reported in USD only."
+    original_currency: "ISO 4217 currency of original_amount, for example EUR."
+    exchange_rate: "Exchange rate used to convert original_amount to amount_usd (DOUBLE)."
+    status: "paid, commitment or pledge."
+    flow_type: "Standard, Parked, Pass through or Carryover. Filter Standard for donor totals."
+    contribution_type: "financial or in kind; NULL on a few rows."
+    method: "Traditional aid or Cash transfer programming (CTP)."
+    src_organization: "Source (donor) organization name, for example 'Japan, Government of'. Names contain commas; never split this column."
+    src_organization_types: "Source organization type, for example Governments, Pooled Funds, Multilateral Organizations."
+    src_locations: "Source country ISO3 code(s), comma-joined when more than one."
+    src_usage_year_start: "First year the source intends the money for (INTEGER)."
+    src_usage_year_end: "Last year the source intends the money for (INTEGER)."
+    dest_organization: "Destination (recipient) organization name, for example World Food Programme."
+    dest_organization_types: "Destination organization type, for example UN Agencies, NGOs."
+    dest_locations: "Destination country ISO3 code(s), comma-joined when multi-country, for example EGY,IRQ,JOR,LBN,TUR."
+    dest_global_clusters: "Destination global cluster(s), comma-joined, for example Education,Protection."
+    dest_plan: "Destination plan/appeal name, for example Haiti Humanitarian Response Plan 2024."
+    dest_plan_code: "Destination plan/appeal code, for example HHTI24."
+    dest_plan_id: "Destination plan id as VARCHAR: numeric id, or 'Multiple' for multi-plan flows; NULL when not linked to a plan."
+    dest_project: "Destination project name, when linked to a project."
+    dest_project_code: "Destination project code."
+    dest_emergency: "Destination emergency name, when linked to one."
+    dest_usage_year_start: "First year the destination uses the money (INTEGER)."
+    dest_usage_year_end: "Last year the destination uses the money (INTEGER)."
+    keywords: "Free-text keywords."
+    ref_code: "Donor reference code."
+    description: "Free-text flow description; can span several lines."
+    created_at: "Date the FTS record was created (DATE)."
+    updated_at: "Date the FTS record was last updated (DATE)."
+  ask_for:
+  - donor (src_organization)
+  - recipient country (dest_locations, ISO3)
+  - plan/appeal code (dest_plan_code) or budget year
+  - status (paid, commitment or pledge) and flow type before aggregating
+  warnings:
+  - "Double counting: Parked parent flows keep the full amount elsewhere and have amount_usd 0 or negative, and are split into child Standard flows; Pass through flows re-route money already counted. For donor or recipient totals filter flow_type = 'Standard' and pick one status (paid vs commitment vs pledge)."
+  - "Organization names contain commas (Japan, Government of). Do not split src_organization or dest_organization on commas. Only src_locations, dest_locations and dest_global_clusters are comma-joined lists; filter them with list_contains(string_split(dest_locations, ','), 'HTI') or LIKE."
+  - "dest_plan_id is VARCHAR because multi-plan flows carry the text 'Multiple' instead of an id; the facade reads every upstream column as VARCHAR and casts explicitly so type sniffing cannot fail on it."
+  - "Two rows have the placeholder flow_date 1900-01-01; budget_year is NULL on about 84,000 older rows."
+  - "Each query downloads the whole ~182 MB CSV through an HDX redirect to a short-lived signed S3 URL; the facade stores only the stable HDX resource URL. Filter early and materialize (CREATE TABLE ... AS) for repeated analysis."
+  - "HDX replaces the CSV in place every day, so past flows can be revised. Compare against a direct read in the same run instead of hard-coding totals."
+  - "Overlap: hdx_hapi.funding has FTS requirements vs funding aggregated to country x appeal x year with no donor or recipient organization; cerf.allocations has only CERF's own grants."
+  validations:
+  - id: odd.ocha_fts.latest.flows
+    description: Compare Japan's Standard flows to the 2024 Haiti response plan (HHTI24) through a direct read_csv of the HDX resource and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT CAST(id AS BIGINT) AS flow_id, CAST(date AS DATE) AS flow_date, srcOrganization AS src_organization,
+             destOrganization AS dest_organization, destLocations AS dest_locations,
+             CAST(amountUSD AS DOUBLE) AS amount_usd, status
+      FROM read_csv('https://data.humdata.org/dataset/b2bbb33c-2cfb-4809-8dd3-6bbdc080cbb9/resource/92c4bc28-67fe-4974-a5c4-8bf3652ec89d/download/fts_funding_global.csv', all_varchar = true)
+      WHERE destPlanCode = 'HHTI24' AND srcOrganization = 'Japan, Government of' AND flowType = 'Standard'
+      ORDER BY flow_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT flow_id, flow_date, src_organization, dest_organization, dest_locations, amount_usd, status
+      FROM odd.ocha_fts.latest.flows
+      WHERE dest_plan_code = 'HHTI24' AND src_organization = 'Japan, Government of' AND flow_type = 'Standard'
+      ORDER BY flow_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - flow_id
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://data.humdata.org/dataset/b2bbb33c-2cfb-4809-8dd3-6bbdc080cbb9/resource/92c4bc28-67fe-4974-a5c4-8bf3652ec89d/download/fts_funding_global.csv
+discovery:
+  namespace: odd.ocha_fts.latest
+  # One rolling CSV. Read every column as VARCHAR and cast explicitly: sniffing
+  # fails deep in the file where destPlanId holds 'Multiple', and a daily
+  # republish must not flip types under the facade.
+  discover_sql: |
+    SELECT 'flows' AS name,
+           'sql' AS reader,
+           'SELECT CAST(id AS BIGINT) AS flow_id, CAST(date AS DATE) AS flow_date, CAST(decisionDate AS DATE) AS decision_date, CAST(firstReportedDate AS DATE) AS first_reported_date, CAST(budgetYear AS INTEGER) AS budget_year, CAST(amountUSD AS DOUBLE) AS amount_usd, CAST(originalAmount AS DOUBLE) AS original_amount, originalCurrency AS original_currency, CAST(exchangeRate AS DOUBLE) AS exchange_rate, status, flowType AS flow_type, contributionType AS contribution_type, method, srcOrganization AS src_organization, srcOrganizationTypes AS src_organization_types, srcLocations AS src_locations, CAST(srcUsageYearStart AS INTEGER) AS src_usage_year_start, CAST(srcUsageYearEnd AS INTEGER) AS src_usage_year_end, destOrganization AS dest_organization, destOrganizationTypes AS dest_organization_types, destLocations AS dest_locations, destGlobalClusters AS dest_global_clusters, destPlan AS dest_plan, destPlanCode AS dest_plan_code, destPlanId AS dest_plan_id, destProject AS dest_project, destProjectCode AS dest_project_code, destEmergency AS dest_emergency, CAST(destUsageYearStart AS INTEGER) AS dest_usage_year_start, CAST(destUsageYearEnd AS INTEGER) AS dest_usage_year_end, keywords, refCode AS ref_code, description, CAST(createdAt AS DATE) AS created_at, CAST(updatedAt AS DATE) AS updated_at FROM read_csv(''https://data.humdata.org/dataset/b2bbb33c-2cfb-4809-8dd3-6bbdc080cbb9/resource/92c4bc28-67fe-4974-a5c4-8bf3652ec89d/download/fts_funding_global.csv'', header = true, all_varchar = true)' AS path;

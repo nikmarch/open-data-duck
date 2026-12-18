@@ -18,6 +18,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
 #include "duckdb/main/http/http_util.hpp"
 
@@ -88,6 +89,9 @@ struct OpenDataSource {
 	string auth_query_parameter;
 	string auth_url;
 	bool auth_required = false;
+	//! http.scopes: https://<host>/ prefixes that receive ODD's identifying User-Agent
+	//! through a scoped TEMP http secret (http.identify: true). Empty when unset.
+	vector<string> http_identify_scopes;
 	//! release.latest.resolve_sql: SQL returning the current release id of a `latest` table.
 	string latest_resolve_sql;
 	//! release.pinned.duckdb_setting: user variable that pins the release instead.
@@ -248,6 +252,101 @@ static string ValidateExtensionIdentifier(const string &source_id, const string 
 	return stripped;
 }
 
+static bool IsSafeHttpScope(const string &scope) {
+	// https://<host>/ only: whole-host scope, no path, no credentials, no ports.
+	const string prefix = "https://";
+	if (!StringUtil::StartsWith(scope, prefix) || scope.back() != '/' || scope.size() <= prefix.size() + 1) {
+		return false;
+	}
+	auto host = scope.substr(prefix.size(), scope.size() - prefix.size() - 1);
+	for (auto c : host) {
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static string OpenDataDuckVersionString() {
+#ifdef EXT_VERSION_OPEN_DATA_DUCK
+	return EXT_VERSION_OPEN_DATA_DUCK;
+#else
+	return "dev";
+#endif
+}
+
+//! ODD's own identifying User-Agent. Some public hosts (data.cms.gov) reject
+//! DuckDB's default agent but accept any agent that names a contact URL.
+static string OpenDataDuckUserAgent() {
+	return "open-data-duck/" + OpenDataDuckVersionString() + " (+https://github.com/nikmarch/open-data-duck)";
+}
+
+static string HttpIdentitySecretName(const string &source_id, idx_t index) {
+	string secret_name = "open_data_duck_http_";
+	for (auto c : source_id) {
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			secret_name.push_back(char(std::tolower(static_cast<unsigned char>(c))));
+		} else {
+			secret_name.push_back('_');
+		}
+	}
+	return secret_name + "_" + std::to_string(index);
+}
+
+//! http.identify: create one scoped TEMP http secret per declared scope so every
+//! httpfs request under that host carries ODD's User-Agent. Runs on the given
+//! fresh connection (see ApplyTableOptions for why not the calling context);
+//! TEMP secrets live in the database instance, so the caller's session sees them.
+//! The `http` secret type is core DuckDB; httpfs reads it when it makes requests.
+// Creates ODD's identity secret for each declared scope, carrying ODD's own User-Agent.
+//
+// persist_type matters here. A facade bind runs inside the user's statement, which
+// already holds a catalog snapshot: a TEMPORARY secret committed by a side connection
+// is invisible to it (the first read of a query()-nested facade went out unidentified)
+// and re-creating the same name from the user's transaction is a write-write conflict.
+// TRANSACTION secrets live in the calling transaction itself, so the statement that
+// triggers the bind sees them with no catalog write. The discovery side connection
+// has no transaction of its own yet, so it commits a TEMPORARY secret before running
+// the source SQL.
+static void EnsureSourceHttpIdentity(ClientContext &context, const OpenDataSource &source,
+                                     SecretPersistType persist_type) {
+	if (source.http_identify_scopes.empty()) {
+		return;
+	}
+	auto &secret_manager = DatabaseInstance::GetDatabase(context).GetSecretManager();
+	for (idx_t index = 0; index < source.http_identify_scopes.size(); index++) {
+		const auto &scope = source.http_identify_scopes[index];
+		if (!IsSafeHttpScope(scope)) {
+			throw InvalidInputException("open_data_duck: source '%s' declares invalid http scope '%s'", source.id, scope);
+		}
+		CreateSecretInput input;
+		input.type = Identifier("http");
+		input.name = Identifier(HttpIdentitySecretName(source.id, index));
+		input.scope = {scope};
+		input.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
+		input.persist_type = persist_type;
+		input.options["extra_http_headers"] =
+		    Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, {Value("User-Agent")}, {Value(OpenDataDuckUserAgent())});
+		try {
+			secret_manager.CreateSecret(context, input);
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			// "http" stays lowercase here on purpose: the DuckDB sqllogictest runner skips
+			// (not fails) any statement whose error message contains "HTTP".
+			throw InvalidInputException("open_data_duck: could not create http.identify secret for source '%s': %s",
+			                            source.id, error.RawMessage());
+		}
+	}
+}
+
+static constexpr const char *SOURCE_EXTENSION_INSTALL_ERROR = "open_data_duck: could not install DuckDB extension";
+static constexpr const char *SOURCE_EXTENSION_LOAD_ERROR = "open_data_duck: could not load DuckDB extension";
+
+static bool IsSourceExtensionError(const string &message) {
+	return StringUtil::StartsWith(message, SOURCE_EXTENSION_INSTALL_ERROR) ||
+	       StringUtil::StartsWith(message, SOURCE_EXTENSION_LOAD_ERROR);
+}
+
 static void EnsureSourceExtensions(Connection &connection, const OpenDataSource &source) {
 	for (auto &extension : source.extensions) {
 		auto extension_name = ValidateExtensionIdentifier(source.id, "name", extension.name);
@@ -261,12 +360,12 @@ static void EnsureSourceExtensions(Connection &connection, const OpenDataSource 
 		}
 		auto install_result = connection.Query(install_sql);
 		if (install_result->HasError()) {
-			throw InvalidInputException("open_data_duck: could not install DuckDB extension '%s' for source '%s': %s",
+			throw InvalidInputException(string(SOURCE_EXTENSION_INSTALL_ERROR) + " '%s' for source '%s': %s",
 			                            ExtensionDisplayString(extension), source.id, install_result->GetError());
 		}
 		auto load_result = connection.Query("LOAD " + extension_name);
 		if (load_result->HasError()) {
-			throw InvalidInputException("open_data_duck: could not load DuckDB extension '%s' for source '%s': %s",
+			throw InvalidInputException(string(SOURCE_EXTENSION_LOAD_ERROR) + " '%s' for source '%s': %s",
 			                            extension_name, source.id, load_result->GetError());
 		}
 	}
@@ -275,14 +374,31 @@ static void EnsureSourceExtensions(Connection &connection, const OpenDataSource 
 static void EnsureSourceExtensions(ClientContext &context, const OpenDataSource &source) {
 	Connection connection(DatabaseInstance::GetDatabase(context));
 	EnsureSourceExtensions(connection, source);
+	EnsureSourceHttpIdentity(context, source, SecretPersistType::TRANSACTION);
 }
 
 static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, const OpenDataSource &source,
                                                      const string &purpose, const string &sql) {
 	ValidateSourceControlledSql(source.id, purpose, sql);
 	Connection connection(DatabaseInstance::GetDatabase(context));
-	EnsureSourceExtensions(connection, source);
-	return connection.Query(sql);
+	// Release resolution and discovery SQL is often a constant SELECT that needs
+	// none of the source's reader extensions. Only surface an install/load failure
+	// when the SQL itself then fails, so offline catalog reads (open_data_release,
+	// odd.tables) keep working without httpfs. Reading the table still installs
+	// the extensions strictly at bind time.
+	string extension_error;
+	try {
+		EnsureSourceExtensions(connection, source);
+	} catch (InvalidInputException &ex) {
+		extension_error = ErrorData(ex).RawMessage();
+	}
+	connection.context->RunFunctionInTransaction(
+	    [&]() { EnsureSourceHttpIdentity(*connection.context, source, SecretPersistType::TEMPORARY); });
+	auto result = connection.Query(sql);
+	if (result->HasError() && !extension_error.empty()) {
+		throw InvalidInputException(extension_error);
+	}
+	return result;
 }
 
 static void JsonDiscovery(const JSONValue &source_value, OpenDataSource &source) {
@@ -387,6 +503,27 @@ static void JsonAuth(const JSONValue &source_value, OpenDataSource &source) {
 	source.auth_required = JsonBoolean(auth_value, "required");
 }
 
+static void JsonHttp(const JSONValue &source_value, OpenDataSource &source) {
+	auto http_value = source_value.GetMember("http");
+	if (!http_value.IsValid() || !http_value.IsObject()) {
+		return;
+	}
+	if (!JsonBoolean(http_value, "identify")) {
+		throw InvalidInputException("open_data_duck: source '%s' http.identify must be true", source.id);
+	}
+	for (auto &scope : JsonStringArray(http_value, "scopes")) {
+		auto stripped = Stripped(scope);
+		if (!IsSafeHttpScope(stripped)) {
+			throw InvalidInputException("open_data_duck: source '%s' declares invalid http scope '%s'", source.id, scope);
+		}
+		source.http_identify_scopes.push_back(stripped);
+	}
+	if (source.http_identify_scopes.empty()) {
+		throw InvalidInputException("open_data_duck: source '%s' http.scopes must list at least one https://<host>/ scope",
+		                            source.id);
+	}
+}
+
 static string BuildSearchText(const OpenDataSource &source) {
 	vector<string> parts {source.id,   source.name,       source.status,      source.source_type,
 	                      source.authority, source.license_url, source.attribution};
@@ -398,6 +535,9 @@ static string BuildSearchText(const OpenDataSource &source) {
 	parts.push_back(source.auth_env_var);
 	parts.push_back(source.auth_query_parameter);
 	parts.push_back(source.auth_url);
+	for (auto &scope : source.http_identify_scopes) {
+		parts.push_back(scope);
+	}
 	parts.push_back(source.tables_namespace);
 	for (auto &table : source.static_tables) {
 		parts.push_back(table.ref);
@@ -436,6 +576,7 @@ static vector<OpenDataSource> ParseEmbeddedRegistry() {
 		JsonStaticTables(item, source);
 		JsonFirstValidationPair(item, source);
 		JsonAuth(item, source);
+		JsonHttp(item, source);
 		auto release_value = item.GetMember("release");
 		if (release_value.IsValid() && release_value.IsObject()) {
 			auto latest_value = release_value.GetMember("latest");
@@ -830,11 +971,7 @@ static void OpenDataDuckPingFunction(DataChunk &args, ExpressionState &state, Ve
 static void OpenDataDuckVersionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	result.SetVectorType(VectorType::CONSTANT_VECTOR);
 	auto data = ConstantVector::GetData<string_t>(result);
-#ifdef EXT_VERSION_OPEN_DATA_DUCK
-	data[0] = StringVector::AddString(result, EXT_VERSION_OPEN_DATA_DUCK);
-#else
-	data[0] = StringVector::AddString(result, "dev");
-#endif
+	data[0] = StringVector::AddString(result, OpenDataDuckVersionString());
 }
 
 // Embedded registry contract (issue #31). The JSON is generated at development
@@ -1165,7 +1302,18 @@ static void OpenDataTablesScan(ClientContext &context, TableFunctionInput &data_
 			}
 			continue;
 		}
-		state.discovered = DiscoverTables(context, source);
+		try {
+			state.discovered = DiscoverTables(context, source);
+		} catch (InvalidInputException &ex) {
+			// A source whose reader extension cannot be installed here (offline, no
+			// httpfs build for this DuckDB) must not abort the whole catalog scan.
+			// List its registry-declared tables instead; querying one still raises
+			// the install error at bind time.
+			if (!IsSourceExtensionError(ErrorData(ex).RawMessage())) {
+				throw;
+			}
+			state.discovered = StaticCatalogTables(source);
+		}
 		state.current_release = state.discovered.release;
 	}
 }

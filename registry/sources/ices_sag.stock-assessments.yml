@@ -1,0 +1,182 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ices_sag.stock-assessments
+name: ICES Stock Assessment Graphs (SAG) - North-East Atlantic and Baltic fish-stock assessments (stock list, SSB, F, recruitment, catches)
+status: candidate
+source_type: other
+authority: International Council for the Exploration of the Sea (ICES), Copenhagen, Denmark
+license_url: https://www.ices.dk/data/guidelines-and-policy/Pages/ICES-data-policy.aspx
+attribution: 'ICES Stock Assessment Database. <Year>. ICES, Copenhagen, Denmark. https://standardgraphs.ices.dk. Accessed <date>. Public ICES data are licensed CC BY 4.0; also cite the stock advice DOI from LinkToAdvice when one exists.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: stock_list_2024
+  ref: odd.ices_sag.latest.stock_list_2024
+  rows_estimate: 198
+  rows_as_of: '2026-12-16'
+  rows_basis: sample
+  description: ICES SAG StockList web service for assessment year 2024. One row is one ICES stock assessment record (assessment key) published for 2024, with stock label, species, purpose, model and advice DOI link; 190 distinct stock labels across 64 species.
+  columns_hint:
+    AssessmentKey: SAG assessment key typed BIGINT; pass it to the SummaryTable web service to get the yearly SSB/F/recruitment/catch series.
+    StockKeyLabel: ICES stock code such as cod.27.46a7d20 (species code, ICES area, subdivisions).
+    StockDescription: Plain-language stock name and area.
+    SpeciesName: Scientific species name such as Gadus morhua.
+    AssessmentYear: Assessment year typed BIGINT; always 2024 in this facade.
+    Purpose: Assessment purpose such as Advice, Replaced or Benchmark; filter Purpose = 'Advice' for the current assessment.
+    Status: Publication status padded with spaces (for example ' Published '); use trim(Status).
+    ModelType: Assessment model family; free text.
+    ModelName: Assessment model name such as SAM, a4a or SS3; free text.
+    LinkToAdvice: Advice DOI or URL on ices.dk; NULL when no advice is linked.
+    ModifiedDate: Last modification timestamp of the assessment record typed TIMESTAMP.
+  ask_for:
+  - assessment year (the facade pins 2024)
+  - species name or ICES stock label such as cod.27.46a7d20
+  - purpose (normally Advice)
+  warnings:
+  - The facade is a fixed sample of the StockList web service for assessment year 2024; other years need a direct read of https://sag.ices.dk/SAG_API/api/StockList?year=<YYYY> until ODD supports parameterized table inputs.
+  - One stock can have several assessments in one year (for example her.27.3a47d has a Replaced and an Advice record); filter Purpose = 'Advice' for the current one.
+  - Status values carry leading and trailing spaces; compare with trim(Status).
+  - ICES can add, replace or republish 2024 assessments, so row counts and assessment keys can change.
+  - The API answers HEAD with HTTP 405; DuckDB httpfs falls back to GET and reads the JSON.
+  - "Smoke sample: 198 rows, 190 stock labels, 64 species and 193 Advice records on 2026-12-16."
+  validations:
+  - id: odd.ices_sag.latest.stock_list_2024
+    description: Compare the first five 2024 cod Advice assessments through direct httpfs read_json_auto and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT AssessmentKey, StockKeyLabel, SpeciesName, AssessmentYear, Purpose, trim(Status) AS status
+      FROM read_json_auto('https://sag.ices.dk/SAG_API/api/StockList?year=2024')
+      WHERE StockKeyLabel LIKE 'cod.%' AND Purpose = 'Advice'
+      ORDER BY AssessmentKey
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT AssessmentKey, StockKeyLabel, SpeciesName, AssessmentYear, Purpose, trim(Status) AS status
+      FROM odd.ices_sag.latest.stock_list_2024
+      WHERE StockKeyLabel LIKE 'cod.%' AND Purpose = 'Advice'
+      ORDER BY AssessmentKey
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - AssessmentKey
+    limit: 5
+- id: summary_table_sample
+  ref: odd.ices_sag.latest.summary_table_sample
+  rows_estimate: 42
+  rows_as_of: '2026-12-16'
+  rows_basis: sample
+  description: ICES SAG SummaryTable web service for one fixed assessment (assessmentKey 18515, sandeel area 1r san.sa.1r, 2024 Advice assessment), flattened from the Lines array. One row is one year (1983-2024) of that stock's assessment output with SSB, fishing mortality, recruitment and catch estimates plus the header units and definitions.
+  columns_hint:
+    FishStock: ICES stock label of the assessment, san.sa.1r in this sample.
+    AssessmentKey: SAG assessment key typed BIGINT; 18515 in this sample.
+    AssessmentYear: Year the assessment was made typed BIGINT.
+    Purpose: Assessment purpose such as Advice.
+    Units: Catch and landings units such as tonnes.
+    StockSizeDescription: What the SSB column measures, for example SSB or a biomass index.
+    StockSizeUnits: Units of SSB, Low_SSB and High_SSB, for example tonnes.
+    FishingPressureDescription: What the F column measures, for example F or harvest rate.
+    FishingPressureUnits: Units of F when published; often NULL. Typed VARCHAR.
+    RecruitmentAge: Age in years at which recruitment is counted typed BIGINT.
+    FAge: Age range over which F is averaged, for example 1-2.
+    Year: Calendar year of the row typed BIGINT.
+    Recruitment: Recruitment estimate typed DOUBLE, in thousands or numbers depending on the stock.
+    Low_Recruitment: Lower confidence bound of Recruitment typed DOUBLE.
+    High_Recruitment: Upper confidence bound of Recruitment typed DOUBLE.
+    SSB: Spawning-stock biomass (or the stock-size indicator named in StockSizeDescription) typed DOUBLE.
+    Low_SSB: Lower confidence bound of SSB typed DOUBLE.
+    High_SSB: Upper confidence bound of SSB typed DOUBLE.
+    F: Fishing mortality (or the pressure indicator named in FishingPressureDescription) typed DOUBLE.
+    Low_F: Lower confidence bound of F typed DOUBLE.
+    High_F: Upper confidence bound of F typed DOUBLE.
+    Catches: Total catch typed DOUBLE in Units.
+    Landings: Landings typed DOUBLE in Units; NULL for stocks that report only catches.
+    Discards: Discards typed DOUBLE in Units; often NULL.
+    TBiomass: Total biomass typed DOUBLE; often NULL.
+  ask_for:
+  - stock label, then the assessment key from odd.ices_sag.latest.stock_list_2024 (Purpose = 'Advice')
+  - year range
+  - indicator (SSB, F, recruitment, catches)
+  warnings:
+  - The facade is a fixed one-stock sample (assessmentKey 18515, san.sa.1r 2024); other stocks need a direct read of https://sag.ices.dk/SAG_API/api/SummaryTable?assessmentKey=<key> with unnest(Lines) until ODD supports parameterized table inputs.
+  - Units and definitions vary by stock (tonnes vs thousands, SSB vs biomass index, F vs harvest rate); always carry StockSizeDescription, StockSizeUnits and FishingPressureDescription and do not compare raw values across stocks.
+  - The final assessment year often has projected or intermediate values (for example SSB without F); check NULLs before computing trends.
+  - The upstream Lines array also has Custom1..Custom20 and other mostly-NULL columns; the facade keeps the standard SSB, F, recruitment and catch fields only.
+  - The API answers HEAD with HTTP 405; DuckDB httpfs falls back to GET and reads the JSON.
+  - "Smoke sample: 42 rows for 1983-2024; 2023 SSB 159,384 tonnes, F 0.26, catches 88,581 tonnes."
+  validations:
+  - id: odd.ices_sag.latest.summary_table_sample
+    description: Compare five years (2019-2023) of the san.sa.1r 2024 assessment through direct httpfs read_json_auto with unnest(Lines) and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT FishStock, AssessmentYear, l.Year AS year, l.SSB AS ssb, l.F AS f, l.Recruitment AS recruitment, l.Catches AS catches
+      FROM (
+        SELECT FishStock, AssessmentYear, unnest(Lines) AS l
+        FROM read_json_auto('https://sag.ices.dk/SAG_API/api/SummaryTable?assessmentKey=18515')
+      )
+      WHERE l.Year BETWEEN 2019 AND 2023
+      ORDER BY year
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT FishStock, AssessmentYear, Year AS year, SSB AS ssb, F AS f, Recruitment AS recruitment, Catches AS catches
+      FROM odd.ices_sag.latest.summary_table_sample
+      WHERE Year BETWEEN 2019 AND 2023
+      ORDER BY year
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - year
+    limit: 5
+release:
+  latest:
+    method: static-json-api-sample
+    url: https://sag.ices.dk/SAG_API/api/StockList?year=2024
+discovery:
+  namespace: odd.ices_sag.latest
+  discover_sql: |
+    SELECT 'stock_list_2024' AS name,
+           'read_json_auto' AS reader,
+           'https://sag.ices.dk/SAG_API/api/StockList?year=2024' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'summary_table_sample' AS name,
+           'sql' AS reader,
+           'SELECT FishStock,
+                   AssessmentKey,
+                   AssessmentYear,
+                   Purpose,
+                   Units,
+                   StockSizeDescription,
+                   StockSizeUnits,
+                   FishingPressureDescription,
+                   CAST(FishingPressureUnits AS VARCHAR) AS FishingPressureUnits,
+                   RecruitmentAge,
+                   FAge,
+                   l.Year AS Year,
+                   CAST(l.Recruitment AS DOUBLE) AS Recruitment,
+                   CAST(l.Low_Recruitment AS DOUBLE) AS Low_Recruitment,
+                   CAST(l.High_Recruitment AS DOUBLE) AS High_Recruitment,
+                   CAST(l.SSB AS DOUBLE) AS SSB,
+                   CAST(l.Low_SSB AS DOUBLE) AS Low_SSB,
+                   CAST(l.High_SSB AS DOUBLE) AS High_SSB,
+                   CAST(l.F AS DOUBLE) AS F,
+                   CAST(l.Low_F AS DOUBLE) AS Low_F,
+                   CAST(l.High_F AS DOUBLE) AS High_F,
+                   CAST(l.Catches AS DOUBLE) AS Catches,
+                   CAST(l.Landings AS DOUBLE) AS Landings,
+                   CAST(l.Discards AS DOUBLE) AS Discards,
+                   CAST(l.TBiomass AS DOUBLE) AS TBiomass
+            FROM (
+              SELECT *, unnest(Lines) AS l
+              FROM read_json_auto(''https://sag.ices.dk/SAG_API/api/SummaryTable?assessmentKey=18515'')
+            )' AS path,
+           NULL AS layer,
+           NULL AS reader_options

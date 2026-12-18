@@ -1,0 +1,153 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: snic.crime
+name: Argentina SNIC police-reported crime statistics - annual crimes and victims by SNIC crime code for every department and province, 2000-2025
+status: candidate
+source_type: other
+authority: Ministerio de Seguridad Nacional, República Argentina - Dirección Nacional de Estadística Criminal, Sistema Nacional de Información Criminal (SNIC, Ley 25.266), the national system for police-reported crime statistics; published on datos.gob.ar
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Fuente: Ministerio de Seguridad Nacional, Sistema Nacional de Información Criminal (SNIC). Licencia CC BY 4.0. Changes: ODD parses decimal-comma rates to DOUBLE and reads empty and NA cells as NULL."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: departments_annual
+  ref: odd.snic.x2025.departments_annual
+  rows_estimate: 569880
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: "Argentine police-reported crime by department from SNIC, file snic-departamentos-anual.csv. One row is one year x departamento (partido/comuna, 5-digit INDEC code) x SNIC crime code, with the number of incidents (hechos), victims by sex, and rates per 100,000 inhabitants. 569,880 rows, 2000-2025, 557 department codes including one 'Departamento sin determinar' (PP999) per province, 72 crime codes."
+  columns_hint:
+    anio: "Calendar year as INTEGER, 2000-2025."
+    provincia_id: "2-digit INDEC province code as VARCHAR, for example '02' (Ciudad Autónoma de Buenos Aires), '06' (Buenos Aires), '14' (Córdoba)."
+    provincia_nombre: "Province name in Spanish."
+    departamento_id: "5-digit INDEC department code as VARCHAR, for example '02001' (Comuna 1); 'PP999' is the per-province bucket for incidents with unknown department."
+    departamento_nombre: "Department name in Spanish; NULL for a few non-standard codes such as '2699926' (Chubut, 2023-2025)."
+    codigo_delito_snic_id: "SNIC crime code as VARCHAR: '1' Homicidios dolosos, '10' violaciones, '15' Robos, '19' Hurtos, '31' Suicidios; sub-codes like '21_4' (online fraud) or '28_6' (simple drug possession)."
+    codigo_delito_snic_nombre: "SNIC crime code name in Spanish."
+    cantidad_hechos: "Number of police-reported incidents (BIGINT)."
+    cantidad_victimas: "Number of victims (BIGINT); NULL for crime codes without victim counts."
+    cantidad_victimas_masc: "Male victims (BIGINT); NULL where not applicable."
+    cantidad_victimas_fem: "Female victims (BIGINT); NULL where not applicable."
+    cantidad_victimas_sd: "Victims with sex not recorded (sin dato, BIGINT); NULL where not applicable."
+    tasa_hechos: "Incidents per 100,000 inhabitants (DOUBLE); NULL for PP999 and other rows without population."
+    tasa_victimas: "Victims per 100,000 inhabitants (DOUBLE)."
+    tasa_victimas_fem: "Female victims per 100,000 female inhabitants (DOUBLE)."
+    tasa_victimas_masc: "Male victims per 100,000 male inhabitants (DOUBLE)."
+  ask_for:
+  - province and/or department (name or INDEC code)
+  - SNIC crime code(s) or crime name
+  - year range
+  - counts or rates per 100,000
+  warnings:
+  - "Keep provincia_id and departamento_id as VARCHAR; the leading zero is part of the INDEC code ('02001'). Never cast them to numbers."
+  - "Each province has a 'Departamento sin determinar' row set (departamento_id PP999, 25,385 rows) for incidents whose department is unknown. Include it when summing departments to a province total; it has no rates."
+  - "Crime codes change over time. Parent codes 11, 14, 21 and 22 stop after 2022 and parent 28 after 2016, replaced by sub-codes (11_1-11_5, 14_1-14_3, 21_1-21_7, 22_1-22_7 from 2023, 28_1-28_10 from 2017). Compare long series on stable codes (1-10, 12, 13, 15-20, 23-27, 29-31) or add up the sub-codes yourself."
+  - "Victim counts and victim rates are only filled for crimes against persons; other codes have NULL victims. Rates are NULL where there is no population base."
+  - "The national CKAN record says 'desde 2014', but the file carries 2000-2025; years before 2014 are older back-cast series with fewer department codes (16,461 rows a year before 2010 versus 36,300 in 2025)."
+  - "Overlap: provinces_annual has the same counts at province grain plus parent totals for recoded crimes. Department totals add up to province totals for every code present in both files (for example 1,737 intentional homicides in 2024)."
+  - "Each query downloads the whole 70 MB CSV (about 10-30 s); filter on anio, provincia_id and codigo_delito_snic_id early."
+  - "The file is overwritten in place on each annual SNIC release (no versioned URL); this release is pinned to x2025 and validations need a refresh when 2026 data lands."
+  validations:
+  - id: odd.snic.x2025.departments_annual
+    description: Compare intentional homicides (SNIC code 1) in Comuna 1 of Buenos Aires City for 2020-2025 through a direct read_csv and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT anio, departamento_id, departamento_nombre, cantidad_hechos, cantidad_victimas
+      FROM (SELECT * FROM read_csv('https://cloud-snic.minseg.gob.ar/Bases/SNIC/snic-departamentos-anual.csv', delim = ';', header = true, decimal_separator = ',', nullstr = ['NA', ''], columns = {'anio': 'INTEGER', 'provincia_id': 'VARCHAR', 'provincia_nombre': 'VARCHAR', 'departamento_id': 'VARCHAR', 'departamento_nombre': 'VARCHAR', 'codigo_delito_snic_id': 'VARCHAR', 'codigo_delito_snic_nombre': 'VARCHAR', 'cantidad_hechos': 'BIGINT', 'cantidad_victimas': 'BIGINT', 'cantidad_victimas_masc': 'BIGINT', 'cantidad_victimas_fem': 'BIGINT', 'cantidad_victimas_sd': 'BIGINT', 'tasa_hechos': 'DOUBLE', 'tasa_victimas': 'DOUBLE', 'tasa_victimas_fem': 'DOUBLE', 'tasa_victimas_masc': 'DOUBLE'}))
+      WHERE codigo_delito_snic_id = '1' AND departamento_id = '02001' AND anio BETWEEN 2020 AND 2025
+      ORDER BY anio
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT anio, departamento_id, departamento_nombre, cantidad_hechos, cantidad_victimas
+      FROM odd.snic.x2025.departments_annual
+      WHERE codigo_delito_snic_id = '1' AND departamento_id = '02001' AND anio BETWEEN 2020 AND 2025
+      ORDER BY anio
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - anio
+    limit: 6
+- id: provinces_annual
+  ref: odd.snic.x2025.provinces_annual
+  rows_estimate: 26528
+  rows_as_of: '2026-12-16'
+  rows_basis: full
+  description: "Argentine police-reported crime by province from SNIC, file snic-provincias.csv. One row is one province x year x SNIC crime code, with the number of incidents (hechos), victims by sex, and rates per 100,000 inhabitants. 26,528 rows, 24 provinces (including Ciudad Autónoma de Buenos Aires), 2000-2025, 72 crime codes."
+  columns_hint:
+    provincia_id: "2-digit INDEC province code as VARCHAR, for example '02' (Ciudad Autónoma de Buenos Aires), '06' (Buenos Aires), '94' (Tierra del Fuego)."
+    provincia_nombre: "Province name in Spanish."
+    anio: "Calendar year as INTEGER, 2000-2025."
+    codigo_delito_snic_id: "SNIC crime code as VARCHAR: '1' Homicidios dolosos, '10' violaciones, '15' Robos, '19' Hurtos, '31' Suicidios; sub-codes like '21_4' (online fraud) or '28_6' (simple drug possession)."
+    codigo_delito_snic_nombre: "SNIC crime code name in Spanish."
+    cantidad_hechos: "Number of police-reported incidents (BIGINT)."
+    cantidad_victimas: "Number of victims (BIGINT); NULL for crime codes without victim counts."
+    cantidad_victimas_masc: "Male victims (BIGINT); NULL where not applicable."
+    cantidad_victimas_fem: "Female victims (BIGINT); NULL where not applicable."
+    cantidad_victimas_sd: "Victims with sex not recorded (sin dato, BIGINT); NULL where not applicable."
+    tasa_hechos: "Incidents per 100,000 inhabitants (DOUBLE)."
+    tasa_victimas: "Victims per 100,000 inhabitants (DOUBLE)."
+    tasa_victimas_masc: "Male victims per 100,000 male inhabitants (DOUBLE)."
+    tasa_victimas_fem: "Female victims per 100,000 female inhabitants (DOUBLE)."
+  ask_for:
+  - province (name or INDEC code)
+  - SNIC crime code(s) or crime name
+  - year range
+  - counts or rates per 100,000
+  warnings:
+  - "Keep provincia_id as VARCHAR; the leading zero is part of the INDEC code ('02', '06')."
+  - "Do not sum every crime code for a year: this file keeps the parent codes 11, 14, 21, 22 and 28 for all years and also carries their sub-codes (11_1-11_5, 14_1-14_3, 21_1-21_7, 22_1-22_7 from 2023, 28_1-28_10 from 2017), so parents and sub-codes double count. Sum codes without an underscore for an all-crime total."
+  - "Victim counts and victim rates are only filled for crimes against persons; other codes have NULL victims."
+  - "The source file is Latin-1 and its empty victim cells are read as NULL; the facade handles both."
+  - "Overlap: departments_annual has the same counts by department. Prefer this table for province trends of recoded crimes (parent totals continue after 2022)."
+  - "The file is overwritten in place on each annual SNIC release (no versioned URL); this release is pinned to x2025 and validations need a refresh when 2026 data lands."
+  validations:
+  - id: odd.snic.x2025.provinces_annual
+    description: Compare the five provinces with the most intentional homicides (SNIC code 1) in 2024 through a direct read_csv and the ODD facade.
+    release: x2025
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT provincia_id, provincia_nombre, cantidad_hechos, cantidad_victimas, cantidad_victimas_fem, tasa_hechos
+      FROM (SELECT * FROM read_csv('https://cloud-snic.minseg.gob.ar/Bases/SNIC/snic-provincias.csv', delim = ';', header = true, encoding = 'latin-1', decimal_separator = ',', nullstr = ['NA', ''], columns = {'provincia_id': 'VARCHAR', 'provincia_nombre': 'VARCHAR', 'anio': 'INTEGER', 'codigo_delito_snic_id': 'VARCHAR', 'codigo_delito_snic_nombre': 'VARCHAR', 'cantidad_hechos': 'BIGINT', 'cantidad_victimas': 'BIGINT', 'cantidad_victimas_masc': 'BIGINT', 'cantidad_victimas_fem': 'BIGINT', 'cantidad_victimas_sd': 'BIGINT', 'tasa_hechos': 'DOUBLE', 'tasa_victimas': 'DOUBLE', 'tasa_victimas_masc': 'DOUBLE', 'tasa_victimas_fem': 'DOUBLE'}))
+      WHERE codigo_delito_snic_id = '1' AND anio = 2024
+      ORDER BY cantidad_hechos DESC, provincia_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT provincia_id, provincia_nombre, cantidad_hechos, cantidad_victimas, cantidad_victimas_fem, tasa_hechos
+      FROM odd.snic.x2025.provinces_annual
+      WHERE codigo_delito_snic_id = '1' AND anio = 2024
+      ORDER BY cantidad_hechos DESC, provincia_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - cantidad_hechos DESC
+    - provincia_id
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://cloud-snic.minseg.gob.ar/Bases/SNIC/snic-departamentos-anual.csv
+    source_release: "2025"
+discovery:
+  namespace: odd.snic.x2025
+  # Semicolon CSVs with decimal-comma rates and NA/empty nulls (the province
+  # file is also Latin-1). decimal_separator is not an allowed read_csv reader
+  # option, so both tables use the source-controlled SQL reader. Native
+  # validation rejects any semicolon, hence delim = chr(59). Empty cells must
+  # be in nullstr: a TRY_CAST over VARCHAR columns gets pushed into the CSV
+  # reader and fails on '' anyway.
+  discover_sql: |
+    SELECT 'departments_annual' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_csv(''https://cloud-snic.minseg.gob.ar/Bases/SNIC/snic-departamentos-anual.csv'', delim = chr(59), header = true, decimal_separator = '','', nullstr = [''NA'', ''''], columns = {''anio'': ''INTEGER'', ''provincia_id'': ''VARCHAR'', ''provincia_nombre'': ''VARCHAR'', ''departamento_id'': ''VARCHAR'', ''departamento_nombre'': ''VARCHAR'', ''codigo_delito_snic_id'': ''VARCHAR'', ''codigo_delito_snic_nombre'': ''VARCHAR'', ''cantidad_hechos'': ''BIGINT'', ''cantidad_victimas'': ''BIGINT'', ''cantidad_victimas_masc'': ''BIGINT'', ''cantidad_victimas_fem'': ''BIGINT'', ''cantidad_victimas_sd'': ''BIGINT'', ''tasa_hechos'': ''DOUBLE'', ''tasa_victimas'': ''DOUBLE'', ''tasa_victimas_fem'': ''DOUBLE'', ''tasa_victimas_masc'': ''DOUBLE''})' AS path
+    UNION ALL
+    SELECT 'provinces_annual',
+           'sql',
+           'SELECT * FROM read_csv(''https://cloud-snic.minseg.gob.ar/Bases/SNIC/snic-provincias.csv'', delim = chr(59), header = true, encoding = ''latin-1'', decimal_separator = '','', nullstr = [''NA'', ''''], columns = {''provincia_id'': ''VARCHAR'', ''provincia_nombre'': ''VARCHAR'', ''anio'': ''INTEGER'', ''codigo_delito_snic_id'': ''VARCHAR'', ''codigo_delito_snic_nombre'': ''VARCHAR'', ''cantidad_hechos'': ''BIGINT'', ''cantidad_victimas'': ''BIGINT'', ''cantidad_victimas_masc'': ''BIGINT'', ''cantidad_victimas_fem'': ''BIGINT'', ''cantidad_victimas_sd'': ''BIGINT'', ''tasa_hechos'': ''DOUBLE'', ''tasa_victimas'': ''DOUBLE'', ''tasa_victimas_masc'': ''DOUBLE'', ''tasa_victimas_fem'': ''DOUBLE''})';

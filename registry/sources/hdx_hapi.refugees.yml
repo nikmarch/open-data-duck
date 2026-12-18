@@ -1,0 +1,99 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: hdx_hapi.refugees
+name: OCHA HDX HAPI Affected People - Refugees and Persons of Concern (UNHCR, 2025-2029 block)
+status: candidate
+source_type: ckan
+authority: UN OCHA Centre for Humanitarian Data - HDX Humanitarian API (HDX HAPI); upstream figures from UNHCR, the UN Refugee Agency (Refugee Population Statistics Database)
+license_url: https://creativecommons.org/licenses/by/4.0/legalcode
+attribution: "UNHCR, the UN Refugee Agency, via HDX HAPI (https://data.humdata.org/dataset/hdx-hapi-refugees), CC BY. HDX terms: https://data.humdata.org/faqs/terms"
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: refugees
+  ref: odd.hdx_hapi.x2025.refugees
+  description: UNHCR end-of-year forcibly displaced and stateless population stocks from the HDX HAPI 2025-2029 block (hdx_hapi_refugees_global_2025_2029.csv, 130,897 rows for 2025). One row is one people count for one year x country of origin x country of asylum x population group x gender x age range.
+  columns_hint:
+    origin_location_code: "ISO3 country of origin, for example UKR or SYR."
+    origin_has_hrp: "Y when the origin country has a Humanitarian Response Plan in this year."
+    origin_in_gho: "Y when the origin country is part of the Global Humanitarian Overview."
+    asylum_location_code: "ISO3 country of asylum (host country), for example DEU or POL."
+    asylum_has_hrp: "Y when the asylum country has a Humanitarian Response Plan in this year."
+    asylum_in_gho: "Y when the asylum country is part of the Global Humanitarian Overview."
+    population_group: "REF refugees, ASY asylum-seekers, OOC others of concern, OIP other people in need of international protection, STA stateless, HST host community."
+    gender: "f, m, or all (all is the total of the f and m rows)."
+    age_range: "0-4, 5-11, 12-17, 18-59, 60+, or all (all is the total of the age bands)."
+    min_age: "Lower bound of age_range (BIGINT); NULL for all."
+    max_age: "Upper bound of age_range (BIGINT); NULL for 60+ and all."
+    population: "Number of people at the end of the year (BIGINT)."
+    reference_period_start: "Start of the calendar year (DATE)."
+    reference_period_end: "End of the calendar year (DATE)."
+    dataset_hdx_id: "HDX dataset id of the upstream dataset."
+    resource_hdx_id: "HDX resource id of the upstream resource."
+    warning: "HAPI data-quality warning; rows with a warning are still usable."
+    error: "HAPI data-quality error; non-NULL rows (UNHCR pseudo-codes STA, TIB, UKN) are excluded from the HAPI API and should be filtered out."
+  ask_for:
+  - year (reference_period_start)
+  - origin and/or asylum country (ISO3)
+  - population_group (REF, ASY, OOC, OIP, STA, HST)
+  - whether a gender or age breakdown is needed, otherwise gender = 'all' AND age_range = 'all'
+  warnings:
+  - "Never sum across gender or age_range without excluding the 'all' rows; the 'all' rows are totals of the breakdown rows."
+  - "Filter error IS NULL: 3,276 rows in 2025 use UNHCR pseudo-codes (STA stateless or unknown origin, TIB Tibetan, UKN unknown) that do not match ISO3, and HAPI drops them from its API."
+  - "Do not sum across population_group; REF, ASY, OOC, OIP, and STA are different populations, and HST is the host community, not displaced people."
+  - "Figures are end-of-year stocks, not flows. Returnees and IDPs are separate HDX HAPI datasets."
+  - "The facade is pinned to the 2025-2029 HDX resource (about 17 MB, 2025 only so far); new years are appended to the same file, so filter on reference_period_start. Years 2001-2024 live in five other 5-year HDX resources that are not exposed here yet, and 2030-2034 will need a registry refresh."
+  - "Overlaps unhcr.population-statistics (UNHCR Refugee Data Finder API sample). Prefer this table for full origin x asylum stocks with gender and age; it uses the same UNHCR figures."
+  - "The HDX download URL 302-redirects to a short-lived signed S3 URL; DuckDB follows the redirect on every read. Do not store the signed S3 URL."
+  validations:
+  - id: odd.hdx_hapi.x2025.refugees
+    description: Compare 2025 Ukrainian refugees and asylum-seekers in Germany and Poland through the direct HDX CSV reader and the ODD facade.
+    release: x2025
+    source_release: "2025-2029"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT origin_location_code, asylum_location_code, population_group, population
+      FROM read_csv('https://data.humdata.org/dataset/40fe624f-bd3e-4a25-b26c-e1528ca98d93/resource/d0ae9010-50bd-4ee1-9dd4-076636451882/download/hdx_hapi_refugees_global_2025_2029.csv',
+                    header = true,
+                    columns = {'origin_location_code': 'VARCHAR', 'origin_has_hrp': 'VARCHAR', 'origin_in_gho': 'VARCHAR',
+                               'asylum_location_code': 'VARCHAR', 'asylum_has_hrp': 'VARCHAR', 'asylum_in_gho': 'VARCHAR',
+                               'population_group': 'VARCHAR', 'gender': 'VARCHAR', 'age_range': 'VARCHAR',
+                               'min_age': 'BIGINT', 'max_age': 'BIGINT', 'population': 'BIGINT',
+                               'reference_period_start': 'DATE', 'reference_period_end': 'DATE',
+                               'dataset_hdx_id': 'VARCHAR', 'resource_hdx_id': 'VARCHAR', 'warning': 'VARCHAR',
+                               'error': 'VARCHAR'})
+      WHERE origin_location_code = 'UKR' AND asylum_location_code IN ('DEU', 'POL')
+        AND reference_period_start = DATE '2025-01-01'
+        AND gender = 'all' AND age_range = 'all' AND error IS NULL
+      ORDER BY origin_location_code, asylum_location_code, population_group
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT origin_location_code, asylum_location_code, population_group, population
+      FROM odd.hdx_hapi.x2025.refugees
+      WHERE origin_location_code = 'UKR' AND asylum_location_code IN ('DEU', 'POL')
+        AND reference_period_start = DATE '2025-01-01'
+        AND gender = 'all' AND age_range = 'all' AND error IS NULL
+      ORDER BY origin_location_code, asylum_location_code, population_group
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - origin_location_code
+    - asylum_location_code
+    - population_group
+    limit: 10
+release:
+  latest:
+    method: static-url
+    url: https://data.humdata.org/dataset/40fe624f-bd3e-4a25-b26c-e1528ca98d93/resource/d0ae9010-50bd-4ee1-9dd4-076636451882/download/hdx_hapi_refugees_global_2025_2029.csv
+    source_release: "2025-2029"
+discovery:
+  namespace: odd.hdx_hapi.x2025
+  discover_sql: |
+    SELECT 'refugees' AS name,
+           'read_csv' AS reader,
+           'https://data.humdata.org/dataset/40fe624f-bd3e-4a25-b26c-e1528ca98d93/resource/d0ae9010-50bd-4ee1-9dd4-076636451882/download/hdx_hapi_refugees_global_2025_2029.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"origin_location_code":"VARCHAR","origin_has_hrp":"VARCHAR","origin_in_gho":"VARCHAR","asylum_location_code":"VARCHAR","asylum_has_hrp":"VARCHAR","asylum_in_gho":"VARCHAR","population_group":"VARCHAR","gender":"VARCHAR","age_range":"VARCHAR","min_age":"BIGINT","max_age":"BIGINT","population":"BIGINT","reference_period_start":"DATE","reference_period_end":"DATE","dataset_hdx_id":"VARCHAR","resource_hdx_id":"VARCHAR","warning":"VARCHAR","error":"VARCHAR"}}' AS reader_options;

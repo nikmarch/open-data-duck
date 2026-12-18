@@ -1,0 +1,99 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.field-crops
+name: Statistics Canada principal field crops - areas, yield, production, farm price and farm value (Table 32-10-0359-01)
+status: candidate
+source_type: other
+authority: Statistics Canada (Statistique Canada), Agriculture Division, Government of Canada
+license_url: https://www.statcan.gc.ca/en/reference/licence
+attribution: "Source: Statistics Canada, Table 32-10-0359-01 Estimated areas, yield, production, average farm price and total farm value of principal field crops, in metric and imperial units. DOI: https://doi.org/10.25318/3210035901-eng. Reproduced and distributed on an 'as is' basis with the permission of Statistics Canada."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: principal_field_crops
+  ref: odd.statcan.latest.principal_field_crops
+  description: Statistics Canada Table 32-10-0359-01 annual principal field crop estimates, read from the official full-table CSV ZIP. One row is one reference year x one geography (Canada, a province, or a regional aggregate) x one harvest-disposition measure (seeded or harvested area, average yield, production, average farm price, or total farm value, each in metric or imperial units) x one of 49 crop types, with the value, the StatCan vector id and coordinate, and status/symbol/terminated flags. About 393,000 rows from 1908 to the current forecast year.
+  columns_hint:
+    REF_DATE: Reference crop year as an INTEGER such as 2024; the table starts at 1908 and the newest year can be a forecast.
+    GEO: Geography name; Canada, the ten provinces, and the regional aggregates Maritime provinces, Prairie provinces, East, and West.
+    DGUID: Statistics Canada dissemination geography unique identifier for the GEO member, for example 2021A000011124 for Canada.
+    Harvest disposition: Measure dimension such as Seeded area (hectares), Harvested area (acres), Average yield (kilograms per hectare), Production (metric tonnes), Average farm price (dollars per tonne), or Total farm value (dollars); the column name contains spaces and must be double-quoted in SQL.
+    Type of crop: Crop dimension such as Wheat, all, Canola (rapeseed), Barley, Oats, or Corn for grain; the column name contains spaces and must be double-quoted in SQL.
+    UOM: Unit of measure label such as Hectares, Acres, Metric tonnes, Bushels, or Dollars per tonne.
+    UOM_ID: Statistics Canada numeric unit-of-measure identifier.
+    SCALAR_FACTOR: Scalar factor label; units for most measures but thousands for Production (bushels), some Tons series, and Total farm value (dollars), so multiply VALUE by 1000 when it says thousands.
+    SCALAR_ID: Statistics Canada numeric scalar factor identifier.
+    VECTOR: Statistics Canada vector id such as v114995749 for Canada Wheat, all production in metric tonnes; the stable time-series key.
+    COORDINATE: Dotted member coordinate such as 1.19.1 (geography.disposition.crop), kept as VARCHAR because 1.1.10 and 1.1.1 are different members.
+    VALUE: Observation value as DOUBLE in the UOM and SCALAR_FACTOR of the row; null when unavailable, suppressed, or too unreliable to publish.
+    STATUS: Statistics Canada status flag such as .. (not available), F (too unreliable), x (suppressed for confidentiality), or empty.
+    SYMBOL: Statistics Canada symbol flag such as r (revised) or empty.
+    TERMINATED: t when the series is terminated and no longer updated, otherwise empty; kept as VARCHAR.
+    DECIMALS: Number of decimals published for VALUE.
+  ask_for:
+  - crop type such as Wheat, all, Canola (rapeseed), or Barley
+  - geography such as Canada or a province
+  - measure and unit system (metric or imperial) for "Harvest disposition"
+  - reference-year range
+  - whether the newest forecast year should be included
+  - limit
+  warnings:
+  - Statistics Canada full-table downloads are ZIP archives containing one CSV per table; ODD uses DuckDB community zipfs behind the facade to read 32100359.csv from 32100359-eng.zip (about 5 MB, fetched whole on every query).
+  - Every measure exists in both a metric and an imperial variant (for example Seeded area (hectares) and Seeded area (acres)); always filter "Harvest disposition" to one unit system or totals are double-counted.
+  - SCALAR_FACTOR is thousands for some measures such as Production (bushels) and Total farm value (dollars); 1320530 bushels with SCALAR_FACTOR thousands means about 1.32 billion bushels.
+  - GEO mixes Canada, provinces, and regional aggregates (Maritime provinces, Prairie provinces, East, West); do not sum all GEO values or provinces are counted more than once.
+  - The column names "Harvest disposition" and "Type of crop" contain spaces and must be double-quoted.
+  - The newest REF_DATE can be a forecast and recent years are revised (SYMBOL r) with each field-crop release several times a year; run direct and ODD comparisons in the same session and pin historical years for stable checks.
+  - COORDINATE and TERMINATED are pinned to VARCHAR because autodetection turns TERMINATED into BOOLEAN and could merge coordinates such as 1.1.10 and 1.1.1.
+  - "Overlap: statcan.full-table-csv uses the same StatCan full-table reader for CPI; usda.nass.quickstats covers US crops and FAOSTAT covers country-level crops worldwide; prefer this source for official Canadian national and provincial field-crop estimates."
+  - Statistics Canada Open Licence allows use, reproduction, publication, distribution and sale with attribution; reproduce the required attribution statement.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  validations:
+  - id: odd.statcan.latest.principal_field_crops
+    description: Compare the 2020 Canada Wheat, all rows for every harvest-disposition measure through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT REF_DATE, GEO, "Harvest disposition" AS disposition, "Type of crop" AS crop, UOM, SCALAR_FACTOR, VECTOR, VALUE
+      FROM read_csv(
+        'zip://https://www150.statcan.gc.ca/n1/tbl/csv/32100359-eng.zip/32100359.csv',
+        header = true,
+        columns = {
+          'REF_DATE': 'INTEGER', 'GEO': 'VARCHAR', 'DGUID': 'VARCHAR', 'Harvest disposition': 'VARCHAR', 'Type of crop': 'VARCHAR',
+          'UOM': 'VARCHAR', 'UOM_ID': 'INTEGER', 'SCALAR_FACTOR': 'VARCHAR', 'SCALAR_ID': 'INTEGER', 'VECTOR': 'VARCHAR',
+          'COORDINATE': 'VARCHAR', 'VALUE': 'DOUBLE', 'STATUS': 'VARCHAR', 'SYMBOL': 'VARCHAR', 'TERMINATED': 'VARCHAR', 'DECIMALS': 'INTEGER'
+        }
+      )
+      WHERE GEO = 'Canada' AND "Type of crop" = 'Wheat, all' AND REF_DATE = 2020
+      ORDER BY "Harvest disposition"
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT REF_DATE, GEO, "Harvest disposition" AS disposition, "Type of crop" AS crop, UOM, SCALAR_FACTOR, VECTOR, VALUE
+      FROM odd.statcan.latest.principal_field_crops
+      WHERE GEO = 'Canada' AND "Type of crop" = 'Wheat, all' AND REF_DATE = 2020
+      ORDER BY "Harvest disposition"
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - disposition
+    limit: 20
+release:
+  latest:
+    method: static-zip-member
+    url: https://www150.statcan.gc.ca/n1/tbl/csv/32100359-eng.zip
+discovery:
+  namespace: odd.statcan.latest
+  discover_sql: |
+    SELECT 'principal_field_crops' AS name,
+           'read_csv' AS reader,
+           'zip://https://www150.statcan.gc.ca/n1/tbl/csv/32100359-eng.zip/32100359.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"REF_DATE":"INTEGER","GEO":"VARCHAR","DGUID":"VARCHAR","Harvest disposition":"VARCHAR","Type of crop":"VARCHAR","UOM":"VARCHAR","UOM_ID":"INTEGER","SCALAR_FACTOR":"VARCHAR","SCALAR_ID":"INTEGER","VECTOR":"VARCHAR","COORDINATE":"VARCHAR","VALUE":"DOUBLE","STATUS":"VARCHAR","SYMBOL":"VARCHAR","TERMINATED":"VARCHAR","DECIMALS":"INTEGER"}}' AS reader_options;
