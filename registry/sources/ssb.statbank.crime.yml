@@ -1,0 +1,201 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ssb.statbank.crime
+name: Statistics Norway (SSB) StatBank tables 08484/08485/08486 offences reported to the police by offence type, police district and scene of crime PxWebApi v2 CSV
+status: candidate
+source_type: other
+authority: Statistics Norway (SSB, Statistisk sentralbyrå) — StatBank PxWebApi v2, official statistics "Offences and victims reported to the police" compiled from the police register STRASAK
+license_url: https://www.ssb.no/en/diverse/lisens
+attribution: 'Source: Statistics Norway (SSB), StatBank tables 08484/08485/08486, CC BY 4.0'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: offences_by_type
+  ref: odd.ssb_statbank.latest.offences_by_type
+  description: Offences reported to the police in Norway from SSB StatBank table 08484, read whole as a PxWebApi v2 CSV query. One row is one offence type (SSB LovbruddKrim code, 421 codes across the current and the legacy classification) in one reporting year 1993-2025, with the number of reported offences and the rate per 1,000 population.
+  columns_hint:
+    LovbruddKrim: 'Offence code as VARCHAR. Current classification (2003-2025): 1AAAAA-9ZZZZz = all offences, 1AAAAA-1ZZZZz property theft, 2AAAAA-2ZZZZz other offences for profit, 3AAAAA-3ZZZZz criminal damage, 4AAAAA-4ZZZZz violence and maltreatment, 4ACZZZ murder, 5AAAAA-5ZZZZz sexual offences, 6AAAAA-6ZZZZz drug and alcohol offences, 7AAAAA-7ZZZZz public order and integrity violations, 8AAAAA-8ZZZZz traffic offences, 9AAAAA-9ZZZZz other offences; hyphenated codes are aggregates of the 6-character leaf codes. Legacy classification (1993-2014): 0-999 = all offences, 0 crimes, 1 misdemeanours, 01 and 10-19 legacy offence groups.'
+    Tid: Reporting year as VARCHAR (1993-2025).
+    AnmeldteLovbrudd: Number of offences reported to the police (BIGINT); NULL where the code is not part of the classification in force that year.
+    AnmLovbrPer1000: Reported offences per 1,000 population (DOUBLE); NULL for leaf codes and for years outside the classification in force.
+  ask_for:
+  - offence group (hyphenated aggregate such as 4AAAAA-4ZZZZz) or detailed 6-character offence code such as 4ACZZZ (murder)
+  - whether the current (2003-2025) or the legacy (1993-2014) classification is wanted
+  - year or year range
+  - count (AnmeldteLovbrudd) or rate per 1,000 population (AnmLovbrPer1000)
+  warnings:
+  - 'Two offence classifications share LovbruddKrim: the current one (codes like 1AAAAA-9ZZZZz, populated 2003-2025) and the legacy one (0-999, 0, 1, 01, 10-19, populated 1993-2014). Never sum or compare across them; both carry an all-offences total (1AAAAA-9ZZZZz and 0-999) that overlaps 2003-2014.'
+  - Hyphenated codes are aggregates of the 6-character leaf codes and 1AAAAA-9ZZZZz is the grand total, so summing all rows double counts.
+  - "SSB writes ':' (confidential), '.' (not applicable) and '..' (missing) instead of numbers; the facade reads all three as NULL (nullstr), and without them the BIGINT cast fails."
+  - The year is the reporting year (when the offence was registered by the police), not the year the offence was committed.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - Annual release in June; the newest year appears in the June release of the following year, so max(Tid) shifts once a year. The endpoint sends no HTTP caching headers and takes 2-5 s per read.
+  - 'Smoke sample on 2026-12-18 (DuckDB 2.0.0): 13,893 rows, 421 codes, Tid 1993-2025, 4,404 NULL counts; all offences 2025 = 348,508 (62.3 per 1,000), murder (4ACZZZ) 2025 = 20.'
+  validations:
+  - id: odd.ssb_statbank.latest.offences_by_type
+    description: Compare all offences, murder and sexual offences in 2003, 2015 and 2025 through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT LovbruddKrim, Tid, AnmeldteLovbrudd, AnmLovbrPer1000
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/08484/data?lang=en&outputFormat=csv&valueCodes%5BLovbruddKrim%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=LovbruddKrim,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = [':', '.', '..'],
+        columns = {'LovbruddKrim': 'VARCHAR', 'Tid': 'VARCHAR', 'AnmeldteLovbrudd': 'BIGINT', 'AnmLovbrPer1000': 'DOUBLE'}
+      )
+      WHERE LovbruddKrim IN ('1AAAAA-9ZZZZz', '4ACZZZ', '5AAAAA-5ZZZZz')
+        AND Tid IN ('2003', '2015', '2025')
+      ORDER BY LovbruddKrim, Tid
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT LovbruddKrim, Tid, AnmeldteLovbrudd, AnmLovbrPer1000
+      FROM odd.ssb_statbank.latest.offences_by_type
+      WHERE LovbruddKrim IN ('1AAAAA-9ZZZZz', '4ACZZZ', '5AAAAA-5ZZZZz')
+        AND Tid IN ('2003', '2015', '2025')
+      ORDER BY LovbruddKrim, Tid
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - LovbruddKrim
+    - Tid
+    limit: 9
+- id: offences_by_police_district
+  ref: odd.ssb_statbank.latest.offences_by_police_district
+  description: Offences reported to the police in Norway by police district from SSB StatBank table 08485, read whole as a PxWebApi v2 CSV query. One row is one police district (12 current districts after the 2016 reform plus 27 pre-reform districts) x one offence group (24 codes) x one reporting year 2002-2025, with the number of reported offences and the rate per 1,000 population.
+  columns_hint:
+    Region: 'Police district code as VARCHAR, case-sensitive. Lower-case p01-p12 are the 12 districts after the 2016 police reform (p01 Oslo, p07 West), plus p40 Svalbard, p59 special agencies, p99 unknown and p01-p99 total; populated 2016-2025. Upper-case P01-P27 are the 27 pre-reform districts plus P40, P50, P52, P99 and the P01-P99 total; populated 2002-2015.'
+    LovbruddKrim: 'Offence group as VARCHAR. Current classification (2016-2025): 1AAAAA-9ZZZZz = all offences and nine groups 1AAAAA-1ZZZZz ... 9AAAAA-9ZZZZz; legacy classification (2002-2015): 0-999 all offences, 0 crimes, 1 misdemeanours, 01 and 10-19 legacy groups.'
+    Tid: Reporting year as VARCHAR (2002-2025).
+    AnmeldteLovbrudd: Number of offences reported to the police (BIGINT); NULL where the district or offence group is not in force that year.
+    AnmLovbrPer1000: Reported offences per 1,000 population (DOUBLE); NULL for Svalbard, special agencies, unknown district and for years outside the classification in force.
+  ask_for:
+  - police district (post-2016 lower-case p01-p12 or pre-2016 upper-case P01-P27) or the p01-p99 / P01-P99 total
+  - offence group (1AAAAA-9ZZZZz all offences, 4AAAAA-4ZZZZz violence, 6AAAAA-6ZZZZz drug and alcohol, ...)
+  - year or year range (2016-2025 for current districts and groups, 2002-2015 for legacy ones)
+  - count (AnmeldteLovbrudd) or rate per 1,000 population (AnmLovbrPer1000)
+  warnings:
+  - 'Region codes are case-sensitive: P01 is Oslo police district before the 2016 reform (2002-2015) and p01 is Oslo after it (2016-2025). The two district sets never overlap in time and are not comparable one-to-one.'
+  - 'Two offence classifications share LovbruddKrim: current codes like 1AAAAA-9ZZZZz are populated 2016-2025 and legacy codes 0-999, 0, 1, 01, 10-19 are populated 2002-2015. Never sum across them.'
+  - p01-p99 and P01-P99 are national totals and 1AAAAA-9ZZZZz / 0-999 are all-offences totals, so summing all rows double counts.
+  - "SSB writes ':' (confidential), '.' (not applicable) and '..' (missing) instead of numbers; the facade reads all three as NULL (nullstr), and without them the BIGINT cast fails. About 72% of count cells are NULL because every district x group x year combination outside its classification period is emitted."
+  - Rates are NULL for p40 Svalbard, p59 special agencies and p99 unknown district because they have no resident population base.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - Annual release in June; the newest year appears in the June release of the following year, so max(Tid) shifts once a year.
+  - 'Smoke sample on 2026-12-18 (DuckDB 2.0.0): 27,648 rows, 48 Region codes, 24 offence groups, Tid 2002-2025, 19,904 NULL counts; p01-p99 all offences 2025 = 348,508 (62.3 per 1,000), p01 Oslo = 88,213 (92.2).'
+  validations:
+  - id: odd.ssb_statbank.latest.offences_by_police_district
+    description: Compare all offences and violence in 2025 for the national total, Oslo and West police districts through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region, LovbruddKrim, Tid, AnmeldteLovbrudd, AnmLovbrPer1000
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/08485/data?lang=en&outputFormat=csv&valueCodes%5BRegion%5D=%2A&valueCodes%5BLovbruddKrim%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,LovbruddKrim,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = [':', '.', '..'],
+        columns = {'Region': 'VARCHAR', 'LovbruddKrim': 'VARCHAR', 'Tid': 'VARCHAR', 'AnmeldteLovbrudd': 'BIGINT', 'AnmLovbrPer1000': 'DOUBLE'}
+      )
+      WHERE Region IN ('p01-p99', 'p01', 'p07')
+        AND LovbruddKrim IN ('1AAAAA-9ZZZZz', '4AAAAA-4ZZZZz')
+        AND Tid = '2025'
+      ORDER BY Region, LovbruddKrim
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Region, LovbruddKrim, Tid, AnmeldteLovbrudd, AnmLovbrPer1000
+      FROM odd.ssb_statbank.latest.offences_by_police_district
+      WHERE Region IN ('p01-p99', 'p01', 'p07')
+        AND LovbruddKrim IN ('1AAAAA-9ZZZZz', '4AAAAA-4ZZZZz')
+        AND Tid = '2025'
+      ORDER BY Region, LovbruddKrim
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - Region
+    - LovbruddKrim
+    limit: 6
+- id: offences_by_scene
+  ref: odd.ssb_statbank.latest.offences_by_scene
+  description: Offences reported to the police in Norway by scene of crime from SSB StatBank table 08486, read whole as a PxWebApi v2 CSV query. One row is one scene-of-crime geography (71 codes covering counties incl. historic and merged county codes, municipality-size classes and the centrality classes discontinued in 2018) x one offence group (24 codes) x one reporting year 2002-2025, with the number of reported offences and the rate per 1,000 population.
+  columns_hint:
+    Gjerningssted: 'Scene-of-crime code as VARCHAR. 2-digit codes are counties (03 Oslo, 11 Rogaland, 30 Viken 2020-2023, 50 Trøndelag); 01-97 = whole country, 01-99 = total incl. 97 abroad / 98 unknown / 99 not stated. KS01-KS07 are municipality-size classes with KS01-KS07, KS01-KS97 and KS01-KS99 totals and KS97/KS98/KS99 special codes. SK01-SK33 are centrality classes discontinued in 2018, with SK01-SK33 / SK01-SK97 / SK01-SK99 totals.'
+    LovbruddKrim: 'Offence group as VARCHAR. Current classification (2016-2025): 1AAAAA-9ZZZZz = all offences and nine groups 1AAAAA-1ZZZZz ... 9AAAAA-9ZZZZz; legacy classification (2002-2015): 0-999 all offences, 0 crimes, 1 misdemeanours, 01 and 10-19 legacy groups.'
+    Tid: Reporting year as VARCHAR (2002-2025).
+    AnmeldteLovbrudd: Number of offences reported to the police (BIGINT); NULL where the geography or offence group is not in force that year.
+    AnmLovbrPer1000: Reported offences per 1,000 population (DOUBLE); NULL for abroad, unknown and not-stated scenes and for years outside the classification in force.
+  ask_for:
+  - scene of crime geography (county code, municipality-size class KS01-KS07 or centrality class SK..), or the 01-99 / 01-97 total
+  - offence group (1AAAAA-9ZZZZz all offences, 1AAAAA-1ZZZZz property theft, 4AAAAA-4ZZZZz violence, ...)
+  - year or year range (2016-2025 for current offence groups, 2002-2015 for legacy ones)
+  - count (AnmeldteLovbrudd) or rate per 1,000 population (AnmLovbrPer1000)
+  warnings:
+  - 'County codes follow the regional reforms: historic counties (01 Østfold, 02 Akershus, 06 Buskerud ...) stop in 2019, merged counties such as 30 Viken and 38 Vestfold og Telemark cover 2020-2023, and the re-split counties (31, 32, 33, 39, 40 ...) start in 2024. Filter by year before comparing counties.'
+  - 'Three geography families (counties, KS municipality-size classes, SK centrality classes) and their totals 01-99, KS01-KS99, SK01-SK99 are all in the same column, each covering the whole country, so summing all rows double counts the national total several times over.'
+  - 'Two offence classifications share LovbruddKrim: current codes like 1AAAAA-9ZZZZz are populated 2016-2025 and legacy codes 0-999, 0, 1, 01, 10-19 are populated 2002-2015. Never sum across them.'
+  - "SSB writes ':' (confidential), '.' (not applicable) and '..' (missing) instead of numbers; the facade reads all three as NULL (nullstr), and without them the BIGINT cast fails. About 60% of count cells are NULL because every scene x group x year combination outside its period is emitted."
+  - Rates are NULL for 97 abroad, 98 unknown and 99 not stated scenes (and the matching KS97-KS99 / SK97-SK99 codes) because they have no resident population base.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - Annual release in June; the newest year appears in the June release of the following year, so max(Tid) shifts once a year.
+  - 'Smoke sample on 2026-12-18 (DuckDB 2.0.0): 40,896 rows, 71 Gjerningssted codes, 24 offence groups, Tid 2002-2025, 24,728 NULL counts; 01-99 all offences 2025 = 348,508 (62.3 per 1,000), 03 Oslo county = 74,590 (103.0).'
+  validations:
+  - id: odd.ssb_statbank.latest.offences_by_scene
+    description: Compare all offences in 2016 and 2025 for the national totals, Oslo county and the smallest municipality-size class through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Gjerningssted, LovbruddKrim, Tid, AnmeldteLovbrudd, AnmLovbrPer1000
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/08486/data?lang=en&outputFormat=csv&valueCodes%5BGjerningssted%5D=%2A&valueCodes%5BLovbruddKrim%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Gjerningssted,LovbruddKrim,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = [':', '.', '..'],
+        columns = {'Gjerningssted': 'VARCHAR', 'LovbruddKrim': 'VARCHAR', 'Tid': 'VARCHAR', 'AnmeldteLovbrudd': 'BIGINT', 'AnmLovbrPer1000': 'DOUBLE'}
+      )
+      WHERE Gjerningssted IN ('01-99', '01-97', '03', 'KS01')
+        AND LovbruddKrim = '1AAAAA-9ZZZZz'
+        AND Tid IN ('2016', '2025')
+      ORDER BY Gjerningssted, Tid
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Gjerningssted, LovbruddKrim, Tid, AnmeldteLovbrudd, AnmLovbrPer1000
+      FROM odd.ssb_statbank.latest.offences_by_scene
+      WHERE Gjerningssted IN ('01-99', '01-97', '03', 'KS01')
+        AND LovbruddKrim = '1AAAAA-9ZZZZz'
+        AND Tid IN ('2016', '2025')
+      ORDER BY Gjerningssted, Tid
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - Gjerningssted
+    - Tid
+    limit: 8
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://data.ssb.no/api/pxwebapi/v2/tables/08484/data?lang=en&outputFormat=csv&valueCodes%5BLovbruddKrim%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=LovbruddKrim,Tid&heading=ContentsCode
+discovery:
+  namespace: odd.ssb_statbank.latest
+  discover_sql: |
+    SELECT 'offences_by_type' AS name,
+           'read_csv' AS reader,
+           'https://data.ssb.no/api/pxwebapi/v2/tables/08484/data?lang=en&outputFormat=csv&valueCodes%5BLovbruddKrim%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=LovbruddKrim,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":[":",".",".."],"columns":{"LovbruddKrim":"VARCHAR","Tid":"VARCHAR","AnmeldteLovbrudd":"BIGINT","AnmLovbrPer1000":"DOUBLE"}}' AS reader_options
+    UNION ALL
+    SELECT 'offences_by_police_district' AS name,
+           'read_csv' AS reader,
+           'https://data.ssb.no/api/pxwebapi/v2/tables/08485/data?lang=en&outputFormat=csv&valueCodes%5BRegion%5D=%2A&valueCodes%5BLovbruddKrim%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,LovbruddKrim,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":[":",".",".."],"columns":{"Region":"VARCHAR","LovbruddKrim":"VARCHAR","Tid":"VARCHAR","AnmeldteLovbrudd":"BIGINT","AnmLovbrPer1000":"DOUBLE"}}' AS reader_options
+    UNION ALL
+    SELECT 'offences_by_scene' AS name,
+           'read_csv' AS reader,
+           'https://data.ssb.no/api/pxwebapi/v2/tables/08486/data?lang=en&outputFormat=csv&valueCodes%5BGjerningssted%5D=%2A&valueCodes%5BLovbruddKrim%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Gjerningssted,LovbruddKrim,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":[":",".",".."],"columns":{"Gjerningssted":"VARCHAR","LovbruddKrim":"VARCHAR","Tid":"VARCHAR","AnmeldteLovbrudd":"BIGINT","AnmLovbrPer1000":"DOUBLE"}}' AS reader_options;

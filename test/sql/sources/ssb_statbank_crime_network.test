@@ -1,0 +1,75 @@
+# name: test/sql/sources/ssb_statbank_crime_network.test
+# description: ssb.statbank.crime source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT count(*) = 3
+FROM odd.tables
+WHERE table_reference IN (
+  'odd.ssb_statbank.latest.offences_by_type',
+  'odd.ssb_statbank.latest.offences_by_police_district',
+  'odd.ssb_statbank.latest.offences_by_scene'
+) AND reader = 'read_csv';
+----
+true
+
+# Published history is fixed, so pin values from the 2026-06-10 release.
+query IIII
+SELECT LovbruddKrim, Tid, AnmeldteLovbrudd, AnmLovbrPer1000
+FROM odd.ssb_statbank.latest.offences_by_type
+WHERE LovbruddKrim IN ('1AAAAA-9ZZZZz', '4ACZZZ') AND Tid IN ('2003', '2025')
+ORDER BY LovbruddKrim, Tid;
+----
+1AAAAA-9ZZZZz	2003	420762	92.4
+1AAAAA-9ZZZZz	2025	348508	62.3
+4ACZZZ	2003	52	NULL
+4ACZZZ	2025	20	NULL
+
+# The ':' / '.' / '..' null markers must load as NULL instead of failing the BIGINT cast,
+# and the legacy (1993-2014) and current (2003-2025) classifications must both be present.
+query I
+SELECT count(DISTINCT LovbruddKrim) > 400
+   AND min(Tid) = '1993'
+   AND count(*) FILTER (WHERE AnmeldteLovbrudd IS NULL) > 0
+   AND count(*) FILTER (WHERE LovbruddKrim = '0-999' AND AnmeldteLovbrudd IS NOT NULL AND Tid > '2014') = 0
+   AND count(*) FILTER (WHERE LovbruddKrim = '1AAAAA-9ZZZZz' AND AnmeldteLovbrudd IS NOT NULL AND Tid < '2003') = 0
+FROM odd.ssb_statbank.latest.offences_by_type;
+----
+true
+
+# Region codes are case-sensitive: p01 is Oslo after the 2016 reform, P01 before it.
+query IIII
+SELECT Region, LovbruddKrim, AnmeldteLovbrudd, AnmLovbrPer1000
+FROM odd.ssb_statbank.latest.offences_by_police_district
+WHERE Region IN ('p01-p99', 'p01') AND LovbruddKrim = '1AAAAA-9ZZZZz' AND Tid = '2025'
+ORDER BY Region;
+----
+p01	1AAAAA-9ZZZZz	88213	92.2
+p01-p99	1AAAAA-9ZZZZz	348508	62.3
+
+query I
+SELECT count(*) FILTER (WHERE Region = 'P01' AND AnmeldteLovbrudd IS NOT NULL AND Tid > '2015') = 0
+   AND count(*) FILTER (WHERE Region = 'p01' AND AnmeldteLovbrudd IS NOT NULL AND Tid < '2016') = 0
+   AND count(DISTINCT Region) = 48
+FROM odd.ssb_statbank.latest.offences_by_police_district;
+----
+true
+
+# The national total reconciles across the three tables.
+query I
+SELECT (SELECT AnmeldteLovbrudd FROM odd.ssb_statbank.latest.offences_by_scene
+        WHERE Gjerningssted = '01-99' AND LovbruddKrim = '1AAAAA-9ZZZZz' AND Tid = '2025')
+     = (SELECT AnmeldteLovbrudd FROM odd.ssb_statbank.latest.offences_by_police_district
+        WHERE Region = 'p01-p99' AND LovbruddKrim = '1AAAAA-9ZZZZz' AND Tid = '2025')
+   AND (SELECT AnmeldteLovbrudd FROM odd.ssb_statbank.latest.offences_by_scene
+        WHERE Gjerningssted = '01-99' AND LovbruddKrim = '1AAAAA-9ZZZZz' AND Tid = '2025')
+     = (SELECT AnmeldteLovbrudd FROM odd.ssb_statbank.latest.offences_by_type
+        WHERE LovbruddKrim = '1AAAAA-9ZZZZz' AND Tid = '2025');
+----
+true
