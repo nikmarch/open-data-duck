@@ -1,0 +1,373 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: europarl.elections
+name: European Parliament election results - national-party vote shares (2009-2024), seats by party and political group (1979-2024) and turnout by country (official results data sheets)
+status: candidate
+source_type: other
+authority: European Parliament (Directorate-General for Communication), official European election results site results.elections.europa.eu; the figures the Parliament uses for seat allocation and political-group composition at the constitutive session
+license_url: https://elections.europa.eu/en/legal-notice/
+attribution: '© European Union, 1979-2024 – Source: European Parliament, European election results (https://results.elections.europa.eu/). Reuse, including commercial, is authorised provided the source is acknowledged; the Parliament''s open-data rules (OJ C/2025/341) set CC BY 4.0 as the reuse licence for its open data.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: party_results
+  ref: odd.europarl.elections.party_results
+  rows_estimate: 1146
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: National-party vote shares at the European elections of 2009, 2014, 2019 and 2024, read from the 128 results-parties-<division>.csv data sheets. One row is one national party or coalition in one electoral division (member state, Belgian electoral college or UK part) at one election - 1,146 rows (2009 224, 2014 241, 2019 365, 2024 316). term and division_id come from the file path.
+  columns_hint:
+    term: Parliamentary term as text, for example '2024-2029'; the election is held in the first year.
+    election_year: Election year (INTEGER), the first year of term, for example 2024.
+    division_id: "Electoral division from the file name, upper case: two-letter EU country code (DE, FR, EL = Greece, UK) or a sub-division: FBE / GBE / WBE (Belgian French-, German- and Dutch-speaking electoral colleges) and GB / NI (Great Britain and Northern Ireland, until 2019)."
+    PARTY_ID: National party or coalition id, for example 'DE04'; the first two letters are the country. Unique only inside a term - join parties on term + ID.
+    TYPE: "'PARTY' or 'COALITION' (a joint list such as DE01 CDU/CSU)."
+    VOTES_PERCENT: Share of the valid votes in the division, in percent (DOUBLE).
+    UPDATE_STATUS: "'FINAL' (2009-2019) or 'OFFICIAL' (2024)."
+    UPDATE_TIME: Last update time as text ('2024-07-16 13:26'); NULL for older terms.
+  ask_for:
+  - election year (2009, 2014, 2019 or 2024) or term
+  - country (two-letter EU code; Greece is EL)
+  warnings:
+  - Vote shares only, rounded to one or two decimals; there are no absolute vote counts. National returning officers remain the source for counts.
+  - The 1979-2004 elections have no vote-share data sheets; use seats_by_party for those terms.
+  - "Sub-division files repeat parts of the national file: FBE/GBE/WBE are the Belgian electoral colleges inside BE, and GB/NI are the parts of UK. Pick either the national division_id or the sub-divisions, never both."
+  - PARTY_ID is reused across terms for different parties; always join parties on term and PARTY_ID = ID.
+  - "Smoke sample (2026-12-17, DuckDB 2.0.0): 1,146 rows; 2024 Germany DE01 CDU/CSU coalition 30.0, DE04 AfD 15.9, DE02 SPD 13.9, DE03 Grüne 11.9, DE09 BSW 6.2."
+  - "Overlap: bundeswahlleiterin.btw25, datagouv.elections, uk_parliament.election_results, elections_canada.ge45 and medsl.elections_2024 cover national elections; this is the only European Parliament source and the only cross-country comparable election source."
+  validations:
+  - id: odd.europarl.elections.party_results
+    description: Compare the top five German party shares at the 2024 European election through a direct read_csv of the data sheet and the ODD facade.
+    release: elections
+    source_release: '2024-09-20'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT PARTY_ID, TYPE, VOTES_PERCENT
+      FROM read_csv('https://results.elections.europa.eu/data-sheets/csv/2024-2029/election-results/results-parties/results-parties-de.csv',
+                    delim = ';', header = true)
+      ORDER BY VOTES_PERCENT DESC, PARTY_ID
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT PARTY_ID, TYPE, VOTES_PERCENT
+      FROM odd.europarl.elections.party_results
+      WHERE term = '2024-2029' AND division_id = 'DE'
+      ORDER BY VOTES_PERCENT DESC, PARTY_ID
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - VOTES_PERCENT DESC
+    - PARTY_ID
+    limit: 5
+- id: seats_by_party
+  ref: odd.europarl.elections.seats_by_party
+  rows_estimate: 1691
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: Seats won by each national party or coalition at every European election 1979-2024 (constitutive session), with the political group the party sat in, read from the 238 seats-breakdown-parties data sheets. One row is one party or coalition in one electoral division at one election - 1,691 rows across 10 elections.
+  columns_hint:
+    term: Parliamentary term as text, for example '1979-1984' or '2024-2029'.
+    election_year: Election year (INTEGER), the first year of term.
+    division_id: Electoral division from the file name (DE, FR, UK, FBE, GBE, WBE, GB, NI ...), see party_results.
+    PARTY_ID: National party or coalition id, unique only inside a term; join parties on term + ID.
+    TYPE: "'PARTY' or 'COALITION'."
+    SEATS_TOTAL: Seats won (BIGINT).
+    GROUP_ID: "Political group id, joins political_groups.ID on term: acronyms in recent terms ('EPP', 'SD', 'PfE', 'ECR', 'Renew', 'GREENSEFA', 'Theleft', 'ESN', 'NI'), ids such as 'GP1202' in older terms; NULL on COALITION rows."
+    UPDATE_STATUS: "'CONSTITUTIVE' - composition at the constitutive session after the election."
+    UPDATE_TIME: Last update time as text; NULL for older terms.
+  ask_for:
+  - election year or term
+  - country, party or political group
+  warnings:
+  - COALITION rows are the totals of their member PARTY rows; filter TYPE = 'PARTY' before summing seats.
+  - "Sub-division files (FBE, GBE, WBE, GB, NI) repeat seats already in BE and UK. Summing TYPE = 'PARTY' over national divisions only gives the Parliament size (410 in 1979, 751 in 2014 and 2019, 720 in 2024)."
+  - Seats are at the constitutive session; later group switches and the 2020 UK departure are not reflected (the outgoing-parliament data sheets are not part of this facade).
+  - "Smoke sample (2026-12-17): 1,691 rows, 10 terms 1979-1984 to 2024-2029; 2024 Germany DE22 CDU 23 seats EPP, DE02 SPD 14 SD, DE04 AfD 14 ESN."
+  validations:
+  - id: odd.europarl.elections.seats_by_party
+    description: Compare seats by German party and group at the 2024 European election through a direct read_csv and the ODD facade.
+    release: elections
+    source_release: '2024-09-20'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT PARTY_ID, TYPE, SEATS_TOTAL, GROUP_ID
+      FROM read_csv('https://results.elections.europa.eu/data-sheets/csv/2024-2029/election-results/seats-breakdown-parties/de.csv',
+                    delim = ';', header = true)
+      ORDER BY SEATS_TOTAL DESC, PARTY_ID
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT PARTY_ID, TYPE, SEATS_TOTAL, GROUP_ID
+      FROM odd.europarl.elections.seats_by_party
+      WHERE term = '2024-2029' AND division_id = 'DE'
+      ORDER BY SEATS_TOTAL DESC, PARTY_ID
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - SEATS_TOTAL DESC
+    - PARTY_ID
+    limit: 5
+- id: seats_by_group
+  ref: odd.europarl.elections.seats_by_group
+  rows_estimate: 1920
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: Seats of each political group by electoral division and EU-wide at every European election 1979-2024 (constitutive session), read from the 248 seats-breakdown-groups data sheets including eu.csv. One row is one political group in one division (or division_id 'EU' for the whole Parliament) at one election - 1,920 rows.
+  columns_hint:
+    term: Parliamentary term as text, for example '2024-2029'.
+    election_year: Election year (INTEGER), the first year of term.
+    division_id: "Electoral division from the file name; 'EU' is the whole Parliament."
+    GROUP_ID: Political group id, joins political_groups.ID on term.
+    SEATS_TOTAL: Seats of the group in the division (BIGINT).
+    SEATS_PERCENT_EU: Those seats as a percent of the whole Parliament (DOUBLE), not of the division.
+    UPDATE_STATUS: "'CONSTITUTIVE'."
+    UPDATE_TIME: Last update time as text; NULL for older terms.
+  ask_for:
+  - election year or term
+  - country, or EU for the whole Parliament
+  warnings:
+  - "division_id = 'EU' is already the Parliament total; do not add it to the country rows. Sub-divisions FBE/GBE/WBE and GB/NI repeat BE and UK."
+  - Groups with zero seats in a division appear with SEATS_TOTAL = 0.
+  - "Smoke sample (2026-12-17): 1,920 rows; EU 2024-2029 EPP 188, SD 136, PfE 84, ECR 78, Renew 77, GREENSEFA 53, Theleft 46, NI 33, ESN 25 = 720 seats."
+  validations:
+  - id: odd.europarl.elections.seats_by_group
+    description: Compare EU-wide seats by political group after the 2024 election through a direct read_csv of eu.csv and the ODD facade.
+    release: elections
+    source_release: '2024-09-20'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT GROUP_ID, SEATS_TOTAL, SEATS_PERCENT_EU
+      FROM read_csv('https://results.elections.europa.eu/data-sheets/csv/2024-2029/election-results/seats-breakdown-groups/eu.csv',
+                    delim = ';', header = true)
+      ORDER BY SEATS_TOTAL DESC, GROUP_ID
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT GROUP_ID, SEATS_TOTAL, SEATS_PERCENT_EU
+      FROM odd.europarl.elections.seats_by_group
+      WHERE term = '2024-2029' AND division_id = 'EU'
+      ORDER BY SEATS_TOTAL DESC, GROUP_ID
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - SEATS_TOTAL DESC
+    - GROUP_ID
+    limit: 10
+- id: parties
+  ref: odd.europarl.elections.parties
+  rows_estimate: 2120
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: National parties and coalitions per European election term, read from the 10 parties.csv data sheets. One row is one party or coalition in one term (82 in 1979-1984 to 387 in 2024-2029) - 2,120 rows. Join party_results and seats_by_party on term and PARTY_ID = ID.
+  columns_hint:
+    term: Parliamentary term as text, for example '2024-2029'.
+    election_year: Election year (INTEGER), the first year of term.
+    DIVISION_ID: Country code of the party, for example 'BE', 'DE'.
+    ID: Party or coalition id, for example 'DE04'; unique inside a term.
+    TYPE: "'PARTY' or 'COALITION'."
+    ACRONYM: Party acronym, for example 'AfD'.
+    LABEL: Party name in its national language.
+    MEMBER_OF_COALITION: Id of the coalition the party ran in, if any.
+    COALITION_MEMBERS: Member party ids of a COALITION row, if any.
+  ask_for:
+  - term or election year
+  - country or party name
+  warnings:
+  - Ids are reused across terms for different parties; never join on ID alone.
+  - Some labels carry trailing spaces or embedded quotes from the source; trim before exact text matches.
+  validations:
+  - id: odd.europarl.elections.parties
+    description: Compare the first German parties of the 2024-2029 term through a direct read_csv of parties.csv and the ODD facade.
+    release: elections
+    source_release: '2024-09-20'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT ID, TYPE, ACRONYM, LABEL
+      FROM read_csv('https://results.elections.europa.eu/data-sheets/csv/2024-2029/election-results/parties.csv',
+                    delim = ';', header = true, quote = '"', escape = '"', all_varchar = true)
+      WHERE DIVISION_ID = 'DE'
+      ORDER BY ID
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ID, TYPE, ACRONYM, LABEL
+      FROM odd.europarl.elections.parties
+      WHERE term = '2024-2029' AND DIVISION_ID = 'DE'
+      ORDER BY ID
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - ID
+    limit: 5
+- id: political_groups
+  ref: odd.europarl.elections.political_groups
+  rows_estimate: 2136
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: European Parliament political groups per term with acronym and full name in each of the 24 EU languages, read from the 10 groups.csv data sheets. One row is one group in one language in one term - 2,136 rows.
+  columns_hint:
+    term: Parliamentary term as text, for example '2024-2029'.
+    election_year: Election year (INTEGER), the first year of term.
+    ID: Group id as used in seats_by_party.GROUP_ID and seats_by_group.GROUP_ID, for example 'EPP' or 'GP0001'.
+    LANGUAGE_ID: Two-letter language code ('EN', 'DE', 'FR' ...).
+    ACRONYM: Group acronym in that language.
+    LABEL: Full group name in that language.
+  ask_for:
+  - term
+  - language (default EN)
+  warnings:
+  - Filter LANGUAGE_ID (for example 'EN') before joining, or every seat row is repeated once per language.
+  validations:
+  - id: odd.europarl.elections.political_groups
+    description: Compare English group names of the 2024-2029 term through a direct read_csv of groups.csv and the ODD facade.
+    release: elections
+    source_release: '2024-09-20'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT ID, ACRONYM, LABEL
+      FROM read_csv('https://results.elections.europa.eu/data-sheets/csv/2024-2029/election-results/groups.csv',
+                    delim = ';', header = true, quote = '"', escape = '"', all_varchar = true)
+      WHERE LANGUAGE_ID = 'EN'
+      ORDER BY ID
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ID, ACRONYM, LABEL
+      FROM odd.europarl.elections.political_groups
+      WHERE term = '2024-2029' AND LANGUAGE_ID = 'EN'
+      ORDER BY ID
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - ID
+    limit: 10
+- id: turnout_by_country
+  ref: odd.europarl.elections.turnout_by_country
+  rows_estimate: 202
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: Turnout at every European election 1979-2024 by member state, read from turnout/turnout-country.csv. One row is one country at one election - 202 rows, 28 countries (the UK until 2019).
+  columns_hint:
+    YEAR: Election year (INTEGER); accession-year elections such as 1981 (EL), 1987 (ES, PT), 1995 (SE), 1996 (AT, FI), 2007 (BG, RO) and 2013 (HR) appear as their own years.
+    COUNTRY_ID: Two-letter EU country code (Greece is EL, United Kingdom is UK).
+    RATE: Turnout in percent (DOUBLE).
+    UPDATE_STATUS: "'FINAL'."
+    UPDATE_TIME: Last update time as text; NULL for older elections.
+  ask_for:
+  - country
+  - election year
+  warnings:
+  - New member states first vote in a separate accession-year election (for example ES and PT in 1987, HR in 2013), so not every YEAR is a five-yearly round.
+  - Compulsory voting (BE, LU) inflates turnout; compare countries with care.
+  - "Smoke sample (2026-12-17): 202 rows, 28 countries, 1979-2024; 2024 highest BE 89.01, LU 82.29, MT 72.98, DE 64.74."
+  validations:
+  - id: odd.europarl.elections.turnout_by_country
+    description: Compare the highest 2024 turnout by country through a direct read_csv and the ODD facade.
+    release: elections
+    source_release: '2024-09-20'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT YEAR, COUNTRY_ID, RATE
+      FROM read_csv('https://results.elections.europa.eu/data-sheets/csv/turnout/turnout-country.csv',
+                    delim = ';', header = true)
+      WHERE YEAR = 2024
+      ORDER BY RATE DESC, COUNTRY_ID
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT YEAR, COUNTRY_ID, RATE
+      FROM odd.europarl.elections.turnout_by_country
+      WHERE YEAR = 2024
+      ORDER BY RATE DESC, COUNTRY_ID
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - RATE DESC
+    - COUNTRY_ID
+    limit: 5
+- id: turnout_eu
+  ref: odd.europarl.elections.turnout_eu
+  rows_estimate: 10
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: EU-wide turnout at each of the 10 European elections 1979-2024, read from turnout/turnout-eu.csv. One row is one election (61.99 percent in 1979, 42.61 in 2014, 50.74 in 2024).
+  columns_hint:
+    YEAR: Election year (INTEGER).
+    RATE: EU-wide turnout in percent (DOUBLE).
+    UPDATE_STATUS: "'FINAL'."
+    UPDATE_TIME: Last update time as text; NULL before 2024.
+  ask_for:
+  - election year
+  warnings:
+  - The EU total covers the member states voting in that election, so the series mixes different electorates (9 countries in 1979, 27 in 2024).
+  validations:
+  - id: odd.europarl.elections.turnout_eu
+    description: Compare the full EU-wide turnout series through a direct read_csv and the ODD facade.
+    release: elections
+    source_release: '2024-09-20'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT YEAR, RATE
+      FROM read_csv('https://results.elections.europa.eu/data-sheets/csv/turnout/turnout-eu.csv',
+                    delim = ';', header = true)
+      ORDER BY YEAR
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT YEAR, RATE
+      FROM odd.europarl.elections.turnout_eu
+      ORDER BY YEAR
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - YEAR
+    limit: 10
+release:
+  latest:
+    method: static-url
+    url: https://results.elections.europa.eu/en/tools/download-datasheets/
+    source_release: '2024-09-20'
+discovery:
+  namespace: odd.europarl.elections
+  # Each table is a source-controlled SELECT over a fixed list of data-sheet
+  # paths (the set of division files changes by term), expanded with
+  # list_transform; term and division_id come from the file path. Native
+  # source SQL validation rejects any semicolon, hence chr(59) for the
+  # delimiter. parties/groups set quote/escape explicitly because some labels
+  # contain doubled quotes the sniffer misreads.
+  discover_sql: |
+    SELECT 'party_results' AS name,
+           'sql' AS reader,
+           'SELECT regexp_extract(filename, ''/([0-9]{4}-[0-9]{4})/'', 1) AS term, CAST(left(regexp_extract(filename, ''/([0-9]{4}-[0-9]{4})/'', 1), 4) AS INTEGER) AS election_year, upper(regexp_extract(filename, ''([a-z]+)[.]csv$'', 1)) AS division_id, PARTY_ID, TYPE, VOTES_PERCENT, UPDATE_STATUS, UPDATE_TIME FROM read_csv(list_transform([''2009-2014/at'', ''2009-2014/be'', ''2009-2014/bg'', ''2009-2014/cy'', ''2009-2014/cz'', ''2009-2014/de'', ''2009-2014/dk'', ''2009-2014/ee'', ''2009-2014/el'', ''2009-2014/es'', ''2009-2014/fbe'', ''2009-2014/fi'', ''2009-2014/fr'', ''2009-2014/gb'', ''2009-2014/gbe'', ''2009-2014/hu'', ''2009-2014/ie'', ''2009-2014/it'', ''2009-2014/lt'', ''2009-2014/lu'', ''2009-2014/lv'', ''2009-2014/mt'', ''2009-2014/ni'', ''2009-2014/nl'', ''2009-2014/pl'', ''2009-2014/pt'', ''2009-2014/ro'', ''2009-2014/se'', ''2009-2014/si'', ''2009-2014/sk'', ''2009-2014/uk'', ''2009-2014/wbe'', ''2014-2019/at'', ''2014-2019/be'', ''2014-2019/bg'', ''2014-2019/cy'', ''2014-2019/cz'', ''2014-2019/de'', ''2014-2019/dk'', ''2014-2019/ee'', ''2014-2019/el'', ''2014-2019/es'', ''2014-2019/fbe'', ''2014-2019/fi'', ''2014-2019/fr'', ''2014-2019/gb'', ''2014-2019/gbe'', ''2014-2019/hr'', ''2014-2019/hu'', ''2014-2019/ie'', ''2014-2019/it'', ''2014-2019/lt'', ''2014-2019/lu'', ''2014-2019/lv'', ''2014-2019/mt'', ''2014-2019/ni'', ''2014-2019/nl'', ''2014-2019/pl'', ''2014-2019/pt'', ''2014-2019/ro'', ''2014-2019/se'', ''2014-2019/si'', ''2014-2019/sk'', ''2014-2019/uk'', ''2014-2019/wbe'', ''2019-2024/at'', ''2019-2024/be'', ''2019-2024/bg'', ''2019-2024/cy'', ''2019-2024/cz'', ''2019-2024/de'', ''2019-2024/dk'', ''2019-2024/ee'', ''2019-2024/el'', ''2019-2024/es'', ''2019-2024/fbe'', ''2019-2024/fi'', ''2019-2024/fr'', ''2019-2024/gb'', ''2019-2024/gbe'', ''2019-2024/hr'', ''2019-2024/hu'', ''2019-2024/ie'', ''2019-2024/it'', ''2019-2024/lt'', ''2019-2024/lu'', ''2019-2024/lv'', ''2019-2024/mt'', ''2019-2024/ni'', ''2019-2024/nl'', ''2019-2024/pl'', ''2019-2024/pt'', ''2019-2024/ro'', ''2019-2024/se'', ''2019-2024/si'', ''2019-2024/sk'', ''2019-2024/uk'', ''2019-2024/wbe'', ''2024-2029/at'', ''2024-2029/be'', ''2024-2029/bg'', ''2024-2029/cy'', ''2024-2029/cz'', ''2024-2029/de'', ''2024-2029/dk'', ''2024-2029/ee'', ''2024-2029/el'', ''2024-2029/es'', ''2024-2029/fbe'', ''2024-2029/fi'', ''2024-2029/fr'', ''2024-2029/gbe'', ''2024-2029/hr'', ''2024-2029/hu'', ''2024-2029/ie'', ''2024-2029/it'', ''2024-2029/lt'', ''2024-2029/lu'', ''2024-2029/lv'', ''2024-2029/mt'', ''2024-2029/nl'', ''2024-2029/pl'', ''2024-2029/pt'', ''2024-2029/ro'', ''2024-2029/se'', ''2024-2029/si'', ''2024-2029/sk'', ''2024-2029/wbe''], lambda p: ''https://results.elections.europa.eu/data-sheets/csv/'' || replace(p, ''/'', ''/election-results/results-parties/results-parties-'') || ''.csv''), delim = chr(59), header = true, filename = true, columns = {''PARTY_ID'': ''VARCHAR'', ''TYPE'': ''VARCHAR'', ''VOTES_PERCENT'': ''DOUBLE'', ''UPDATE_STATUS'': ''VARCHAR'', ''UPDATE_TIME'': ''VARCHAR''})' AS path
+    UNION ALL
+    SELECT 'seats_by_party',
+           'sql',
+           'SELECT regexp_extract(filename, ''/([0-9]{4}-[0-9]{4})/'', 1) AS term, CAST(left(regexp_extract(filename, ''/([0-9]{4}-[0-9]{4})/'', 1), 4) AS INTEGER) AS election_year, upper(regexp_extract(filename, ''([a-z]+)[.]csv$'', 1)) AS division_id, PARTY_ID, TYPE, SEATS_TOTAL, GROUP_ID, UPDATE_STATUS, UPDATE_TIME FROM read_csv(list_transform([''1979-1984/be'', ''1979-1984/de'', ''1979-1984/dk'', ''1979-1984/fbe'', ''1979-1984/fr'', ''1979-1984/gb'', ''1979-1984/ie'', ''1979-1984/it'', ''1979-1984/lu'', ''1979-1984/ni'', ''1979-1984/nl'', ''1979-1984/uk'', ''1979-1984/wbe'', ''1984-1989/be'', ''1984-1989/de'', ''1984-1989/dk'', ''1984-1989/el'', ''1984-1989/fbe'', ''1984-1989/fr'', ''1984-1989/gb'', ''1984-1989/ie'', ''1984-1989/it'', ''1984-1989/lu'', ''1984-1989/ni'', ''1984-1989/nl'', ''1984-1989/uk'', ''1984-1989/wbe'', ''1989-1994/be'', ''1989-1994/de'', ''1989-1994/dk'', ''1989-1994/el'', ''1989-1994/es'', ''1989-1994/fbe'', ''1989-1994/fr'', ''1989-1994/gb'', ''1989-1994/ie'', ''1989-1994/it'', ''1989-1994/lu'', ''1989-1994/ni'', ''1989-1994/nl'', ''1989-1994/pt'', ''1989-1994/uk'', ''1989-1994/wbe'', ''1994-1999/be'', ''1994-1999/de'', ''1994-1999/dk'', ''1994-1999/el'', ''1994-1999/es'', ''1994-1999/fbe'', ''1994-1999/fr'', ''1994-1999/gb'', ''1994-1999/gbe'', ''1994-1999/ie'', ''1994-1999/it'', ''1994-1999/lu'', ''1994-1999/ni'', ''1994-1999/nl'', ''1994-1999/pt'', ''1994-1999/uk'', ''1994-1999/wbe'', ''1999-2004/at'', ''1999-2004/be'', ''1999-2004/de'', ''1999-2004/dk'', ''1999-2004/el'', ''1999-2004/es'', ''1999-2004/fbe'', ''1999-2004/fi'', ''1999-2004/fr'', ''1999-2004/gb'', ''1999-2004/gbe'', ''1999-2004/ie'', ''1999-2004/it'', ''1999-2004/lu'', ''1999-2004/ni'', ''1999-2004/nl'', ''1999-2004/pt'', ''1999-2004/se'', ''1999-2004/uk'', ''1999-2004/wbe'', ''2004-2009/at'', ''2004-2009/be'', ''2004-2009/cy'', ''2004-2009/cz'', ''2004-2009/de'', ''2004-2009/dk'', ''2004-2009/ee'', ''2004-2009/el'', ''2004-2009/es'', ''2004-2009/fbe'', ''2004-2009/fi'', ''2004-2009/fr'', ''2004-2009/gb'', ''2004-2009/gbe'', ''2004-2009/hu'', ''2004-2009/ie'', ''2004-2009/it'', ''2004-2009/lt'', ''2004-2009/lu'', ''2004-2009/lv'', ''2004-2009/mt'', ''2004-2009/ni'', ''2004-2009/nl'', ''2004-2009/pl'', ''2004-2009/pt'', ''2004-2009/se'', ''2004-2009/si'', ''2004-2009/sk'', ''2004-2009/uk'', ''2004-2009/wbe'', ''2009-2014/at'', ''2009-2014/be'', ''2009-2014/bg'', ''2009-2014/cy'', ''2009-2014/cz'', ''2009-2014/de'', ''2009-2014/dk'', ''2009-2014/ee'', ''2009-2014/el'', ''2009-2014/es'', ''2009-2014/fbe'', ''2009-2014/fi'', ''2009-2014/fr'', ''2009-2014/gb'', ''2009-2014/gbe'', ''2009-2014/hu'', ''2009-2014/ie'', ''2009-2014/it'', ''2009-2014/lt'', ''2009-2014/lu'', ''2009-2014/lv'', ''2009-2014/mt'', ''2009-2014/ni'', ''2009-2014/nl'', ''2009-2014/pl'', ''2009-2014/pt'', ''2009-2014/ro'', ''2009-2014/se'', ''2009-2014/si'', ''2009-2014/sk'', ''2009-2014/uk'', ''2009-2014/wbe'', ''2014-2019/at'', ''2014-2019/be'', ''2014-2019/bg'', ''2014-2019/cy'', ''2014-2019/cz'', ''2014-2019/de'', ''2014-2019/dk'', ''2014-2019/ee'', ''2014-2019/el'', ''2014-2019/es'', ''2014-2019/fbe'', ''2014-2019/fi'', ''2014-2019/fr'', ''2014-2019/gb'', ''2014-2019/gbe'', ''2014-2019/hr'', ''2014-2019/hu'', ''2014-2019/ie'', ''2014-2019/it'', ''2014-2019/lt'', ''2014-2019/lu'', ''2014-2019/lv'', ''2014-2019/mt'', ''2014-2019/ni'', ''2014-2019/nl'', ''2014-2019/pl'', ''2014-2019/pt'', ''2014-2019/ro'', ''2014-2019/se'', ''2014-2019/si'', ''2014-2019/sk'', ''2014-2019/uk'', ''2014-2019/wbe'', ''2019-2024/at'', ''2019-2024/be'', ''2019-2024/bg'', ''2019-2024/cy'', ''2019-2024/cz'', ''2019-2024/de'', ''2019-2024/dk'', ''2019-2024/ee'', ''2019-2024/el'', ''2019-2024/es'', ''2019-2024/fbe'', ''2019-2024/fi'', ''2019-2024/fr'', ''2019-2024/gb'', ''2019-2024/gbe'', ''2019-2024/hr'', ''2019-2024/hu'', ''2019-2024/ie'', ''2019-2024/it'', ''2019-2024/lt'', ''2019-2024/lu'', ''2019-2024/lv'', ''2019-2024/mt'', ''2019-2024/ni'', ''2019-2024/nl'', ''2019-2024/pl'', ''2019-2024/pt'', ''2019-2024/ro'', ''2019-2024/se'', ''2019-2024/si'', ''2019-2024/sk'', ''2019-2024/uk'', ''2019-2024/wbe'', ''2024-2029/at'', ''2024-2029/be'', ''2024-2029/bg'', ''2024-2029/cy'', ''2024-2029/cz'', ''2024-2029/de'', ''2024-2029/dk'', ''2024-2029/ee'', ''2024-2029/el'', ''2024-2029/es'', ''2024-2029/fbe'', ''2024-2029/fi'', ''2024-2029/fr'', ''2024-2029/gbe'', ''2024-2029/hr'', ''2024-2029/hu'', ''2024-2029/ie'', ''2024-2029/it'', ''2024-2029/lt'', ''2024-2029/lu'', ''2024-2029/lv'', ''2024-2029/mt'', ''2024-2029/nl'', ''2024-2029/pl'', ''2024-2029/pt'', ''2024-2029/ro'', ''2024-2029/se'', ''2024-2029/si'', ''2024-2029/sk'', ''2024-2029/wbe''], lambda p: ''https://results.elections.europa.eu/data-sheets/csv/'' || replace(p, ''/'', ''/election-results/seats-breakdown-parties/'') || ''.csv''), delim = chr(59), header = true, filename = true, columns = {''PARTY_ID'': ''VARCHAR'', ''TYPE'': ''VARCHAR'', ''SEATS_TOTAL'': ''BIGINT'', ''GROUP_ID'': ''VARCHAR'', ''UPDATE_STATUS'': ''VARCHAR'', ''UPDATE_TIME'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'seats_by_group',
+           'sql',
+           'SELECT regexp_extract(filename, ''/([0-9]{4}-[0-9]{4})/'', 1) AS term, CAST(left(regexp_extract(filename, ''/([0-9]{4}-[0-9]{4})/'', 1), 4) AS INTEGER) AS election_year, upper(regexp_extract(filename, ''([a-z]+)[.]csv$'', 1)) AS division_id, GROUP_ID, SEATS_TOTAL, SEATS_PERCENT_EU, UPDATE_STATUS, UPDATE_TIME FROM read_csv(list_transform([''1979-1984/be'', ''1979-1984/de'', ''1979-1984/dk'', ''1979-1984/eu'', ''1979-1984/fbe'', ''1979-1984/fr'', ''1979-1984/gb'', ''1979-1984/ie'', ''1979-1984/it'', ''1979-1984/lu'', ''1979-1984/ni'', ''1979-1984/nl'', ''1979-1984/uk'', ''1979-1984/wbe'', ''1984-1989/be'', ''1984-1989/de'', ''1984-1989/dk'', ''1984-1989/el'', ''1984-1989/eu'', ''1984-1989/fbe'', ''1984-1989/fr'', ''1984-1989/gb'', ''1984-1989/ie'', ''1984-1989/it'', ''1984-1989/lu'', ''1984-1989/ni'', ''1984-1989/nl'', ''1984-1989/uk'', ''1984-1989/wbe'', ''1989-1994/be'', ''1989-1994/de'', ''1989-1994/dk'', ''1989-1994/el'', ''1989-1994/es'', ''1989-1994/eu'', ''1989-1994/fbe'', ''1989-1994/fr'', ''1989-1994/gb'', ''1989-1994/ie'', ''1989-1994/it'', ''1989-1994/lu'', ''1989-1994/ni'', ''1989-1994/nl'', ''1989-1994/pt'', ''1989-1994/uk'', ''1989-1994/wbe'', ''1994-1999/be'', ''1994-1999/de'', ''1994-1999/dk'', ''1994-1999/el'', ''1994-1999/es'', ''1994-1999/eu'', ''1994-1999/fbe'', ''1994-1999/fr'', ''1994-1999/gb'', ''1994-1999/gbe'', ''1994-1999/ie'', ''1994-1999/it'', ''1994-1999/lu'', ''1994-1999/ni'', ''1994-1999/nl'', ''1994-1999/pt'', ''1994-1999/uk'', ''1994-1999/wbe'', ''1999-2004/at'', ''1999-2004/be'', ''1999-2004/de'', ''1999-2004/dk'', ''1999-2004/el'', ''1999-2004/es'', ''1999-2004/eu'', ''1999-2004/fbe'', ''1999-2004/fi'', ''1999-2004/fr'', ''1999-2004/gb'', ''1999-2004/gbe'', ''1999-2004/ie'', ''1999-2004/it'', ''1999-2004/lu'', ''1999-2004/ni'', ''1999-2004/nl'', ''1999-2004/pt'', ''1999-2004/se'', ''1999-2004/uk'', ''1999-2004/wbe'', ''2004-2009/at'', ''2004-2009/be'', ''2004-2009/cy'', ''2004-2009/cz'', ''2004-2009/de'', ''2004-2009/dk'', ''2004-2009/ee'', ''2004-2009/el'', ''2004-2009/es'', ''2004-2009/eu'', ''2004-2009/fbe'', ''2004-2009/fi'', ''2004-2009/fr'', ''2004-2009/gb'', ''2004-2009/gbe'', ''2004-2009/hu'', ''2004-2009/ie'', ''2004-2009/it'', ''2004-2009/lt'', ''2004-2009/lu'', ''2004-2009/lv'', ''2004-2009/mt'', ''2004-2009/ni'', ''2004-2009/nl'', ''2004-2009/pl'', ''2004-2009/pt'', ''2004-2009/se'', ''2004-2009/si'', ''2004-2009/sk'', ''2004-2009/uk'', ''2004-2009/wbe'', ''2009-2014/at'', ''2009-2014/be'', ''2009-2014/bg'', ''2009-2014/cy'', ''2009-2014/cz'', ''2009-2014/de'', ''2009-2014/dk'', ''2009-2014/ee'', ''2009-2014/el'', ''2009-2014/es'', ''2009-2014/eu'', ''2009-2014/fbe'', ''2009-2014/fi'', ''2009-2014/fr'', ''2009-2014/gb'', ''2009-2014/gbe'', ''2009-2014/hu'', ''2009-2014/ie'', ''2009-2014/it'', ''2009-2014/lt'', ''2009-2014/lu'', ''2009-2014/lv'', ''2009-2014/mt'', ''2009-2014/ni'', ''2009-2014/nl'', ''2009-2014/pl'', ''2009-2014/pt'', ''2009-2014/ro'', ''2009-2014/se'', ''2009-2014/si'', ''2009-2014/sk'', ''2009-2014/uk'', ''2009-2014/wbe'', ''2014-2019/at'', ''2014-2019/be'', ''2014-2019/bg'', ''2014-2019/cy'', ''2014-2019/cz'', ''2014-2019/de'', ''2014-2019/dk'', ''2014-2019/ee'', ''2014-2019/el'', ''2014-2019/es'', ''2014-2019/eu'', ''2014-2019/fbe'', ''2014-2019/fi'', ''2014-2019/fr'', ''2014-2019/gb'', ''2014-2019/gbe'', ''2014-2019/hr'', ''2014-2019/hu'', ''2014-2019/ie'', ''2014-2019/it'', ''2014-2019/lt'', ''2014-2019/lu'', ''2014-2019/lv'', ''2014-2019/mt'', ''2014-2019/ni'', ''2014-2019/nl'', ''2014-2019/pl'', ''2014-2019/pt'', ''2014-2019/ro'', ''2014-2019/se'', ''2014-2019/si'', ''2014-2019/sk'', ''2014-2019/uk'', ''2014-2019/wbe'', ''2019-2024/at'', ''2019-2024/be'', ''2019-2024/bg'', ''2019-2024/cy'', ''2019-2024/cz'', ''2019-2024/de'', ''2019-2024/dk'', ''2019-2024/ee'', ''2019-2024/el'', ''2019-2024/es'', ''2019-2024/eu'', ''2019-2024/fbe'', ''2019-2024/fi'', ''2019-2024/fr'', ''2019-2024/gb'', ''2019-2024/gbe'', ''2019-2024/hr'', ''2019-2024/hu'', ''2019-2024/ie'', ''2019-2024/it'', ''2019-2024/lt'', ''2019-2024/lu'', ''2019-2024/lv'', ''2019-2024/mt'', ''2019-2024/ni'', ''2019-2024/nl'', ''2019-2024/pl'', ''2019-2024/pt'', ''2019-2024/ro'', ''2019-2024/se'', ''2019-2024/si'', ''2019-2024/sk'', ''2019-2024/uk'', ''2019-2024/wbe'', ''2024-2029/at'', ''2024-2029/be'', ''2024-2029/bg'', ''2024-2029/cy'', ''2024-2029/cz'', ''2024-2029/de'', ''2024-2029/dk'', ''2024-2029/ee'', ''2024-2029/el'', ''2024-2029/es'', ''2024-2029/eu'', ''2024-2029/fbe'', ''2024-2029/fi'', ''2024-2029/fr'', ''2024-2029/gbe'', ''2024-2029/hr'', ''2024-2029/hu'', ''2024-2029/ie'', ''2024-2029/it'', ''2024-2029/lt'', ''2024-2029/lu'', ''2024-2029/lv'', ''2024-2029/mt'', ''2024-2029/nl'', ''2024-2029/pl'', ''2024-2029/pt'', ''2024-2029/ro'', ''2024-2029/se'', ''2024-2029/si'', ''2024-2029/sk'', ''2024-2029/wbe''], lambda p: ''https://results.elections.europa.eu/data-sheets/csv/'' || replace(p, ''/'', ''/election-results/seats-breakdown-groups/'') || ''.csv''), delim = chr(59), header = true, filename = true, columns = {''GROUP_ID'': ''VARCHAR'', ''SEATS_TOTAL'': ''BIGINT'', ''SEATS_PERCENT_EU'': ''DOUBLE'', ''UPDATE_STATUS'': ''VARCHAR'', ''UPDATE_TIME'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'parties',
+           'sql',
+           'SELECT regexp_extract(filename, ''/([0-9]{4}-[0-9]{4})/'', 1) AS term, CAST(left(regexp_extract(filename, ''/([0-9]{4}-[0-9]{4})/'', 1), 4) AS INTEGER) AS election_year, DIVISION_ID, ID, TYPE, ACRONYM, LABEL, MEMBER_OF_COALITION, COALITION_MEMBERS FROM read_csv(list_transform([''1979-1984'', ''1984-1989'', ''1989-1994'', ''1994-1999'', ''1999-2004'', ''2004-2009'', ''2009-2014'', ''2014-2019'', ''2019-2024'', ''2024-2029''], lambda t: ''https://results.elections.europa.eu/data-sheets/csv/'' || t || ''/election-results/parties.csv''), delim = chr(59), header = true, filename = true, quote = ''"'', escape = ''"'', columns = {''DIVISION_ID'': ''VARCHAR'', ''ID'': ''VARCHAR'', ''TYPE'': ''VARCHAR'', ''ACRONYM'': ''VARCHAR'', ''LABEL'': ''VARCHAR'', ''MEMBER_OF_COALITION'': ''VARCHAR'', ''COALITION_MEMBERS'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'political_groups',
+           'sql',
+           'SELECT regexp_extract(filename, ''/([0-9]{4}-[0-9]{4})/'', 1) AS term, CAST(left(regexp_extract(filename, ''/([0-9]{4}-[0-9]{4})/'', 1), 4) AS INTEGER) AS election_year, ID, LANGUAGE_ID, ACRONYM, LABEL FROM read_csv(list_transform([''1979-1984'', ''1984-1989'', ''1989-1994'', ''1994-1999'', ''1999-2004'', ''2004-2009'', ''2009-2014'', ''2014-2019'', ''2019-2024'', ''2024-2029''], lambda t: ''https://results.elections.europa.eu/data-sheets/csv/'' || t || ''/election-results/groups.csv''), delim = chr(59), header = true, filename = true, quote = ''"'', escape = ''"'', columns = {''ID'': ''VARCHAR'', ''LANGUAGE_ID'': ''VARCHAR'', ''ACRONYM'': ''VARCHAR'', ''LABEL'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'turnout_by_country',
+           'sql',
+           'SELECT YEAR, COUNTRY_ID, RATE, UPDATE_STATUS, UPDATE_TIME FROM read_csv(''https://results.elections.europa.eu/data-sheets/csv/turnout/turnout-country.csv'', delim = chr(59), header = true, columns = {''YEAR'': ''INTEGER'', ''COUNTRY_ID'': ''VARCHAR'', ''RATE'': ''DOUBLE'', ''UPDATE_STATUS'': ''VARCHAR'', ''UPDATE_TIME'': ''VARCHAR''})'
+    UNION ALL
+    SELECT 'turnout_eu',
+           'sql',
+           'SELECT YEAR, RATE, UPDATE_STATUS, UPDATE_TIME FROM read_csv(''https://results.elections.europa.eu/data-sheets/csv/turnout/turnout-eu.csv'', delim = chr(59), header = true, columns = {''YEAR'': ''INTEGER'', ''RATE'': ''DOUBLE'', ''UPDATE_STATUS'': ''VARCHAR'', ''UPDATE_TIME'': ''VARCHAR''})';

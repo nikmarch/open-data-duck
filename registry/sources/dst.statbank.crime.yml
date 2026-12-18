@@ -1,0 +1,78 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: dst.statbank.crime
+name: Statistics Denmark StatBank table STRAF11 police-reported criminal offences by municipality, offence type and quarter (StatBank API v1 BULK CSV)
+status: candidate
+source_type: other
+authority: Statistics Denmark (Danmarks Statistik) — StatBank Denmark API v1, compiled from the Danish National Police register of reported offences
+license_url: https://www.dst.dk/en/presse/kildeangivelse
+attribution: 'Source: Statistics Denmark – StatBank.dk/STRAF11 (free reuse with source reference, equivalent to CC BY 4.0)'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: reported_offences
+  ref: odd.dst_statbank.latest.reported_offences
+  description: Police-reported criminal offences in Denmark from StatBank table STRAF11, read as one full-table BULK CSV call (about 412,000 rows, 8 MB). One row is one area (All Denmark, one of 5 regions, one of 98 municipalities plus Christiansø, or not-stated municipality) x one offence code x one quarter from 2007Q1, with the number of offences reported to the police.
+  columns_hint:
+    OMRÅDE: "Area code as VARCHAR (keep leading zeros): 000 = All Denmark, 081-085 = regions (084 Region Hovedstaden), 3-digit municipality codes (101 Copenhagen, 751 Aarhus, 461 Odense, 851 Aalborg, 147 Frederiksberg, 411 Christiansø), 998 = not stated municipality. Quote the name in SQL: \"OMRÅDE\"."
+    OVERTRÆD: "Offence code as VARCHAR, hierarchical: TOT all offences, 1 Criminal Code total, 2-digit groups (11 sexual offences, 12 crimes of violence, 13 crimes against property), 4-digit detail (1120 rape, 1230 homicide, 1316 burglary business, 1357 fraud, 1380 robbery). Labels at https://api.statbank.dk/v1/tableinfo/STRAF11?lang=en&format=JSON. Quote the name in SQL: \"OVERTRÆD\"."
+    TID: "Quarter as VARCHAR in YYYYKq form (K = kvartal), for example '2026K3'; sorts correctly as text."
+    INDHOLD: Number of police-reported offences (BIGINT).
+  ask_for:
+  - municipality or region (name or 3-digit code)
+  - offence type (name or STRAF11 code)
+  - quarter or year range
+  warnings:
+  - "BULK output is sparse: cells with zero offences are omitted (min INDHOLD is 1), so a missing area x offence x quarter row means 0, not unknown. Use a LEFT JOIN against the expected codes and coalesce to 0 when counting zeros."
+  - "OMRÅDE mixes country (000), region (081-085) and municipality rows, and OVERTRÆD mixes total, group and detail codes. Filter by a code list or length(); summing all rows double counts."
+  - "Sexual offence provisions changed on 1 July 2013 (new rape definition); several offence codes are marked '(Repealed in 2013)' or '(New from 2013)', so series break there."
+  - "Statistics Denmark notes that 'Legislation on animals, hunting, etc.' is undercounted by about 1,700 offences in 2023."
+  - "Column names contain Å/Æ: quote them in SQL (\"OMRÅDE\", \"OVERTRÆD\")."
+  - "The facade reads the whole table (about 8 MB, 5-10 s) on every query; materialize it with CREATE TABLE AS when running many queries. Read the StatBank CSV endpoint directly with explicit codes for a small slice."
+  - "URL wildcards must stay percent-encoded (%2A) and the Å/Æ variable names URL-encoded (OMR%C3%85DE, OVERTR%C3%86D): a literal * makes DuckDB treat the HTTP URL as a glob and fail."
+  - "Overlap: politie.misdrijven (Netherlands), statcan.crime (Canada), ssmsi.delinquance (France) and police_uk.street_crimes (England and Wales) cover other countries with different offence classifications; do not compare counts across countries without mapping categories."
+  - "Smoke sample on 2026-12-17 (DuckDB 2.0.0): 412,170 rows, 106 areas, 86 offence codes with data, TID 2007K1-2026K3; All Denmark total offences 2026K3 = 105,413."
+  validations:
+  - id: odd.dst_statbank.latest.reported_offences
+    description: Compare Copenhagen (101) all offences and Criminal Code totals for 2026Q1 and 2026Q2 through direct httpfs read_csv on the StatBank BULK endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "OMRÅDE", "OVERTRÆD", TID, INDHOLD
+      FROM read_csv(
+        'https://api.statbank.dk/v1/data/STRAF11/BULK?lang=en&valuePresentation=Code&OMR%C3%85DE=%2A&OVERTR%C3%86D=%2A&Tid=%2A',
+        delim = ';', header = true,
+        columns = {'OMRÅDE': 'VARCHAR', 'OVERTRÆD': 'VARCHAR', 'TID': 'VARCHAR', 'INDHOLD': 'BIGINT'}
+      )
+      WHERE "OMRÅDE" = '101' AND "OVERTRÆD" IN ('TOT', '1') AND TID IN ('2026K1', '2026K2')
+      ORDER BY "OMRÅDE", "OVERTRÆD", TID
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "OMRÅDE", "OVERTRÆD", TID, INDHOLD
+      FROM odd.dst_statbank.latest.reported_offences
+      WHERE "OMRÅDE" = '101' AND "OVERTRÆD" IN ('TOT', '1') AND TID IN ('2026K1', '2026K2')
+      ORDER BY "OMRÅDE", "OVERTRÆD", TID
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - OMRÅDE
+    - OVERTRÆD
+    - TID
+    limit: 10
+release:
+  latest:
+    method: static-statbank-api-bulk-csv
+    url: https://api.statbank.dk/v1/data/STRAF11/BULK?lang=en&valuePresentation=Code&OMR%C3%85DE=%2A&OVERTR%C3%86D=%2A&Tid=%2A
+discovery:
+  namespace: odd.dst_statbank.latest
+  # Native source SQL validation rejects any semicolon, hence chr(59) for the delimiter.
+  discover_sql: |
+    SELECT 'reported_offences' AS name,
+           'read_csv' AS reader,
+           'https://api.statbank.dk/v1/data/STRAF11/BULK?lang=en&valuePresentation=Code&OMR%C3%85DE=%2A&OVERTR%C3%86D=%2A&Tid=%2A' AS path,
+           NULL AS layer,
+           '{"delim":"' || chr(59) || '","header":true,"columns":{"OMRÅDE":"VARCHAR","OVERTRÆD":"VARCHAR","TID":"VARCHAR","INDHOLD":"BIGINT"}}' AS reader_options;

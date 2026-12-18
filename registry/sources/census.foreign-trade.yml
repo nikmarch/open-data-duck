@@ -1,0 +1,156 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: census.foreign-trade
+name: Census Bureau U.S. foreign trade - monthly goods exports/imports by partner country and annual end-use category x country (XLSX)
+status: candidate
+source_type: other
+authority: U.S. Census Bureau, Economic Indicators Division, Foreign Trade - official U.S. merchandise trade statistics (FT-900 U.S. International Trade in Goods and Services) download files country.xlsx, enduse_exports.xlsx and enduse_imports.xlsx
+license_url: https://www.census.gov/about/policies/copyright.html
+attribution: "U.S. Census Bureau, U.S. Trade in Goods by Country (country.xlsx) and U.S. Exports and Imports by End-Use Category and Country (enduse_exports.xlsx, enduse_imports.xlsx), <file Last-Modified date>, accessed <date>. Cite the file date because each monthly release revises recent months."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - excel
+tables:
+- id: country_monthly
+  ref: odd.census_foreign_trade.latest.country_monthly
+  rows_estimate: 220216
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: U.S. goods trade by partner from the Census country.xlsx file, reshaped long. One row is one year x month x U.S. trading partner (Census Schedule C country code or Census aggregate) x flow (exports or imports), value in millions of U.S. dollars, Census basis, from January 1985 through the latest released month.
+  columns_hint:
+    year: Calendar year (INTEGER), 1985 onward.
+    month: Month number 1-12 (INTEGER).
+    cty_code: "4-digit Census Schedule C partner code as VARCHAR with leading zeros, for example '5700' China, '1220' Canada, '2010' Mexico. Codes below '1000' are aggregates, not countries: '0003' European Union, '0004' World seasonally adjusted, '0007' Advanced Technology Products, '0015' World not seasonally adjusted, '0021'/'0022' USMCA, and regions '0009'-'0019'."
+    cty_name: Partner country or aggregate name as published by Census.
+    flow: "'exports' (total exports, F.A.S. value) or 'imports' (general imports, customs value)."
+    value_usd_millions: Trade value in millions of U.S. dollars (DOUBLE, rounded to 0.1), not seasonally adjusted except partner '0004'.
+  ask_for:
+  - partner country (name or 4-digit Census code)
+  - year and month range
+  - flow (exports, imports, or both for a balance)
+  - limit
+  warnings:
+  - "Units are millions of U.S. dollars; enduse_annual is in dollars."
+  - "Codes below '1000' are aggregates (World, EU, USMCA, regions, Advanced Technology Products); filter cty_code >= '1000' before summing countries or the totals double count."
+  - "Unreleased months of the current year are 0.0 in the upstream file; the facade drops every month after the latest month with any nonzero value, so real zeros for tiny partners inside released months are kept."
+  - "Values are Census basis (exports F.A.S., general imports customs value), not BEA balance-of-payments basis, and do not include services."
+  - "Census rewrites country.xlsx every monthly release and revises recent months; values quoted from two download dates may differ and there is no pinned historical file."
+  - "Each query downloads the whole ~2 MB XLSX (core DuckDB excel extension, installed automatically)."
+  - "Overlap: cepii.baci covers world bilateral trade at annual HS6 with a ~2 year lag; this is the official U.S.-reported monthly series by partner."
+  - "Public domain U.S. federal government work; cite the Census Bureau and the file date."
+  validations:
+  - id: odd.census_foreign_trade.latest.country_monthly
+    description: Compare 2025 U.S. goods trade with China (cty_code 5700) through a direct read_xlsx + UNPIVOT and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL excel;
+      LOAD excel;
+      LOAD httpfs;
+      WITH src AS (
+        SELECT * FROM read_xlsx('https://www.census.gov/foreign-trade/balance/country.xlsx', all_varchar = true)
+      ), long AS (
+        UNPIVOT src ON COLUMNS(* EXCLUDE (year, CTY_CODE, CTYNAME, IYR, EYR)) INTO NAME col VALUE val
+      )
+      SELECT CAST(year AS INTEGER) AS year,
+             list_position(['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'], substr(col, 2)) AS month,
+             CTY_CODE AS cty_code, CTYNAME AS cty_name,
+             CASE left(col, 1) WHEN 'E' THEN 'exports' ELSE 'imports' END AS flow,
+             round(CAST(val AS DOUBLE), 1) AS value_usd_millions
+      FROM long
+      WHERE CTY_CODE = '5700' AND year = '2025'
+      ORDER BY month, flow
+      LIMIT 24;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, month, cty_code, cty_name, flow, value_usd_millions
+      FROM odd.census_foreign_trade.latest.country_monthly
+      WHERE cty_code = '5700' AND year = 2025
+      ORDER BY month, flow
+      LIMIT 24;
+    compare: exact
+    order_by:
+    - month
+    - flow
+    limit: 24
+- id: enduse_annual
+  ref: odd.census_foreign_trade.latest.enduse_annual
+  rows_estimate: 482680
+  rows_as_of: '2026-12-17'
+  rows_basis: full
+  description: U.S. goods exports and imports by Census 5-digit end-use category and partner country from enduse_exports.xlsx and enduse_imports.xlsx, reshaped long. One row is one year x flow x partner country x end-use category, value in U.S. dollars, for the last ten full years (2016-2025 today).
+  columns_hint:
+    year: Calendar year (INTEGER), derived from the rolling value_YY upstream columns.
+    flow: "'exports' or 'imports' (which upstream file the row came from)."
+    cty_code: "4-digit Census partner code as VARCHAR; '0000' is World Total."
+    cty_name: Partner country name, or World Total.
+    end_use_code: "5-digit Census end-use code as VARCHAR with leading zeros, for example '21300' Computers. The same code means different things per flow ('00100' is Soybeans in exports and Meat products in imports)."
+    end_use_desc: End-use category description for this flow.
+    value_usd: Annual trade value in U.S. dollars (BIGINT), not millions.
+  ask_for:
+  - partner country (name or 4-digit Census code, '0000' for world)
+  - end-use category (code or description, per flow)
+  - year range
+  - flow
+  - limit
+  warnings:
+  - "Always filter on flow together with end_use_code; end-use codes are defined separately for exports and imports and the same code names different products."
+  - "Units are U.S. dollars; country_monthly is in millions of dollars."
+  - "cty_code '0000' is World Total; exclude it before summing partners."
+  - "The upstream year columns roll forward each year (value_16..value_25 today); the facade derives year from the column name, so the covered range moves without a registry change."
+  - "Each query downloads both XLSX files (~4.6 MB, core DuckDB excel extension, installed automatically)."
+  - "Public domain U.S. federal government work; cite the Census Bureau and the file date."
+  validations:
+  - id: odd.census_foreign_trade.latest.enduse_annual
+    description: Compare U.S. computer (end-use 21300) exports to and imports from China for every year through direct read_xlsx + UNPIVOT and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL excel;
+      LOAD excel;
+      LOAD httpfs;
+      WITH src AS (
+        SELECT 'exports' AS flow, * FROM read_xlsx('https://www.census.gov/foreign-trade/statistics/product/enduse/exports/enduse_exports.xlsx', all_varchar = true)
+        UNION ALL BY NAME
+        SELECT 'imports' AS flow, * FROM read_xlsx('https://www.census.gov/foreign-trade/statistics/product/enduse/imports/enduse_imports.xlsx', all_varchar = true)
+      ), long AS (
+        UNPIVOT src ON COLUMNS('^value_') INTO NAME col VALUE val
+      )
+      SELECT 2000 + CAST(substr(col, 7) AS INTEGER) AS year, flow,
+             CTY_CODE AS cty_code, CTY_DESC AS cty_name, END_USE AS end_use_code, COMM_DESC AS end_use_desc,
+             CAST(val AS BIGINT) AS value_usd
+      FROM long
+      WHERE CTY_CODE = '5700' AND END_USE = '21300' AND col IN ('value_16', 'value_17', 'value_18', 'value_19', 'value_20', 'value_21', 'value_22', 'value_23', 'value_24', 'value_25')
+      ORDER BY year, flow
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, flow, cty_code, cty_name, end_use_code, end_use_desc, value_usd
+      FROM odd.census_foreign_trade.latest.enduse_annual
+      WHERE cty_code = '5700' AND end_use_code = '21300' AND year BETWEEN 2016 AND 2025
+      ORDER BY year, flow
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - year
+    - flow
+    limit: 20
+release:
+  latest:
+    method: static-monthly-xlsx
+    url: https://www.census.gov/foreign-trade/balance/country.xlsx
+discovery:
+  namespace: odd.census_foreign_trade.latest
+  # read_xlsx is not a whitelisted facade reader and both tables need an
+  # UNPIVOT of wide month/year columns, so both use the source-controlled SQL
+  # reader. country_monthly drops the trailing unreleased months, which Census
+  # publishes as 0.0 rather than NULL.
+  discover_sql: |
+    SELECT 'country_monthly' AS name,
+           'sql' AS reader,
+           'WITH src AS (SELECT * FROM read_xlsx(''https://www.census.gov/foreign-trade/balance/country.xlsx'', all_varchar = true)), long AS (SELECT CAST(year AS INTEGER) AS year, list_position([''JAN'', ''FEB'', ''MAR'', ''APR'', ''MAY'', ''JUN'', ''JUL'', ''AUG'', ''SEP'', ''OCT'', ''NOV'', ''DEC''], substr(col, 2)) AS month, CTY_CODE AS cty_code, CTYNAME AS cty_name, CASE left(col, 1) WHEN ''E'' THEN ''exports'' ELSE ''imports'' END AS flow, round(CAST(val AS DOUBLE), 1) AS value_usd_millions FROM (UNPIVOT src ON COLUMNS(* EXCLUDE (year, CTY_CODE, CTYNAME, IYR, EYR)) INTO NAME col VALUE val)), released AS (SELECT max(year * 100 + month) AS last_period FROM long WHERE value_usd_millions <> 0) SELECT year, month, cty_code, cty_name, flow, value_usd_millions FROM long, released WHERE year * 100 + month <= last_period' AS path
+    UNION ALL
+    SELECT 'enduse_annual',
+           'sql',
+           'WITH src AS (SELECT ''exports'' AS flow, * FROM read_xlsx(''https://www.census.gov/foreign-trade/statistics/product/enduse/exports/enduse_exports.xlsx'', all_varchar = true) UNION ALL BY NAME SELECT ''imports'' AS flow, * FROM read_xlsx(''https://www.census.gov/foreign-trade/statistics/product/enduse/imports/enduse_imports.xlsx'', all_varchar = true)) SELECT 2000 + CAST(substr(col, 7) AS INTEGER) AS year, flow, CTY_CODE AS cty_code, CTY_DESC AS cty_name, END_USE AS end_use_code, COMM_DESC AS end_use_desc, CAST(val AS BIGINT) AS value_usd FROM (UNPIVOT src ON COLUMNS(''^value_'') INTO NAME col VALUE val)';

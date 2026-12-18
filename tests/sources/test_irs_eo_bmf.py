@@ -113,3 +113,14 @@ def test_irs_eo_bmf_columns_hint_matches_published_header_names() -> None:
     ask_for = "\n".join(table["ask_for"]).casefold()
     assert "subsection" in ask_for
     assert "ntee" in ask_for
+
+
+def test_irs_eo_bmf_validation_pair_sets_force_download_on_both_sides() -> None:
+    """www.irs.gov answers range requests with the full file, so httpfs needs
+    force_download; the canary replays the odd_sql setup statements."""
+    table = _source()["tables"][0]
+    validation = table["validations"][0]
+
+    assert "SET force_download = true;" in validation["direct_sql"]
+    assert "SET force_download = true;" in validation["odd_sql"]
+    assert "SET force_download = true;" in "\n".join(table["warnings"])
