@@ -1,0 +1,110 @@
+# name: test/sql/sources/tulli_uljas_network.test
+# description: tulli.uljas source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.tulli_uljas.latest.%'
+ORDER BY table_reference;
+----
+odd.tulli_uljas.latest.cn_labels	read_csv
+odd.tulli_uljas.latest.cn_monthly_2022	read_csv
+odd.tulli_uljas.latest.cn_monthly_2023	read_csv
+odd.tulli_uljas.latest.cn_monthly_2024	read_csv
+odd.tulli_uljas.latest.cn_monthly_2025	read_csv
+odd.tulli_uljas.latest.cn_monthly_2026	read_csv
+odd.tulli_uljas.latest.quantity_units	read_csv
+
+# The headerless file gets its names from the explicit columns schema; every
+# column stays VARCHAR because '-' and '...' are placeholders in the measures.
+query TTTTTTTTTTTT
+SELECT typeof(period), typeof(flow), typeof(cn), typeof(country), typeof(value_eur), typeof(quantity),
+       typeof(supp_quantity), typeof(cum_value_eur), typeof(cum_quantity), typeof(cum_supp_quantity),
+       typeof(quantity_unit_code), typeof(supp_unit_code)
+FROM odd.tulli_uljas.latest.cn_monthly_2024
+LIMIT 1;
+----
+VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR
+
+# 2024 is final: twelve months, three flows, the '00 - 99' total, the AA world
+# row, confidential '...' cells and a clean BIGINT cast for every other value.
+query I
+SELECT min(period) = '2401'
+   AND max(period) = '2412'
+   AND count(DISTINCT period) = 12
+   AND count(DISTINCT flow) = 3
+   AND count(DISTINCT country) >= 240
+   AND count(DISTINCT cn) > 15000
+   AND count(*) FILTER (WHERE cn = '00 - 99') > 0
+   AND count(*) FILTER (WHERE country = 'AA') > 0
+   AND count(*) FILTER (WHERE value_eur = '...') > 0
+   AND count(*) FILTER (WHERE value_eur = '-') > 0
+   AND count(*) FILTER (WHERE value_eur NOT IN ('-', '...') AND TRY_CAST(value_eur AS BIGINT) IS NULL) = 0
+FROM odd.tulli_uljas.latest.cn_monthly_2024;
+----
+true
+
+# Flows 1 and 3 are two views of the same imports, so the AA total is identical for both.
+query TTII
+SELECT flow, country, TRY_CAST(value_eur AS BIGINT), TRY_CAST(cum_value_eur AS BIGINT)
+FROM odd.tulli_uljas.latest.cn_monthly_2024
+WHERE period = '2412' AND cn = '00 - 99' AND country = 'AA'
+ORDER BY flow;
+----
+1	AA	6223754357	74844022540
+2	AA	6006431689	72126011126
+3	AA	6223754357	74844022540
+
+# CN8 rows carry net kg (unit 1) and a supplementary unit (33 = pieces for cars).
+query TTTTTT
+SELECT flow, value_eur, quantity, supp_quantity, quantity_unit_code, supp_unit_code
+FROM odd.tulli_uljas.latest.cn_monthly_2024
+WHERE period = '2412' AND cn = '87032110' AND country = 'AA'
+ORDER BY flow;
+----
+1	15944316	1311566	1160	1	33
+2	666846	39210	40	1	33
+3	15944316	1311566	1160	1	33
+
+# The open year is overwritten twice a month, so only assert shape invariants.
+query I
+SELECT min(period) = '2601'
+   AND max(period) >= '2609'
+   AND count(DISTINCT flow) = 3
+   AND count(*) FILTER (WHERE cn = '00 - 99' AND country = 'AA') > 0
+FROM odd.tulli_uljas.latest.cn_monthly_2026;
+----
+true
+
+# Code sets: the CN label list is pound-sign delimited and the unit list is tiny.
+query TTTTT
+SELECT cn, level, valid_from, valid_to, name_en
+FROM odd.tulli_uljas.latest.cn_labels
+WHERE cn IN ('00 - 99', '87')
+ORDER BY cn;
+----
+00 - 99	9	20020101	20231231	ALL GROUPS
+87	2	20020101	.	VEHICLES OTHER THAN RAILWAY OR TRAMWAY ROLLING STOCK, AND PARTS AND ACCESSORIES THEREOF
+
+query I
+SELECT count(*) = count(DISTINCT cn) AND count(*) > 23000
+FROM odd.tulli_uljas.latest.cn_labels;
+----
+true
+
+query TTT
+SELECT unit, name_en, unit_code
+FROM odd.tulli_uljas.latest.quantity_units
+WHERE unit_code IN ('0', '1', '33')
+ORDER BY unit_code;
+----
+NULL	n.a.	0
+KGM	kg	1
+NAR	p/st	33
