@@ -1,0 +1,180 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: kiesraad.tweede_kamer
+name: Kiesraad Netherlands Tweede Kamer (House of Representatives) election official results - votes per party list for every polling station, plus long-format results with turnout, list and candidate votes, seats and elected members for national, province, kieskring and municipality regions; 2025 by default, 2023 as a pinned release
+status: candidate
+source_type: other
+authority: Kiesraad (Dutch Electoral Council) - the statutory central electoral committee that establishes the official result of Tweede Kamer elections; the result files are published by the Kiesraad as open data on data.overheid.nl (owms authority http://standaarden.overheid.nl/owms/terms/Kiesraad) and on verkiezingsuitslagen.nl
+license_url: https://creativecommons.org/publicdomain/zero/1.0/deed.nl
+attribution: 'Kiesraad, Verkiezingsuitslag Tweede Kamer 2025 / 2023 (CC0 1.0), via data.overheid.nl. Attribution is appreciated, not required under CC0.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: polling_station_votes
+  ref: odd.kiesraad.latest.polling_station_votes
+  rows_estimate: 240562
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: Votes per party list per polling station (stembureau), member TK<year>_Stemmen_Per_Lijst_Per_Stembureau.csv of the Kiesraad CSV ZIP. One row is one party list at one polling station in one municipality or Caribbean public body. Tweede Kamer election of 29 October 2025 (release tk2025, 240,562 rows, 346 municipalities, 10,085 polling stations, 27 lists, 10,571,990 votes = the national valid-vote total). Release tk2023 (22 November 2023) has 251,488 rows, 344 municipalities, 26 lists and 10,432,167 votes.
+  columns_hint:
+    GemeenteCode: "CBS municipality code as text WITHOUT leading zeros ('14' Groningen, '363' Amsterdam, '518' 's-Gravenhage, '599' Rotterdam; '9001'-'9003' Bonaire, Sint Eustatius, Saba). Joins results.RegioCode as 'G' || GemeenteCode ('O' || GemeenteCode for the Caribbean public bodies)."
+    GemeenteNaam: Municipality or public body name.
+    Postcode: Polling-station postcode without a space ('9712HN'); empty (NULL) on about 5 percent of rows (12,776 in 2025).
+    StembureauNaam: Polling-station name as reported by the municipality, often with the address or postcode in the text.
+    StembureauCode: "Polling-station code 'SB<n>' (SB100, SB101, ...), unique only within a municipality - always key on GemeenteCode + StembureauCode."
+    PartijNaam: Party list name as on the ballot (aanduiding), for example 'PVV (Partij voor de Vrijheid)', 'GROENLINKS / Partij van de Arbeid (PvdA)', 'D66', 'VVD', 'CDA'.
+    AantalStemmen: Votes for the list at the polling station (BIGINT); every list has a row at every station, including zeros.
+  ask_for:
+  - municipality (GemeenteNaam or CBS GemeenteCode as text without leading zeros)
+  - party list name(s) as printed on the ballot (PartijNaam), or all lists
+  - whether to aggregate polling stations to municipality level
+  - election (release tk2025 by default; SET VARIABLE kiesraad_election = 'tk2023' for 2023)
+  warnings:
+  - "StembureauCode repeats across municipalities (SB100 exists in almost every municipality); always filter or group on GemeenteCode together with StembureauCode."
+  - "Party totals only: no candidates, no turnout, no blank or invalid votes at polling-station level - use the results table (VeldType) for those."
+  - "GemeenteCode is CBS code text without leading zeros ('14', not '0014'); compare as strings and lpad(GemeenteCode, 4, '0') before joining CBS tables."
+  - "Kiesraad labels the CSV onderzoeksdata (research data) derived from the official EML result files; the formally established result is the gazetted proces-verbaal, not this file."
+  - "Column names and party names are Dutch and keep the source spelling; Postcode is empty on some rows."
+  - "Read cost: the facade streams the 2.3 MB ZIP (24 MB CSV member) through community zipfs; about 2 s on the first read, then cached for the process. zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  - "Releases are election ids: tk2025 (default) and tk2023, each pinned to its own data.overheid.nl ZIP URL with the same schema. SET VARIABLE kiesraad_election = 'tk2023' or reference odd.kiesraad.tk2023.polling_station_votes directly. Older elections (2021, 2017, 2012, 2010) follow the same CSV-ZIP pattern but are not wired yet."
+  - "The resource URLs contain URL-encoded spaces and parentheses (Verkiezingsuitslag%20Tweede%20Kamer%202025%20%28CSV%20Formaat%29.zip) and the 2023 file spells 'formaat' in lower case; keep them verbatim."
+  - "Smoke sample (2026-12-19): 240,562 rows; Groningen (GemeenteCode '14') Stembureau Stadhuis SB100: D66 501, GROENLINKS / PvdA 306, VVD 160, CDA 123, Partij voor de Dieren 83. National list sums: D66 1,790,634, PVV 1,760,966, VVD 1,505,829."
+  - Overlap - bundeswahlleiterin.btw25 (Germany, polling district), datagouv.elections (France, polling station), uk_parliament.election_results, elections_canada.ge45 and europarl.elections cover other countries; this is the only Netherlands election source.
+  validations:
+  - id: odd.kiesraad.tk2025.polling_station_votes
+    description: Compare the top five lists at Groningen polling station SB100 (Stembureau Stadhuis) through a direct zipfs read_csv and the ODD facade.
+    release: tk2025
+    source_release: '2025-11-11'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT GemeenteCode, GemeenteNaam, StembureauCode, StembureauNaam, PartijNaam, AantalStemmen
+      FROM read_csv('zip://https://data.overheid.nl/sites/default/files/dataset/a16f3352-c9ce-4831-a314-f989d442a258/resources/Verkiezingsuitslag%20Tweede%20Kamer%202025%20%28CSV%20Formaat%29.zip/TK2025_Stemmen_Per_Lijst_Per_Stembureau.csv',
+                    delim = ';', header = true, types = {'GemeenteCode': 'VARCHAR', 'Postcode': 'VARCHAR'})
+      WHERE GemeenteCode = '14' AND StembureauCode = 'SB100'
+      ORDER BY AantalStemmen DESC, PartijNaam
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT GemeenteCode, GemeenteNaam, StembureauCode, StembureauNaam, PartijNaam, AantalStemmen
+      FROM odd.kiesraad.tk2025.polling_station_votes
+      WHERE GemeenteCode = '14' AND StembureauCode = 'SB100'
+      ORDER BY AantalStemmen DESC, PartijNaam
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - AantalStemmen DESC
+    - PartijNaam
+    limit: 5
+- id: results
+  ref: odd.kiesraad.latest.results
+  rows_estimate: 47609
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: Long-format election result as imported into verkiezingsuitslagen.nl, member TK<year>_uitslag.csv. One row is one value (VeldType) for one region x list x candidate. 380 regions in a hierarchy - 1 L (Nederland), 13 P (12 provinces plus P99 'Niet-provinciaal ingedeeld' for the Caribbean public bodies), 20 K (kieskringen), 343 G (gemeenten) and 3 O (openbare lichamen Bonaire, Sint Eustatius, Saba). Carries eligible voters, turnout, valid/blank/invalid votes, votes per list per region, candidate votes at L/P/K level, seats per list and the 150 elected members. 47,609 rows for tk2025, 45,316 for tk2023.
+  columns_hint:
+    Regio: Region name ('Nederland', 'Groningen', 'Amsterdam', ...).
+    RegioCode: "Region code whose first letter is the level: L528 Nederland; P20-P31 provinces and P99 non-provincial; K1-K20 kieskringen; G<CBS code> municipalities (G14 Groningen, G363 Amsterdam); O9001-O9003 Caribbean public bodies."
+    OuderRegioCode: Parent region code (G -> K, K -> P, P -> L); NULL on the national row.
+    GrootOuderRegioCode: Grandparent region code (G -> P, K -> L); NULL on P and L rows.
+    Partij: Import placeholder, always NULL.
+    LijstNummer: "Ballot list number (BIGINT, 1-27 in 2025); NULL on turnout rows, and NULL on the 2025 LijstAantalZetels rows (2023 fills it) - join seats to votes on LijstNaam."
+    LijstNaam: List name as on the ballot; NULL on turnout rows.
+    KandidaatNummer: Candidate position on the list (BIGINT); NULL on list-level and turnout rows.
+    KandidaatInitialen: Candidate initials ('G.', 'R.A.A.').
+    KandidaatVoornaam: Candidate first name (may be NULL).
+    KandidaatTussenvoegsel: Dutch surname prefix ('van', 'de', 'van der'); NULL when none.
+    KandidaatAchternaam: Candidate surname.
+    KandidaatWoonplaats: Candidate place of residence.
+    KandidaatGeslacht: "Candidate gender as reported: 'm', 'v' or NULL (not stated)."
+    VeldType: "Value type: Kiesgerechtigden (eligible voters), Opkomst (ballots cast), AantalGeldigeStemmen (valid votes), AantalOngeldigeStemmen (invalid), AantalBlancoStemmen (blank), LijstAantalStemmen (votes per list per region), LijstAantalZetels (seats per list, national row only), KandidaatAantalStemmen (votes per candidate, L/P/K regions only), KandidaatGekozen (1 on each of the 150 elected members, national row only)."
+    Waarde: Value for the VeldType as BIGINT (votes, seats, voters or the 1 flag of KandidaatGekozen).
+  ask_for:
+  - region level (first letter of RegioCode - L, P, K, G or O) and the region (Regio name or RegioCode)
+  - which VeldType (turnout, list votes, candidate votes, seats or elected members)
+  - list name (LijstNaam) and/or candidate (KandidaatAchternaam)
+  - election (release tk2025 by default; SET VARIABLE kiesraad_election = 'tk2023' for 2023)
+  warnings:
+  - "Always filter VeldType: turnout totals, list votes, candidate votes, seats and elected flags share one table and sum to nonsense otherwise (sum(Waarde) over LijstAantalStemmen across all regions is 4x the national total)."
+  - "Never sum across RegioCode levels; L, P, K, G and O rows are all present. Filter one level, for example RegioCode = 'L528' for the national total or RegioCode LIKE 'G%' for municipalities."
+  - "Candidate-level votes (KandidaatAantalStemmen) exist only for L, P and K regions; municipalities (G) and public bodies (O) carry list totals only. LijstAantalZetels (15 rows) and KandidaatGekozen (150 rows) exist only on the national row L528."
+  - "LijstNummer and KandidaatNummer are NULL on turnout rows (Kiesgerechtigden, Opkomst, AantalGeldigeStemmen, AantalOngeldigeStemmen, AantalBlancoStemmen); KandidaatNummer is NULL on list-level rows; in tk2025 the LijstAantalZetels rows also have NULL LijstNummer, so match seats to list votes on LijstNaam."
+  - "Candidate rows name real people (public ballot data, CC0); KandidaatGeslacht is NULL for 60 of the 150 elected members in 2025, so gender tallies are incomplete."
+  - "Kiesraad labels the CSV onderzoeksdata (research data) derived from the official EML result files, not the formally established result; the formal result is the gazetted proces-verbaal."
+  - "Releases are election ids: tk2025 (default) and tk2023, each pinned to its own data.overheid.nl ZIP URL with the same schema. SET VARIABLE kiesraad_election = 'tk2023' or reference odd.kiesraad.tk2023.results directly."
+  - "Smoke sample (2026-12-19), national row L528 tk2025: Kiesgerechtigden 13,589,128; Opkomst 10,640,324; valid 10,571,990; invalid 28,206; blank 40,128; seats D66 26, PVV 26, VVD 22, GROENLINKS / PvdA 20, CDA 18. tk2023 seats: PVV 37, GROENLINKS / PvdA 25, VVD 24, Nieuw Sociaal Contract 20, D66 9."
+  validations:
+  - id: odd.kiesraad.tk2025.results
+    description: Compare the national seat allocation (LijstAantalZetels on RegioCode L528) through a direct zipfs read_csv and the ODD facade.
+    release: tk2025
+    source_release: '2025-11-11'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT RegioCode, LijstNummer, LijstNaam, Waarde AS zetels
+      FROM read_csv('zip://https://data.overheid.nl/sites/default/files/dataset/a16f3352-c9ce-4831-a314-f989d442a258/resources/Verkiezingsuitslag%20Tweede%20Kamer%202025%20%28CSV%20Formaat%29.zip/TK2025_uitslag.csv',
+                    delim = ';', header = true, types = {'LijstNummer': 'BIGINT', 'KandidaatNummer': 'BIGINT', 'Waarde': 'BIGINT'})
+      WHERE RegioCode = 'L528' AND VeldType = 'LijstAantalZetels'
+      ORDER BY zetels DESC, LijstNaam
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT RegioCode, LijstNummer, LijstNaam, Waarde AS zetels
+      FROM odd.kiesraad.tk2025.results
+      WHERE RegioCode = 'L528' AND VeldType = 'LijstAantalZetels'
+      ORDER BY zetels DESC, LijstNaam
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - zetels DESC
+    - LijstNaam
+    limit: 5
+release:
+  latest:
+    method: static-election-id
+    url: https://data.overheid.nl/dataset/verkiezingsuitslag-tweede-kamer-2025
+    source_release: '2025-11-11'
+    resolve_sql: |
+      SELECT 'tk2025' AS release;
+  pinned:
+    duckdb_setting: kiesraad_election
+    example: tk2023
+discovery:
+  namespace: odd.kiesraad.latest
+  # The release is the election id (tk2025, tk2023); each maps to its own
+  # data.overheid.nl ZIP whose members are TK<year>_*.csv. Both CSVs are
+  # semicolon-delimited with a header row; native source SQL validation rejects
+  # any semicolon, hence chr(59) for the delimiter. `types` is not a whitelisted
+  # reader option, so the schema is pinned through `columns`: GemeenteCode and
+  # Postcode stay VARCHAR (codes, no leading zeros, blanks) and the three
+  # numeric columns of the long-format file become BIGINT. With `columns` set
+  # the sniffer picks the apostrophe of 's-Gravenhage as the quote character,
+  # so quote and escape are pinned to the double quote the files actually use.
+  # An unknown election id yields a NULL path, so the facade reports "no
+  # table" instead of a 404.
+  discover_sql: |
+    WITH release AS (
+      SELECT upper('{release}') AS prefix,
+             CASE '{release}'
+               WHEN 'tk2025' THEN 'https://data.overheid.nl/sites/default/files/dataset/a16f3352-c9ce-4831-a314-f989d442a258/resources/Verkiezingsuitslag%20Tweede%20Kamer%202025%20%28CSV%20Formaat%29.zip'
+               WHEN 'tk2023' THEN 'https://data.overheid.nl/sites/default/files/dataset/e3fe6e42-06ab-4559-a466-a32b04247f68/resources/Verkiezingsuitslag%20Tweede%20Kamer%202023%20%28CSV%20formaat%29.zip'
+             END AS zip_url
+    )
+    SELECT 'polling_station_votes' AS name,
+           'read_csv' AS reader,
+           'zip://' || zip_url || '/' || prefix || '_Stemmen_Per_Lijst_Per_Stembureau.csv' AS path,
+           NULL AS layer,
+           '{"delim":"' || chr(59) || '","header":true,"quote":"\"","escape":"\"","columns":{"GemeenteCode":"VARCHAR","GemeenteNaam":"VARCHAR","Postcode":"VARCHAR","StembureauNaam":"VARCHAR","StembureauCode":"VARCHAR","PartijNaam":"VARCHAR","AantalStemmen":"BIGINT"}}' AS reader_options
+    FROM release
+    UNION ALL
+    SELECT 'results',
+           'read_csv',
+           'zip://' || zip_url || '/' || prefix || '_uitslag.csv',
+           NULL,
+           '{"delim":"' || chr(59) || '","header":true,"quote":"\"","escape":"\"","columns":{"Regio":"VARCHAR","RegioCode":"VARCHAR","OuderRegioCode":"VARCHAR","GrootOuderRegioCode":"VARCHAR","Partij":"VARCHAR","LijstNummer":"BIGINT","LijstNaam":"VARCHAR","KandidaatNummer":"BIGINT","KandidaatInitialen":"VARCHAR","KandidaatVoornaam":"VARCHAR","KandidaatTussenvoegsel":"VARCHAR","KandidaatAchternaam":"VARCHAR","KandidaatWoonplaats":"VARCHAR","KandidaatGeslacht":"VARCHAR","VeldType":"VARCHAR","Waarde":"BIGINT"}}'
+    FROM release;

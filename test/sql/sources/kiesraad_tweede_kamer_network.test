@@ -1,0 +1,103 @@
+# name: test/sql/sources/kiesraad_tweede_kamer_network.test
+# description: kiesraad.tweede_kamer source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Tweede Kamer 2025 (default release): both CSV members of the Kiesraad ZIP on
+# data.overheid.nl behind community zipfs with an explicit columns schema.
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.kiesraad.latest.%';
+----
+odd.kiesraad.latest.polling_station_votes:read_csv:tk2025,odd.kiesraad.latest.results:read_csv:tk2025
+
+query IIIII
+SELECT count(*), count(DISTINCT GemeenteCode), count(DISTINCT GemeenteCode || '|' || StembureauCode),
+       count(DISTINCT PartijNaam), sum(AantalStemmen)
+FROM odd.kiesraad.latest.polling_station_votes;
+----
+240562	346	10085	27	10571990
+
+query TTTTI
+SELECT GemeenteCode, GemeenteNaam, StembureauCode, PartijNaam, AantalStemmen
+FROM odd.kiesraad.latest.polling_station_votes
+WHERE GemeenteCode = '14' AND StembureauCode = 'SB100'
+ORDER BY AantalStemmen DESC, PartijNaam
+LIMIT 3;
+----
+14	Groningen	SB100	D66	501
+14	Groningen	SB100	GROENLINKS / Partij van de Arbeid (PvdA)	306
+14	Groningen	SB100	VVD	160
+
+# National turnout rows: Waarde is BIGINT, list columns are NULL.
+query TI
+SELECT VeldType, Waarde
+FROM odd.kiesraad.latest.results
+WHERE RegioCode = 'L528' AND LijstNummer IS NULL AND VeldType IN ('Kiesgerechtigden', 'Opkomst', 'AantalGeldigeStemmen')
+ORDER BY VeldType;
+----
+AantalGeldigeStemmen	10571990
+Kiesgerechtigden	13589128
+Opkomst	10640324
+
+query TI
+SELECT LijstNaam, Waarde
+FROM odd.kiesraad.latest.results
+WHERE RegioCode = 'L528' AND VeldType = 'LijstAantalZetels'
+ORDER BY Waarde DESC, LijstNaam
+LIMIT 3;
+----
+D66	26
+PVV (Partij voor de Vrijheid)	26
+VVD	22
+
+# Region levels and the 150 elected members.
+query TI
+SELECT RegioCode[1] AS level, count(DISTINCT RegioCode)
+FROM odd.kiesraad.latest.results
+GROUP BY level
+ORDER BY level;
+----
+G	343
+K	20
+L	1
+O	3
+P	13
+
+query I
+SELECT count(*)
+FROM odd.kiesraad.latest.results
+WHERE VeldType = 'KandidaatGekozen';
+----
+150
+
+# The 2023 election is the same schema under its own ZIP; reach it through the
+# exact-release reference or the pinned variable.
+query IIII
+SELECT count(*), count(DISTINCT GemeenteCode), count(DISTINCT PartijNaam), sum(AantalStemmen)
+FROM odd.kiesraad.tk2023.polling_station_votes;
+----
+251488	344	26	10432167
+
+statement ok
+SET VARIABLE kiesraad_election = 'tk2023';
+
+query TII
+SELECT LijstNaam, LijstNummer, Waarde
+FROM odd.kiesraad.latest.results
+WHERE RegioCode = 'L528' AND VeldType = 'LijstAantalZetels'
+ORDER BY Waarde DESC, LijstNaam
+LIMIT 3;
+----
+PVV (Partij voor de Vrijheid)	4	37
+GROENLINKS / Partij van de Arbeid (PvdA)	3	25
+VVD	1	24
+
+statement ok
+RESET VARIABLE kiesraad_election;
