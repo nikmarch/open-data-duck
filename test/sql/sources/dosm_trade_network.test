@@ -1,0 +1,104 @@
+# name: test/sql/sources/dosm_trade_network.test
+# description: dosm.trade source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.dosm.latest.trade%'
+ORDER BY table_reference;
+----
+odd.dosm.latest.trade_headline	sql
+odd.dosm.latest.trade_sitc_1d	sql
+odd.dosm.latest.tradeidx	read_parquet
+odd.dosm.latest.tradeidx_annual	read_parquet
+odd.dosm.latest.tradeidx_sa	read_parquet
+
+# The facade casts the TIMESTAMP_NS date column to DATE.
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.dosm.latest.trade_sitc_1d);
+----
+date	DATE
+section	VARCHAR
+exports	BIGINT
+imports	BIGINT
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT series, date, balance FROM odd.dosm.latest.trade_headline);
+----
+series	VARCHAR
+date	DATE
+balance	DOUBLE
+
+# DOSM refreshes the files in place every month, so assert stable invariants instead of latest values.
+query I
+SELECT count(*) > 4800
+   AND count(DISTINCT section) = 11
+   AND min(date) = DATE '1990-01-01'
+   AND count(*) FILTER (WHERE exports IS NULL OR imports IS NULL) = 0
+FROM odd.dosm.latest.trade_sitc_1d;
+----
+true
+
+# overall equals the sum of sections 0..9 in both exports and imports for the first month.
+query III
+SELECT section, exports, imports
+FROM odd.dosm.latest.trade_sitc_1d
+WHERE date = DATE '1990-01-01' AND section = 'overall'
+INTERSECT
+SELECT 'overall', sum(exports), sum(imports)
+FROM odd.dosm.latest.trade_sitc_1d
+WHERE date = DATE '1990-01-01' AND section <> 'overall';
+----
+overall	6030232066	5370020328
+
+query I
+SELECT count(*) > 1300
+   AND count(DISTINCT series) = 3
+   AND min(date) FILTER (WHERE series = 'abs') = DATE '1990-01-01'
+   AND min(date) FILTER (WHERE series = 'growth_mom') = DATE '1990-02-01'
+   AND min(date) FILTER (WHERE series = 'growth_yoy') = DATE '1991-01-01'
+FROM odd.dosm.latest.trade_headline;
+----
+true
+
+# Headline abs exports equal trade_sitc_1d overall exports to the ringgit.
+query I
+SELECT count(*)
+FROM odd.dosm.latest.trade_headline h
+JOIN odd.dosm.latest.trade_sitc_1d s
+  ON s.date = h.date AND s.section = 'overall'
+WHERE h.series = 'abs' AND h.exports <> s.exports;
+----
+0
+
+query I
+SELECT count(*) > 1500
+   AND count(DISTINCT section) = 11
+   AND min(date) = DATE '2015-01-01'
+FROM odd.dosm.latest.tradeidx;
+----
+true
+
+query I
+SELECT count(*) > 170
+   AND count(DISTINCT section) = 11
+   AND min(date) = DATE '2010-01-01'
+FROM odd.dosm.latest.tradeidx_annual;
+----
+true
+
+query I
+SELECT count(*) > 130
+   AND min(date) = DATE '2015-01-01'
+FROM odd.dosm.latest.tradeidx_sa;
+----
+true
