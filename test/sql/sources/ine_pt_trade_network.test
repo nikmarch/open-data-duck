@@ -1,0 +1,95 @@
+# name: test/sql/sources/ine_pt_trade_network.test
+# description: ine_pt.trade source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# INE Portugal JSON Database API read through the source-controlled SQL reader:
+# the Dados period map is unnested, codes renamed, valor cast to BIGINT, and the
+# exports / imports indicators stacked with a flow column.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ine_pt_trade.latest.%';
+----
+odd.ine_pt_trade.latest.goods_bec_partner_annual,odd.ine_pt_trade.latest.goods_partner_annual_1974
+
+# The 1974 series (two 1.6 MB responses): years are INTEGER, codes text, values BIGINT euro.
+query TTTTT
+SELECT typeof(flow), typeof(year), typeof(partner), typeof(partner_name), typeof(value_eur)
+FROM odd.ine_pt_trade.latest.goods_partner_annual_1974
+LIMIT 1;
+----
+VARCHAR	INTEGER	VARCHAR	VARCHAR	BIGINT
+
+# Definitive annual data revised each August with one more year, so assert
+# invariants that survive the next vintage.
+query I
+SELECT count(*) >= 32864
+   AND count(DISTINCT flow) = 2
+   AND count(DISTINCT partner) >= 316
+   AND min(year) = 1974
+   AND max(year) >= 2025
+   AND count(*) FILTER (WHERE partner = 'MUNDO' AND value_eur IS NULL) = 0
+   AND count(*) FILTER (WHERE value_eur IS NULL) > 0
+FROM odd.ine_pt_trade.latest.goods_partner_annual_1974;
+----
+true
+
+# Portugal's imports from Spain and from the world in 1974 and 2025, the validation pair.
+query TITI
+SELECT flow, year, partner, value_eur
+FROM odd.ine_pt_trade.latest.goods_partner_annual_1974
+WHERE flow = 'imports' AND partner IN ('ES', 'MUNDO') AND year IN (1974, 2025)
+ORDER BY year, partner;
+----
+imports	1974	ES	26760956
+imports	1974	MUNDO	589055065
+imports	2025	ES	36793117977
+imports	2025	MUNDO	112073078781
+
+# The BEC cube (two 29 MB responses): seven columns, both flows, 22 BEC codes.
+query TTTTTTT
+SELECT typeof(flow), typeof(year), typeof(partner), typeof(partner_name), typeof(bec), typeof(bec_name), typeof(value_eur)
+FROM odd.ine_pt_trade.latest.goods_bec_partner_annual
+LIMIT 1;
+----
+VARCHAR	INTEGER	VARCHAR	VARCHAR	VARCHAR	VARCHAR	BIGINT
+
+query I
+SELECT count(*) >= 458832
+   AND count(DISTINCT flow) = 2
+   AND count(DISTINCT bec) = 22
+   AND count(DISTINCT partner) >= 316
+   AND min(year) = 1993
+   AND max(year) >= 2025
+   AND count(*) FILTER (WHERE bec = 'T') * 22 = count(*)
+   AND count(*) FILTER (WHERE partner = 'MUNDO' AND bec = 'T' AND value_eur IS NULL) = 0
+FROM odd.ine_pt_trade.latest.goods_bec_partner_annual;
+----
+true
+
+# Portugal's total goods exports to the world in 1993, 2010 and 2025, the validation pair.
+query TITTI
+SELECT flow, year, partner, bec, value_eur
+FROM odd.ine_pt_trade.latest.goods_bec_partner_annual
+WHERE flow = 'exports' AND partner = 'MUNDO' AND bec = 'T' AND year IN (1993, 2010, 2025)
+ORDER BY year;
+----
+exports	1993	MUNDO	T	13084856889
+exports	2010	MUNDO	T	37267906508
+exports	2025	MUNDO	T	78967555231
+
+# The world totals of the BEC cube ('T') equal the 1974 series for every
+# year x flow from 1993 on.
+query I
+SELECT count(*) = 0
+FROM odd.ine_pt_trade.latest.goods_bec_partner_annual b
+JOIN odd.ine_pt_trade.latest.goods_partner_annual_1974 p USING (flow, year, partner)
+WHERE b.bec = 'T' AND partner = 'MUNDO' AND b.value_eur IS DISTINCT FROM p.value_eur;
+----
+true
