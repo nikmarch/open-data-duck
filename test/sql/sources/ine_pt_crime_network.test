@@ -1,0 +1,119 @@
+# name: test/sql/sources/ine_pt_crime_network.test
+# description: ine_pt.crime source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# INE Portugal JSON Database API read through the source-controlled SQL reader:
+# the Dados year map is unnested, codes renamed, valor cast to BIGINT (counts)
+# or DOUBLE (per-mille rate) and the convention sign kept as flag.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ine_pt_crime.latest.%';
+----
+odd.ine_pt_crime.latest.crime_rate_nuts2024,odd.ine_pt_crime.latest.registered_crimes_nuts2013,odd.ine_pt_crime.latest.registered_crimes_nuts2024
+
+# NUTS-2024 counts (3.9 MB response): years INTEGER, codes text, counts BIGINT, flag text.
+query TTTTTTT
+SELECT typeof(year), typeof(geo), typeof(geo_name), typeof(crime), typeof(crime_name), typeof(crimes), typeof(flag)
+FROM odd.ine_pt_crime.latest.registered_crimes_nuts2024
+LIMIT 1;
+----
+INTEGER	VARCHAR	VARCHAR	VARCHAR	VARCHAR	BIGINT	VARCHAR
+
+# INE adds one year each spring, so assert invariants that survive the next vintage.
+query I
+SELECT count(*) >= 27760
+   AND count(DISTINCT geo) = 347
+   AND count(DISTINCT geo) FILTER (WHERE length(geo) = 7) = 308
+   AND count(DISTINCT crime) = 16
+   AND min(year) = 2021
+   AND max(year) >= 2025
+   AND count(*) FILTER (WHERE geo = 'PT' AND crimes IS NULL) = 0
+   AND count(*) FILTER (WHERE crimes IS NULL) = count(*) FILTER (WHERE flag IS NOT NULL)
+   AND count(*) FILTER (WHERE crimes IS NULL) > 0
+FROM odd.ine_pt_crime.latest.registered_crimes_nuts2024;
+----
+true
+
+# Lisboa municipality 2021 and 2025, four of the validation-pair rows.
+query ITTTTI
+SELECT year, geo, geo_name, crime, crime_name, crimes
+FROM odd.ine_pt_crime.latest.registered_crimes_nuts2024
+WHERE geo = '1A01106' AND crime IN ('T', '12194') AND year IN (2021, 2025)
+ORDER BY year, crime;
+----
+2021	1A01106	Lisboa	12194	Domestic violence against spouse/akin	1406
+2021	1A01106	Lisboa	T	Total	25912
+2025	1A01106	Lisboa	12194	Domestic violence against spouse/akin	1641
+2025	1A01106	Lisboa	T	Total	32821
+
+# NUTS-2013 history (9.4 MB response) is a closed 2011-2022 series on 344 territories.
+query I
+SELECT count(*) = 66048
+   AND count(DISTINCT geo) = 344
+   AND count(DISTINCT geo) FILTER (WHERE length(geo) = 7) = 308
+   AND count(DISTINCT crime) = 16
+   AND min(year) = 2011
+   AND max(year) = 2022
+   AND count(*) FILTER (WHERE crimes IS NULL) = count(*) FILTER (WHERE flag IS NOT NULL)
+FROM odd.ine_pt_crime.latest.registered_crimes_nuts2013;
+----
+true
+
+# Portugal's national total in 2011, 2016 and 2022, the validation pair.
+query ITTI
+SELECT year, geo, crime, crimes
+FROM odd.ine_pt_crime.latest.registered_crimes_nuts2013
+WHERE geo = 'PT' AND crime = 'T' AND year IN (2011, 2016, 2022)
+ORDER BY year;
+----
+2011	PT	T	415325
+2016	PT	T	330872
+2022	PT	T	343845
+
+# The two count tables agree at national level in the 2021-2022 overlap.
+query I
+SELECT count(*) = 0
+FROM odd.ine_pt_crime.latest.registered_crimes_nuts2013 h
+JOIN odd.ine_pt_crime.latest.registered_crimes_nuts2024 n USING (year, geo, crime)
+WHERE geo = 'PT' AND h.crimes IS DISTINCT FROM n.crimes;
+----
+true
+
+# The rate table (1.7 MB response): per-mille rate as DOUBLE on the same NUTS-2024 geography.
+query TTTTTTT
+SELECT typeof(year), typeof(geo), typeof(geo_name), typeof(crime), typeof(crime_name), typeof(rate_permille), typeof(flag)
+FROM odd.ine_pt_crime.latest.crime_rate_nuts2024
+LIMIT 1;
+----
+INTEGER	VARCHAR	VARCHAR	VARCHAR	VARCHAR	DOUBLE	VARCHAR
+
+query I
+SELECT count(*) >= 12145
+   AND count(DISTINCT geo) = 347
+   AND count(DISTINCT crime) = 7
+   AND min(year) = 2021
+   AND max(year) >= 2025
+   AND count(*) FILTER (WHERE geo = 'PT' AND rate_permille IS NULL) = 0
+   AND count(*) FILTER (WHERE rate_permille IS NULL) = count(*) FILTER (WHERE flag IS NOT NULL)
+FROM odd.ine_pt_crime.latest.crime_rate_nuts2024;
+----
+true
+
+# Overall crime rate for Portugal and the Lisboa municipality in 2021 and 2025, the validation pair.
+query ITTR
+SELECT year, geo, crime, rate_permille
+FROM odd.ine_pt_crime.latest.crime_rate_nuts2024
+WHERE geo IN ('PT', '1A01106') AND crime = 'T' AND year IN (2021, 2025)
+ORDER BY year, geo;
+----
+2021	1A01106	T	42.8
+2021	PT	T	28.4
+2025	1A01106	T	49.9
+2025	PT	T	32.0
