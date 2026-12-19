@@ -1,0 +1,71 @@
+# name: test/sql/sources/unctad_tariff_network.test
+# description: unctad.tariff source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The tariff tables share odd.unctad.latest with unctad.trade_matrix and
+# unctad.trade_services under a tariff_ prefix.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.unctad.latest.tariff_%' AND reader = 'read_csv';
+----
+odd.unctad.latest.tariff_duty_types,odd.unctad.latest.tariff_markets,odd.unctad.latest.tariff_product_categories,odd.unctad.latest.tariff_rates
+
+# Duty types: MFN and effectively applied.
+query TT
+SELECT Code, Label
+FROM odd.unctad.latest.tariff_duty_types
+ORDER BY Code;
+----
+1301	Most favoured nation rate (MFN rate)
+1302	Effectively applied rate
+
+# Six overlapping SITC Rev.3 product categories, codes keep leading zeros.
+query ITT
+SELECT count(*), min(Code), max(Code)
+FROM odd.unctad.latest.tariff_product_categories;
+----
+6	03	13
+
+# Markets: 195 individual economies plus the European Union; 27 members flagged.
+query IIIT
+SELECT count(*), count(*) FILTER (WHERE IsTarget), count(*) FILTER (WHERE Note LIKE 'Member of the European Union%'),
+       (SELECT Code FROM odd.unctad.latest.tariff_markets WHERE NOT IsTarget)
+FROM odd.unctad.latest.tariff_markets;
+----
+196	195	27	3412
+
+# Facts: 2019-2024, 4 origins, 6 categories, 2 duty types, both measures always present.
+query IIIIII
+SELECT min(Year), max(Year), count(DISTINCT Origin_Code), count(DISTINCT ProductCategory_Code), count(DISTINCT DutyType_Code),
+       count(*) FILTER (WHERE M4030_Value IS NULL OR M4031_Value IS NULL)
+FROM odd.unctad.latest.tariff_rates;
+----
+2019	2024	4	6	2	0
+
+# United States 2024, all non-agricultural non-fuel goods from the World: MFN vs effectively applied.
+query ITTTTRR
+SELECT Year, Market_Code, Origin_Code, ProductCategory_Code, DutyType_Code,
+       CAST(M4030_Value AS DECIMAL(6,3)), CAST(M4031_Value AS DECIMAL(6,3))
+FROM odd.unctad.latest.tariff_rates
+WHERE Year = 2024 AND Market_Code = '840' AND Origin_Code = '0000' AND ProductCategory_Code = '13'
+ORDER BY DutyType_Code;
+----
+2024	840	0000	13	1301	3.526	2.331
+2024	840	0000	13	1302	2.797	1.740
+
+# EU common external tariff: Germany and the EU share the same MFN simple average.
+query TR
+SELECT Market_Code, CAST(M4030_Value AS DECIMAL(6,3))
+FROM odd.unctad.latest.tariff_rates
+WHERE Year = 2024 AND Market_Code IN ('276', '3412') AND Origin_Code = '0000' AND ProductCategory_Code = '13' AND DutyType_Code = '1301'
+ORDER BY Market_Code;
+----
+276	3.898
+3412	3.898
