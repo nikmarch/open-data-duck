@@ -1,0 +1,177 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ine_pt.trade
+name: "Statistics Portugal (INE) international trade in goods — exports and imports in EUR by BEC end-use category (22 codes) x 316 partners annual 1993-2025, plus partner-country series since 1974 (52 years); keyless JSON Database API read with read_json, CC BY 4.0"
+status: candidate
+source_type: other
+authority: "Statistics Portugal (Instituto Nacional de Estatística, INE), Portugal's national statistical office under the Statistical Act (Law 22/2008) and the legal compiler of Portugal's international trade in goods statistics (Intrastat and customs declarations, transmitted to Eurostat Comext); served by INE's official Database API (JSON indicator service pindica.jsp, indicators 0000012, 0000008, 0007675, 0007674), also catalogued on dados.gov.pt"
+license_url: https://www.ine.pt/xportal/xmain?INST=3585857&xlang=en&xpgid=ine_cont_inst&xpid=INE
+attribution: "Source: Instituto Nacional de Estatística – Portugal (Statistics Portugal), Statistics on external trade of goods, indicators 0000012 / 0000008 / 0007675 / 0007674, CC BY 4.0, last updated 2026-08-07, accessed 2026-12-19. Changes: ODD unnests the JSON Dados map into rows, renames geocod / geodsg / dim_3 / dim_3_t to partner / partner_name / bec / bec_name, casts valor to BIGINT and adds a flow column."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: goods_bec_partner_annual
+  ref: odd.ine_pt_trade.latest.goods_bec_partner_annual
+  rows_estimate: 458832
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: "Portugal's exports (INE indicator 0000012, 'Exports (€) of goods by Place of destination and Type of goods (BEC); Annual') and imports (indicator 0000008, 'Imports (€) of goods by Place of source and Type of goods (BEC); Annual') read from the INE JSON Database API and stacked with a flow column. One row is one flow ('exports' or 'imports') x one reference year (1993-2025, 33 definitive years) x one partner (geocod, 316 distinct: ISO-2 countries plus World, EU and other aggregates) x one BEC end-use category (22 codes: 'T' total, sections '1'-'7', subdivisions '11'-'63'), with the value in euro. 229,416 rows per flow, 458,832 rows total on 2026-12-19; 8,866 NULL values per flow where INE prints '-' (confidential or not applicable)."
+  columns_hint:
+    flow: "'exports' (partner = place of destination) or 'imports' (partner = place of source: country of consignment for intra-EU, country of origin for extra-EU per INE methodology). Always filter one flow; the two are stacked, not side by side."
+    year: "Reference year as INTEGER (1993-2025), cast from the Dados map key. Annual data are definitive and revised each August when the previous year is finalised."
+    partner: "Partner geocod as VARCHAR: ISO 3166-1 alpha-2 for countries (ES, DE, FR, US, CN; XU United Kingdom excluding Northern Ireland and XI Northern Ireland from 2021, GB before), plus aggregates 'MUNDO' World, 'INTRA' / 'EXTRA' current EU, 'INTRA_UE12'..'INTRA_UE28', 'EXTRA_UE12'..'EXTRA_UE28', 'INTRA_UE27_2020' / 'EXTRA_UE27_2020', 'EFTA', 'OPEP', 'PALOP', and legacy 3-digit Geonomenclature codes for defunct or special territories ('002' Belgium and Luxembourg, '062' Czechoslovakia, '322' Zaire, '521' China (Taiwan), '693' maritime navigation supply, '924' air travel supply, '975' member states of the Community, '976' other countries and territories)."
+    partner_name: "English partner name from geodsg ('World', 'Spain', 'Germany', 'Netherlands (Kingdom of the)')."
+    bec: "BEC (Broad Economic Categories) end-use code as VARCHAR: 'T' total; sections '1' food and beverages, '2' industrial supplies n.e.s., '3' fuels and lubricants, '4' capital goods except transport equipment, '5' transport equipment, '6' consumer goods n.e.s., '7' goods n.e.s.; two-digit subdivisions '11' / '12' primary / processed food, '21' / '22' industrial supplies, '31' / '32' fuels, '41' capital goods / '42' parts and accessories, '51' passenger motor cars / '52' other transport / '53' parts and accessories, '61' durable / '62' semi-durable / '63' non-durable consumer goods. Section '7' has no subdivisions."
+    bec_name: "English BEC label from dim_3_t ('Total', 'Food and beverages', 'Fuels and lubricants', 'Capital goods (except transport equipment), and parts and accessories thereof', 'Primary', 'Processed', 'Durable', ...). Level-3 labels repeat across sections ('Primary' is 11, 21 and 31), so filter on bec, not bec_name."
+    value_eur: "Value in euro at current prices as BIGINT (TRY_CAST of the numeric string valor). NULL where INE prints '-' (confidential or non-existent); 0 is a real zero or a partner code not in force that year."
+  ask_for:
+  - flow (exports or imports)
+  - year or year range (1993-2025)
+  - partner ISO-2 code, or 'MUNDO' for the world total
+  - "BEC level: bec = 'T', the sections '1'-'7', or the two-digit subdivisions (length(bec) = 2); never mix levels when summing"
+  warnings:
+  - "BEC is hierarchical: 'T' is the total, sections '1'-'7' sum to it and the two-digit codes sum to their section, up to confidentiality (2025 exports MUNDO: T 78,967,555,231; sections 1-7 sum 78,966,671,830; two-digit sum 78,927,628,968 because section 7 has no subdivisions and confidential cells are NULL). Filter one level (bec = 'T', bec IN ('1','2','3','4','5','6','7'), or length(bec) = 2) before aggregating; note length(bec) = 1 also matches 'T' and doubles the total."
+  - "Partners include aggregates (MUNDO, INTRA*, EXTRA*, EFTA, OPEP, PALOP, legacy '9xx' codes) beside the ISO-2 countries; use partner = 'MUNDO' for the world total or filter length(partner) = 2 for countries, and never sum all partners. INE's own note: the total may not equal the sum of the parts because of confidentiality treatment."
+  - "Zero vs NULL: value_eur is NULL where INE prints '-' (confidential or not applicable); 0 is a real zero or a partner code not in force that year (GB exports 2020 = 3,062,165,199 then 0 from 2021, when XU 3,276,802,253 + XI 29,490,405 take over; XU / XI are 0 before 2021). Treat GB + XU + XI as one UK series across 2021."
+  - "Partner concept: imports by place of source (country of consignment for intra-EU, origin for extra-EU), exports by place of destination; figures differ from mirror data in eurostat.comext or cepii.baci."
+  - "Annual data 1993-2025 are definitive (DataUltimoAtualizacao 2026-08-07, revised each August when the previous year is finalised); quote the access date. The API is a live JSP endpoint with no ETag or version history, so values can change in place."
+  - "Each query downloads the full indicator JSON for both flows (two 29 MB responses, about 30 s on 2026-12-19) because the facade uses Dim1=T (all periods); filter early and materialize with CREATE TABLE AS before iterating. The reader passes maximum_object_size = 200000000 because the default 16 MB limit fails on the single-object array."
+  - "Reader: the facade reads the INE JSON with read_json(format = 'array') and an explicit columns schema typing Dados as MAP(VARCHAR, STRUCT(...)[]), then unnests map keys (periods) and the per-period record lists; valor is a numeric string cast with TRY_CAST. The API also serves monthly BEC x partner (indicators 0001400 / 0001397, Jan 1993 - Oct 2026) and CN8 x partner (0005716 / 0005715 monthly, 0005720 / 0005719 annual) cubes, but those exceed the 1,000,000-cell / 120 s server limits unless sliced by Dim1 month lists or one partner, so they are not facades."
+  - "Overlap: eurostat.comext.ds-045409 carries Portugal as an EU reporter by CN8 x partner monthly through a keyed SDMX API; cepii.baci has world HS6 bilateral flows with a two-year lag; statistik_at.trade, czso.trade, dst.statbank.trade, scb.trade, ssb.statbank.trade, cbs.trade, cso.trade, istat.regional_trade and hmrc_uktradeinfo.ots are national bulk siblings. This is the first Portuguese source in ODD and the only trade source classified by BEC end-use category rather than HS / CN / SITC."
+  - "Smoke sample on 2026-12-19 (DuckDB 2.0.0, both flows in 28.8 s): 229,416 rows per flow = 33 years x 316 partners x 22 BEC codes, 8,866 NULL per flow. Exports MUNDO 'T': 1993 13,084,856,889; 2010 37,267,906,508; 2025 78,967,555,231. Imports MUNDO 'T': 1993 20,205,747,613; 2025 112,073,078,781. Top import partners 2025 ('T'): ES 36,793,117,977; DE 13,242,461,883; FR 7,990,066,535; NL 6,732,040,123; CN 5,851,712,795 EUR."
+  validations:
+  - id: odd.ine_pt_trade.latest.goods_bec_partner_annual
+    description: Compare Portugal's total goods exports to the world (partner 'MUNDO', bec 'T') for 1993, 2010 and 2025 through direct httpfs read_json over INE indicator 0000012 and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      WITH raw AS (
+        SELECT * FROM read_json(
+          'https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0000012&Dim1=T&lang=EN',
+          format = 'array', maximum_object_size = 200000000,
+          columns = {'IndicadorCod': 'VARCHAR', 'IndicadorDsg': 'VARCHAR', 'DataUltimoAtualizacao': 'VARCHAR', 'UltimoPref': 'VARCHAR',
+                     'Dados': 'MAP(VARCHAR, STRUCT(geocod VARCHAR, geodsg VARCHAR, dim_3 VARCHAR, dim_3_t VARCHAR, ind_string VARCHAR, valor VARCHAR)[])'})
+      ), per AS (
+        SELECT unnest(map_keys(Dados)) AS period, unnest(map_values(Dados)) AS cells FROM raw
+      ), rec AS (
+        SELECT CAST(period AS INTEGER) AS year, unnest(cells) AS r FROM per
+      )
+      SELECT 'exports' AS flow, year, r.geocod AS partner, r.dim_3 AS bec, TRY_CAST(r.valor AS BIGINT) AS value_eur
+      FROM rec
+      WHERE r.geocod = 'MUNDO' AND r.dim_3 = 'T' AND year IN (1993, 2010, 2025)
+      ORDER BY year
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT flow, year, partner, bec, value_eur
+      FROM odd.ine_pt_trade.latest.goods_bec_partner_annual
+      WHERE flow = 'exports' AND partner = 'MUNDO' AND bec = 'T' AND year IN (1993, 2010, 2025)
+      ORDER BY year
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - year
+    limit: 3
+- id: goods_partner_annual_1974
+  ref: odd.ine_pt_trade.latest.goods_partner_annual_1974
+  rows_estimate: 32864
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: "Portugal's long partner-country series from INE indicators 0007675 ('Exports (Series since 1974 - €) of goods by Place of destination; Annual') and 0007674 ('Imports (Series since 1974 - €) of goods by Place of source; Annual'), read from the INE JSON Database API and stacked with a flow column. One row is one flow ('exports' or 'imports') x one reference year (1974-2025, 52 years) x one partner (geocod, 316 distinct including 'MUNDO' and aggregates), with the value in euro (pre-1999 escudo values converted by INE). 16,432 rows per flow, 32,864 rows total on 2026-12-19; exports 5,943 NULL and imports 7,064 NULL, mostly partners that did not exist in early years. No BEC dimension; the MUNDO totals reconcile exactly with goods_bec_partner_annual bec = 'T' for 1993-2025."
+  columns_hint:
+    flow: "'exports' (partner = place of destination) or 'imports' (partner = place of source). Always filter one flow."
+    year: "Reference year as INTEGER (1974-2025), cast from the Dados map key."
+    partner: "Partner geocod as VARCHAR, the same 316 codes as goods_bec_partner_annual: ISO 3166-1 alpha-2 countries (ES, DE, FR, US, CN, XU / XI for the UK from 2021, GB before), 'MUNDO' World, 'INTRA' / 'EXTRA' and the INTRA_UE* / EXTRA_UE* historical EU compositions, 'EFTA', 'OPEP', 'PALOP', and legacy 3-digit Geonomenclature codes ('002' Belgium and Luxembourg, '062' Czechoslovakia, '322' Zaire, '521' China (Taiwan), '693' / '924' ship and aircraft supplies, '975' / '976' residuals)."
+    partner_name: "English partner name from geodsg ('World', 'Spain', 'Angola')."
+    value_eur: "Value in euro at current prices as BIGINT (TRY_CAST of valor); 1974-1998 escudo values are converted to euro by INE. NULL where INE prints '-' (not available / not applicable) or 'x' (code not in force), for example partners that did not exist in the early years."
+  ask_for:
+  - flow (exports or imports)
+  - year or year range (1974-2025)
+  - partner ISO-2 code, or 'MUNDO' for the world total
+  warnings:
+  - "Partners include aggregates (MUNDO, INTRA*, EXTRA*, EFTA, OPEP, PALOP, legacy '9xx' codes) beside the ISO-2 countries; use partner = 'MUNDO' for the world total or filter length(partner) = 2 for countries, and never sum all partners."
+  - "1974-1992 values are INE's historical series rebased to euro from escudos; use them for long-run shares and growth, not for matching customs documents. Partners that did not exist yet (KZ, VC, the post-1991 states) are NULL in early years, and legacy codes ('002', '062') are NULL ('x', not in force) in recent years."
+  - "Definitive annual data, DataUltimoAtualizacao 2026-08-07, revised each August; quote the access date. The MUNDO row equals goods_bec_partner_annual bec = 'T' for 1993-2025 (exports 1993 13,084,856,889; 2010 37,267,906,508; 2025 78,967,555,231 in both). Partner-level cells agree except for two codings and a few dozen revisions on 2026-12-19: codes not in force are 0 in the BEC cube but NULL here (5,649 cells), and 46 cells differ by small amounts (2022 intra-EU partners such as IT, NL, IE by a few thousand euro; 2010 'QS' / 'QW' ship-stores and not-determined codes by more). Prefer this table for history and the BEC cube for current detail."
+  - "Each query downloads both indicator JSON responses (about 1.6 MB each, 5-8 s together); the facade uses Dim1=T (all periods) and maximum_object_size = 200000000 like the BEC table."
+  - "Reader: the facade reads the INE JSON with read_json(format = 'array') and an explicit columns schema typing Dados as MAP(VARCHAR, STRUCT(geocod, geodsg, ind_string, valor)[]), unnests periods and records, and casts valor with TRY_CAST."
+  - "Overlap: the longest partner time series on the ODD trade shelf (1974-2025, 52 years), ahead of census.foreign-trade (1985) and japan_customs.trade (1988); eurostat.comext.ds-045409 covers Portugal only from the Comext era and cepii.baci from 1995."
+  - "Smoke sample on 2026-12-19 (DuckDB 2.0.0, both flows in 7.4 s): 16,432 rows per flow = 52 years x 316 partners; exports 5,943 NULL, imports 7,064 NULL. Imports 1974: ES 26,760,956; MUNDO 589,055,065. Imports 2025: ES 36,793,117,977; MUNDO 112,073,078,781 EUR."
+  validations:
+  - id: odd.ine_pt_trade.latest.goods_partner_annual_1974
+    description: Compare Portugal's goods imports from Spain and from the world in 1974 and 2025 through direct httpfs read_json over INE indicator 0007674 and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      WITH raw AS (
+        SELECT * FROM read_json(
+          'https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0007674&Dim1=T&lang=EN',
+          format = 'array', maximum_object_size = 200000000,
+          columns = {'IndicadorCod': 'VARCHAR', 'IndicadorDsg': 'VARCHAR', 'DataUltimoAtualizacao': 'VARCHAR', 'UltimoPref': 'VARCHAR',
+                     'Dados': 'MAP(VARCHAR, STRUCT(geocod VARCHAR, geodsg VARCHAR, ind_string VARCHAR, valor VARCHAR)[])'})
+      ), per AS (
+        SELECT unnest(map_keys(Dados)) AS period, unnest(map_values(Dados)) AS cells FROM raw
+      ), rec AS (
+        SELECT CAST(period AS INTEGER) AS year, unnest(cells) AS r FROM per
+      )
+      SELECT 'imports' AS flow, year, r.geocod AS partner, TRY_CAST(r.valor AS BIGINT) AS value_eur
+      FROM rec
+      WHERE r.geocod IN ('ES', 'MUNDO') AND year IN (1974, 2025)
+      ORDER BY year, partner
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT flow, year, partner, value_eur
+      FROM odd.ine_pt_trade.latest.goods_partner_annual_1974
+      WHERE flow = 'imports' AND partner IN ('ES', 'MUNDO') AND year IN (1974, 2025)
+      ORDER BY year, partner
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - year
+    - partner
+    limit: 4
+release:
+  latest:
+    method: static-ine-json-api
+    url: https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0000012&Dim1=T&lang=EN
+discovery:
+  namespace: odd.ine_pt_trade.latest
+  # INE's keyless JSON Database API returns one-element arrays whose Dados field
+  # maps each reference period to a list of records. Both tables use the
+  # source-controlled SQL reader: an explicit columns schema types Dados as
+  # MAP(VARCHAR, STRUCT(...)[]), the map keys become year, the record lists are
+  # unnested, geocod / geodsg / dim_3 / dim_3_t are renamed and valor is cast to
+  # BIGINT. The exports and imports indicators are stacked with a flow column.
+  discover_sql: |
+    SELECT 'goods_bec_partner_annual' AS name,
+           'sql' AS reader,
+           'SELECT flow, year, partner, partner_name, bec, bec_name, value_eur FROM (
+              SELECT ''exports'' AS flow, CAST(period AS INTEGER) AS year, r.geocod AS partner, r.geodsg AS partner_name, r.dim_3 AS bec, r.dim_3_t AS bec_name, TRY_CAST(r.valor AS BIGINT) AS value_eur
+              FROM (SELECT period, unnest(cells) AS r FROM (SELECT unnest(map_keys(Dados)) AS period, unnest(map_values(Dados)) AS cells
+                    FROM read_json(''https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0000012&Dim1=T&lang=EN'', format = ''array'', maximum_object_size = 200000000,
+                                   columns = {''IndicadorCod'': ''VARCHAR'', ''IndicadorDsg'': ''VARCHAR'', ''DataUltimoAtualizacao'': ''VARCHAR'', ''UltimoPref'': ''VARCHAR'', ''Dados'': ''MAP(VARCHAR, STRUCT(geocod VARCHAR, geodsg VARCHAR, dim_3 VARCHAR, dim_3_t VARCHAR, ind_string VARCHAR, valor VARCHAR)[])''})))
+              UNION ALL
+              SELECT ''imports'' AS flow, CAST(period AS INTEGER) AS year, r.geocod AS partner, r.geodsg AS partner_name, r.dim_3 AS bec, r.dim_3_t AS bec_name, TRY_CAST(r.valor AS BIGINT) AS value_eur
+              FROM (SELECT period, unnest(cells) AS r FROM (SELECT unnest(map_keys(Dados)) AS period, unnest(map_values(Dados)) AS cells
+                    FROM read_json(''https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0000008&Dim1=T&lang=EN'', format = ''array'', maximum_object_size = 200000000,
+                                   columns = {''IndicadorCod'': ''VARCHAR'', ''IndicadorDsg'': ''VARCHAR'', ''DataUltimoAtualizacao'': ''VARCHAR'', ''UltimoPref'': ''VARCHAR'', ''Dados'': ''MAP(VARCHAR, STRUCT(geocod VARCHAR, geodsg VARCHAR, dim_3 VARCHAR, dim_3_t VARCHAR, ind_string VARCHAR, valor VARCHAR)[])''})))
+            )' AS path
+    UNION ALL
+    SELECT 'goods_partner_annual_1974',
+           'sql',
+           'SELECT flow, year, partner, partner_name, value_eur FROM (
+              SELECT ''exports'' AS flow, CAST(period AS INTEGER) AS year, r.geocod AS partner, r.geodsg AS partner_name, TRY_CAST(r.valor AS BIGINT) AS value_eur
+              FROM (SELECT period, unnest(cells) AS r FROM (SELECT unnest(map_keys(Dados)) AS period, unnest(map_values(Dados)) AS cells
+                    FROM read_json(''https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0007675&Dim1=T&lang=EN'', format = ''array'', maximum_object_size = 200000000,
+                                   columns = {''IndicadorCod'': ''VARCHAR'', ''IndicadorDsg'': ''VARCHAR'', ''DataUltimoAtualizacao'': ''VARCHAR'', ''UltimoPref'': ''VARCHAR'', ''Dados'': ''MAP(VARCHAR, STRUCT(geocod VARCHAR, geodsg VARCHAR, ind_string VARCHAR, valor VARCHAR)[])''})))
+              UNION ALL
+              SELECT ''imports'' AS flow, CAST(period AS INTEGER) AS year, r.geocod AS partner, r.geodsg AS partner_name, TRY_CAST(r.valor AS BIGINT) AS value_eur
+              FROM (SELECT period, unnest(cells) AS r FROM (SELECT unnest(map_keys(Dados)) AS period, unnest(map_values(Dados)) AS cells
+                    FROM read_json(''https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0007674&Dim1=T&lang=EN'', format = ''array'', maximum_object_size = 200000000,
+                                   columns = {''IndicadorCod'': ''VARCHAR'', ''IndicadorDsg'': ''VARCHAR'', ''DataUltimoAtualizacao'': ''VARCHAR'', ''UltimoPref'': ''VARCHAR'', ''Dados'': ''MAP(VARCHAR, STRUCT(geocod VARCHAR, geodsg VARCHAR, ind_string VARCHAR, valor VARCHAR)[])''})))
+            )';
