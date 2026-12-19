@@ -1,0 +1,100 @@
+# name: test/sql/sources/ine_convictions_network.test
+# description: ine.convictions source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# INE jaxiT3 semicolon CSVs read through the source-controlled SQL reader:
+# spaced headers renamed, dot-thousands counts cast to BIGINT, NULL subtotals kept.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ine.latest.%';
+----
+odd.ine.latest.convicted_by_province,odd.ine.latest.offences_by_region,odd.ine.latest.sentences_by_province
+
+# INE republishes the same table ids in place each July with one more year,
+# so assert invariants that survive the next release.
+query I
+SELECT count(*) >= 15860
+   AND min(year) = '2013'
+   AND max(year) >= '2025'
+   AND count(DISTINCT region) = 19
+   AND count(*) FILTER (WHERE region IS NULL AND crime_group IS NULL) >= 13
+   AND count(*) FILTER (WHERE offences IS NULL) > 0
+FROM odd.ine.latest.offences_by_region;
+----
+true
+
+# Title rows sum to the national all-offence row for 2025 (461,224).
+query TII
+SELECT year, max(offences) FILTER (WHERE crime_group IS NULL), sum(offences) FILTER (WHERE crime_group IS NOT NULL AND crime_chapter IS NULL)
+FROM odd.ine.latest.offences_by_region
+WHERE region IS NULL AND year = '2025'
+GROUP BY year;
+----
+2025	461224	461224
+
+query TTTI
+SELECT region, crime_group, year, offences
+FROM odd.ine.latest.offences_by_region
+WHERE crime_group = '1 Homicide and its forms' AND crime_chapter IS NULL
+  AND region IN ('09 Cataluña', '13 Madrid, Comunidad de') AND year IN ('2024', '2025')
+ORDER BY region, year
+LIMIT 4;
+----
+09 Cataluña	1 Homicide and its forms	2024	187
+09 Cataluña	1 Homicide and its forms	2025	219
+13 Madrid, Comunidad de	1 Homicide and its forms	2024	249
+13 Madrid, Comunidad de	1 Homicide and its forms	2025	241
+
+query I
+SELECT count(*) >= 20670
+   AND count(DISTINCT province) = 53
+   AND count(DISTINCT sex) = 3
+   AND count(DISTINCT age_group) = 10
+   AND count(*) FILTER (WHERE convicted_persons IS NULL) = 0
+FROM odd.ine.latest.convicted_by_province;
+----
+true
+
+query TTTTI
+SELECT province, sex, age_group, year, convicted_persons
+FROM odd.ine.latest.convicted_by_province
+WHERE province IN ('08 Barcelona', '28 Madrid') AND age_group = 'Total' AND year = '2025'
+ORDER BY province, sex
+LIMIT 6;
+----
+08 Barcelona	Females	Total	2025	7193
+08 Barcelona	Males	Total	2025	28333
+08 Barcelona	Total	Total	2025	35526
+28 Madrid	Females	Total	2025	9397
+28 Madrid	Males	Total	2025	28890
+28 Madrid	Total	Total	2025	38287
+
+# The ten penalty categories sum to 'A Penalties' (2025 national: 924,432).
+query TII
+SELECT year, max(penalties) FILTER (WHERE penalty_type = 'A Penalties'), sum(penalties) FILTER (WHERE penalty_type <> 'A Penalties')
+FROM odd.ine.latest.sentences_by_province
+WHERE province = 'National Total' AND year = '2025'
+GROUP BY year;
+----
+2025	924432	924432
+
+query TTTI
+SELECT province, penalty_type, year, penalties
+FROM odd.ine.latest.sentences_by_province
+WHERE province = 'National Total' AND penalty_type IN ('1.1 Prison', '3 Fine', '4 Deportation') AND year IN ('2024', '2025')
+ORDER BY penalty_type, year
+LIMIT 6;
+----
+National Total	1.1 Prison	2024	168750
+National Total	1.1 Prison	2025	174411
+National Total	3 Fine	2024	281761
+National Total	3 Fine	2025	276526
+National Total	4 Deportation	2024	1338
+National Total	4 Deportation	2025	1575

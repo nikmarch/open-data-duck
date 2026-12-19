@@ -1,0 +1,185 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ine.convictions
+name: "INE Spain adult convictions statistics (Estadística de Condenados: Adultos) — offences with a final conviction by Penal Code title/chapter x 19 autonomous communities, convicted persons by sex x age band x 52 provinces, and penalties by type x province, annual 2013-2025; keyless CSV, INE free-reuse licence"
+status: candidate
+source_type: other
+authority: "Instituto Nacional de Estadística (INE), Spain — Estadística de Condenados: Adultos (National Statistical Plan operation CONA, INEbase code 213), compiled from the Ministry of Justice Registro Central de Penados, the administrative register of all final criminal convictions"
+license_url: https://www.ine.es/ss/Satellite?L=1&c=Page&cid=1254735849170&p=1254735849170&pagename=INE%2FINELayout
+attribution: "Source: INE website: www.ine.es — Estadística de Condenados: Adultos, tables 26017, 25707 and 25720, last updated 2026-07-14 (INE Legal Notice: re-use for commercial and non-commercial purposes authorised; cite the source and the date of last update, do not distort the meaning). Changes: ODD renames columns and parses dot-separated counts to BIGINT."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: offences_by_region
+  ref: odd.ine.latest.offences_by_region
+  rows_estimate: 15860
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: "Criminal offences with a final conviction in Spain from INE table 26017 (Offences according to type, national and autonomous communities). One row is one region (19 autonomous communities and cities, or NULL for the national total) x one node of the Penal Code offence hierarchy (13 titles in crime_group, 31 chapters in crime_chapter, 16 sub-chapters in crime_subchapter; NULL at a level means the row is the subtotal of its parent) x one year 2013-2025, with the number of offences. 15,860 rows; 80 have a NULL offences count (small suppressed cells)."
+  columns_hint:
+    region: "Autonomous community or city of sentencing as VARCHAR with INE 2-digit prefix ('01 Andalucía', '09 Cataluña', '13 Madrid, Comunidad de', '18 Ceuta', '19 Melilla'); NULL = national total. Filter with region IS NULL for Spain, region IS NOT NULL for the 19 regions."
+    crime_group: "Penal Code title (level 2) as VARCHAR with numeric prefix: '1 Homicide and its forms', '3 Injury', '6 Against freedom', '8 Against freedom and respect of sexuality', '12 Domestic violence', '13 Misrepresentation of net wealth and against the socio-economic order' (property crime), '17 Against collective safety' (road safety, public health), '22 Against the public order', 'R Other crimes'; NULL = all offences subtotal."
+    crime_chapter: "Penal Code chapter (level 3) as VARCHAR, prefixed with its title number: '1.2 Murder', '13.1 Theft', '13.2 Robberies', '13.6 Fraud', '17.4 Against road safety', '6.2 Threats'; NULL = subtotal of crime_group."
+    crime_subchapter: "Penal Code sub-chapter (level 4) as VARCHAR, prefixed with its chapter number: '13.2.1 Robbery with violence', '13.2.2 Burglary with forced entry', '13.6.1 Scams', '22.2.2 Resistance and disobedience'; NULL = subtotal of crime_chapter (most chapters have no level 4)."
+    year: "Reference year of the final judgement as VARCHAR ('2013' to '2025'); sorts correctly as text."
+    offences: "Number of offences with a final conviction (BIGINT), parsed from INE's dot thousands separator ('461.224' = 461,224). NULL on 80 small suppressed cells (for example '1.4 Inducement to suicide' in several regions)."
+  ask_for:
+  - region (autonomous community name or 2-digit INE code), or the national total
+  - offence title, chapter or sub-chapter (prefer the numeric prefix)
+  - year or year range (2013-2025)
+  - whether subtotals (parent level rows) or leaf rows are wanted
+  warnings:
+  - "Rows mix hierarchy levels: every region x year has an all-offence row (crime_group IS NULL), one row per title, one per chapter and one per sub-chapter. Summing without fixing a level double counts; use crime_chapter IS NULL for title totals and crime_subchapter IS NULL for chapter totals. Title rows sum exactly to the all-offence row (2025 national: 461,224)."
+  - "region IS NULL is the national total, and the 19 region rows sum to it (2025: 461,224). Region is where the sentencing court sits, not where the offence happened or where the convicted person lives."
+  - "Conviction-stage data: final judgements registered in the Registro Central de Penados in the year, not police-reported crime, and one person can carry several offences. Not comparable with eurostat.crime, cso.crime, dst.statbank.crime, ssmsi.delinquance, politie.misdrijven, statcan.crime, scotgov.recorded_crime or sesnsp.incidencia counts."
+  - "Series break at 2016: the 2015 Penal Code reform (Ley Orgánica 1/2015) abolished faltas (misdemeanours) and reclassified them as delitos leves, so 2013-2015 (275,196 offences in 2013) and 2016 onward (365,202 in 2016) are not fully comparable."
+  - "80 rows have NULL offences (small suppressed cells); count(*) counts them, sum() ignores them."
+  - "Static CSV refreshed in place once a year (reference year 2025 published 2026-07-14, next update expected mid-2027); the table id 26017 is stable across years. Cite the last-update date with any number, as the INE licence requires."
+  - "Overlap: first conviction-stage (court final judgement) crime source and first Spanish national crime-justice source in ODD; every other crime source is police-recorded. eurostat.crime carries Spain's police-recorded offences by ICCS."
+  - "Smoke sample on 2026-12-19 (DuckDB 2.0.0, Last-Modified 2026-07-14): 15,860 rows, 19 regions + NULL, 13 titles, 31 chapters, 16 sub-chapters, years 2013-2025; national all-offence total 2025 = 461,224 (2024 = 455,705); homicide title (crime_chapter IS NULL) 2025: 09 Cataluña = 219, 13 Madrid = 241."
+  validations:
+  - id: odd.ine.latest.offences_by_region
+    description: Compare homicide-title offence counts (crime_chapter IS NULL) for Cataluña and Madrid in 2024 and 2025 through direct httpfs read_csv on the INE table 26017 CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT region, crime_group, year, offences
+      FROM (SELECT "Autonomous Communities and Cities" AS region, "Type of crime: Nivel 2" AS crime_group, "Type of crime: Nivel 3" AS crime_chapter, "Type of crime: Nivel 4" AS crime_subchapter, Periodo AS year, TRY_CAST(replace(Total, '.', '') AS BIGINT) AS offences FROM read_csv('https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/26017.csv', delim = ';', header = true, all_varchar = true))
+      WHERE crime_group = '1 Homicide and its forms' AND crime_chapter IS NULL
+        AND region IN ('09 Cataluña', '13 Madrid, Comunidad de') AND year IN ('2024', '2025')
+      ORDER BY region, year
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region, crime_group, year, offences
+      FROM odd.ine.latest.offences_by_region
+      WHERE crime_group = '1 Homicide and its forms' AND crime_chapter IS NULL
+        AND region IN ('09 Cataluña', '13 Madrid, Comunidad de') AND year IN ('2024', '2025')
+      ORDER BY region, year
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - region
+    - year
+    limit: 4
+- id: convicted_by_province
+  ref: odd.ine.latest.convicted_by_province
+  rows_estimate: 20670
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: "Adults (18 or older) convicted by a final judgement in Spain from INE table 25707 (Persons convicted according to sex and age, national and provinces). One row is one place of sentencing ('National Total' or one of 52 provinces) x sex ('Total', 'Males', 'Females') x age band ('Total' plus 9 bands from '18 to 20 years of age' to '71 or more years') x year 2013-2025, with the number of convicted persons. 20,670 rows, no NULL counts."
+  columns_hint:
+    province: "Province of sentencing as VARCHAR with INE 2-digit prefix ('08 Barcelona', '28 Madrid', '41 Sevilla', '46 Valencia/València', '51 Ceuta', '52 Melilla') or 'National Total'. Bilingual names use a slash ('01 Araba/Álava', '03 Alicante/Alacant')."
+    sex: "'Total', 'Males' or 'Females'. 'Total' rows are subtotals."
+    age_group: "Age band as VARCHAR; labels are inconsistent in INE's English: '18 to 20 years of age', 'From 21 to 25 years', 'From 26 to 30 years', 'From 31 to 35 years', 'From 36 to 40 years', '41 to 50 years of age', 'From 51 to 60 years', 'From 61 to 70 years', '71 or more years', and 'Total'. Match with LIKE on the leading number or list the exact labels."
+    year: "Reference year of the final judgement as VARCHAR ('2013' to '2025')."
+    convicted_persons: "Number of adults convicted (BIGINT), parsed from INE's dot thousands separator ('38.287' = 38,287). No NULLs."
+  ask_for:
+  - province (name or 2-digit INE code) or the national total
+  - sex (Males, Females or Total)
+  - age band (exact label or leading age)
+  - year or year range (2013-2025)
+  warnings:
+  - "sex = 'Total' and age_group = 'Total' rows are subtotals; filter them out (sex <> 'Total' AND age_group <> 'Total') before summing, or keep only them for headline counts. Leaf cells sum exactly to the National Total x Total x Total row (2025: 306,237)."
+  - "Province is where the sentencing court sits, not where the offence happened or where the person lives; large courts (28 Madrid = 38,287 persons in 2025) attract cases from elsewhere."
+  - "Counts persons with at least one final conviction registered in the year; one person appears once per year even with several offences or penalties, so convicted_persons < offences_by_region offences < sentences_by_province penalties. Adults only: juveniles (14-17) are a separate INE operation."
+  - "Series break at 2016: the 2015 Penal Code reform turned faltas into delitos leves, raising the convicted population from 2016 onward."
+  - "Static CSV refreshed in place once a year (reference year 2025 published 2026-07-14); the table id 25707 is stable across years. Cite the last-update date with any number, as the INE licence requires."
+  - "Smoke sample on 2026-12-19 (DuckDB 2.0.0): 20,670 rows, 52 provinces + National Total, 3 sex values, 10 age labels, years 2013-2025; National Total 2025 = 306,237 (2024 = 306,807); 28 Madrid 2025 Total/Total = 38,287 (Males 28,890, Females 9,397)."
+  validations:
+  - id: odd.ine.latest.convicted_by_province
+    description: Compare convicted persons by sex (age_group Total) for Madrid and Barcelona provinces in 2025 through direct httpfs read_csv on the INE table 25707 CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT province, sex, age_group, year, convicted_persons
+      FROM (SELECT "Place of sentencing" AS province, Sex AS sex, Age AS age_group, Periodo AS year, TRY_CAST(replace(Total, '.', '') AS BIGINT) AS convicted_persons FROM read_csv('https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/25707.csv', delim = ';', header = true, all_varchar = true))
+      WHERE province IN ('08 Barcelona', '28 Madrid') AND age_group = 'Total' AND year = '2025'
+      ORDER BY province, sex
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT province, sex, age_group, year, convicted_persons
+      FROM odd.ine.latest.convicted_by_province
+      WHERE province IN ('08 Barcelona', '28 Madrid') AND age_group = 'Total' AND year = '2025'
+      ORDER BY province, sex
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - province
+    - sex
+    limit: 6
+- id: sentences_by_province
+  ref: odd.ine.latest.sentences_by_province
+  rows_estimate: 7579
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: "Penalties imposed in final judgements on adults in Spain from INE table 25720 (Sentences according to type, national and provinces). One row is one place of sentencing ('National Total' or one of 52 provinces) x penalty type ('A Penalties' all-penalty total plus 10 categories such as '1.1 Prison', '3 Fine', '2.9 Work for the benefit of the community', '2.7 Prohibition of approaching the victim', '4 Deportation') x year 2013-2025, with the number of penalties. 7,579 rows, no NULL counts."
+  columns_hint:
+    province: "Province of sentencing as VARCHAR with INE 2-digit prefix ('08 Barcelona', '28 Madrid', '41 Sevilla') or 'National Total'; same labels as convicted_by_province."
+    penalty_type: "Penalty category as VARCHAR with INE code prefix: 'A Penalties' (all penalties), '1.1 Prison', '2.2 Special disqualification for employment', '2.4 Deprivation of the right to drive vehicles', '2.5 Deprivation of the right to possess weapons', '2.7 Prohibition of approaching the victim', '2.8 Prohibition of communicating with the victim', '2.9 Work for the benefit of the community', '3 Fine', '4 Deportation', 'O Other sentences'."
+    year: "Reference year of the final judgement as VARCHAR ('2013' to '2025')."
+    penalties: "Number of penalties imposed (BIGINT), parsed from INE's dot thousands separator ('924.432' = 924,432). No NULLs."
+  ask_for:
+  - province (name or 2-digit INE code) or the national total
+  - penalty type (prefer the code prefix, for example 1.1 Prison or 3 Fine)
+  - year or year range (2013-2025)
+  warnings:
+  - "penalty_type = 'A Penalties' is the all-penalty total and the other 10 categories sum exactly to it (2025 national: 924,432); filter it out before summing categories."
+  - "Several penalties attach to one conviction (prison plus disqualification plus a fine), so penalties (924,432 in 2025) exceed offences (461,224) and convicted persons (306,237). Province is the seat of the sentencing court."
+  - "Series break at 2016: the 2015 Penal Code reform turned faltas into delitos leves, which changes the mix of fines and short sentences from 2016 onward."
+  - "Static CSV refreshed in place once a year (reference year 2025 published 2026-07-14); the table id 25720 is stable across years. Cite the last-update date with any number, as the INE licence requires."
+  - "Smoke sample on 2026-12-19 (DuckDB 2.0.0): 7,579 rows = 53 places x 11 penalty types x 13 years, no NULLs; National Total 2025: A Penalties 924,432, 1.1 Prison 174,411, 3 Fine 276,526, 4 Deportation 1,575; 28 Madrid 2025 A Penalties = 103,768."
+  validations:
+  - id: odd.ine.latest.sentences_by_province
+    description: Compare national prison, fine and deportation penalty counts for 2024 and 2025 through direct httpfs read_csv on the INE table 25720 CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT province, penalty_type, year, penalties
+      FROM (SELECT "Place of sentencing" AS province, "Types of penalties" AS penalty_type, Periodo AS year, TRY_CAST(replace(Total, '.', '') AS BIGINT) AS penalties FROM read_csv('https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/25720.csv', delim = ';', header = true, all_varchar = true))
+      WHERE province = 'National Total' AND penalty_type IN ('1.1 Prison', '3 Fine', '4 Deportation') AND year IN ('2024', '2025')
+      ORDER BY penalty_type, year
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT province, penalty_type, year, penalties
+      FROM odd.ine.latest.sentences_by_province
+      WHERE province = 'National Total' AND penalty_type IN ('1.1 Prison', '3 Fine', '4 Deportation') AND year IN ('2024', '2025')
+      ORDER BY penalty_type, year
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - penalty_type
+    - year
+    limit: 6
+release:
+  latest:
+    method: static-ine-jaxit3-csv
+    url: https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/26017.csv
+discovery:
+  namespace: odd.ine.latest
+  # INE jaxiT3 CSVs are semicolon-delimited UTF-8 with BOM, counts use a dot
+  # thousands separator ('461.224') and hierarchy subtotals are NULL cells, so
+  # every table uses the source-controlled SQL reader: read all columns as
+  # VARCHAR, rename the spaced/colon headers, TRY_CAST counts to BIGINT.
+  # Native validation rejects any semicolon, hence delim = chr(59).
+  discover_sql: |
+    SELECT 'offences_by_region' AS name,
+           'sql' AS reader,
+           'SELECT "Autonomous Communities and Cities" AS region, "Type of crime: Nivel 2" AS crime_group, "Type of crime: Nivel 3" AS crime_chapter, "Type of crime: Nivel 4" AS crime_subchapter, Periodo AS year, TRY_CAST(replace(Total, ''.'', '''') AS BIGINT) AS offences FROM read_csv(''https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/26017.csv'', delim = chr(59), header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'convicted_by_province',
+           'sql',
+           'SELECT "Place of sentencing" AS province, Sex AS sex, Age AS age_group, Periodo AS year, TRY_CAST(replace(Total, ''.'', '''') AS BIGINT) AS convicted_persons FROM read_csv(''https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/25707.csv'', delim = chr(59), header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'sentences_by_province',
+           'sql',
+           'SELECT "Place of sentencing" AS province, "Types of penalties" AS penalty_type, Periodo AS year, TRY_CAST(replace(Total, ''.'', '''') AS BIGINT) AS penalties FROM read_csv(''https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/25720.csv'', delim = chr(59), header = true, all_varchar = true)';
