@@ -1,0 +1,162 @@
+# name: test/sql/sources/statistik_at_trade_network.test
+# description: statistik_at.trade source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Statistik Austria OGD semicolon CSVs read through the source-controlled SQL reader:
+# column codes renamed to snake_case, dimension prefixes stripped, codes kept as text.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.statistik_at_trade.latest.%';
+----
+odd.statistik_at_trade.latest.goods_cn8_partner_annual,odd.statistik_at_trade.latest.goods_country_group_annual,odd.statistik_at_trade.latest.goods_partner_annual,odd.statistik_at_trade.latest.goods_sitc_annual,odd.statistik_at_trade.latest.goods_sitc_partner_annual
+
+# The small partner series: three-digit codes keep their leading zeros, years are
+# plain text, values are BIGINT euro.
+query TTTT
+SELECT typeof(year), typeof(partner), typeof(import_value_eur), typeof(export_value_eur)
+FROM odd.statistik_at_trade.latest.goods_partner_annual
+LIMIT 1;
+----
+VARCHAR	VARCHAR	BIGINT	BIGINT
+
+# Refreshed in place monthly with one more year each spring, so assert invariants
+# that survive the next vintage.
+query I
+SELECT count(*) >= 4396
+   AND count(DISTINCT partner) >= 245
+   AND min(year) = '2007'
+   AND max(year) >= '2025'
+   AND count(*) FILTER (WHERE partner = '004') >= 19
+   AND count(*) FILTER (WHERE partner = '4') = 0
+   AND count(*) FILTER (WHERE import_value_eur IS NULL OR export_value_eur IS NULL) = 0
+FROM odd.statistik_at_trade.latest.goods_partner_annual;
+----
+true
+
+# Austria's trade with Germany ('004'), the validation pair.
+query TTII
+SELECT year, partner, import_value_eur, export_value_eur
+FROM odd.statistik_at_trade.latest.goods_partner_annual
+WHERE partner = '004' AND year IN ('2023', '2024', '2025')
+ORDER BY year DESC;
+----
+2025	004	63433709056	56193403776
+2024	004	60835304567	56742978810
+2023	004	64705025123	58443843201
+
+# The all-partner sum of goods_partner_annual equals the 'I00' total of
+# goods_country_group_annual and the SITC-section sum of goods_sitc_annual (2025).
+query I
+WITH partners AS (
+  SELECT sum(import_value_eur) AS imports, sum(export_value_eur) AS exports
+  FROM odd.statistik_at_trade.latest.goods_partner_annual WHERE year = '2025'
+), groups AS (
+  SELECT import_value_eur AS imports, export_value_eur AS exports
+  FROM odd.statistik_at_trade.latest.goods_country_group_annual WHERE year = '2025' AND country_group = 'I00'
+), sections AS (
+  SELECT sum(import_value_eur) AS imports, sum(export_value_eur) AS exports
+  FROM odd.statistik_at_trade.latest.goods_sitc_annual WHERE year = '2025'
+)
+SELECT partners.imports = groups.imports AND partners.exports = groups.exports
+   AND sections.imports = groups.imports AND sections.exports = groups.exports
+   AND groups.imports = 197073733961 AND groups.exports = 189690881477
+FROM partners, groups, sections;
+----
+true
+
+# Country groups: 24 codes with the 'AHLGR-' prefix stripped, EU-27 plus third
+# countries equals the total.
+query I
+SELECT count(DISTINCT country_group) = 24
+   AND count(*) FILTER (WHERE country_group LIKE 'AHLGR-%') = 0
+   AND min(year) = '1995'
+   AND max(year) >= '2025'
+   AND max(import_value_eur) FILTER (WHERE country_group = 'L16' AND year = '2025')
+     + max(import_value_eur) FILTER (WHERE country_group = 'K90' AND year = '2025')
+     = max(import_value_eur) FILTER (WHERE country_group = 'I00' AND year = '2025')
+FROM odd.statistik_at_trade.latest.goods_country_group_annual;
+----
+true
+
+# SITC sections: ten codes '0'-'9' per year, machinery (7) validation values.
+query TTII
+SELECT year, sitc1, import_value_eur, export_value_eur
+FROM odd.statistik_at_trade.latest.goods_sitc_annual
+WHERE sitc1 = '7' AND year IN ('2024', '2025')
+ORDER BY year DESC;
+----
+2025	7	67740534473	70630633073
+2024	7	65658708467	70929869741
+
+query I
+SELECT count(DISTINCT sitc1) = 10
+   AND min(sitc1) = '0' AND max(sitc1) = '9'
+   AND count(*) FILTER (WHERE sitc1 LIKE 'SITC1-%') = 0
+   AND count(*) = 10 * count(DISTINCT year)
+FROM odd.statistik_at_trade.latest.goods_sitc_annual;
+----
+true
+
+# Wirtschaftsatlas: thousand EUR, codes as text, world total row for 2025 matches
+# the euro total of the other tables divided by 1,000.
+query TTTIII
+SELECT year, sitc, partner, imports_eur_thousand, exports_eur_thousand, balance_eur_thousand
+FROM odd.statistik_at_trade.latest.goods_sitc_partner_annual
+WHERE sitc = '0' AND partner = '0' AND year IN ('2024', '2025')
+ORDER BY year DESC;
+----
+2025	0	0	197073734	189690881	-7382852
+2024	0	0	188989748	191183926	2194178
+
+query I
+SELECT count(*) >= 15876
+   AND count(DISTINCT sitc) = 11
+   AND count(DISTINCT partner) = 47
+   AND min(year) = '1995'
+   AND max(year) >= '2025'
+   AND count(*) FILTER (WHERE imports_eur_thousand IS NULL) = 0
+FROM odd.statistik_at_trade.latest.goods_sitc_partner_annual;
+----
+true
+
+# The CN8 cube unions the four annual HVD files (about 51 MB): one row per
+# CN8 x partner x year, 8-digit codes with leading zeros, both flows as columns.
+query TTTTTTTTT
+SELECT typeof(year), typeof(partner), typeof(cn8), typeof(import_quantity_kg), typeof(import_value_eur), typeof(import_supplementary_unit),
+       typeof(export_quantity_kg), typeof(export_value_eur), typeof(export_supplementary_unit)
+FROM odd.statistik_at_trade.latest.goods_cn8_partner_annual
+LIMIT 1;
+----
+VARCHAR	VARCHAR	VARCHAR	BIGINT	BIGINT	BIGINT	BIGINT	BIGINT	BIGINT
+
+query I
+SELECT count(DISTINCT year) >= 4
+   AND min(year) = '2022'
+   AND max(year) >= '2025'
+   AND count(*) FILTER (WHERE year LIKE 'A10-%') = 0
+   AND min(length(cn8)) = 8 AND max(length(cn8)) = 8
+   AND count(*) FILTER (WHERE cn8 LIKE '0%') > 0
+   AND count(DISTINCT partner) >= 236
+   AND count(*) FILTER (WHERE export_value_eur IS NULL) = 0
+FROM odd.statistik_at_trade.latest.goods_cn8_partner_annual;
+----
+true
+
+# Austria's three largest CN8 export lines to Germany in 2025, the validation pair.
+query TTTI
+SELECT year, partner, cn8, export_value_eur
+FROM odd.statistik_at_trade.latest.goods_cn8_partner_annual
+WHERE year = '2025' AND partner = 'DE'
+ORDER BY export_value_eur DESC, cn8
+LIMIT 3;
+----
+2025	DE	71081200	1356705916
+2025	DE	84073499	1089539690
+2025	DE	87042391	1063868697
