@@ -60,7 +60,7 @@ def test_aduana_cl_is_a_cc_by_zipfs_source_defaulting_to_2023() -> None:
     assert source["status"] == "candidate"
     assert source["source_type"] == "other"
     assert source["authority"].startswith("Servicio Nacional de Aduanas de Chile")
-    assert source["license_url"] == "http://www.opendefinition.org/licenses/cc-by"
+    assert source["license_url"] == "https://opendefinition.org/licenses/cc-by/"
     assert source["attribution"].startswith("Fuente: Servicio Nacional de Aduanas de Chile")
     assert "CC BY" in source["attribution"]
     assert source["requirements"] == {
