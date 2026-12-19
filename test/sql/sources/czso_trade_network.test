@@ -1,0 +1,105 @@
+# name: test/sql/sources/czso_trade_network.test
+# description: czso.trade source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.czso_trade.latest.%'
+ORDER BY table_reference;
+----
+odd.czso_trade.latest.goods_cpa_partner_annual	read_csv
+odd.czso_trade.latest.goods_kn8_partner_monthly	read_csv
+odd.czso_trade.latest.goods_movement_kn8_partner_monthly	read_csv
+
+# The explicit columns schema must keep the codes as text (cpa '01', year '2025')
+# and the CZK-million value as DOUBLE.
+query TTTTTTTTTTTTTTTTT
+SELECT typeof(indicator_label), typeof(indicator_type), typeof(territory_label), typeof(territory),
+       typeof(year_label), typeof(year), typeof(cpa_label), typeof(cpa), typeof(partner_label), typeof(partner),
+       typeof(adjustment_label), typeof(adjustment), typeof(price_type_label), typeof(price_type),
+       typeof(value_czk_mn), typeof(unit_label), typeof(unit_symbol)
+FROM odd.czso_trade.latest.goods_cpa_partner_annual
+LIMIT 1;
+----
+VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	DOUBLE	VARCHAR	VARCHAR
+
+# The annual cube is dense and complete: 7 indicators x 41 CPA codes x 61 partners x 11 years,
+# one adjustment and one price type, leading zeros preserved, no NULL values.
+query I
+SELECT count(*) = 7 * 41 * 61 * 11
+   AND count(DISTINCT indicator_type) = 7
+   AND count(DISTINCT cpa) = 41
+   AND count(DISTINCT partner) = 61
+   AND min(year) = '2015'
+   AND max(year) >= '2025'
+   AND count(DISTINCT adjustment) = 1
+   AND count(DISTINCT price_type) = 1
+   AND count(*) FILTER (WHERE cpa = '01') > 0
+   AND count(*) FILTER (WHERE value_czk_mn IS NULL) = 0
+FROM odd.czso_trade.latest.goods_cpa_partner_annual;
+----
+true
+
+# Czech exports of motor vehicles (CPA 29) to Germany, the validation pair.
+query TTTTR
+SELECT year, indicator_type, partner, cpa, value_czk_mn
+FROM odd.czso_trade.latest.goods_cpa_partner_annual
+WHERE indicator_type = '8491' AND partner = 'DE' AND cpa = '29' AND year >= '2023'
+ORDER BY year DESC;
+----
+2025	8491	DE	29	450785.098504
+2024	8491	DE	29	424543.790702
+2023	8491	DE	29	394237.36126
+
+# Turnover and balance are derived from exports and imports; indices are in percent.
+query I
+SELECT abs(max(value_czk_mn) FILTER (WHERE indicator_type = '8492')
+         - max(value_czk_mn) FILTER (WHERE indicator_type = '8491')
+         - max(value_czk_mn) FILTER (WHERE indicator_type = '8476')) < 0.01
+   AND abs(max(value_czk_mn) FILTER (WHERE indicator_type = '8500')
+         - max(value_czk_mn) FILTER (WHERE indicator_type = '8491')
+         + max(value_czk_mn) FILTER (WHERE indicator_type = '8476')) < 0.01
+   AND max(unit_symbol) FILTER (WHERE indicator_type = '8491I') = '%'
+FROM odd.czso_trade.latest.goods_cpa_partner_annual
+WHERE partner = 'C' AND cpa = '0' AND year = '2025';
+----
+true
+
+# The 5 GB monthly files are scanned fully by any filtered query, so the network
+# smoke only reads the head of each: a bare LIMIT stops after the first chunk and
+# proves the quote/escape and typed-column contract on real data.
+query TTTTTTTTTTTTT
+SELECT typeof(indicator_label), typeof(indicator_type), typeof(commodity_label), typeof(cn8), typeof(partner_label),
+       typeof(partner), typeof(territory_label), typeof(territory), typeof(month_label), typeof(month),
+       typeof(value_czk_mn), typeof(unit_label), typeof(unit_symbol)
+FROM odd.czso_trade.latest.goods_kn8_partner_monthly
+LIMIT 1;
+----
+VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	DOUBLE	VARCHAR	VARCHAR
+
+# National concept: the file opens with the 2005 total-trade rows for Slovenia.
+query TTTTR
+SELECT month, indicator_type, cn8, partner, value_czk_mn
+FROM (SELECT * FROM odd.czso_trade.latest.goods_kn8_partner_monthly LIMIT 3)
+ORDER BY month, indicator_type;
+----
+2005-01	8491	0	SI	790.0
+2005-02	8491	0	SI	716.0
+2005-03	8491	0	SI	832.0
+
+# Cross-border concept: the file opens with the 2000 total-trade rows for Saudi Arabia.
+query TTTTR
+SELECT month, indicator_type, cn8, partner, value_czk_mn
+FROM (SELECT * FROM odd.czso_trade.latest.goods_movement_kn8_partner_monthly LIMIT 3)
+ORDER BY month, indicator_type;
+----
+2000-01	5755	0	SA	115.0
+2000-02	5755	0	SA	35.0
+2000-03	5755	0	SA	126.0
