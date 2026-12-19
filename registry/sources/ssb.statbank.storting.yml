@@ -1,0 +1,312 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ssb.statbank.storting
+name: Statistics Norway (SSB) StatBank Storting election results 1945-2025 (tables 08092, 11691, 08243, 08219) PxWebApi v2 CSV
+status: candidate
+source_type: other
+authority: Statistics Norway (SSB, Statistisk sentralbyrå) — StatBank PxWebApi v2, official Storting election statistics compiled from the Norwegian Directorate of Elections (Valgdirektoratet)
+license_url: https://www.ssb.no/en/diverse/lisens
+attribution: 'Source: Statistics Norway (SSB), StatBank tables 08092 / 08243 / 11691 / 08219 (Storting election), CC BY 4.0'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: party_votes_municipality
+  ref: odd.ssb_statbank.latest.party_votes_municipality
+  rows_estimate: 750288
+  rows_as_of: '2026-12-19'
+  rows_basis: sample
+  description: Valid votes by party or electoral list for every Norwegian municipality at the seven newest Storting elections (2001-2025), from SSB StatBank table 08092 read as one fixed PxWebApi v2 CSV query with codes instead of labels. One row is one region (0 = whole country, plus every municipality code ever used since 1945) x one of 87 party/list codes x one election year; 750,288 rows of which 45,346 carry a vote count and the rest are NULL (party did not stand there, or the municipality did not exist in that year).
+  columns_hint:
+    Region: "Region code as VARCHAR: '0' = whole country; otherwise a 4-digit municipality code ('0301' Oslo, '5001' Trondheim, '4601' Bergen), with a 'u'/'ut' suffix for municipalities merged away before 1965 ('0119u'). Codes changed in the 2020 and 2024 reforms, so one town can carry up to three codes across 2001-2025 (Halden: '0101', '3001', '3101')."
+    PolitParti: "Party or electoral-list code as VARCHAR: '01' Labour (Ap), '02' Progress (FrP), '03' Conservative (H), '04' Christian Democratic (KrF), '05' Centre (Sp), '06' Socialist Left (SV), '07' Liberal (V), '08' Green (MDG), '55' Red (R), '92' other lists, '90a'-'90h' historical joint lists, plus about 70 minor and historical parties."
+    Tid: Election year as a 4-digit VARCHAR ('2001', '2005', ..., '2025'); Storting elections are every fourth year.
+    Godkjente1: Valid votes for the party in the region (BIGINT); NULL where the party did not stand or the municipality did not exist in that election.
+  ask_for:
+  - election year (Tid, 2001-2025)
+  - region (4-digit municipality code or '0' for the whole country)
+  - party code(s) (PolitParti) or all parties
+  - whether they want vote counts or vote shares (share = Godkjente1 / SUM(Godkjente1) OVER (PARTITION BY Region, Tid))
+  warnings:
+  - "Region '0' is already the national total: never SUM across all Region values (the 2025 municipality rows plus the national row add to twice the national count)."
+  - "NULL means not applicable (party did not stand there, municipality did not exist in that year), not zero; SSB writes '.' and ':' in those cells and the facade reads them as NULL via nullstr. About 450 municipalities carry values per election (455 in 2001, 357 in 2025) out of 1,231 codes."
+  - "Municipality codes are not stable across the 2020 and 2024 reforms; join to the codelist https://data.ssb.no/api/pxwebapi/v2/codeLists/vs_KommunValg?lang=en for labels and validity ranges, or use SSB aggregation codelists agg_KommunValg2025 / agg_KommunValgNyeste for consistent-geography comparisons."
+  - The facade requests valueCodes[Tid]=top(7) with the Godkjente1 measure only; PxWebApi caps a request at 800,000 data cells and the full table is 4.5 million cells, so municipality-level party votes before 2001 and the GodkjenteProsent share need a narrower direct PxWebApi query (the party_votes_district table covers 1945-2025 with shares).
+  - "PxWebApi occasionally terminates this 5-9 MB CSV response mid-stream; DuckDB then fails with 'unterminated quote' or 'expected 4 columns, found 2'. Retrying the query succeeds."
+  - Rate limit is 40 requests per minute per IP (x-ratelimit-limit), so do not loop one query per municipality.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - "Tables are revised in place after each election (last updated 2025-11-27); the facade always reads the current cube, so top(7) will shift to 2005-2029 after the next election."
+  - 'Smoke sample on 2026-12-19 (DuckDB 2.0.1): 750,288 rows, 45,346 non-NULL, Tid 2001-2025, 1,232 regions, 87 party codes, about 4 s; whole country 2025 Labour 902,296, Progress 767,903, Conservative 471,602 (equal to the Directorate of Elections national count).'
+  validations:
+  - id: odd.ssb_statbank.latest.party_votes_municipality
+    description: Compare 2025 valid votes for Labour, Progress and the Conservatives in the whole country, Oslo and Trondheim through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region, PolitParti, Tid, Godkjente1
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/08092/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=Godkjente1&valueCodes%5BTid%5D=top(7)&stub=Region,PolitParti,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'PolitParti': 'VARCHAR', 'Tid': 'VARCHAR', 'Godkjente1': 'BIGINT'}
+      )
+      WHERE Region IN ('0', '0301', '5001') AND Tid = '2025' AND PolitParti IN ('01', '02', '03')
+      ORDER BY Region, PolitParti
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Region, PolitParti, Tid, Godkjente1
+      FROM odd.ssb_statbank.latest.party_votes_municipality
+      WHERE Region IN ('0', '0301', '5001') AND Tid = '2025' AND PolitParti IN ('01', '02', '03')
+      ORDER BY Region, PolitParti
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - Region
+    - PolitParti
+    limit: 9
+- id: party_votes_district
+  ref: odd.ssb_statbank.latest.party_votes_district
+  rows_estimate: 36540
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: Valid votes and share of valid votes by party for the 20 electoral districts (valgdistrikter) at all 21 Storting elections 1945-2025, from SSB StatBank table 08092 restricted to the vs_ValgdistrikterMedBergen region codelist. One row is one electoral district x one of 87 party/list codes x one election year; 36,540 rows of which 4,686 carry values. This is the 80-year district time series; the whole-country row is not in this codelist (use party_votes_municipality Region '0' or sum the districts within a year).
+  columns_hint:
+    Region: "Electoral district code as VARCHAR 'v01'-'v20' ('v01' Østfold, 'v03' Oslo, 'v12' Hordaland, 'v20' Finnmark) plus 'v13' Bergen, a separate district until 1971."
+    PolitParti: "Party or electoral-list code as VARCHAR, same codelist as party_votes_municipality ('01' Labour, '02' Progress, '03' Conservative, '05' Centre, '06' Socialist Left, '55' Red, ...)."
+    Tid: Election year as a 4-digit VARCHAR, every fourth year from '1945' to '2025'.
+    Godkjente1: Valid votes for the party in the district (BIGINT); NULL where the party did not stand.
+    GodkjenteProsent: Share of valid votes in the district, per cent with one decimal (DOUBLE); NULL where the party did not stand.
+  ask_for:
+  - election year(s) (Tid, 1945-2025)
+  - electoral district code(s) ('v01'-'v20')
+  - party code(s) (PolitParti)
+  - counts (Godkjente1) or shares (GodkjenteProsent)
+  warnings:
+  - "There is no whole-country row in this table; the national total for a year is SUM(Godkjente1) over the 20 districts, or Region '0' in party_votes_municipality for 2001-2025."
+  - "NULL means the party did not stand in that district and year, not zero votes; SSB writes '.' and ':' and the facade reads them as NULL via nullstr."
+  - "'v13' Bergen carries values only for 1945-1969 and is NULL from 1973, when Bergen was merged into 'v12' Hordaland; the other 19 districts have values at every election 1945-2025 (the 2020 county reform did not change the electoral districts)."
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - 'Smoke sample on 2026-12-19 (DuckDB 2.0.1): 36,540 rows, 4,686 non-NULL, 20 regions, 21 elections 1945-2025, about 3 s; v03 Oslo 1945 Labour 68,670 votes (40.2 %), v20 Finnmark 2025 Labour 11,241 votes (28.1 %).'
+  validations:
+  - id: odd.ssb_statbank.latest.party_votes_district
+    description: Compare Labour's votes and vote share in Oslo (v03) in 1945 and in Finnmark (v20) in 2025 through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region, PolitParti, Tid, Godkjente1, GodkjenteProsent
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/08092/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&codelist%5BRegion%5D=vs_ValgdistrikterMedBergen&valueCodes%5BRegion%5D=%2A&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=Godkjente1,GodkjenteProsent&valueCodes%5BTid%5D=%2A&stub=Region,PolitParti,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'PolitParti': 'VARCHAR', 'Tid': 'VARCHAR', 'Godkjente1': 'BIGINT', 'GodkjenteProsent': 'DOUBLE'}
+      )
+      WHERE PolitParti = '01' AND ((Region = 'v03' AND Tid = '1945') OR (Region = 'v20' AND Tid = '2025'))
+      ORDER BY Region, Tid
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Region, PolitParti, Tid, Godkjente1, GodkjenteProsent
+      FROM odd.ssb_statbank.latest.party_votes_district
+      WHERE PolitParti = '01' AND ((Region = 'v03' AND Tid = '1945') OR (Region = 'v20' AND Tid = '2025'))
+      ORDER BY Region, Tid
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - Region
+    - Tid
+    limit: 2
+- id: votes_by_validity
+  ref: odd.ssb_statbank.latest.votes_by_validity
+  rows_estimate: 155232
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: Votes cast at Storting elections 1945-2025 by validity (valid, rejected, blank) and time of vote (at the polling station on election day, or in advance), for the whole country and every municipality, from SSB StatBank table 11691. One row is one region x one validity code x one time-of-vote code x one election year; 155,232 rows, all with a value (0 where not applicable, for example blank votes before they were counted separately).
+  columns_hint:
+    Region: "Region code as VARCHAR: '0N' = whole country (note the N suffix, unlike the other tables); otherwise a 4-digit municipality code, with 'u'/'ut' suffixes for pre-1965 merged municipalities, as in party_votes_municipality."
+    StemmeGyldigNyn: "Validity of the vote as VARCHAR: '1N' valid, '2N' rejected, '3N' blank."
+    StemmeTidspktNyn: "Time of vote as VARCHAR: '1N' cast at the polling station on election day, '2N' advance vote."
+    Tid: Election year as a 4-digit VARCHAR, every fourth year from '1945' to '2025'.
+    Royster: Number of votes (BIGINT); 0 where the category did not apply in that year.
+  ask_for:
+  - election year(s) (Tid, 1945-2025)
+  - region ('0N' for the whole country or a 4-digit municipality code)
+  - validity ('1N' valid, '2N' rejected, '3N' blank) and time of vote ('1N' polling day, '2N' advance), or all
+  warnings:
+  - "The whole-country code here is '0N', not '0'; Region '0N' is already the national total, so never SUM across all regions."
+  - "Zero means the category did not apply (blank votes are 0 before they were reported separately), while a municipality that did not exist in a year is also 0 rather than NULL; the municipal rows carry values only for municipalities that existed at that election."
+  - "Municipality codes are not stable across the 2020 and 2024 reforms; join to the codelist https://data.ssb.no/api/pxwebapi/v2/codeLists/vs_KommunValg?lang=en for labels and validity ranges."
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - 'Smoke sample on 2026-12-19 (DuckDB 2.0.1): 155,232 rows, all non-NULL, 1,232 regions, Tid 1945-2025, about 5 s; whole country 2025: 1,202,825 valid polling-day + 2,043,493 valid advance votes, 1,531 + 3,979 rejected, 12,502 + 13,928 blank; 1945: 1,439,841 valid polling-day + 45,384 advance.'
+  validations:
+  - id: odd.ssb_statbank.latest.votes_by_validity
+    description: Compare the six whole-country 2025 rows (valid, rejected, blank x polling day, advance) through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region, StemmeGyldigNyn, StemmeTidspktNyn, Tid, Royster
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/11691/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BStemmeGyldigNyn%5D=%2A&valueCodes%5BStemmeTidspktNyn%5D=%2A&valueCodes%5BContentsCode%5D=Royster&valueCodes%5BTid%5D=%2A&stub=Region,StemmeGyldigNyn,StemmeTidspktNyn,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'StemmeGyldigNyn': 'VARCHAR', 'StemmeTidspktNyn': 'VARCHAR', 'Tid': 'VARCHAR', 'Royster': 'BIGINT'}
+      )
+      WHERE Region = '0N' AND Tid = '2025'
+      ORDER BY StemmeGyldigNyn, StemmeTidspktNyn
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Region, StemmeGyldigNyn, StemmeTidspktNyn, Tid, Royster
+      FROM odd.ssb_statbank.latest.votes_by_validity
+      WHERE Region = '0N' AND Tid = '2025'
+      ORDER BY StemmeGyldigNyn, StemmeTidspktNyn
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - StemmeGyldigNyn
+    - StemmeTidspktNyn
+    limit: 6
+- id: turnout_municipality
+  ref: odd.ssb_statbank.latest.turnout_municipality
+  rows_estimate: 25872
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: Electoral turnout in per cent at Storting elections 1945-2025 for the whole country and every municipality, from SSB StatBank table 08243. One row is one region x one election year; 25,872 rows of which 11,038 carry a value (NULL where the municipality did not exist at that election).
+  columns_hint:
+    Region: "Region code as VARCHAR: '0' = whole country; otherwise a 4-digit municipality code with 'u'/'ut' suffixes for pre-1965 merged municipalities, as in party_votes_municipality."
+    Tid: Election year as a 4-digit VARCHAR, every fourth year from '1945' to '2025'.
+    ValgSProsent: Electoral turnout as per cent of persons entitled to vote, one decimal (DOUBLE); NULL where the municipality did not exist in that election.
+  ask_for:
+  - election year(s) (Tid, 1945-2025)
+  - region ('0' for the whole country or 4-digit municipality code(s))
+  warnings:
+  - "Turnout is a percentage, so it must not be summed or averaged across municipalities without weighting by the electorate (SSB table 08092 has no electorate column; votes_by_validity gives votes cast); Region '0' is the official national figure."
+  - "NULL means the municipality did not exist at that election; SSB writes '.' and the facade reads it as NULL via nullstr."
+  - "Municipality codes are not stable across the 2020 and 2024 reforms; join to the codelist https://data.ssb.no/api/pxwebapi/v2/codeLists/vs_KommunValg?lang=en for labels and validity ranges."
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - 'Smoke sample on 2026-12-19 (DuckDB 2.0.1): 25,872 rows, 11,038 non-NULL, 1,232 regions, Tid 1945-2025, about 3 s; whole country 76.4 (1945), 77.2 (2021), 80.0 (2025); Oslo 0301 81.7 and Trondheim 5001 82.3 in 2025.'
+  validations:
+  - id: odd.ssb_statbank.latest.turnout_municipality
+    description: Compare national, Oslo and Trondheim turnout in 1945, 2021 and 2025 through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region, Tid, ValgSProsent
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/08243/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BContentsCode%5D=ValgSProsent&valueCodes%5BTid%5D=%2A&stub=Region,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'Tid': 'VARCHAR', 'ValgSProsent': 'DOUBLE'}
+      )
+      WHERE Region IN ('0', '0301', '5001') AND Tid IN ('1945', '2021', '2025')
+      ORDER BY Region, Tid
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Region, Tid, ValgSProsent
+      FROM odd.ssb_statbank.latest.turnout_municipality
+      WHERE Region IN ('0', '0301', '5001') AND Tid IN ('1945', '2021', '2025')
+      ORDER BY Region, Tid
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - Region
+    - Tid
+    limit: 9
+- id: elected_representatives
+  ref: odd.ssb_statbank.latest.elected_representatives
+  rows_estimate: 76734
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: Elected Storting representatives (seats) by sex, party and electoral district at all 21 elections 1945-2025, from SSB StatBank table 08219. One row is one region (whole country or one of the 20 electoral districts) x one sex x one party code x one election year; 76,734 rows, all with a value (0 where the party won no seat). Whole-country seat sums per year give the historical size of the Storting (150 in 1945-1969, 155 from 1973, 157 from 1985, 165 from 1989, 169 from 2005).
+  columns_hint:
+    Region: "Region code as VARCHAR: '0' = whole country; 'v01'-'v20' electoral districts ('v03' Oslo, 'v20' Finnmark), with 'v13' Bergen a separate district through 1969."
+    Kjonn: "Sex as VARCHAR: '1' males, '2' females."
+    PolitParti: "Party code as VARCHAR, same codelist as party_votes_municipality ('01' Labour, '02' Progress, '03' Conservative, '04' Christian Democratic, '05' Centre, '06' Socialist Left, '07' Liberal, '08' Green, '55' Red, ...)."
+    Tid: Election year as a 4-digit VARCHAR, every fourth year from '1945' to '2025'.
+    Valgte1: Number of elected representatives (BIGINT); 0 where the party won no seat for that sex in that district.
+  ask_for:
+  - election year(s) (Tid, 1945-2025)
+  - region ('0' for the whole country or electoral district 'v01'-'v20')
+  - party code(s) (PolitParti) and whether to split by sex (Kjonn)
+  warnings:
+  - "Region '0' is already the national total (sum of the districts); never SUM across all regions, and sum Kjonn '1' + '2' for seats regardless of sex."
+  - "District rows include the levelling seats (utjevningsmandater) won in that district, so the 20 district rows sum exactly to the national total (169 in 2025); 'v13' Bergen is 0 from 1973 onward."
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - 'Smoke sample on 2026-12-19 (DuckDB 2.0.1): 76,734 rows, all non-NULL, 21 regions, Tid 1945-2025, about 7 s; whole-country seat totals 150 (1945-1969), 155 (1973-1981), 157 (1985), 165 (1989-2001), 169 (2005-2025); 2025 Labour 30 men + 23 women, Progress 36 + 11, Conservatives 13 + 11, Red 4 + 5.'
+  validations:
+  - id: odd.ssb_statbank.latest.elected_representatives
+    description: Compare 2025 whole-country seats by sex for Labour, Progress, the Conservatives and Red through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region, Kjonn, PolitParti, Tid, Valgte1
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/08219/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BKjonn%5D=%2A&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=Valgte1&valueCodes%5BTid%5D=%2A&stub=Region,Kjonn,PolitParti,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'Kjonn': 'VARCHAR', 'PolitParti': 'VARCHAR', 'Tid': 'VARCHAR', 'Valgte1': 'BIGINT'}
+      )
+      WHERE Region = '0' AND Tid = '2025' AND PolitParti IN ('01', '02', '03', '55')
+      ORDER BY PolitParti, Kjonn
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Region, Kjonn, PolitParti, Tid, Valgte1
+      FROM odd.ssb_statbank.latest.elected_representatives
+      WHERE Region = '0' AND Tid = '2025' AND PolitParti IN ('01', '02', '03', '55')
+      ORDER BY PolitParti, Kjonn
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - PolitParti
+    - Kjonn
+    limit: 8
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://www.ssb.no/en/valg/stortingsvalg/statistikk/stortingsvalet
+    source_release: '2025-11-27'
+discovery:
+  namespace: odd.ssb_statbank.latest
+  # Five fixed PxWebApi v2 CSV queries with outputFormatParams=UseCodes so every
+  # dimension column is an ASCII code. SSB writes '.' (not applicable) and ':'
+  # (confidential) in numeric cells, so nullstr covers both plus the SCB-style
+  # '..'. Table 08092 is 4.5 million cells against the 800,000-cell request cap,
+  # hence top(7) for the municipality slice and the district codelist for the
+  # full 1945-2025 series.
+  discover_sql: |
+    SELECT 'party_votes_municipality' AS name,
+           'read_csv' AS reader,
+           'https://data.ssb.no/api/pxwebapi/v2/tables/08092/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=Godkjente1&valueCodes%5BTid%5D=top(7)&stub=Region,PolitParti,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":["..",".",":"],"columns":{"Region":"VARCHAR","PolitParti":"VARCHAR","Tid":"VARCHAR","Godkjente1":"BIGINT"}}' AS reader_options
+    UNION ALL
+    SELECT 'party_votes_district',
+           'read_csv',
+           'https://data.ssb.no/api/pxwebapi/v2/tables/08092/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&codelist%5BRegion%5D=vs_ValgdistrikterMedBergen&valueCodes%5BRegion%5D=%2A&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=Godkjente1,GodkjenteProsent&valueCodes%5BTid%5D=%2A&stub=Region,PolitParti,Tid&heading=ContentsCode',
+           NULL,
+           '{"header":true,"nullstr":["..",".",":"],"columns":{"Region":"VARCHAR","PolitParti":"VARCHAR","Tid":"VARCHAR","Godkjente1":"BIGINT","GodkjenteProsent":"DOUBLE"}}'
+    UNION ALL
+    SELECT 'votes_by_validity',
+           'read_csv',
+           'https://data.ssb.no/api/pxwebapi/v2/tables/11691/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BStemmeGyldigNyn%5D=%2A&valueCodes%5BStemmeTidspktNyn%5D=%2A&valueCodes%5BContentsCode%5D=Royster&valueCodes%5BTid%5D=%2A&stub=Region,StemmeGyldigNyn,StemmeTidspktNyn,Tid&heading=ContentsCode',
+           NULL,
+           '{"header":true,"nullstr":["..",".",":"],"columns":{"Region":"VARCHAR","StemmeGyldigNyn":"VARCHAR","StemmeTidspktNyn":"VARCHAR","Tid":"VARCHAR","Royster":"BIGINT"}}'
+    UNION ALL
+    SELECT 'turnout_municipality',
+           'read_csv',
+           'https://data.ssb.no/api/pxwebapi/v2/tables/08243/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BContentsCode%5D=ValgSProsent&valueCodes%5BTid%5D=%2A&stub=Region,Tid&heading=ContentsCode',
+           NULL,
+           '{"header":true,"nullstr":["..",".",":"],"columns":{"Region":"VARCHAR","Tid":"VARCHAR","ValgSProsent":"DOUBLE"}}'
+    UNION ALL
+    SELECT 'elected_representatives',
+           'read_csv',
+           'https://data.ssb.no/api/pxwebapi/v2/tables/08219/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BKjonn%5D=%2A&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=Valgte1&valueCodes%5BTid%5D=%2A&stub=Region,Kjonn,PolitParti,Tid&heading=ContentsCode',
+           NULL,
+           '{"header":true,"nullstr":["..",".",":"],"columns":{"Region":"VARCHAR","Kjonn":"VARCHAR","PolitParti":"VARCHAR","Tid":"VARCHAR","Valgte1":"BIGINT"}}';

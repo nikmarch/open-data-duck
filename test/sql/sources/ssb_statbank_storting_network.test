@@ -1,0 +1,130 @@
+# name: test/sql/sources/ssb_statbank_storting_network.test
+# description: ssb.statbank.storting source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Five fixed PxWebApi v2 CSV queries (tables 08092 x2, 11691, 08243, 08219),
+# all read_csv with codes instead of labels.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ssb_statbank.latest.%'
+  AND table_reference NOT IN ('odd.ssb_statbank.latest.population_by_region', 'odd.ssb_statbank.latest.trade_by_country_sitc');
+----
+odd.ssb_statbank.latest.elected_representatives:read_csv,odd.ssb_statbank.latest.party_votes_district:read_csv,odd.ssb_statbank.latest.party_votes_municipality:read_csv,odd.ssb_statbank.latest.turnout_municipality:read_csv,odd.ssb_statbank.latest.votes_by_validity:read_csv
+
+# top(7) rolls forward after each election, so pin invariants, not the years.
+# '.' (not applicable) must load as NULL instead of failing the BIGINT cast.
+query I
+SELECT count(DISTINCT Tid) = 7
+   AND count(DISTINCT Region) > 1200
+   AND count(DISTINCT PolitParti) > 80
+   AND count(*) FILTER (WHERE Godkjente1 IS NULL) > count(*) FILTER (WHERE Godkjente1 IS NOT NULL)
+   AND count(*) = count(DISTINCT Tid) * count(DISTINCT Region) * count(DISTINCT PolitParti)
+FROM odd.ssb_statbank.latest.party_votes_municipality;
+----
+true
+
+# 2025 national count equals the Directorate of Elections result; Oslo and Trondheim as municipalities.
+query TTTI
+SELECT Region, PolitParti, Tid, Godkjente1
+FROM odd.ssb_statbank.latest.party_votes_municipality
+WHERE Region IN ('0', '0301', '5001') AND Tid = '2025' AND PolitParti IN ('01', '02', '03')
+ORDER BY Region, PolitParti;
+----
+0	01	2025	902296
+0	02	2025	767903
+0	03	2025	471602
+0301	01	2025	108268
+0301	02	2025	60432
+0301	03	2025	78043
+5001	01	2025	42365
+5001	02	2025	22730
+5001	03	2025	18439
+
+# The 20 districts sum to the national Labour count in 2025; Bergen (v13) stops after 1969.
+query IIII
+SELECT count(*),
+       sum(Godkjente1) FILTER (WHERE Tid = '2025' AND PolitParti = '01'),
+       max(Tid) FILTER (WHERE Region = 'v13' AND Godkjente1 IS NOT NULL),
+       count(DISTINCT Tid)
+FROM odd.ssb_statbank.latest.party_votes_district;
+----
+36540	902296	1969	21
+
+query TTTIR
+SELECT Region, PolitParti, Tid, Godkjente1, GodkjenteProsent
+FROM odd.ssb_statbank.latest.party_votes_district
+WHERE PolitParti = '01' AND ((Region = 'v03' AND Tid = '1945') OR (Region = 'v20' AND Tid = '2025'))
+ORDER BY Region;
+----
+v03	01	1945	68670	40.2
+v20	01	2025	11241	28.1
+
+# Whole country is '0N' in table 11691: valid / rejected / blank x polling day / advance, 2025.
+query TTI
+SELECT StemmeGyldigNyn, StemmeTidspktNyn, Royster
+FROM odd.ssb_statbank.latest.votes_by_validity
+WHERE Region = '0N' AND Tid = '2025'
+ORDER BY StemmeGyldigNyn, StemmeTidspktNyn;
+----
+1N	1N	1202825
+1N	2N	2043493
+2N	1N	1531
+2N	2N	3979
+3N	1N	12502
+3N	2N	13928
+
+query III
+SELECT count(*), count(*) - count(Royster), count(DISTINCT Region)
+FROM odd.ssb_statbank.latest.votes_by_validity;
+----
+155232	0	1232
+
+# Turnout per cent: national series plus the two biggest cities in 2025.
+query TTR
+SELECT Region, Tid, ValgSProsent
+FROM odd.ssb_statbank.latest.turnout_municipality
+WHERE (Region = '0' AND Tid IN ('1945', '2021', '2025')) OR (Region IN ('0301', '5001') AND Tid = '2025')
+ORDER BY Region, Tid;
+----
+0	1945	76.4
+0	2021	77.2
+0	2025	80.0
+0301	2025	81.7
+5001	2025	82.3
+
+# Seats: the whole-country rows sum to the historical Storting size.
+query TI
+SELECT Tid, sum(Valgte1)
+FROM odd.ssb_statbank.latest.elected_representatives
+WHERE Region = '0' AND Tid IN ('1945', '1973', '1985', '1989', '2005', '2025')
+GROUP BY Tid
+ORDER BY Tid;
+----
+1945	150
+1973	155
+1985	157
+1989	165
+2005	169
+2025	169
+
+query TTI
+SELECT PolitParti, Kjonn, Valgte1
+FROM odd.ssb_statbank.latest.elected_representatives
+WHERE Region = '0' AND Tid = '2025' AND PolitParti IN ('01', '02', '03', '55')
+ORDER BY PolitParti, Kjonn;
+----
+01	1	30
+01	2	23
+02	1	36
+02	2	11
+03	1	13
+03	2	11
+55	1	4
+55	2	5
