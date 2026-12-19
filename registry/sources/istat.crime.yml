@@ -1,0 +1,206 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: istat.crime
+name: Istat Italy crimes reported by the police forces to the judicial authority — 55 offence categories plus total, counts and rates per 100,000 inhabitants for Italy, 5 macro-areas and 22 regions, plus rates for 108 big municipalities, annual 2006 onwards (SDMX)
+status: candidate
+source_type: other
+authority: Istat – Istituto Nazionale di Statistica (Italian National Institute of Statistics), Delitti denunciati dalle forze di polizia all'autorità giudiziaria (Ministry of the Interior SDI records), published through the Istat SDMX REST web service (esploradati.istat.it)
+license_url: https://www.istat.it/en/legal-notice/
+attribution: 'Source: Istat, Delitti denunciati dalle forze di polizia all''autorità giudiziaria (dataflows 73_67_DF_DCCV_DELITTIPS_1, _9 and _8), https://esploradati.istat.it/, licensed under Creative Commons Attribution 4.0 (CC BY 4.0).'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: reported_crimes
+  ref: odd.istat_crime.latest.reported_crimes
+  description: Istat SDMX dataflow 73_67_DF_DCCV_DELITTIPS_1 read as CSV with the key A.<Italy + 5 macro-areas + 22 regions>.CRIMEN... (annual, every crime type, every year). One row is one territory (REF_AREA) x crime type (TYPE_CRIME) x year, with OBS_VALUE = number of crimes reported by the police forces to the judicial authority, committed during the reference year; 28 areas x 56 crime codes x 2006 onwards (31,136 rows on 2026-12-19).
+  columns_hint:
+    DATAFLOW: "SDMX dataflow reference; always 'IT1:73_67_DF_DCCV_DELITTIPS_1(1.0)'."
+    FREQ: "Frequency; always 'A' (annual)."
+    REF_AREA: "Istat ITTER107 territory code typed VARCHAR: 'IT' Italy; 3-char macro-areas ITC Nord-ovest, ITD Nord-est, ITE Centro, ITF Sud, ITG Isole; 4-char regions and autonomous provinces such as ITC1 Piemonte, ITC4 Lombardia, ITD3 Veneto, ITD5 Emilia-Romagna, ITDA Trentino-Alto Adige, ITE1 Toscana, ITE4 Lazio, ITF3 Campania, ITF4 Puglia, ITG1 Sicilia, ITG2 Sardegna. Old Istat codes (ITD/ITE), not NUTS 2021 (ITH/ITI)."
+    DATA_TYPE: "Measure; always 'CRIMEN' (number of crimes) in this table."
+    TYPE_CRIME: "Crime type from codelist CL_REATI_PS (56 codes): TOT total; INTENHOM intentional homicides, ATTEMPHOM attempted homicides, MAFIAHOM mafia homicides, INFANTHOM infanticides, ROBBHOM homicides during robbery, TERRORHOM terrorism homicides, UNINTHOM/ROADHOM unintentional and road homicides; RAPE sexual violence (RAPEUN18 on minors), PORNO, PROSTI; THEFT thefts with PICKTHEF pickpocketing, BAGTHEF bag-snatching, BURGTHEF burglary, SHOPTHEF shoplifting, CARTHEF car theft, MOTORTHEF/MOPETHEF motorcycle and moped theft, VEHITHEF theft from vehicles, TRUCKTHEF, ARTTHEF art theft; ROBBER robberies with BANKROB, POSTROB, SHOPROB, HOUSEROB, STREETROB; EXTORT extortion, USURY, MONEYLAU money laundering, RECEIV receiving stolen goods, SWINCYB swindles and cyber frauds, CYBERCRIM, COUNTER counterfeiting, INTPROP intellectual property, SMUGGL smuggling, CORRUPUN18 corruption of minors; DRUG narcotics, CRIMASS criminal association, MAFIASS mafia-type association; ARSON, FOREARS forest arson, DAMAGE, DAMARS damage followed by arson; KIDNAPP kidnapping, MENACE threats, BLOWS assault, CULPINJU culpable injuries, ATTACK, MASSMURD, OFFENCE; OTHCRIM other crimes."
+    Y_KNOWN_OFFENDER_IDEN: "Offender-identified breakdown typed BIGINT; always 9 (total, offender known or unknown) in this dataflow."
+    REFERENCE_PERIOD_CRIME: "Reference period of the crime; always 'YRDUR' (committed during the reference year)."
+    TIME_PERIOD: "Reference year as BIGINT, 2006 onwards (2025 already loaded on 2026-12-19)."
+    OBS_VALUE: "Number of crimes reported, typed BIGINT; no NULLs on 2026-12-19."
+    OBS_STATUS: "SDMX observation status typed VARCHAR; empty in this table."
+    NOTE_TYPE_CRIME: "Istat footnote id attached to some crime types (for example REATI_PS__INTENHOM_N1, REATI_PS__THEFT_N1); the other NOTE_*, BASE_PER, UNIT_MEAS and UNIT_MULT columns are empty."
+  ask_for:
+  - crime type (TYPE_CRIME code or English label)
+  - geography level (Italy, macro-area or region) or a specific REF_AREA code
+  - year or year range
+  warnings:
+  - "esploradati.istat.it answers HEAD with HTTP 405 and range GETs with HTTP 416; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement)."
+  - "REF_AREA mixes three geography levels (IT, 5 macro-areas, 22 regions); summing across rows double counts. Filter one level first: length(REF_AREA) = 4 for regions, = 3 for macro-areas, REF_AREA = 'IT' for the national total. ITDA (Trentino-Alto Adige) is the sum of ITD1 (Bolzano) and ITD2 (Trento)."
+  - "TYPE_CRIME is hierarchical: TOT contains everything, THEFT already contains PICKTHEF, BAGTHEF, BURGTHEF, SHOPTHEF, CARTHEF, VEHITHEF and the other *THEF codes, ROBBER contains BANKROB, POSTROB, SHOPROB, HOUSEROB and STREETROB. Do not sum sub-types with their parent."
+  - "The facade is a fixed bounded key (Italy, macro-areas and regions, 31,136 rows, 12-60 s from the Istat SDMX service on 2026-12-19). The 106 provinces are in the same dataflow but the full cube is 266,864 rows / 23.7 MB and took 80-280 s, and a key listing every province exceeds the server's URL length limit (HTTP 400 above about 40 codes). Until ODD supports parameterized table arguments, read provinces directly with a narrower key, for example read_csv('https://esploradati.istat.it/SDMXWS/rest/data/IT1,73_67_DF_DCCV_DELITTIPS_1,1.0/A.ITC45+ITE43+ITF33.CRIMEN.TOT..?format=csv', header = true, types = {'REF_AREA': 'VARCHAR'}) for Milano, Roma and Napoli."
+  - "Province codes are 5-char Istat codes (ITC11 Torino, ITC45 Milano, ITE43 Roma, ITF33 Napoli, IT108 Monza e della Brianza, IT109 Fermo, IT110 Barletta-Andria-Trani, ITG25-ITG28 pre-2017 Sardinia provinces). The SDMX endpoint's endPeriod parameter is inclusive of the following year; filter TIME_PERIOD in SQL."
+  - "Region and macro-area codes are the old Istat ITTER107 codes (ITD Nord-est, ITE Centro), not NUTS 2021 (ITH, ITI); do not join to eurostat.crime NUTS codes without a crosswalk."
+  - "Data are crimes reported by the police forces (Ministry of the Interior SDI), not court convictions or victimisation survey results; 2020 shows the COVID dip (IT TOT 1,900,624 vs 2,301,912 in 2019). The latest year is provisional and Istat revises it in place."
+  - "Overlap: eurostat.crime carries 7 headline ICCS offences for Italy at NUTS-3 from 2008; this table has 55 offence categories (mafia homicides, extortion, usury, cyber fraud, pickpocketing, ...) from 2006 but no provinces in the facade."
+  - "Smoke sample on 2026-12-19: Italy (IT) TOT 2,341,574 in 2023 and 2,399,347 in 2024; INTENHOM 341 and 326; THEFT 1,021,116 and 1,054,599. Lombardia (ITC4) TOT 456,962 and 459,421."
+  validations:
+  - id: odd.istat_crime.latest.reported_crimes
+    description: Compare total, intentional homicide and theft counts for Italy, Lombardia and Campania in 2023-2024 through direct httpfs read_csv of the Istat SDMX CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT REF_AREA, TYPE_CRIME, TIME_PERIOD, OBS_VALUE
+      FROM read_csv('https://esploradati.istat.it/SDMXWS/rest/data/IT1,73_67_DF_DCCV_DELITTIPS_1,1.0/A.IT+ITC+ITC1+ITC2+ITC3+ITC4+ITD+ITD1+ITD2+ITD3+ITD4+ITD5+ITDA+ITE+ITE1+ITE2+ITE3+ITE4+ITF+ITF1+ITF2+ITF3+ITF4+ITF5+ITF6+ITG+ITG1+ITG2.CRIMEN...?format=csv', header = true, columns = {'DATAFLOW': 'VARCHAR', 'FREQ': 'VARCHAR', 'REF_AREA': 'VARCHAR', 'DATA_TYPE': 'VARCHAR', 'TYPE_CRIME': 'VARCHAR', 'Y_KNOWN_OFFENDER_IDEN': 'BIGINT', 'REFERENCE_PERIOD_CRIME': 'VARCHAR', 'TIME_PERIOD': 'BIGINT', 'OBS_VALUE': 'BIGINT', 'OBS_STATUS': 'VARCHAR', 'NOTE_DS': 'VARCHAR', 'NOTE_REF_AREA': 'VARCHAR', 'NOTE_DATA_TYPE': 'VARCHAR', 'NOTE_TYPE_CRIME': 'VARCHAR', 'NOTE_Y_KNOWN_OFFENDER_IDEN': 'VARCHAR', 'NOTE_REFERENCE_PERIOD_CRIME': 'VARCHAR', 'NOTE_TIME_PERIOD': 'VARCHAR', 'BASE_PER': 'VARCHAR', 'UNIT_MEAS': 'VARCHAR', 'UNIT_MULT': 'VARCHAR'})
+      WHERE REF_AREA IN ('IT', 'ITC4', 'ITF3') AND TYPE_CRIME IN ('TOT', 'INTENHOM', 'THEFT') AND TIME_PERIOD IN (2023, 2024)
+      ORDER BY REF_AREA, TYPE_CRIME, TIME_PERIOD
+      LIMIT 18;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT REF_AREA, TYPE_CRIME, TIME_PERIOD, OBS_VALUE
+      FROM odd.istat_crime.latest.reported_crimes
+      WHERE REF_AREA IN ('IT', 'ITC4', 'ITF3') AND TYPE_CRIME IN ('TOT', 'INTENHOM', 'THEFT') AND TIME_PERIOD IN (2023, 2024)
+      ORDER BY REF_AREA, TYPE_CRIME, TIME_PERIOD
+      LIMIT 18;
+    compare: exact
+    order_by:
+    - REF_AREA
+    - TYPE_CRIME
+    - TIME_PERIOD
+    limit: 18
+- id: crime_rates
+  ref: odd.istat_crime.latest.crime_rates
+  description: Istat SDMX dataflow 73_67_DF_DCCV_DELITTIPS_9 read as CSV with the key A.<Italy + 5 macro-areas + 22 regions>.CRIMET... (annual, every crime type, every year). One row is one territory (REF_AREA) x crime type (TYPE_CRIME) x year, with OBS_VALUE = crimes reported by the police forces per 100,000 inhabitants (one decimal); 28 areas x 56 crime codes x 2006 onwards (31,136 rows on 2026-12-19).
+  columns_hint:
+    DATAFLOW: "SDMX dataflow reference; always 'IT1:73_67_DF_DCCV_DELITTIPS_9(1.0)'."
+    FREQ: "Frequency; always 'A' (annual)."
+    REF_AREA: "Istat ITTER107 territory code typed VARCHAR: 'IT', 3-char macro-areas (ITC, ITD, ITE, ITF, ITG) and 4-char regions (ITC4 Lombardia, ITE4 Lazio, ITF3 Campania, ...); same 28 codes as reported_crimes."
+    DATA_TYPE: "Measure; always 'CRIMET' (crimes per 100,000 inhabitants) in this table."
+    TYPE_CRIME: "Crime type from codelist CL_REATI_PS; same 56 codes as reported_crimes (TOT, INTENHOM, THEFT, PICKTHEF, ROBBER, EXTORT, SWINCYB, ...)."
+    Y_KNOWN_OFFENDER_IDEN: "Always 9 (total)."
+    REFERENCE_PERIOD_CRIME: "Always 'YRDUR'."
+    TIME_PERIOD: "Reference year as BIGINT, 2006 onwards."
+    OBS_VALUE: "Crimes per 100,000 inhabitants typed DOUBLE with one decimal; NULL when OBS_STATUS is '0' (793 of 31,136 rows on 2026-12-19, mostly INFANTHOM and MAFIAHOM in small areas)."
+    OBS_STATUS: "SDMX observation status typed VARCHAR; '0' marks a missing rate (OBS_VALUE NULL), otherwise empty."
+    NOTE_DATA_TYPE: "Istat footnote id for the measure (TIPO_DATO35__CRIMET_N2 on every row); NOTE_TYPE_CRIME carries crime-type footnote ids, the other NOTE_*, BASE_PER, UNIT_MEAS and UNIT_MULT columns are empty."
+  ask_for:
+  - crime type (TYPE_CRIME code or English label)
+  - geography level (Italy, macro-area or region) or a specific REF_AREA code
+  - year or year range
+  warnings:
+  - "esploradati.istat.it answers HEAD with HTTP 405 and range GETs with HTTP 416; run `SET force_download = true;` first."
+  - "Rates are per 100,000 resident population and cannot be summed across territories or crime types; aggregate reported_crimes counts instead, or average rates weighted by population."
+  - "REF_AREA mixes three geography levels (IT, 5 macro-areas, 22 regions); filter one level before comparing. TYPE_CRIME is hierarchical (TOT, THEFT and ROBBER contain their sub-types)."
+  - "The facade is the same fixed bounded key as reported_crimes (Italy, macro-areas, regions). Province rates are in the same dataflow (148,168 rows in total, 80-280 s for the full cube on 2026-12-19); read them directly with a narrower key such as A.ITC45+ITE43+ITF33.CRIMET.TOT.. until ODD supports parameterized table arguments."
+  - "Codes are old Istat ITTER107 (ITD Nord-est, ITE Centro), not NUTS 2021; the latest year is provisional."
+  - "Smoke sample on 2026-12-19: Italy (IT) TOT 3,969.2 per 100,000 in 2023 and 4,069.6 in 2024; Lombardia (ITC4) TOT 4,570.3 and 4,583.7, INTENHOM 0.4 both years; Campania (ITF3) INTENHOM 0.7 and 1.0."
+  validations:
+  - id: odd.istat_crime.latest.crime_rates
+    description: Compare total, intentional homicide and theft rates per 100,000 for Italy, Lombardia and Campania in 2023-2024 through direct httpfs read_csv of the Istat SDMX CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT REF_AREA, TYPE_CRIME, TIME_PERIOD, OBS_VALUE
+      FROM read_csv('https://esploradati.istat.it/SDMXWS/rest/data/IT1,73_67_DF_DCCV_DELITTIPS_9,1.0/A.IT+ITC+ITC1+ITC2+ITC3+ITC4+ITD+ITD1+ITD2+ITD3+ITD4+ITD5+ITDA+ITE+ITE1+ITE2+ITE3+ITE4+ITF+ITF1+ITF2+ITF3+ITF4+ITF5+ITF6+ITG+ITG1+ITG2.CRIMET...?format=csv', header = true, columns = {'DATAFLOW': 'VARCHAR', 'FREQ': 'VARCHAR', 'REF_AREA': 'VARCHAR', 'DATA_TYPE': 'VARCHAR', 'TYPE_CRIME': 'VARCHAR', 'Y_KNOWN_OFFENDER_IDEN': 'BIGINT', 'REFERENCE_PERIOD_CRIME': 'VARCHAR', 'TIME_PERIOD': 'BIGINT', 'OBS_VALUE': 'DOUBLE', 'OBS_STATUS': 'VARCHAR', 'NOTE_DS': 'VARCHAR', 'NOTE_REF_AREA': 'VARCHAR', 'NOTE_DATA_TYPE': 'VARCHAR', 'NOTE_TYPE_CRIME': 'VARCHAR', 'NOTE_Y_KNOWN_OFFENDER_IDEN': 'VARCHAR', 'NOTE_REFERENCE_PERIOD_CRIME': 'VARCHAR', 'NOTE_TIME_PERIOD': 'VARCHAR', 'BASE_PER': 'VARCHAR', 'UNIT_MEAS': 'VARCHAR', 'UNIT_MULT': 'VARCHAR'})
+      WHERE REF_AREA IN ('IT', 'ITC4', 'ITF3') AND TYPE_CRIME IN ('TOT', 'INTENHOM', 'THEFT') AND TIME_PERIOD IN (2023, 2024)
+      ORDER BY REF_AREA, TYPE_CRIME, TIME_PERIOD
+      LIMIT 18;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT REF_AREA, TYPE_CRIME, TIME_PERIOD, OBS_VALUE
+      FROM odd.istat_crime.latest.crime_rates
+      WHERE REF_AREA IN ('IT', 'ITC4', 'ITF3') AND TYPE_CRIME IN ('TOT', 'INTENHOM', 'THEFT') AND TIME_PERIOD IN (2023, 2024)
+      ORDER BY REF_AREA, TYPE_CRIME, TIME_PERIOD
+      LIMIT 18;
+    compare: exact
+    order_by:
+    - REF_AREA
+    - TYPE_CRIME
+    - TIME_PERIOD
+    limit: 18
+- id: crime_rate_big_municipalities
+  ref: odd.istat_crime.latest.crime_rate_big_municipalities
+  description: Istat SDMX dataflow 73_67_DF_DCCV_DELITTIPS_8 read as CSV in full (all?format=csv). One row is one big municipality (REF_AREA, 6-digit Istat municipality code) x crime type (TYPE_CRIME) x year, with OBS_VALUE = crimes reported by the police forces per 100,000 inhabitants (one decimal); 12 municipalities x 56 crime codes x 2006 onwards (13,344 rows on 2026-12-19).
+  columns_hint:
+    DATAFLOW: "SDMX dataflow reference; always 'IT1:73_67_DF_DCCV_DELITTIPS_8(1.0)'."
+    FREQ: "Frequency; always 'A' (annual)."
+    REF_AREA: "6-digit Istat municipality code typed VARCHAR with its leading zero: 001272 Torino, 010025 Genova, 015146 Milano, 023091 Verona, 027042 Venezia, 037006 Bologna, 048017 Firenze, 058091 Roma, 063049 Napoli, 072006 Bari, 082053 Palermo, 087015 Catania."
+    DATA_TYPE: "Measure; always 'CRIMET' (crimes per 100,000 inhabitants)."
+    TYPE_CRIME: "Crime type from codelist CL_REATI_PS; same 56 codes as reported_crimes (TOT, INTENHOM, THEFT, PICKTHEF, BAGTHEF, ROBBER, ...)."
+    Y_KNOWN_OFFENDER_IDEN: "Always 9 (total)."
+    REFERENCE_PERIOD_CRIME: "Always 'YRDUR'."
+    TIME_PERIOD: "Reference year as BIGINT, 2006 onwards."
+    OBS_VALUE: "Crimes per 100,000 inhabitants typed DOUBLE with one decimal; NULL when OBS_STATUS is '0' (28 of 13,344 rows on 2026-12-19)."
+    OBS_STATUS: "SDMX observation status typed VARCHAR; '0' marks a missing rate (OBS_VALUE NULL), otherwise empty."
+    NOTE_DATA_TYPE: "Istat footnote id for the measure (TIPO_DATO35__CRIMET_N2); NOTE_TYPE_CRIME carries crime-type footnote ids, the other NOTE_*, BASE_PER, UNIT_MEAS and UNIT_MULT columns are empty."
+  ask_for:
+  - municipality (one of the 12 big cities, by name or 6-digit Istat code)
+  - crime type (TYPE_CRIME code or English label)
+  - year or year range
+  warnings:
+  - "esploradati.istat.it answers HEAD with HTTP 405 and range GETs with HTTP 416; run `SET force_download = true;` first (about 12-25 s for the 1.5 MB cube on 2026-12-19)."
+  - "REF_AREA is pinned VARCHAR because the Istat municipality codes carry a leading zero (015146 Milano); compare against quoted strings, not integers."
+  - "This dataflow covers the 12 largest municipalities (Torino, Genova, Milano, Verona, Venezia, Bologna, Firenze, Roma, Napoli, Bari, Palermo, Catania); the other big municipalities Istat publishes are in the provincial dataflows, not here. Rates per 100,000 cannot be summed across cities or crime types."
+  - "TYPE_CRIME is hierarchical (TOT, THEFT and ROBBER contain their sub-types). Pickpocketing rates in tourist cities (Milano, Roma, Firenze, Venezia) are inflated by non-resident victims against a resident-population denominator."
+  - "Smoke sample on 2026-12-19: 2024 TOT per 100,000 was 10,342.7 in Milano (015146), 7,906.3 in Roma (058091) and 6,520.6 in Napoli (063049); INTENHOM 0.4, 0.3 and 2.2; PICKTHEF 1,556.5, 1,162.7 and 516.1."
+  validations:
+  - id: odd.istat_crime.latest.crime_rate_big_municipalities
+    description: Compare 2024 total, intentional homicide and pickpocketing rates per 100,000 for Milano, Roma and Napoli through direct httpfs read_csv of the Istat SDMX CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT REF_AREA, TYPE_CRIME, TIME_PERIOD, OBS_VALUE
+      FROM read_csv('https://esploradati.istat.it/SDMXWS/rest/data/IT1,73_67_DF_DCCV_DELITTIPS_8,1.0/all?format=csv', header = true, columns = {'DATAFLOW': 'VARCHAR', 'FREQ': 'VARCHAR', 'REF_AREA': 'VARCHAR', 'DATA_TYPE': 'VARCHAR', 'TYPE_CRIME': 'VARCHAR', 'Y_KNOWN_OFFENDER_IDEN': 'BIGINT', 'REFERENCE_PERIOD_CRIME': 'VARCHAR', 'TIME_PERIOD': 'BIGINT', 'OBS_VALUE': 'DOUBLE', 'OBS_STATUS': 'VARCHAR', 'NOTE_DS': 'VARCHAR', 'NOTE_REF_AREA': 'VARCHAR', 'NOTE_DATA_TYPE': 'VARCHAR', 'NOTE_TYPE_CRIME': 'VARCHAR', 'NOTE_Y_KNOWN_OFFENDER_IDEN': 'VARCHAR', 'NOTE_REFERENCE_PERIOD_CRIME': 'VARCHAR', 'NOTE_TIME_PERIOD': 'VARCHAR', 'BASE_PER': 'VARCHAR', 'UNIT_MEAS': 'VARCHAR', 'UNIT_MULT': 'VARCHAR'})
+      WHERE REF_AREA IN ('015146', '058091', '063049') AND TYPE_CRIME IN ('TOT', 'INTENHOM', 'PICKTHEF') AND TIME_PERIOD = 2024
+      ORDER BY REF_AREA, TYPE_CRIME
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT REF_AREA, TYPE_CRIME, TIME_PERIOD, OBS_VALUE
+      FROM odd.istat_crime.latest.crime_rate_big_municipalities
+      WHERE REF_AREA IN ('015146', '058091', '063049') AND TYPE_CRIME IN ('TOT', 'INTENHOM', 'PICKTHEF') AND TIME_PERIOD = 2024
+      ORDER BY REF_AREA, TYPE_CRIME
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - REF_AREA
+    - TYPE_CRIME
+    limit: 9
+release:
+  latest:
+    method: static-api-sample
+    url: https://esploradati.istat.it/SDMXWS/rest/data/IT1,73_67_DF_DCCV_DELITTIPS_1,1.0/A.IT+ITC+ITC1+ITC2+ITC3+ITC4+ITD+ITD1+ITD2+ITD3+ITD4+ITD5+ITDA+ITE+ITE1+ITE2+ITE3+ITE4+ITF+ITF1+ITF2+ITF3+ITF4+ITF5+ITF6+ITG+ITG1+ITG2.CRIMEN...?format=csv
+discovery:
+  namespace: odd.istat_crime.latest
+  # Istat SDMX REST (.Stat Suite NSI) CSV output. The server rejects HEAD and
+  # range requests, so readers need force_download. Keys stay bounded to Italy,
+  # macro-areas and regions: the full cubes take 80-280 s and a key listing all
+  # 106 provinces exceeds the server's URL length limit. REF_AREA is pinned
+  # VARCHAR through an explicit columns schema because municipality codes carry
+  # leading zeros and the sniffer would type them BIGINT.
+  discover_sql: |
+    SELECT 'reported_crimes' AS name,
+           'read_csv' AS reader,
+           'https://esploradati.istat.it/SDMXWS/rest/data/IT1,73_67_DF_DCCV_DELITTIPS_1,1.0/A.IT+ITC+ITC1+ITC2+ITC3+ITC4+ITD+ITD1+ITD2+ITD3+ITD4+ITD5+ITDA+ITE+ITE1+ITE2+ITE3+ITE4+ITF+ITF1+ITF2+ITF3+ITF4+ITF5+ITF6+ITG+ITG1+ITG2.CRIMEN...?format=csv' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"DATAFLOW":"VARCHAR","FREQ":"VARCHAR","REF_AREA":"VARCHAR","DATA_TYPE":"VARCHAR","TYPE_CRIME":"VARCHAR","Y_KNOWN_OFFENDER_IDEN":"BIGINT","REFERENCE_PERIOD_CRIME":"VARCHAR","TIME_PERIOD":"BIGINT","OBS_VALUE":"BIGINT","OBS_STATUS":"VARCHAR","NOTE_DS":"VARCHAR","NOTE_REF_AREA":"VARCHAR","NOTE_DATA_TYPE":"VARCHAR","NOTE_TYPE_CRIME":"VARCHAR","NOTE_Y_KNOWN_OFFENDER_IDEN":"VARCHAR","NOTE_REFERENCE_PERIOD_CRIME":"VARCHAR","NOTE_TIME_PERIOD":"VARCHAR","BASE_PER":"VARCHAR","UNIT_MEAS":"VARCHAR","UNIT_MULT":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'crime_rates' AS name,
+           'read_csv' AS reader,
+           'https://esploradati.istat.it/SDMXWS/rest/data/IT1,73_67_DF_DCCV_DELITTIPS_9,1.0/A.IT+ITC+ITC1+ITC2+ITC3+ITC4+ITD+ITD1+ITD2+ITD3+ITD4+ITD5+ITDA+ITE+ITE1+ITE2+ITE3+ITE4+ITF+ITF1+ITF2+ITF3+ITF4+ITF5+ITF6+ITG+ITG1+ITG2.CRIMET...?format=csv' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"DATAFLOW":"VARCHAR","FREQ":"VARCHAR","REF_AREA":"VARCHAR","DATA_TYPE":"VARCHAR","TYPE_CRIME":"VARCHAR","Y_KNOWN_OFFENDER_IDEN":"BIGINT","REFERENCE_PERIOD_CRIME":"VARCHAR","TIME_PERIOD":"BIGINT","OBS_VALUE":"DOUBLE","OBS_STATUS":"VARCHAR","NOTE_DS":"VARCHAR","NOTE_REF_AREA":"VARCHAR","NOTE_DATA_TYPE":"VARCHAR","NOTE_TYPE_CRIME":"VARCHAR","NOTE_Y_KNOWN_OFFENDER_IDEN":"VARCHAR","NOTE_REFERENCE_PERIOD_CRIME":"VARCHAR","NOTE_TIME_PERIOD":"VARCHAR","BASE_PER":"VARCHAR","UNIT_MEAS":"VARCHAR","UNIT_MULT":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'crime_rate_big_municipalities' AS name,
+           'read_csv' AS reader,
+           'https://esploradati.istat.it/SDMXWS/rest/data/IT1,73_67_DF_DCCV_DELITTIPS_8,1.0/all?format=csv' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"DATAFLOW":"VARCHAR","FREQ":"VARCHAR","REF_AREA":"VARCHAR","DATA_TYPE":"VARCHAR","TYPE_CRIME":"VARCHAR","Y_KNOWN_OFFENDER_IDEN":"BIGINT","REFERENCE_PERIOD_CRIME":"VARCHAR","TIME_PERIOD":"BIGINT","OBS_VALUE":"DOUBLE","OBS_STATUS":"VARCHAR","NOTE_DS":"VARCHAR","NOTE_REF_AREA":"VARCHAR","NOTE_DATA_TYPE":"VARCHAR","NOTE_TYPE_CRIME":"VARCHAR","NOTE_Y_KNOWN_OFFENDER_IDEN":"VARCHAR","NOTE_REFERENCE_PERIOD_CRIME":"VARCHAR","NOTE_TIME_PERIOD":"VARCHAR","BASE_PER":"VARCHAR","UNIT_MEAS":"VARCHAR","UNIT_MULT":"VARCHAR"}}' AS reader_options
