@@ -190,6 +190,7 @@ def test_volby_ps_hints_and_warnings_cover_keys_releases_and_release_drift() -> 
     party = tables["precinct_party_votes"]
     for column in ("OBEC", "OKRSEK", "KSTRANA", "POC_HLASU", "HLASY_01", "HLASY_36", "POSL_KAND"):
         assert column in party["columns_hint"]
+    assert [f"HLASY_{n:02d}" for n in range(1, 37)] == [c for c in party["columns_hint"] if c.startswith("HLASY_")]
     party_warnings = "\n".join(party["warnings"])
     assert "Always key on OBEC + OKRSEK" in party_warnings
     assert "never compare KSTRANA across releases" in party_warnings
