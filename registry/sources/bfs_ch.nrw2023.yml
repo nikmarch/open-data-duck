@@ -1,0 +1,278 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: bfs_ch.nrw2023
+name: Swiss Federal Statistical Office (BFS/OFS) 2023 National Council election results (Nationalratswahlen 2023) - party votes and party strength for all 2,143 municipalities x 16 parties, municipal turnout, votes per party list and the party lookup; keyless static JSON on ogd-static.voteinfo-app.ch via httpfs, opendata.swiss open use with attribution
+status: candidate
+source_type: other
+authority: Swiss Federal Statistical Office (Bundesamt für Statistik BFS / Office fédéral de la statistique OFS), section Politics - publisher of the official federal election statistics; open-data release Eidgenössische Wahlen 2023 (opendata.swiss dataset eidg-wahlen-2023) served from the official VoteInfo OGD host ogd-static.voteinfo-app.ch
+license_url: https://opendata.swiss/en/terms-of-use#terms_by
+attribution: 'Source: Swiss Federal Statistical Office (FSO), Eidgenössische Wahlen 2023, opendata.swiss (https://opendata.swiss/de/dataset/eidg-wahlen-2023) - open use, must provide the source'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: party_results_municipality
+  ref: odd.bfs_ch_nrw.latest.party_results_municipality
+  rows_estimate: 21315
+  rows_as_of: '2026-12-20'
+  rows_basis: full
+  description: Official party results of the 22 October 2023 National Council election by municipality (BFS file sd-t-17.02-NRW2023-parteien.json, level_gemeinden). One row is one municipality x one party group that stood in its canton - 2,143 municipalities, 16 party ids, 21,315 rows - with party votes, party strength (share of party votes in percent) and the change since the 2019 election.
+  columns_hint:
+    gemeinde_nummer: BFS municipality number (INTEGER), for example 261 Zürich, 351 Bern, 6621 Genève; the municipality register as of the election.
+    gemeinde_bezeichnung: Municipality name in its official language.
+    kanton_nummer: Canton number (INTEGER, 1 Zürich ... 26 Jura, BFS order).
+    partei_id: BFS party id (INTEGER); join to parties.partei_id for names - 4 SVP, 3 SP, 1 FDP, 34 Die Mitte, 13 GRÜNE, 31 GLP, 7 EVP, 35 Übrige (others).
+    stimmen_partei: Party votes (BIGINT) - sum of the votes for all of the party's lists in the municipality; NULL where the party had no list in the canton.
+    letzte_wahl_stimmen_partei: Party votes in the 2019 election (BIGINT).
+    differenz_stimmen_partei: stimmen_partei minus letzte_wahl_stimmen_partei (BIGINT).
+    partei_staerke: Party strength in percent (DOUBLE) - the party's share of all party votes in the municipality; the parties of one municipality sum to 100.
+    letzte_wahl_partei_staerke: Party strength in the 2019 election, percent (DOUBLE).
+    differenz_partei_staerke: Change in party strength since 2019, percentage points (DOUBLE).
+    partei_rang: Rank of the party by votes in the municipality (INTEGER, 1 = strongest).
+    flag_staerkste_partei: 1 for the strongest party in the municipality, 0 otherwise (INTEGER).
+  ask_for:
+  - municipality (gemeinde_nummer, the BFS number, or gemeinde_bezeichnung) or canton (kanton_nummer), or all of Switzerland
+  - party (partei_id, looked up in parties) or all parties
+  - whether to compare with 2019 (letzte_wahl_* and differenz_* columns)
+  warnings:
+  - "stimmen_partei counts party votes, not voters: each voter casts as many votes as the canton has National Council seats (36 in Zürich, 1 in Uri), so votes are not comparable across cantons. Use partei_staerke for shares and turnout_municipality.gueltige_wahlzettel for ballots."
+  - "To aggregate strength within one canton, sum stimmen_partei first and divide; never average partei_staerke. Do not sum votes across cantons - cantons with more seats give each voter more votes, so a cross-canton sum over-weights large cantons and does not reproduce the official national party strength."
+  - "1,397 rows have NULL stimmen_partei, partei_staerke and partei_rang: the party stood in the municipality in 2019 but had no list there in 2023; the rows keep the 2019 values and a negative differenz. Filter stimmen_partei IS NOT NULL for 2023-only results."
+  - "Party ids follow the BFS party-group scheme: 34 Die Mitte is the 2021 merger of CVP (2) and BDP (32); only ids 1, 3, 4, 5, 7, 8, 9, 12, 13, 14, 16, 18, 31, 33, 34, 35 occur in 2023."
+  - "Release nrw2023 is the final dataset of the 22 October 2023 election (file timestamp 2024-04-24 17:41:22). The 2015 and 2019 BFS election datasets carry terms_by_ask (commercial use needs permission) and are not wired."
+  - "Read cost: one 7.9 MB JSON file fetched per query, about 3 s."
+  - "Smoke sample (2026-12-20, DuckDB 2.0.0): 21,315 rows, 2,143 municipalities, 16 party ids, sum(stimmen_partei) 40,733,344; Zürich (261) SP 1,417,883 (33.03 %), GRÜNE 630,028 (14.68 %), SVP 612,555 (14.27 %), GLP 583,004 (13.58 %), FDP 478,558 (11.15 %); the 12 Zürich party shares sum to 100.0."
+  - Overlap - scb.elections, bundeswahlleiterin.btw25, kiesraad.tweede_kamer, csu.volby_ps and europarl.elections cover other national parliaments; this is the only Swiss election source.
+  validations:
+  - id: odd.bfs_ch_nrw.nrw2023.party_results_municipality
+    description: Compare the five strongest parties in the City of Zürich (BFS no. 261) through a direct read_json of parteien.json and the ODD facade.
+    release: nrw2023
+    source_release: '2023-10-22'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT gemeinde_nummer, gemeinde_bezeichnung, partei_id, stimmen_partei, round(partei_staerke, 2) AS partei_staerke
+      FROM (
+        SELECT unnest(level_gemeinden, recursive := true)
+        FROM read_json('https://ogd-static.voteinfo-app.ch/v4/ogd/sd-t-17.02-NRW2023-parteien.json', columns = {'level_gemeinden': 'STRUCT(gemeinde_nummer INTEGER, gemeinde_bezeichnung VARCHAR, kanton_nummer INTEGER, partei_id INTEGER, stimmen_partei BIGINT, letzte_wahl_stimmen_partei BIGINT, differenz_stimmen_partei BIGINT, partei_staerke DOUBLE, letzte_wahl_partei_staerke DOUBLE, differenz_partei_staerke DOUBLE, partei_rang INTEGER, flag_staerkste_partei INTEGER)[]'})
+      )
+      WHERE gemeinde_nummer = 261
+      ORDER BY stimmen_partei DESC
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT gemeinde_nummer, gemeinde_bezeichnung, partei_id, stimmen_partei, round(partei_staerke, 2) AS partei_staerke
+      FROM odd.bfs_ch_nrw.nrw2023.party_results_municipality
+      WHERE gemeinde_nummer = 261
+      ORDER BY stimmen_partei DESC
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - stimmen_partei
+    limit: 5
+- id: turnout_municipality
+  ref: odd.bfs_ch_nrw.latest.turnout_municipality
+  rows_estimate: 2143
+  rows_as_of: '2026-12-20'
+  rows_basis: full
+  description: Official turnout of the 22 October 2023 National Council election by municipality (BFS file sd-t-17.02-NRW2023-wahlbeteiligung.json, level_gemeinden). One row is one municipality (2,143) with eligible voters, ballots cast, blank, invalid and valid ballots, turnout percent and the change since 2019. Totals - 5,583,221 eligible voters, 2,604,984 ballots cast, 2,554,482 valid ballots, 46.66 percent turnout.
+  columns_hint:
+    gemeinde_nummer: BFS municipality number (INTEGER); same coding as party_results_municipality.
+    gemeinde_bezeichnung: Municipality name; in this file it carries a trailing space ('Zürich ') - trim() before comparing or join on gemeinde_nummer.
+    kanton_nummer: Canton number (INTEGER, 1 Zürich ... 26 Jura).
+    wahlberechtigte: Eligible voters (BIGINT).
+    eingelegte_wahlzettel: Ballots cast (BIGINT).
+    leere_wahlzettel: Blank ballots (BIGINT).
+    ungueltige_wahlzettel: Invalid ballots (BIGINT).
+    gueltige_wahlzettel: Valid ballots (BIGINT).
+    wahlbeteiligung: Turnout percent = eingelegte_wahlzettel / wahlberechtigte x 100 (DOUBLE).
+    letzte_wahl_wahlbeteiligung: Turnout in the 2019 election, percent (DOUBLE).
+    differenz_wahlbeteiligung: Change in turnout since 2019, percentage points (DOUBLE).
+  ask_for:
+  - municipality (gemeinde_nummer) or canton (kanton_nummer), or all of Switzerland
+  - whether turnout should use ballots cast (wahlbeteiligung) or valid ballots
+  warnings:
+  - "gemeinde_bezeichnung ends with a trailing space in this file (party_results_municipality has none); join the two tables on gemeinde_nummer, not the name."
+  - "When aggregating, sum eingelegte_wahlzettel and wahlberechtigte first and divide; never average wahlbeteiligung."
+  - "Read cost: one 0.8 MB JSON file per query, about 2 s."
+  - "Smoke sample (2026-12-20, DuckDB 2.0.0): 2,143 rows; sum(wahlberechtigte) 5,583,221, sum(eingelegte_wahlzettel) 2,604,984, sum(gueltige_wahlzettel) 2,554,482 (46.66 % national turnout); Zürich (261) 234,981 eligible, 121,291 cast, 119,869 valid, 51.62 %."
+  validations:
+  - id: odd.bfs_ch_nrw.nrw2023.turnout_municipality
+    description: Compare the turnout of Zürich (261), Bern (351) and Genève (6621) through a direct read_json of wahlbeteiligung.json and the ODD facade.
+    release: nrw2023
+    source_release: '2023-10-22'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT gemeinde_nummer, kanton_nummer, wahlberechtigte, eingelegte_wahlzettel, gueltige_wahlzettel, round(wahlbeteiligung, 2) AS wahlbeteiligung
+      FROM (
+        SELECT unnest(level_gemeinden, recursive := true)
+        FROM read_json('https://ogd-static.voteinfo-app.ch/v4/ogd/sd-t-17.02-NRW2023-wahlbeteiligung.json', columns = {'level_gemeinden': 'STRUCT(gemeinde_nummer INTEGER, gemeinde_bezeichnung VARCHAR, kanton_nummer INTEGER, wahlberechtigte BIGINT, eingelegte_wahlzettel BIGINT, leere_wahlzettel BIGINT, ungueltige_wahlzettel BIGINT, gueltige_wahlzettel BIGINT, wahlbeteiligung DOUBLE, letzte_wahl_wahlbeteiligung DOUBLE, differenz_wahlbeteiligung DOUBLE)[]'})
+      )
+      WHERE gemeinde_nummer IN (261, 351, 6621)
+      ORDER BY gemeinde_nummer
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT gemeinde_nummer, kanton_nummer, wahlberechtigte, eingelegte_wahlzettel, gueltige_wahlzettel, round(wahlbeteiligung, 2) AS wahlbeteiligung
+      FROM odd.bfs_ch_nrw.nrw2023.turnout_municipality
+      WHERE gemeinde_nummer IN (261, 351, 6621)
+      ORDER BY gemeinde_nummer
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - gemeinde_nummer
+    limit: 3
+- id: list_votes_municipality
+  ref: odd.bfs_ch_nrw.latest.list_votes_municipality
+  rows_estimate: 69411
+  rows_as_of: '2026-12-20'
+  rows_basis: full
+  description: Official votes per party list (Liste) of the 22 October 2023 National Council election by municipality (BFS file sd-t-17.02-NRW2023-listen-gde.json). One row is one municipality x one list on its canton's ballot - 2,143 municipalities, 69,411 rows. Lists summed by partei_id give stimmen_partei in party_results_municipality (40,733,344 votes in total).
+  columns_hint:
+    kanton_nummer: Canton number (INTEGER, 1 Zürich ... 26 Jura).
+    kanton_bezeichnung: Canton name.
+    gemeinde_nummer: BFS municipality number (INTEGER).
+    gemeinde_bezeichnung: Municipality name.
+    liste_nummer_bfs: BFS list number within the canton (INTEGER).
+    liste_nummer_kanton: List number as printed on the canton's ballot (VARCHAR, can carry letters for sub-lists such as '7a', '10b').
+    partei_id: BFS party id the list belongs to (INTEGER); join to parties.partei_id.
+    stimmen_liste: Votes for the list (BIGINT), party votes in the same sense as stimmen_partei.
+  ask_for:
+  - municipality (gemeinde_nummer) or canton (kanton_nummer)
+  - list (liste_nummer_kanton) or party (partei_id)
+  warnings:
+  - "stimmen_liste counts party votes (one per seat per voter), not voters; sum by partei_id to reproduce party_results_municipality.stimmen_partei."
+  - "List names are not in this file; the BFS metadaten.json carries them under listenverbindungen (list alliances), which this source does not flatten yet."
+  - "Read cost: one 15 MB JSON file per query, read with maximum_object_size = 300000000 (it is one JSON object larger than the 16 MB default), about 3-4 s."
+  - "Smoke sample (2026-12-20, DuckDB 2.0.0): 69,411 rows, 2,143 municipalities, sum(stimmen_liste) 40,733,344; Zürich (261) list 2 (SP) 1,330,297, list 1 (SVP) 585,275, list 3 (GRÜNE) 535,632."
+  validations:
+  - id: odd.bfs_ch_nrw.nrw2023.list_votes_municipality
+    description: Compare the five lists with the most votes in Zürich (261) through a direct read_json of listen-gde.json and the ODD facade.
+    release: nrw2023
+    source_release: '2023-10-22'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT gemeinde_nummer, liste_nummer_bfs, liste_nummer_kanton, partei_id, stimmen_liste
+      FROM (
+        SELECT unnest(level_gemeinden, recursive := true)
+        FROM read_json('https://ogd-static.voteinfo-app.ch/v4/ogd/sd-t-17.02-NRW2023-listen-gde.json', columns = {'level_gemeinden': 'STRUCT(kanton_nummer INTEGER, kanton_bezeichnung VARCHAR, gemeinde_nummer INTEGER, gemeinde_bezeichnung VARCHAR, liste_nummer_bfs INTEGER, liste_nummer_kanton VARCHAR, partei_id INTEGER, stimmen_liste BIGINT)[]'}, maximum_object_size = 300000000)
+      )
+      WHERE gemeinde_nummer = 261
+      ORDER BY stimmen_liste DESC
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT gemeinde_nummer, liste_nummer_bfs, liste_nummer_kanton, partei_id, stimmen_liste
+      FROM odd.bfs_ch_nrw.nrw2023.list_votes_municipality
+      WHERE gemeinde_nummer = 261
+      ORDER BY stimmen_liste DESC
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - stimmen_liste
+    limit: 5
+- id: parties
+  ref: odd.bfs_ch_nrw.latest.parties
+  rows_estimate: 19
+  rows_as_of: '2026-12-20'
+  rows_basis: full
+  description: BFS party lookup for the 2023 National Council election (metadaten.json parteien). One row is one BFS party id (19 ids, of which 16 have 2023 results) with its short and full name in German, French, Italian and English, its party group and its political camp (Lager).
+  columns_hint:
+    partei_id: BFS party id (INTEGER); joins partei_id in the result tables.
+    partei_kurz_de: Short party name in German ('SVP', 'SP', 'FDP', 'Mitte', 'GRÜNE', 'GLP').
+    partei_kurz_fr: Short party name in French ('UDC', 'PS', 'PLR', 'Centre', 'VERT-E-S', 'PVL').
+    partei_kurz_it: Short party name in Italian.
+    partei_kurz_en: Short party name in English ('GREENS', 'Centre', 'Others').
+    partei_name_de: Full party name in German ('Schweizerische Volkspartei').
+    partei_name_en: Full party name in English.
+    parteigruppen_id: BFS party-group id (INTEGER); groups predecessors with successors, for example 202 Mitte = CVP (2), BDP (32) and Die Mitte (34).
+    parteigruppe_kurz_de: Short party-group name in German ('Mitte (CVP, BDP)', 'Kl. Rechtsparteien').
+    parteipolitische_lager_id: Political camp id (INTEGER) - 301 left and green, 302 centre, 303 traditional conservative and right-wing.
+    lager_kurz_de: Short political-camp name in German.
+    lager_kurz_en: Short political-camp name in English ('Traditional conservative and right-wing parties').
+  ask_for:
+  - party name or abbreviation, in any of de/fr/it/en
+  warnings:
+  - "The lookup also holds historic ids with no 2023 rows (2 CVP, 6 LdU, 32 BDP); left-join from the result tables, not from parties, when counting."
+  - "Names are picked from the {langKey, text} arrays in metadaten.json; the source arrays have no Romansh (rm) entry for party names."
+  - "Smoke sample (2026-12-20, DuckDB 2.0.0): 19 rows; 4 SVP / UDC, 3 SP / PS, 34 Mitte / Centre, 13 GRÜNE / GREENS."
+  validations:
+  - id: odd.bfs_ch_nrw.nrw2023.parties
+    description: Compare the short German and English names and camps of the six largest parties through a direct read_json of metadaten.json and the ODD facade.
+    release: nrw2023
+    source_release: '2023-10-22'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT partei_id, partei_kurz_de, partei_kurz_en, parteigruppen_id, parteipolitische_lager_id
+      FROM (
+        SELECT p.partei_id,
+               list_filter(p.partei_bezeichnung_kurz, lambda x: x.langKey = 'de')[1].text AS partei_kurz_de,
+               list_filter(p.partei_bezeichnung_kurz, lambda x: x.langKey = 'en')[1].text AS partei_kurz_en,
+               p.parteigruppen_id,
+               p.parteipolitische_lager_id
+        FROM (SELECT unnest(parteien) AS p FROM read_json('https://ogd-static.voteinfo-app.ch/v4/ogd/sd-t-17.02-NRW2023-metadaten.json'))
+      )
+      WHERE partei_id IN (1, 3, 4, 13, 31, 34)
+      ORDER BY partei_id
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT partei_id, partei_kurz_de, partei_kurz_en, parteigruppen_id, parteipolitische_lager_id
+      FROM odd.bfs_ch_nrw.nrw2023.parties
+      WHERE partei_id IN (1, 3, 4, 13, 31, 34)
+      ORDER BY partei_id
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - partei_id
+    limit: 6
+release:
+  latest:
+    method: static-election-id
+    url: https://opendata.swiss/de/dataset/eidg-wahlen-2023
+    source_release: '2023-10-22'
+    resolve_sql: |
+      SELECT 'nrw2023' AS release;
+discovery:
+  namespace: odd.bfs_ch_nrw.latest
+  # The release is the election id; only nrw2023 (National Council election of
+  # 22 October 2023) is wired, and any other id yields NULL paths so the facade
+  # reports "no table" instead of a 404. Each BFS file is one JSON object whose
+  # level_gemeinden array holds the municipality rows; every table is a `sql`
+  # reader that pins the array's STRUCT type (stable INTEGER ids, no HUGEINT
+  # differences) and unnests it. parties flattens the {langKey, text} name
+  # arrays of metadaten.json.
+  discover_sql: |
+    WITH release AS (
+      SELECT CASE '{release}' WHEN 'nrw2023' THEN 'https://ogd-static.voteinfo-app.ch/v4/ogd/sd-t-17.02-NRW2023-' END AS base
+    )
+    SELECT 'party_results_municipality' AS name,
+           'sql' AS reader,
+           'SELECT unnest(level_gemeinden, recursive := true) FROM read_json(''' || base || 'parteien.json'', columns = {''level_gemeinden'': ''STRUCT(gemeinde_nummer INTEGER, gemeinde_bezeichnung VARCHAR, kanton_nummer INTEGER, partei_id INTEGER, stimmen_partei BIGINT, letzte_wahl_stimmen_partei BIGINT, differenz_stimmen_partei BIGINT, partei_staerke DOUBLE, letzte_wahl_partei_staerke DOUBLE, differenz_partei_staerke DOUBLE, partei_rang INTEGER, flag_staerkste_partei INTEGER)[]''})' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM release
+    UNION ALL
+    SELECT 'turnout_municipality',
+           'sql',
+           'SELECT unnest(level_gemeinden, recursive := true) FROM read_json(''' || base || 'wahlbeteiligung.json'', columns = {''level_gemeinden'': ''STRUCT(gemeinde_nummer INTEGER, gemeinde_bezeichnung VARCHAR, kanton_nummer INTEGER, wahlberechtigte BIGINT, eingelegte_wahlzettel BIGINT, leere_wahlzettel BIGINT, ungueltige_wahlzettel BIGINT, gueltige_wahlzettel BIGINT, wahlbeteiligung DOUBLE, letzte_wahl_wahlbeteiligung DOUBLE, differenz_wahlbeteiligung DOUBLE)[]''})',
+           NULL,
+           NULL
+    FROM release
+    UNION ALL
+    SELECT 'list_votes_municipality',
+           'sql',
+           'SELECT unnest(level_gemeinden, recursive := true) FROM read_json(''' || base || 'listen-gde.json'', columns = {''level_gemeinden'': ''STRUCT(kanton_nummer INTEGER, kanton_bezeichnung VARCHAR, gemeinde_nummer INTEGER, gemeinde_bezeichnung VARCHAR, liste_nummer_bfs INTEGER, liste_nummer_kanton VARCHAR, partei_id INTEGER, stimmen_liste BIGINT)[]''}, maximum_object_size = 300000000)',
+           NULL,
+           NULL
+    FROM release
+    UNION ALL
+    SELECT 'parties',
+           'sql',
+           'SELECT p.partei_id, list_filter(p.partei_bezeichnung_kurz, lambda x: x.langKey = ''de'')[1].text AS partei_kurz_de, list_filter(p.partei_bezeichnung_kurz, lambda x: x.langKey = ''fr'')[1].text AS partei_kurz_fr, list_filter(p.partei_bezeichnung_kurz, lambda x: x.langKey = ''it'')[1].text AS partei_kurz_it, list_filter(p.partei_bezeichnung_kurz, lambda x: x.langKey = ''en'')[1].text AS partei_kurz_en, list_filter(p.partei_bezeichnung, lambda x: x.langKey = ''de'')[1].text AS partei_name_de, list_filter(p.partei_bezeichnung, lambda x: x.langKey = ''en'')[1].text AS partei_name_en, p.parteigruppen_id, list_filter(p.parteigruppen_bezeichnung_kurz, lambda x: x.langKey = ''de'')[1].text AS parteigruppe_kurz_de, p.parteipolitische_lager_id, list_filter(p.parteipolitische_lager_bezeichnung_kurz, lambda x: x.langKey = ''de'')[1].text AS lager_kurz_de, list_filter(p.parteipolitische_lager_bezeichnung_kurz, lambda x: x.langKey = ''en'')[1].text AS lager_kurz_en FROM (SELECT unnest(parteien) AS p FROM read_json(''' || base || 'metadaten.json''))',
+           NULL,
+           NULL
+    FROM release;
