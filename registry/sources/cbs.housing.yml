@@ -1,0 +1,380 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cbs.housing
+name: Netherlands existing own homes price index 2020=100 and average purchase prices — monthly national since 1995, quarterly by province and 4 big cities and by 40 COROP regions with 95% confidence bounds, annual average price for all 728 municipalities (CBS / Kadaster OData 85773ENG / 85792ENG / 85819ENG / 83625ENG)
+status: candidate
+source_type: other
+authority: Centraal Bureau voor de Statistiek (CBS, Statistics Netherlands) jointly with the Kadaster (Dutch land registry); the Existing Own Homes price index (Prijsindex Bestaande Koopwoningen) is the official Dutch house price index computed from the complete Kadaster register of notarial sale transactions plus WOZ valuations
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Source: CBS (Statistics Netherlands) / Kadaster, Existing own homes; purchase prices, price index 2020=100 (85773ENG / 85792ENG / 85819ENG / 83625ENG), https://opendata.cbs.nl/, CC BY 4.0."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: house_price_index_monthly
+  ref: odd.cbs.latest.house_price_index_monthly
+  description: Monthly national existing own homes price index from CBS OData table 85773ENG, full table (540 rows, January 1995 to the latest published month plus one JJ00 row per calendar year). One row is one month or one calendar year for the whole Netherlands with the price index (2020=100), m/m and y/y % change, number of homes sold with its changes, average purchase price in euros and total transaction value in million euros.
+  columns_hint:
+    period: "Period code: 'YYYYMMmm' for a month (for example '2026MM10') or 'YYYYJJ00' for a calendar year. Filter on LIKE '%MM%' for the monthly series."
+    price_index: "Existing own homes price index, 2020 = 100 (PriceIndexSellingPrices_1)."
+    price_mom_pct: "Price index change compared to the previous period, percent (previous month for MM rows, previous year for JJ00 rows)."
+    price_yoy_pct: "Price index change compared to the same period one year earlier, percent; NULL for 1995."
+    homes_sold: "Number of existing own homes sold to private individuals in the period."
+    sales_mom_pct: "Change in homes sold compared to the previous period, percent."
+    sales_yoy_pct: "Change in homes sold compared to the same period one year earlier, percent; NULL for 1995."
+    avg_price_eur: "Average purchase price of the homes sold, euros. A composition measure, not a price indicator."
+    total_value_meur: "Total value of purchase prices of the homes sold, million euros."
+  ask_for:
+  - month or calendar year
+  - price index (price development) or average purchase price (what was actually paid)
+  warnings:
+  - "opendata.cbs.nl answers GET but returns HTTP 404 to DuckDB's HEAD probe; run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement)."
+  - "period mixes months (YYYYMMmm) and calendar years (YYYYJJ00) in one column. Never sum or average across both; filter `period LIKE '%MM%'` for months or `period LIKE '%JJ00'` for years."
+  - "CBS states the average purchase price is not a price indicator: it moves with the mix of homes sold. Use price_index for price development."
+  - "The index is 2020 = 100 and replaces the discontinued 2015-base series (table 83906ENG / 83913NED); do not splice the two bases."
+  - "The latest months are provisional and the table is appended in place each month (about three weeks after month end); expect row counts and recent values to change between reads."
+  - "Overlap: hmlr.ukhpi (UK), fhfa.hpi (US) and scb.statbank (Sweden) are other national house price sources; none covers the Netherlands."
+  validations:
+  - id: odd.cbs.latest.house_price_index_monthly
+    description: Compare the 2025 months of the national existing own homes price index through the direct OData read and the ODD facade.
+    release: latest
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT v.Periods AS period,
+             v.PriceIndexSellingPrices_1 AS price_index,
+             v.ChangesComparedToThePreviousYear_3 AS price_yoy_pct,
+             v.SoldHomes_4 AS homes_sold,
+             v.AveragePurchasePrice_7 AS avg_price_eur
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85773ENG/TypedDataSet?$format=json')
+      )
+      WHERE period LIKE '2025MM%'
+      ORDER BY period
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT period, price_index, price_yoy_pct, homes_sold, avg_price_eur
+      FROM odd.cbs.latest.house_price_index_monthly
+      WHERE period LIKE '2025MM%'
+      ORDER BY period
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - period
+    limit: 12
+- id: house_price_index_region_quarterly
+  ref: odd.cbs.latest.house_price_index_region_quarterly
+  description: Quarterly existing own homes price index by region from CBS OData table 85792ENG, full table (3,318 rows, 1995 Q1 to the latest quarter plus JJ00 year rows). One row is one quarter or calendar year x one of 21 regions (the Netherlands NL01, 4 landsdelen LD01-LD04, 12 provinces PV20-PV31 and the big cities Amsterdam GM0363, Rotterdam GM0599, Den Haag GM0518, Utrecht GM0344) with the price index (2020=100), q/q and y/y % change, dwellings sold with changes, average purchase price in euros and total value in million euros.
+  columns_hint:
+    region: "Region code, trimmed, for example 'NL01' the Netherlands, 'PV27' Noord-Holland, 'GM0363' Amsterdam; join to odd.cbs.latest.housing_regions."
+    period: "Period code: 'YYYYKWq' for a quarter (for example '2026KW03') or 'YYYYJJ00' for a calendar year."
+    price_index: "Existing own homes price index, 2020 = 100 (PriceIndexPurchasePrices_1)."
+    price_qoq_pct: "Price index change compared to the previous period, percent (previous quarter for KW rows, previous year for JJ00 rows)."
+    price_yoy_pct: "Price index change compared to the same period one year earlier, percent; NULL for 1995."
+    dwellings_sold: "Number of existing own homes sold to private individuals in the region and period."
+    sales_qoq_pct: "Change in dwellings sold compared to the previous period, percent."
+    sales_yoy_pct: "Change in dwellings sold compared to the same period one year earlier, percent; NULL for 1995."
+    avg_price_eur: "Average purchase price of the dwellings sold, euros. A composition measure, not a price indicator."
+    total_value_meur: "Total value of purchase prices of the dwellings sold, million euros."
+  ask_for:
+  - province, landsdeel or big city (name or code)
+  - quarter or calendar year
+  warnings:
+  - "opendata.cbs.nl answers GET but returns HTTP 404 to DuckDB's HEAD probe; run `SET force_download = true;` first."
+  - "period mixes quarters (YYYYKWq) and calendar years (YYYYJJ00) in one column; never sum across both. Filter `period LIKE '%KW%'` for the quarterly series."
+  - "Reading the 85792ENG TypedDataSet directly: `$filter=Regions eq '...'` needs the padded 6-character key with trailing spaces for non-municipality codes (`'NL01  '`, `'PV27  '`; encode as %20%20) while municipality codes are already 6 characters (`'GM0363'`). An unpadded 'NL01' returns zero rows. The facade trims the code."
+  - "Only the four largest municipalities are in this table; all 728 municipalities are in average_price_municipality_annual (average price only, no index) and the 40 COROP regions in house_price_index_corop_quarterly."
+  - "The 2020-base series differs from the discontinued 2015-base table 83913NED (1995 to 2023); do not splice them."
+  - "The latest quarters are provisional and the table is appended in place; expect recent values to change between reads."
+  validations:
+  - id: odd.cbs.latest.house_price_index_region_quarterly
+    description: Compare the four 2025 quarters for Amsterdam (GM0363) through the direct OData read and the ODD facade.
+    release: latest
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Regions) AS region,
+             v.Periods AS period,
+             v.PriceIndexPurchasePrices_1 AS price_index,
+             v.ChangesComparedToOneYearEarlier_3 AS price_yoy_pct,
+             v.NumberOfDwellingsSold_4 AS dwellings_sold,
+             v.AveragePurchasePrice_7 AS avg_price_eur
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85792ENG/TypedDataSet?$format=json')
+      )
+      WHERE region = 'GM0363' AND period LIKE '2025KW%'
+      ORDER BY period
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT region, period, price_index, price_yoy_pct, dwellings_sold, avg_price_eur
+      FROM odd.cbs.latest.house_price_index_region_quarterly
+      WHERE region = 'GM0363' AND period LIKE '2025KW%'
+      ORDER BY period
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - period
+    limit: 4
+- id: house_price_index_corop_quarterly
+  ref: odd.cbs.latest.house_price_index_corop_quarterly
+  description: Quarterly existing own homes price index by COROP region from CBS OData table 85819ENG, full table (5,080 rows, 1995 Q1 to the latest quarter, no year rows). One row is one quarter x one of the 40 COROP regions (NUTS-3 equivalent, CR01-CR40) with the price index (2020=100) and its 95% confidence bounds, q/q and y/y % development, dwellings sold with developments, average purchase price in euros and total value in million euros.
+  columns_hint:
+    region: "COROP region code, trimmed, 'CR01' to 'CR40' (for example 'CR23' Groot-Amsterdam); join to odd.cbs.latest.housing_regions."
+    period: "Quarter code 'YYYYKWq', for example '2026KW03'. No year rows in this table."
+    price_index: "Existing own homes price index, 2020 = 100 (PriceIndex_1)."
+    price_index_ci_lower: "Lower bound of the 95% confidence interval of price_index."
+    price_index_ci_upper: "Upper bound of the 95% confidence interval of price_index."
+    price_qoq_pct: "Price index development compared to the previous quarter, percent."
+    price_yoy_pct: "Price index development compared to the same quarter one year earlier, percent; NULL for 1995."
+    dwellings_sold: "Number of existing own homes sold to private individuals in the region and quarter."
+    sales_qoq_pct: "Development in dwellings sold compared to the previous quarter, percent."
+    sales_yoy_pct: "Development in dwellings sold compared to the same quarter one year earlier, percent; NULL for 1995."
+    avg_price_eur: "Average purchase price of the dwellings sold, euros. A composition measure, not a price indicator."
+    total_value_meur: "Total value of purchase prices of the dwellings sold, million euros."
+  ask_for:
+  - COROP region (name or CR code)
+  - quarter
+  warnings:
+  - "opendata.cbs.nl answers GET but returns HTTP 404 to DuckDB's HEAD probe; run `SET force_download = true;` first."
+  - "Reading the 85819ENG TypedDataSet directly: `$filter=Regions eq '...'` needs the padded 6-character key with two trailing spaces (`'CR23  '`, encode as %20%20); an unpadded 'CR23' returns zero rows. The facade trims the code."
+  - "Small COROP regions have wide confidence intervals (price_index_ci_lower / price_index_ci_upper); CBS recommends reading long-run trends rather than single-quarter changes."
+  - "The latest quarters are provisional and the table is appended in place; expect recent values to change between reads."
+  validations:
+  - id: odd.cbs.latest.house_price_index_corop_quarterly
+    description: Compare the four 2025 quarters for Groot-Amsterdam (CR23) with confidence bounds through the direct OData read and the ODD facade.
+    release: latest
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Regions) AS region,
+             v.Periods AS period,
+             v.PriceIndex_1 AS price_index,
+             v.k_95ConfidenceMarginLowerBound_2 AS price_index_ci_lower,
+             v.k_95ConfidenceMarginUpperBound_3 AS price_index_ci_upper,
+             v.SoldDwellings_6 AS dwellings_sold,
+             v.AveragePurchasePrice_9 AS avg_price_eur
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85819ENG/TypedDataSet?$format=json')
+      )
+      WHERE region = 'CR23' AND period LIKE '2025KW%'
+      ORDER BY period
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT region, period, price_index, price_index_ci_lower, price_index_ci_upper, dwellings_sold, avg_price_eur
+      FROM odd.cbs.latest.house_price_index_corop_quarterly
+      WHERE region = 'CR23' AND period LIKE '2025KW%'
+      ORDER BY period
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - period
+    limit: 4
+- id: average_price_municipality_annual
+  ref: odd.cbs.latest.average_price_municipality_annual
+  description: Annual average purchase price of existing own homes by municipality from CBS OData table 83625ENG, as a fixed bounded sample (the calendar years 2020 to 2025 for all 745 regions, about 4,470 rows). One row is one calendar year x one region (the Netherlands, 4 landsdelen, 12 provinces and all 728 municipalities on the current municipal classification) with the average purchase price in euros of homes bought by private individuals; about half of the municipality cells are NULL because small sale counts are suppressed.
+  columns_hint:
+    region: "Region code, trimmed, for example 'NL01' the Netherlands, 'PV20' Groningen, 'GM0363' Amsterdam, 'GM0193' Zwolle; join to odd.cbs.latest.housing_regions for the name."
+    period: "Calendar year code 'YYYYJJ00', for example '2025JJ00'."
+    avg_price_eur: "Average purchase price of existing own homes sold to private individuals, euros; NULL when suppressed for too few sales."
+  ask_for:
+  - municipality name or GM code
+  - calendar year (2020 to 2025 in this facade)
+  warnings:
+  - "The facade is a fixed bounded sample: the years 2020 to 2025 (`substring(Periods,0,3) eq '202'`). The full 1995 to 2025 history is 23,095 rows, above the 10,000-record API cap; read the 83625ENG TypedDataSet directly with a $filter on Regions (31 rows per region) or Periods (745 rows per year) for other slices until ODD supports parameterized table arguments."
+  - "opendata.cbs.nl answers GET but returns HTTP 404 to DuckDB's HEAD probe; run `SET force_download = true;` first."
+  - "About half of the municipality x year cells are NULL (suppressed for too few sales; 359 of 745 regions have a 2025 value). Use count(avg_price_eur), not count(*), and do not average municipality averages into a national figure; use the NL01 row."
+  - "This is an average price, not an index: CBS warns it reflects the mix of homes sold in each year. For price development use house_price_index_region_quarterly or house_price_index_corop_quarterly."
+  - "Municipality codes follow the current (post-merger) classification; merged municipalities carry back-cast history and dissolved codes are absent."
+  - "Reading the TypedDataSet directly: `$filter=Regions eq '...'` needs the padded 6-character key for non-municipality codes (`'NL01  '`, encode as %20%20). Municipality codes are already 6 characters."
+  - "The table is updated each February with the previous year's transactions; a new year row appears then."
+  validations:
+  - id: odd.cbs.latest.average_price_municipality_annual
+    description: Compare the Amsterdam (GM0363) annual average purchase prices for 2020 to 2025 through the direct OData read and the ODD facade.
+    release: latest
+    source_release: "2025"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Regions) AS region,
+             v.Periods AS period,
+             v.AveragePurchasePrice_1 AS avg_price_eur
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/83625ENG/TypedDataSet?$format=json&$filter=substring(Periods,0,3)%20eq%20%27202%27')
+      )
+      WHERE region = 'GM0363' AND period BETWEEN '2020JJ00' AND '2025JJ00'
+      ORDER BY period
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT region, period, avg_price_eur
+      FROM odd.cbs.latest.average_price_municipality_annual
+      WHERE region = 'GM0363' AND period BETWEEN '2020JJ00' AND '2025JJ00'
+      ORDER BY period
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - period
+    limit: 6
+- id: housing_regions
+  ref: odd.cbs.latest.housing_regions
+  description: Region code lookup for the housing tables, the UNION of the 83625ENG Regions endpoint (745 rows, the Netherlands, 4 landsdelen, 12 provinces and 728 municipalities) and the 85819ENG Regions endpoint (40 COROP regions), 785 rows. One row is one region code with its English title, CBS description and a derived region_type.
+  columns_hint:
+    region: "Region code, trimmed, for example 'NL01', 'LD01', 'PV27', 'CR23', 'GM0363'; matches the region column of the housing tables."
+    title: "English region name, for example 'The Netherlands', 'Noord-Holland', 'Groot-Amsterdam (CR)', 'Amsterdam'."
+    description: "CBS note, for municipalities the starting date of the municipality in its current form; often empty."
+    region_type: "Derived from the code prefix: 'country' (NL), 'landsdeel' (LD), 'province' (PV), 'corop' (CR) or 'municipality' (GM)."
+  ask_for:
+  - municipality, province or COROP region name
+  warnings:
+  - "Same HEAD-blocked API as the housing tables: run `SET force_download = true;` first."
+  - "Named housing_regions, not regions, because the odd.cbs.latest namespace is shared with cbs.trade (countries, sitc, trade_*)."
+  - "Municipality codes follow the current classification; the 21 codes used by house_price_index_region_quarterly are a subset of the 745 83625ENG codes."
+  validations:
+  - id: odd.cbs.latest.housing_regions
+    description: Compare the Amsterdam (GM0363) and Groot-Amsterdam (CR23) rows through the direct OData reads and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Key) AS region,
+             v.Title AS title
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/83625ENG/Regions?$format=json')
+        UNION ALL
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85819ENG/Regions?$format=json')
+      )
+      WHERE region IN ('GM0363', 'CR23')
+      ORDER BY region
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT region, title
+      FROM odd.cbs.latest.housing_regions
+      WHERE region IN ('GM0363', 'CR23')
+      ORDER BY region
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - region
+    limit: 2
+release:
+  latest:
+    method: static-api-sample
+    url: https://opendata.cbs.nl/ODataApi/odata/85773ENG
+    source_release: "2025"
+discovery:
+  namespace: odd.cbs.latest
+  # GET-only CBS OData v3 API: each table is a source-controlled SELECT that
+  # unnests the OData `value` array, trims region codes and renames CamelCase
+  # fields to snake_case. Three fact tables fit in one page; the municipality
+  # table is bounded to 2020-2025 by $filter (10,000-record API cap).
+  discover_sql: |
+    SELECT 'house_price_index_monthly' AS name,
+           'sql' AS reader,
+           'SELECT v.Periods AS period,
+                   v.PriceIndexSellingPrices_1 AS price_index,
+                   v.ChangesComparedToThePreviousPeriod_2 AS price_mom_pct,
+                   v.ChangesComparedToThePreviousYear_3 AS price_yoy_pct,
+                   v.SoldHomes_4 AS homes_sold,
+                   v.ChangesComparedToThePreviousPeriod_5 AS sales_mom_pct,
+                   v.ChangesComparedToThePreviousYear_6 AS sales_yoy_pct,
+                   v.AveragePurchasePrice_7 AS avg_price_eur,
+                   v.TotalValuePurchasePrices_8 AS total_value_meur
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85773ENG/TypedDataSet?$format=json'')
+            )' AS path
+    UNION ALL
+    SELECT 'house_price_index_region_quarterly' AS name,
+           'sql' AS reader,
+           'SELECT trim(v.Regions) AS region,
+                   v.Periods AS period,
+                   v.PriceIndexPurchasePrices_1 AS price_index,
+                   v.ChangesComparedToOnePeriodEarlier_2 AS price_qoq_pct,
+                   v.ChangesComparedToOneYearEarlier_3 AS price_yoy_pct,
+                   v.NumberOfDwellingsSold_4 AS dwellings_sold,
+                   v.ChangesComparedToOnePeriodEarlier_5 AS sales_qoq_pct,
+                   v.ChangesComparedToOneYearEarlier_6 AS sales_yoy_pct,
+                   v.AveragePurchasePrice_7 AS avg_price_eur,
+                   v.TotalValuePurchasePrices_8 AS total_value_meur
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85792ENG/TypedDataSet?$format=json'')
+            )' AS path
+    UNION ALL
+    SELECT 'house_price_index_corop_quarterly' AS name,
+           'sql' AS reader,
+           'SELECT trim(v.Regions) AS region,
+                   v.Periods AS period,
+                   v.PriceIndex_1 AS price_index,
+                   v.k_95ConfidenceMarginLowerBound_2 AS price_index_ci_lower,
+                   v.k_95ConfidenceMarginUpperBound_3 AS price_index_ci_upper,
+                   v.DevelopmentComparedToPreviousPeriod_4 AS price_qoq_pct,
+                   v.DevelopmentComparedToAYearEarlier_5 AS price_yoy_pct,
+                   v.SoldDwellings_6 AS dwellings_sold,
+                   v.DevelopmentComparedToPreviousPeriod_7 AS sales_qoq_pct,
+                   v.DevelopmentComparedToAYearEarlier_8 AS sales_yoy_pct,
+                   v.AveragePurchasePrice_9 AS avg_price_eur,
+                   v.TotalValuePurchasePrices_10 AS total_value_meur
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85819ENG/TypedDataSet?$format=json'')
+            )' AS path
+    UNION ALL
+    SELECT 'average_price_municipality_annual' AS name,
+           'sql' AS reader,
+           'SELECT trim(v.Regions) AS region,
+                   v.Periods AS period,
+                   v.AveragePurchasePrice_1 AS avg_price_eur
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/83625ENG/TypedDataSet?$format=json&$filter=substring(Periods,0,3)%20eq%20%27202%27'')
+            )' AS path
+    UNION ALL
+    SELECT 'housing_regions' AS name,
+           'sql' AS reader,
+           'SELECT trim(v.Key) AS region,
+                   v.Title AS title,
+                   v.Description AS description,
+                   CASE left(trim(v.Key), 2)
+                     WHEN ''NL'' THEN ''country''
+                     WHEN ''LD'' THEN ''landsdeel''
+                     WHEN ''PV'' THEN ''province''
+                     WHEN ''CR'' THEN ''corop''
+                     WHEN ''GM'' THEN ''municipality''
+                   END AS region_type
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/83625ENG/Regions?$format=json'')
+              UNION ALL
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85819ENG/Regions?$format=json'')
+            )' AS path;
