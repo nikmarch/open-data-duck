@@ -1,0 +1,86 @@
+# name: test/sql/sources/censtatd_trade_network.test
+# description: censtatd_trade source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# tradeidds.censtatd.gov.hk stalls DuckDB's range reads; the facade needs a
+# full download (2-4 MB per file).
+statement ok
+SET force_download = true;
+
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.censtatd_trade.latest.%';
+----
+odd.censtatd_trade.latest.imports_sitc5:sql:y2025,odd.censtatd_trade.latest.total_exports_sitc5:sql:y2025
+
+# Total exports 2025: one row per destination x SITC5 item, '@' -> NULL value,
+# no quantity where the unit is '-'.
+query IIIIII
+SELECT count(*), count(DISTINCT partner), count(DISTINCT sitc5),
+       count(*) - count(value_hkd_thousand),
+       count(*) FILTER (WHERE unit = '-' AND quantity <> 0),
+       count(DISTINCT partner || '|' || sitc5) = count(*)
+FROM odd.censtatd_trade.latest.total_exports_sitc5;
+----
+71411	204	2556	817	0	true
+
+query ITTTRR
+SELECT year, partner, sitc5, unit, quantity, value_hkd_thousand
+FROM odd.censtatd_trade.latest.total_exports_sitc5
+WHERE sitc5 = '97101'
+ORDER BY value_hkd_thousand DESC NULLS LAST, partner
+LIMIT 3;
+----
+2025	CHINESE MAINLAND	97101	KG	423752.0	360461389.0
+2025	THAILAND	97101	KG	77280.0	64209274.0
+2025	UNITED KINGDOM	97101	KG	36319.0	35702392.0
+
+query TTTT
+SELECT typeof(sitc5), typeof(quantity), typeof(value_hkd_thousand), partner_zh
+FROM odd.censtatd_trade.latest.total_exports_sitc5
+WHERE partner = 'CHINESE MAINLAND' AND sitc5 = '97101';
+----
+VARCHAR	DOUBLE	DOUBLE	中國內地
+
+# Imports 2025: the 'Supplier' header lands in the same partner column.
+query IIII
+SELECT count(*), count(DISTINCT partner), count(DISTINCT sitc5), count(*) - count(value_hkd_thousand)
+FROM odd.censtatd_trade.latest.imports_sitc5;
+----
+38970	196	2652	306
+
+query TTRR
+SELECT partner, unit, quantity, value_hkd_thousand
+FROM odd.censtatd_trade.latest.imports_sitc5
+WHERE sitc5 = '97101'
+ORDER BY value_hkd_thousand DESC NULLS LAST, partner
+LIMIT 2;
+----
+UNITED ARAB EMIRATES	KG	256464.0	219371934.0
+CHINESE MAINLAND	KG	220913.0	183909577.0
+
+# Pinned earlier year: the first published pair (2018).
+statement ok
+SET VARIABLE censtatd_trade_year = 'y2018';
+
+query II
+SELECT count(*), min(year)
+FROM odd.censtatd_trade.latest.total_exports_sitc5;
+----
+66055	2018
+
+query II
+SELECT count(*), count(DISTINCT partner)
+FROM odd.censtatd_trade.y2018.imports_sitc5;
+----
+44749	201
+
+statement ok
+RESET VARIABLE censtatd_trade_year;
