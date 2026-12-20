@@ -1,0 +1,65 @@
+# name: test/sql/sources/mincetur_goods_trade_network.test
+# description: mincetur.goods_trade source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# One ~50 MB XLSX per year; a single full GET is faster than range reads.
+statement ok
+SET force_download = true;
+
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.mincetur.latest.%';
+----
+odd.mincetur.latest.goods_trade:sql:y2024
+
+# Materialize once: every read parses the whole file.
+statement ok
+CREATE TEMP TABLE mincetur_2024 AS SELECT * FROM odd.mincetur.latest.goods_trade;
+
+# 2024: comma decimals cast, Namibia's blank ISO code restored, one cut-off date.
+query IIIIIIII
+SELECT count(*), count(*) FILTER (WHERE flow = 'EXPORTACION'),
+       round(sum(usd_millions) FILTER (WHERE flow = 'EXPORTACION'), 1),
+       round(sum(usd_millions) FILTER (WHERE flow = 'IMPORTACION'), 1),
+       count(*) FILTER (WHERE partner_code = 'NA'), count(*) FILTER (WHERE partner_code IS NULL),
+       min(month), max(month)
+FROM mincetur_2024;
+----
+631117	138532	74477.0	51389.7	30	0	1	12
+
+query TTTT
+SELECT typeof(cut_off_date), typeof(year), typeof(usd_millions), typeof(transport_code)
+FROM mincetur_2024
+LIMIT 1;
+----
+DATE	INTEGER	DOUBLE	INTEGER
+
+query ITTTRR
+SELECT month, subpartida, partner_code, transport_mode, usd_millions, tonnes
+FROM mincetur_2024
+WHERE flow = 'EXPORTACION' AND month = 1 AND subpartida = '0806100000'
+ORDER BY usd_millions DESC, partner_code, transport_mode
+LIMIT 2;
+----
+1	0806100000	US	MARÍTIMO	174.2595448	51326.67646
+1	0806100000	MX	MARÍTIMO	29.71073907	9201.751698
+
+# Pinned earlier year: the first published file (2019).
+statement ok
+SET VARIABLE mincetur_year = 'y2019';
+
+query III
+SELECT count(*), min(year), round(sum(usd_millions) FILTER (WHERE flow = 'EXPORTACION'), 1)
+FROM odd.mincetur.latest.goods_trade;
+----
+660365	2019	46442.7
+
+statement ok
+RESET VARIABLE mincetur_year;
