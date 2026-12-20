@@ -1,0 +1,276 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: scb.elections
+name: Statistics Sweden (SCB) general election results 1973-2026 — Riksdag and municipal council votes by party, Riksdag seats by constituency and turnout for all three tiers (PxWebApi v2 tables TAB2706, TAB2685, TAB3532, TAB2707)
+status: candidate
+source_type: other
+authority: Statistics Sweden (SCB, Statistiska centralbyrån) — General elections statistics (product ME0104) disseminated through the Statistical Database PxWebApi v2; official results compiled from the Swedish Election Authority's (Valmyndigheten) final count
+license_url: https://creativecommons.org/publicdomain/zero/1.0/
+attribution: 'Source: Statistics Sweden, Statistical Database tables TAB2706 / TAB2685 / TAB3532 / TAB2707 (General elections, CC0 1.0; attribution recommended, not required)'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: riksdag_results
+  ref: odd.scb_elections.latest.riksdag_results
+  description: SCB Statistical Database table TAB2706 (General elections, results by region and party, Riksdag) read as one full-table PxWebApi v2 CSV query. One row is one region (291 municipalities plus 32 Riksdag constituencies, VR00 = Sweden) x one party or ballot category (11 Partimm codes) x one election year, with the number of votes and the share of valid votes in percent. 56,848 rows for the 16 elections 1973 to 2026 on 2026-12-20.
+  columns_hint:
+    Region: 'Region code as VARCHAR. 4-digit municipality codes (0180 Stockholm, 1280 Malmö, 1480 Göteborg, 0980 Gotland) and Riksdag constituency codes VR00 (Sweden total), VR1 to VR29 plus VR12G and VR13G (32 constituency codes in all).'
+    Partimm: 'Party or ballot category code as VARCHAR: M = Moderates, C = Centre Party, FP = Liberals (Liberalerna, formerly Folkpartiet), KD = Christian Democrats, MP = Green Party, S = Social Democrats, V = Left Party, SD = Sweden Democrats, ÖVRIGA = other parties, OGILTIGA = invalid ballots, VALSKOLKARE = non-voters.'
+    Tid: Election year as VARCHAR (1973, 1976, 1979, 1982, 1985, 1988, 1991, 1994, 1998, 2002, 2006, 2010, 2014, 2018, 2022, 2026).
+    ME0104B6: Number of votes (BIGINT); NULL where SCB writes '..'.
+    ME0104B7: Share of valid votes in percent, one decimal (DOUBLE); NULL for OGILTIGA and VALSKOLKARE and where SCB writes '..'.
+  ask_for:
+  - municipality or constituency (Region 4-digit municipality code or VRnn constituency code; VR00 is the Sweden total)
+  - party or ballot category (Partimm code)
+  - election year or years (Tid as a 4-digit string)
+  - measure (ME0104B6 votes or ME0104B7 share of valid votes)
+  warnings:
+  - Region mixes municipalities and Riksdag constituencies and the Sweden total is VR00 here (not 00 as in municipal_council_results and voting_rates); filter Region LIKE 'VR%' for constituencies or length(Region) = 4 AND Region NOT LIKE 'VR%' for municipalities before summing, otherwise every vote is counted three times.
+  - "SCB writes '..' for cells with no value (5,018 vote cells on 2026-12-20); the facade reads it as NULL (nullstr), and without it the BIGINT cast fails. NULL votes cover SD before it stood nationally (1973-1994, folded into ÖVRIGA), MP and KD before they appeared, municipalities created after 1973 and constituencies that did not exist in a given year."
+  - The share ME0104B7 is NULL for OGILTIGA (invalid ballots) and VALSKOLKARE (non-voters) because it is a share of valid votes; the eight parties plus ÖVRIGA sum to 100.0 within a region and year.
+  - Riksdag constituencies were redrawn in 1994 and 1998 (SCB's own note), so constituency time series are not comparable across those years; municipality and VR00 series are.
+  - ÖVRIGA (other parties) is a single bucket; there is no per-party detail for small or local parties in this table.
+  - Measure columns keep SCB ContentsCode ids (ME0104B6, ME0104B7), as scb.trade and scb.statbank keep theirs; see columns_hint for meanings.
+  - "The CSV is served as text/csv; charset=iso-8859-1 and the party code ÖVRIGA contains a non-ASCII byte, so the facade binds encoding = 'latin-1'; a direct read without it fails with 'Invalid unicode ... This file is not utf-8 encoded'."
+  - The facade pins Tid as VARCHAR through an explicit columns schema; read_csv auto-sniffing types it BIGINT, so filter with string literals such as '2026'.
+  - The table is updated after each general election (every fourth September) and the latest election can be revised in place with the final count; the facade always reads the current cube.
+  - PxWebApi allows 30 calls per 10 s per IP and 150,000 data cells per request; the full table is 323 x 11 x 2 x 16 = 113,696 cells, so one GET is enough. Do not loop per municipality.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - The endpoint answers HEAD with 405 Method Not Allowed; DuckDB read_csv still reads it with GET; the full table takes about 7 s.
+  - 'Smoke sample on 2026-12-20 (DuckDB 2.0.0): 56,848 rows, 323 regions (291 municipalities + 32 constituency codes), 11 Partimm codes, Tid 1973-2026, 5,018 NULL vote cells; 2026 Sweden (VR00) S 1,895,989 votes (28.0 %), M 1,343,448 (19.9 %), SD 1,183,248 (17.5 %), Stockholm (0180) S 171,898 (26.3 %), M 124,639 (19.1 %), SD 54,512 (8.4 %); 2022 Sweden S 1,964,474 (30.3 %), SD 1,330,325 (20.5 %), M 1,237,428 (19.1 %).'
+  validations:
+  - id: odd.scb_elections.latest.riksdag_results
+    description: Compare Social Democrat, Moderate and Sweden Democrat Riksdag votes and vote shares for Sweden (VR00) and Stockholm municipality (0180) in 2022 and 2026 through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region, Partimm, Tid, ME0104B6, ME0104B7
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB2706/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BPartimm%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Partimm,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = '..',
+        encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'Partimm': 'VARCHAR', 'Tid': 'VARCHAR', 'ME0104B6': 'BIGINT', 'ME0104B7': 'DOUBLE'}
+      )
+      WHERE Region IN ('VR00', '0180') AND Tid IN ('2022', '2026') AND Partimm IN ('S', 'M', 'SD')
+      ORDER BY Region, Tid, Partimm
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Region, Partimm, Tid, ME0104B6, ME0104B7
+      FROM odd.scb_elections.latest.riksdag_results
+      WHERE Region IN ('VR00', '0180') AND Tid IN ('2022', '2026') AND Partimm IN ('S', 'M', 'SD')
+      ORDER BY Region, Tid, Partimm
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - Region
+    - Tid
+    - Partimm
+    limit: 12
+- id: municipal_council_results
+  ref: odd.scb_elections.latest.municipal_council_results
+  description: SCB Statistical Database table TAB2685 (General elections, results by region and party, municipal council) read as one full-table PxWebApi v2 CSV query. One row is one region (00 = Sweden plus 291 municipalities) x one party or ballot category (11 Partimm codes) x one election year, with the number of votes and the share of valid votes in percent in the municipal council election. 51,392 rows for the 16 elections 1973 to 2026 on 2026-12-20.
+  columns_hint:
+    Region: 'Region code as VARCHAR: 00 = Sweden total, otherwise the 4-digit municipality code (0180 Stockholm, 1280 Malmö, 1480 Göteborg).'
+    Partimm: 'Party or ballot category code as VARCHAR: M, C, FP (Liberals), KD, MP, S, V, SD, ÖVRIGA = other parties including all local parties, OGILTIGA = invalid ballots, VALSKOLKARE = non-voters.'
+    Tid: Election year as VARCHAR (1973 to 2026, every third year until 1994 and every fourth year from 1994).
+    ME0104B1: Number of votes in the municipal council election (BIGINT); NULL where SCB writes '..'.
+    ME0104B2: Share of valid votes in percent, one decimal (DOUBLE); NULL for OGILTIGA and VALSKOLKARE and where SCB writes '..'.
+  ask_for:
+  - municipality (Region 4-digit code, or 00 for the Sweden total)
+  - party or ballot category (Partimm code)
+  - election year or years (Tid as a 4-digit string)
+  - measure (ME0104B1 votes or ME0104B2 share of valid votes)
+  warnings:
+  - 00 is already the Sweden total; never sum across Region without excluding it. Note the Sweden total is 00 here but VR00 in riksdag_results and riksdag_seats.
+  - Local parties, which hold seats in many Swedish municipal councils, are only visible inside ÖVRIGA; there is no per-party detail for them in this table.
+  - "SCB writes '..' for cells with no value (4,495 vote cells and 13,685 share cells on 2026-12-20); the facade reads it as NULL (nullstr), and without it the BIGINT cast fails. NULL votes cover SD, MP and KD before they stood and municipalities created after 1973."
+  - The share ME0104B2 is NULL for OGILTIGA and VALSKOLKARE because it is a share of valid votes.
+  - Measure codes differ from the Riksdag table (ME0104B1/B2 here, ME0104B6/B7 in riksdag_results); do not reuse column names between the two.
+  - Measure columns keep SCB ContentsCode ids (ME0104B1, ME0104B2), as scb.trade and scb.statbank keep theirs; see columns_hint for meanings.
+  - "The CSV is served as text/csv; charset=iso-8859-1 and the party code ÖVRIGA contains a non-ASCII byte, so the facade binds encoding = 'latin-1'; a direct read without it fails with 'Invalid unicode ... This file is not utf-8 encoded'."
+  - The facade pins Tid as VARCHAR through an explicit columns schema; read_csv auto-sniffing types it BIGINT, so filter with string literals such as '2026'.
+  - The table is updated after each general election and the latest election can be revised in place with the final count; the facade always reads the current cube.
+  - PxWebApi allows 30 calls per 10 s per IP and 150,000 data cells per request; the full table is 292 x 11 x 2 x 16 = 102,784 cells, so one GET is enough. Do not loop per municipality.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - The endpoint answers HEAD with 405 Method Not Allowed; DuckDB read_csv still reads it with GET; the full table takes about 5 s.
+  - 'Smoke sample on 2026-12-20 (DuckDB 2.0.0): 51,392 rows, 292 regions, 11 Partimm codes, Tid 1973-2026; 2026 Sweden (00) S 1,894,181 votes (27.8 %), M 1,503,955 (22.1 %), SD 914,634 (13.4 %), Stockholm (0180) S 174,635 (26.5 %), M 146,953 (22.3 %), SD 48,785 (7.4 %).'
+  validations:
+  - id: odd.scb_elections.latest.municipal_council_results
+    description: Compare Social Democrat, Moderate and Sweden Democrat municipal council votes and vote shares for Sweden (00) and Stockholm (0180) in 2022 and 2026 through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region, Partimm, Tid, ME0104B1, ME0104B2
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB2685/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BPartimm%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Partimm,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = '..',
+        encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'Partimm': 'VARCHAR', 'Tid': 'VARCHAR', 'ME0104B1': 'BIGINT', 'ME0104B2': 'DOUBLE'}
+      )
+      WHERE Region IN ('00', '0180') AND Tid IN ('2022', '2026') AND Partimm IN ('S', 'M', 'SD')
+      ORDER BY Region, Tid, Partimm
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Region, Partimm, Tid, ME0104B1, ME0104B2
+      FROM odd.scb_elections.latest.municipal_council_results
+      WHERE Region IN ('00', '0180') AND Tid IN ('2022', '2026') AND Partimm IN ('S', 'M', 'SD')
+      ORDER BY Region, Tid, Partimm
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - Region
+    - Tid
+    - Partimm
+    limit: 12
+- id: riksdag_seats
+  ref: odd.scb_elections.latest.riksdag_seats
+  description: SCB Statistical Database table TAB3532 (General elections, seats in the Riksdag by constituency and party) read as one full-table PxWebApi v2 CSV query. One row is one Riksdag constituency (VR00 = Sweden plus 31 constituency codes) x one party (9 Parti codes) x one election year, with the number of seats won. 4,608 rows for the 16 elections 1973 to 2026 on 2026-12-20.
+  columns_hint:
+    Region: 'Riksdag constituency code as VARCHAR: VR00 = Sweden total, VR1 to VR29 plus VR12G (Fyrstad constituency) and VR13G (Malmöhus county constituency), 31 constituency codes in all; the two G codes are the pre-1994 constituencies that VR12/VR13 (Skåne western/southern) replaced, so they hold seats only for 1973-1991.'
+    Parti: 'Party code as VARCHAR: M, C, FP (Liberals), KD, MP, NYD = New Democracy, S, V, SD.'
+    Tid: Election year as VARCHAR (1973 to 2026).
+    ME0104C3: Number of Riksdag seats (BIGINT); 0 where the party stood but won none, NULL where SCB writes '..' (party or constituency did not exist that year).
+  ask_for:
+  - constituency (Region VRnn code, or VR00 for the whole Riksdag)
+  - party (Parti code)
+  - election year or years (Tid as a 4-digit string)
+  warnings:
+  - VR00 is already the Sweden total (349 seats in every election since 1976, 350 in 1973); never sum across Region without excluding it. The 31 constituency rows for one year also sum to 349, including the adjustment seats.
+  - NYD (New Democracy) only holds seats in 1991 (25); SD wins seats from 2010, MP from 1988, KD from 1991 (its 1985 cell is NULL because KD ran on a joint list with the Centre Party that year).
+  - "Zero and NULL mean different things: 0 is a party that stood and won no seat, NULL (SCB '..', 900 cells on 2026-12-20, none since 2022) is a party or constituency that did not exist that year; the facade reads '..' as NULL (nullstr), and without it the BIGINT cast fails."
+  - Riksdag constituencies were redrawn in 1994 and 1998 (SCB's own note), so constituency time series are not comparable across those years; the VR00 series is. VR12G and VR13G hold seats only through 1991 and VR12/VR13 only from 1994.
+  - Only the nine parties that have held Riksdag seats are listed; there is no ÖVRIGA bucket in this table because no other party has won a seat.
+  - Measure columns keep SCB ContentsCode ids (ME0104C3), as scb.trade and scb.statbank keep theirs; the party dimension is named Parti here but Partimm in the vote tables.
+  - "The CSV is served as text/csv; charset=iso-8859-1, so the facade binds encoding = 'latin-1' for consistency with the other three election tables."
+  - The facade pins Tid as VARCHAR through an explicit columns schema; read_csv auto-sniffing types it BIGINT, so filter with string literals such as '2026'.
+  - The table is updated after each general election and the latest election can be revised in place with the final count; the facade always reads the current cube.
+  - PxWebApi allows 30 calls per 10 s per IP and 150,000 data cells per request; the full table is 32 x 9 x 1 x 16 = 4,608 cells, so one GET is enough.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - The endpoint answers HEAD with 405 Method Not Allowed; DuckDB read_csv still reads it with GET; the full table takes about 1 s.
+  - 'Smoke sample on 2026-12-20 (DuckDB 2.0.0): 4,608 rows, 32 regions, 9 Parti codes, Tid 1973-2026, 900 NULL cells; 2026 Sweden (VR00) S 99, M 70, SD 62, V 30, C 25, KD 22, MP 22, FP 19, NYD 0 = 349; 2022 S 107, SD 73, M 68, V 24, C 24, KD 19, MP 18, FP 16.'
+  validations:
+  - id: odd.scb_elections.latest.riksdag_seats
+    description: Compare the Riksdag seat distribution for Sweden (VR00) in 2022 and 2026 through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region, Parti, Tid, ME0104C3
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB3532/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BParti%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Parti,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = '..',
+        encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'Parti': 'VARCHAR', 'Tid': 'VARCHAR', 'ME0104C3': 'BIGINT'}
+      )
+      WHERE Region = 'VR00' AND Tid IN ('2022', '2026')
+      ORDER BY Tid, Parti
+      LIMIT 18;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Region, Parti, Tid, ME0104C3
+      FROM odd.scb_elections.latest.riksdag_seats
+      WHERE Region = 'VR00' AND Tid IN ('2022', '2026')
+      ORDER BY Tid, Parti
+      LIMIT 18;
+    compare: exact
+    order_by:
+    - Tid
+    - Parti
+    limit: 18
+- id: voting_rates
+  ref: odd.scb_elections.latest.voting_rates
+  description: SCB Statistical Database table TAB2707 (General elections, voting rates by region) read as one full-table PxWebApi v2 CSV query. One row is one region (00 = Sweden plus 291 municipalities) x one election year, with turnout in percent of those entitled to vote for the Riksdag, regional (county) council and municipal council elections held on the same day. 4,672 rows for the 16 elections 1973 to 2026 on 2026-12-20.
+  columns_hint:
+    Region: 'Region code as VARCHAR: 00 = Sweden total, otherwise the 4-digit municipality code (0180 Stockholm, 1280 Malmö, 1480 Göteborg).'
+    Tid: Election year as VARCHAR (1973 to 2026).
+    ME0104B8: Voting rate in the Riksdag election, percent of those entitled to vote, one decimal (DOUBLE); NULL where SCB writes '..'.
+    ME0104C5: Voting rate in the regional (county) council election, percent, one decimal (DOUBLE); NULL where SCB writes '..', including Gotland (0980), which has no county council, and Malmö (1280) and Göteborg (1480) through 1994, when they were outside their county councils (SCB note).
+    ME0104C6: Voting rate in the municipal council election, percent, one decimal (DOUBLE); NULL where SCB writes '..'.
+  ask_for:
+  - municipality (Region 4-digit code, or 00 for the Sweden total)
+  - election year or years (Tid as a 4-digit string)
+  - tier (ME0104B8 Riksdag, ME0104C5 regional council, ME0104C6 municipal council)
+  warnings:
+  - 00 is already the Sweden total; never average across Region without excluding it, and never average municipal rates to get a national rate (they are unweighted percentages).
+  - The three tiers are separate elections held on the same day; Riksdag turnout is always the highest because EU citizens and other non-citizen residents may vote in the council elections but not for the Riksdag, so the denominators differ.
+  - "SCB writes '..' for cells with no value (77 Riksdag, 109 regional and 77 municipal cells on 2026-12-20); the facade reads it as NULL (nullstr). Regional council turnout is NULL for Gotland (0980) in every year because Gotland has no separate regional council, and for Malmö (1280) and Göteborg (1480) through 1994; the other NULLs are municipalities that did not yet exist."
+  - Measure columns keep SCB ContentsCode ids (ME0104B8, ME0104C5, ME0104C6), as scb.trade and scb.statbank keep theirs; see columns_hint for meanings.
+  - "The CSV is served as text/csv; charset=iso-8859-1, so the facade binds encoding = 'latin-1' for consistency with the other three election tables."
+  - The facade pins Tid as VARCHAR through an explicit columns schema; read_csv auto-sniffing types it BIGINT, so filter with string literals such as '2026'.
+  - The table is updated after each general election and the latest election can be revised in place with the final count; the facade always reads the current cube.
+  - PxWebApi allows 30 calls per 10 s per IP and 150,000 data cells per request; the full table is 292 x 3 x 16 = 14,016 cells, so one GET is enough.
+  - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
+  - The endpoint answers HEAD with 405 Method Not Allowed; DuckDB read_csv still reads it with GET; the full table takes about 1 s.
+  - 'Smoke sample on 2026-12-20 (DuckDB 2.0.0): 4,672 rows, 292 regions, Tid 1973-2026; Sweden (00) Riksdag / regional / municipal turnout 2018 87.2 / 83.7 / 84.1, 2022 84.2 / 80.2 / 80.5, 2026 84.9 / 82.1 / 82.3; Malmö (1280) 2026 80.1 / 77.4 / 77.4.'
+  validations:
+  - id: odd.scb_elections.latest.voting_rates
+    description: Compare Riksdag, regional council and municipal council turnout for Sweden (00), Stockholm (0180), Malmö (1280) and Göteborg (1480) in 2018, 2022 and 2026 through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region, Tid, ME0104B8, ME0104C5, ME0104C6
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB2707/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Tid&heading=ContentsCode',
+        header = true,
+        nullstr = '..',
+        encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'Tid': 'VARCHAR', 'ME0104B8': 'DOUBLE', 'ME0104C5': 'DOUBLE', 'ME0104C6': 'DOUBLE'}
+      )
+      WHERE Region IN ('00', '0180', '1280', '1480') AND Tid IN ('2018', '2022', '2026')
+      ORDER BY Region, Tid
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Region, Tid, ME0104B8, ME0104C5, ME0104C6
+      FROM odd.scb_elections.latest.voting_rates
+      WHERE Region IN ('00', '0180', '1280', '1480') AND Tid IN ('2018', '2022', '2026')
+      ORDER BY Region, Tid
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - Region
+    - Tid
+    limit: 12
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://statistikdatabasen.scb.se/api/v2/tables/TAB2706/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BPartimm%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Partimm,Tid&heading=ContentsCode
+discovery:
+  namespace: odd.scb_elections.latest
+  discover_sql: |
+    SELECT 'riksdag_results' AS name,
+           'read_csv' AS reader,
+           'https://statistikdatabasen.scb.se/api/v2/tables/TAB2706/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BPartimm%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Partimm,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":"..","encoding":"latin-1","columns":{"Region":"VARCHAR","Partimm":"VARCHAR","Tid":"VARCHAR","ME0104B6":"BIGINT","ME0104B7":"DOUBLE"}}' AS reader_options
+    UNION ALL
+    SELECT 'municipal_council_results' AS name,
+           'read_csv' AS reader,
+           'https://statistikdatabasen.scb.se/api/v2/tables/TAB2685/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BPartimm%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Partimm,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":"..","encoding":"latin-1","columns":{"Region":"VARCHAR","Partimm":"VARCHAR","Tid":"VARCHAR","ME0104B1":"BIGINT","ME0104B2":"DOUBLE"}}' AS reader_options
+    UNION ALL
+    SELECT 'riksdag_seats' AS name,
+           'read_csv' AS reader,
+           'https://statistikdatabasen.scb.se/api/v2/tables/TAB3532/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BParti%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Parti,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":"..","encoding":"latin-1","columns":{"Region":"VARCHAR","Parti":"VARCHAR","Tid":"VARCHAR","ME0104C3":"BIGINT"}}' AS reader_options
+    UNION ALL
+    SELECT 'voting_rates' AS name,
+           'read_csv' AS reader,
+           'https://statistikdatabasen.scb.se/api/v2/tables/TAB2707/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Tid&heading=ContentsCode' AS path,
+           NULL AS layer,
+           '{"header":true,"nullstr":"..","encoding":"latin-1","columns":{"Region":"VARCHAR","Tid":"VARCHAR","ME0104B8":"DOUBLE","ME0104C5":"DOUBLE","ME0104C6":"DOUBLE"}}' AS reader_options
