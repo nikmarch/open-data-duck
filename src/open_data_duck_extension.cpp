@@ -1357,19 +1357,56 @@ static void ValidateNasaPowerDailyPointUrl(const string &url) {
 	}
 }
 
-static string HttpGetBody(ClientContext &context, const string &url) {
+//! One HTTP request through DuckDB's core transport, shared by the bounded API
+//! wrappers. `label` names the wrapper in errors ("NASA POWER", "PxWeb"). An
+//! empty `post_body` sends GET; otherwise POST with `content_type`.
+//!
+//! DuckDB core ships a GET-only client; httpfs supplies the one that can POST.
+//! For POST, try the autoloader first so `autoload_known_extensions` users never
+//! see the raw "POST request not implemented", then fail with setup guidance.
+static string HttpRequestBody(ClientContext &context, const string &label, const string &url,
+                              const string &post_body = string(), const string &content_type = string()) {
+	const bool is_post = !post_body.empty();
+	if (is_post && !DatabaseInstance::GetDatabase(context).ExtensionIsLoaded("httpfs")) {
+		ExtensionHelper::TryAutoLoadExtension(context, "httpfs");
+		if (!DatabaseInstance::GetDatabase(context).ExtensionIsLoaded("httpfs")) {
+			throw InvalidInputException("open_data_duck: %s requests need the httpfs extension to send POST. Run "
+			                            "INSTALL httpfs; LOAD httpfs; and retry.",
+			                            label);
+		}
+	}
 	auto &transport_manager = DBConfig::GetConfig(context).GetHTTPTransportManager();
 	auto session = transport_manager.CreateSession(context, url);
 	HTTPHeaders headers;
 	headers.Insert("Accept", "application/json");
-	headers.Insert("User-Agent", "open-data-duck/dev");
-	GetRequestInfo request(url, headers, session.Parameters(), nullptr, nullptr);
-	auto response = session.Request(request);
+	headers.Insert("User-Agent", OpenDataDuckUserAgent());
+	if (is_post && !content_type.empty()) {
+		headers.Insert("Content-Type", content_type);
+	}
+	unique_ptr<HTTPResponse> response;
+	string buffered_body;
+	if (is_post) {
+		PostRequestInfo request(url, headers, session.Parameters(), const_data_ptr_cast(post_body.data()),
+		                        post_body.size());
+		try {
+			response = session.Request(request);
+		} catch (NotImplementedException &) {
+			throw InvalidInputException("open_data_duck: %s requests need the httpfs extension to send POST. Run "
+			                            "INSTALL httpfs; LOAD httpfs; and retry.",
+			                            label);
+		}
+		// httpfs clients stream into buffer_out and copy it to body; keep whichever arrived.
+		buffered_body = std::move(request.buffer_out);
+	} else {
+		GetRequestInfo request(url, headers, session.Parameters(), nullptr, nullptr);
+		response = session.Request(request);
+	}
 	if (!response || !response->Success()) {
 		const auto error = response ? response->GetError() : string("no response");
-		throw IOException("open_data_duck: GET request failed for NASA POWER URL '%s': %s", url, error);
+		throw IOException("open_data_duck: %s request failed for %s URL '%s': %s", is_post ? "POST" : "GET", label, url,
+		                  error);
 	}
-	return response->body;
+	return buffered_body.empty() ? response->body : buffered_body;
 }
 
 static double RequiredJsonNumber(const JSONValue &value, const string &label) {
@@ -1454,7 +1491,7 @@ static unique_ptr<FunctionData> NasaPowerDailyPointBind(ClientContext &context, 
 	return_types.emplace_back(LogicalType::DOUBLE);
 
 	auto result = make_uniq<NasaPowerDailyPointBindData>();
-	result->rows = ParseNasaPowerDailyPointResponse(HttpGetBody(context, url));
+	result->rows = ParseNasaPowerDailyPointResponse(HttpRequestBody(context, "NASA POWER", url));
 	return std::move(result);
 }
 
@@ -1548,42 +1585,6 @@ static string PxWebV1PostQueryBody(const string &query_json) {
 	out.Add("response", response);
 	writer.SetRoot(out);
 	return writer.ToString();
-}
-
-static string HttpPostJsonBody(ClientContext &context, const string &url, const string &body) {
-	// DuckDB core ships a GET-only HTTP client; httpfs installs the transport
-	// that implements POST. Try the autoloader first so `SET autoload_known_extensions`
-	// users never see the raw "POST request not implemented".
-	if (!DatabaseInstance::GetDatabase(context).ExtensionIsLoaded("httpfs")) {
-		ExtensionHelper::TryAutoLoadExtension(context, "httpfs");
-	}
-	if (!DatabaseInstance::GetDatabase(context).ExtensionIsLoaded("httpfs")) {
-		throw InvalidInputException("open_data_duck: open_data_pxweb_v1_post() needs the httpfs extension to send POST "
-		                            "requests. Run INSTALL httpfs; LOAD httpfs; and retry.");
-	}
-	auto &transport_manager = DBConfig::GetConfig(context).GetHTTPTransportManager();
-	auto session = transport_manager.CreateSession(context, url);
-	HTTPHeaders headers;
-	headers.Insert("Content-Type", "application/json");
-	headers.Insert("Accept", "application/json");
-	headers.Insert("User-Agent", OpenDataDuckUserAgent());
-	PostRequestInfo request(url, headers, session.Parameters(), const_data_ptr_cast(body.data()), body.size());
-	unique_ptr<HTTPResponse> response;
-	try {
-		response = session.Request(request);
-	} catch (NotImplementedException &) {
-		throw InvalidInputException("open_data_duck: open_data_pxweb_v1_post() needs the httpfs extension to send POST "
-		                            "requests. Run INSTALL httpfs; LOAD httpfs; and retry.");
-	}
-	if (!response || !response->Success()) {
-		const auto error = response ? response->GetError() : string("no response");
-		throw IOException("open_data_duck: POST request failed for PxWeb URL '%s': %s", url, error);
-	}
-	// httpfs' clients fill both; prefer the request buffer, fall back to the response body.
-	if (!request.buffer_out.empty()) {
-		return request.buffer_out;
-	}
-	return response->body;
 }
 
 static Value PxWebMeasureValue(const string &raw) {
@@ -1709,7 +1710,8 @@ static unique_ptr<FunctionData> PxWebV1PostBind(ClientContext &context, TableFun
 	auto body = PxWebV1PostQueryBody(StringValue::Get(input.inputs[1]));
 
 	auto result = make_uniq<PxWebV1PostBindData>();
-	ParsePxWebV1Response(HttpPostJsonBody(context, url, body), *result, return_types, names);
+	ParsePxWebV1Response(HttpRequestBody(context, "PxWeb", url, body, "application/json"), *result, return_types,
+	                     names);
 	return std::move(result);
 }
 
