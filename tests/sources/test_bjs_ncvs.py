@@ -29,6 +29,12 @@ TABLES = {
     "personal_victimization": ("gcuy-rt5g", PERSONAL_COLUMNS, "idper"),
     "household_victimization": ("gkck-euys", HOUSEHOLD_COLUMNS, "idhh"),
 }
+# api.ojp.gov's firewall answers any $where with an HTML "Network Error" page;
+# the SoQL simple column filter returns the same rows.
+YEAR_FILTERS = {
+    "personal_victimization": "$where=year=%272024%27",
+    "household_victimization": "year=2024",
+}
 BLOCKED_SQL_TOKENS = {
     "alter", "attach", "call", "checkpoint", "copy", "create", "delete", "detach", "drop",
     "export", "import", "insert", "install", "load", "pragma", "reset", "set", "update", "vacuum",
@@ -40,7 +46,7 @@ def _sample_url(table_id: str) -> str:
     return (
         f"{BASE_URL}/{dataset}.csv"
         f"?$select={','.join(columns)}"
-        "&$where=year=%272024%27"
+        f"&{YEAR_FILTERS[table_id]}"
         f"&$order={key},yearq,newoff,newwgt&$limit=50000"
     )
 
@@ -136,6 +142,8 @@ def test_bjs_ncvs_warnings_cover_weights_codes_and_sample() -> None:
         assert any("weighted" in item for item in table["ask_for"])
     assert "row_count=1073" in "\n".join(_tables()["personal_victimization"]["warnings"])
     assert "row_count=3326" in "\n".join(_tables()["household_victimization"]["warnings"])
+    assert "$where" not in _sample_url("household_victimization")
+    assert "network error" in "\n".join(_tables()["household_victimization"]["warnings"]).casefold()
 
 
 def test_bjs_ncvs_owns_namespace_without_collision() -> None:
