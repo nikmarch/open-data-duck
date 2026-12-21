@@ -221,6 +221,81 @@ source_release	VARCHAR
 resolved_table_reference	VARCHAR
 auth_required	BOOLEAN
 auth_status	VARCHAR
+discovery_status	VARCHAR
+discovery_error	VARCHAR
+
+# One source whose release.latest.resolve_sql fails (an upstream manifest answering 403,
+# say) must not take down catalog discovery for every other source. The fixture sorts
+# first, so a scan that died on it would list nothing at all.
+query I
+SELECT count(*) >= 3 FROM odd.tables;
+----
+true
+
+query TTTTTTT
+SELECT source_id, table_reference, reader, path, release, discovery_status,
+       discovery_error LIKE '%could not resolve the latest release for ''aaa.open-data-duck-unreachable-fixture''%status 403 Forbidden%'
+FROM odd.tables
+WHERE source_id = 'aaa.open-data-duck-unreachable-fixture';
+----
+aaa.open-data-duck-unreachable-fixture	odd.unreachable_fixture.latest.numbers	(empty)	(empty)	(empty)	unreachable	true
+
+# Healthy sources report discovered with no error; key-gated ones without a key report auth_required.
+query TTT
+SELECT source_id, discovery_status, discovery_error IS NULL
+FROM odd.tables
+WHERE source_id IN ('aaa.open-data-duck-auth-fixture', 'aaa.open-data-duck-browse-fixture')
+ORDER BY source_id;
+----
+aaa.open-data-duck-auth-fixture	auth_required	true
+aaa.open-data-duck-browse-fixture	discovered	true
+
+# Reading the unreachable facade directly still raises the real resolution error.
+statement error
+SELECT n FROM odd.unreachable_fixture.latest.numbers;
+----
+<REGEX>:.*could not resolve the latest release for 'aaa.open-data-duck-unreachable-fixture'.*status 403 Forbidden.*
+
+# Pinning the release is the documented remedy and restores both discovery and the facade.
+statement ok
+SET VARIABLE odd_unreachable_fixture_release = 'fixture';
+
+query TTTT
+SELECT reader, path, release, discovery_status
+FROM odd.tables
+WHERE table_reference = 'odd.unreachable_fixture.latest.numbers';
+----
+sql	SELECT 3 AS n	fixture	discovered
+
+query I
+SELECT n FROM odd.unreachable_fixture.latest.numbers;
+----
+3
+
+statement ok
+RESET VARIABLE odd_unreachable_fixture_release;
+
+# odd_strict_discovery restores fail-fast catalog discovery for CI and canaries.
+query I
+SELECT current_setting('odd_strict_discovery');
+----
+false
+
+statement ok
+SET odd_strict_discovery = true;
+
+statement error
+SELECT count(*) FROM odd.tables;
+----
+<REGEX>:.*could not resolve the latest release for 'aaa.open-data-duck-unreachable-fixture'.*
+
+statement ok
+RESET odd_strict_discovery;
+
+query I
+SELECT count(*) >= 3 FROM odd.tables;
+----
+true
 
 statement ok
 SET odd_auth_fixture_api_key = 'dummy-key';
