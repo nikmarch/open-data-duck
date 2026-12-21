@@ -1,0 +1,519 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: rvd_hk.property_market
+name: Hong Kong Rating and Valuation Department property market statistics - private domestic average prices and rents by saleable-area class x region (monthly 1999-), price and rental indices 1999=100 (monthly 1993-, quarterly 1979-) and primary/secondary sales agreements (monthly 2002-), keyless CSV on www.rvd.gov.hk/datagovhk, DATA.GOV.HK terms
+status: candidate
+source_type: other
+authority: Rating and Valuation Department (RVD), Government of the Hong Kong Special Administrative Region; the department that assesses every property for rates and compiles the official Hong Kong property market statistics (Hong Kong Property Review and monthly supplements), catalogued on DATA.GOV.HK as hk-rvd-tsinfo_rvd-property-market-statistics
+license_url: https://data.gov.hk/en/terms-and-conditions
+attribution: "Source: Rating and Valuation Department, Government of the Hong Kong SAR, Property Market Statistics (https://www.rvd.gov.hk/en/publications/property_market_statistics.html, via DATA.GOV.HK, https://data.gov.hk/en-data/dataset/hk-rvd-tsinfo_rvd-property-market-statistics), accessed <date>. The Government of the HKSAR owns the intellectual property rights in the data. Changes: ODD unpivots the wide class/region columns into rows, parses the MM-YYYY month and MM-MM/YYYY quarter labels to dates, casts values to numbers ('-' = no transaction becomes NULL) and splits the remark flags into provisional and few_transactions booleans."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: domestic_avg_prices
+  ref: odd.rvd_hk.latest.domestic_avg_prices
+  rows_estimate: 5010
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "Hong Kong private domestic average sale prices by class and region, monthly from January 1999 (RVD table 1.2, file 1.2M.csv). One row is one month x saleable-area class (A-E) x region (Hong Kong Island, Kowloon, New Territories) with the average price in HK$ per square metre of saleable area. 334 months x 15 series = 5,010 rows to October 2026; 30 rows are NULL ('-' = no transaction)."
+  columns_hint:
+    period_month: First day of the month as DATE (1999-01-01 onward); the date the agreement for sale and purchase was signed.
+    class: "Saleable-area class 'A' (< 40 m2), 'B' (40-69.9 m2), 'C' (70-99.9 m2), 'D' (100-159.9 m2) or 'E' (>= 160 m2)."
+    region: "'Hong Kong' (Hong Kong Island), 'Kowloon' or 'New Territories'."
+    avg_price_hkd_per_m2: "Average price in Hong Kong dollars per m2 of saleable area (INTEGER), secondary-market transactions scrutinised for stamp duty; NULL when RVD received no transaction ('-')."
+    remarks: "RVD remark flag as published: NULL, 'P' (provisional, revised in later releases), 'Z' (fewer than 20 transactions; printed in brackets in the RVD XLS) or 'PZ' (both)."
+    provisional: "TRUE when remarks contains P (provisional figure; the latest 1-3 months are revised in place)."
+    few_transactions: "TRUE when remarks contains Z (based on fewer than 20 transactions; use with caution)."
+  ask_for:
+  - month or date range
+  - class (A-E saleable-area band)
+  - region (Hong Kong, Kowloon, New Territories)
+  - whether provisional or few-transaction figures should be excluded
+  warnings:
+  - "Average prices are not a price index: they move with the mix of units sold in the month. RVD advises using domestic_price_index to measure price change over time."
+  - "Primary sales (new units from developers) are excluded from average prices; the price is per m2 of saleable area, not gross floor area, and in nominal HK$."
+  - "Smoke sample (2026-12-21): December 2025 Class A Hong Kong HK$136,878/m2, Class E Hong Kong HK$259,655/m2 (Z); October 2026 Class A Hong Kong HK$144,874/m2 (P). 785 rows flagged Z, 45 flagged P or PZ."
+  - "The CSVs on www.rvd.gov.hk/datagovhk/ are overwritten in place every month (about the 26th, with figures up to the previous month); no history is kept, so cite the access date. The latest 1-3 months carry the P (provisional) flag and are revised in later releases; filter `NOT provisional` for stable figures."
+  - "Private domestic only: units are classed by saleable area (Class A < 40 m2 ... Class E >= 160 m2). Public housing (Home Ownership Scheme, Tenants Purchase Scheme, Housing Authority rental estates), village houses (since 2002) and quarters are excluded (RVD Technical Notes)."
+  - "Sort and filter on the parsed date column, never on the upstream label: the upstream Month is a MM-YYYY string, so a text max() returns 12-2025 instead of 10-2026."
+  - "DATA.GOV.HK Terms and Conditions: free reuse for commercial and non-commercial purposes; name the RVD and DATA.GOV.HK as the source and acknowledge the HKSAR Government as owner of the intellectual property rights."
+  - "Overlap: hdb.resale_flat_prices (Singapore public-housing resale transactions), moi_lvr.sales (Taiwan transaction prices), hmlr.ukhpi, cbs.housing and fhfa house price indices cover other markets; this is the first Hong Kong property source and the official private-market series used by the HKMA and the HKSAR Government."
+  validations:
+  - id: odd.rvd_hk.latest.domestic_avg_prices
+    description: Compare the 15 class x region average prices for December 2025 (final, no P flag) through a direct read_csv + UNPIVOT and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT CAST(strptime(Month, '%m-%Y') AS DATE) AS period_month,
+             regexp_extract(series, '^Class ([A-E]) ', 1) AS class,
+             regexp_extract(series, '^Class [A-E] (.+)$', 1) AS region,
+             TRY_CAST(val AS INTEGER) AS avg_price_hkd_per_m2
+      FROM (UNPIVOT (SELECT COLUMNS(lambda c: NOT ends_with(c, ' - Remarks'))
+                     FROM read_csv('https://www.rvd.gov.hk/datagovhk/1.2M.csv', skip = 1, header = true, all_varchar = true))
+            ON COLUMNS(* EXCLUDE (Month)) INTO NAME series VALUE val)
+      WHERE period_month = DATE '2025-12-01'
+      ORDER BY class, region
+      LIMIT 15;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period_month, class, region, avg_price_hkd_per_m2
+      FROM odd.rvd_hk.latest.domestic_avg_prices
+      WHERE period_month = DATE '2025-12-01'
+      ORDER BY class, region
+      LIMIT 15;
+    compare: exact
+    order_by:
+    - class
+    - region
+    limit: 15
+- id: domestic_avg_rents
+  ref: odd.rvd_hk.latest.domestic_avg_rents
+  rows_estimate: 5010
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "Hong Kong private domestic average monthly rents by class and region, monthly from January 1999 (RVD table 1.1, file 1.1M.csv). One row is one month x saleable-area class (A-E) x region (Hong Kong Island, Kowloon, New Territories) with the average fresh-letting rent in HK$ per square metre of saleable area per month. 334 months x 15 series = 5,010 rows to October 2026; 7 rows are NULL ('-' = no transaction)."
+  columns_hint:
+    period_month: First day of the month as DATE (1999-01-01 onward); the tenancy commencement month.
+    class: "Saleable-area class 'A' (< 40 m2), 'B' (40-69.9 m2), 'C' (70-99.9 m2), 'D' (100-159.9 m2) or 'E' (>= 160 m2)."
+    region: "'Hong Kong' (Hong Kong Island), 'Kowloon' or 'New Territories'."
+    avg_rent_hkd_per_m2_month: "Average monthly rent in Hong Kong dollars per m2 of saleable area (INTEGER), net of rates and management fees, fresh lettings only; NULL when RVD received no transaction ('-')."
+    remarks: "RVD remark flag as published: NULL, 'P' (provisional, revised in later releases), 'Z' (fewer than 20 transactions; printed in brackets in the RVD XLS) or 'PZ' (both)."
+    provisional: "TRUE when remarks contains P (provisional figure; the latest 1-3 months are revised in place)."
+    few_transactions: "TRUE when remarks contains Z (based on fewer than 20 transactions; use with caution)."
+  ask_for:
+  - month or date range
+  - class (A-E saleable-area band)
+  - region (Hong Kong, Kowloon, New Territories)
+  - whether provisional or few-transaction figures should be excluded
+  warnings:
+  - "Average rents are not a rental index: they move with the mix of units let in the month. RVD advises using domestic_rental_index to measure rent change over time."
+  - "Rents are per month per m2 of saleable area, net of rates, management and other charges, in nominal HK$, for fresh lettings by tenancy commencement date (rents are usually agreed 2-4 weeks earlier)."
+  - "Smoke sample (2026-12-21): December 2025 Class A Hong Kong HK$509/m2/month, Class E Kowloon NULL (no transaction); 560 rows flagged Z, 45 flagged P or PZ."
+  - "The CSVs on www.rvd.gov.hk/datagovhk/ are overwritten in place every month (about the 26th, with figures up to the previous month); no history is kept, so cite the access date. The latest 1-3 months carry the P (provisional) flag and are revised in later releases; filter `NOT provisional` for stable figures."
+  - "Private domestic only: units are classed by saleable area (Class A < 40 m2 ... Class E >= 160 m2). Public housing (Home Ownership Scheme, Tenants Purchase Scheme, Housing Authority rental estates), village houses (since 2002) and quarters are excluded (RVD Technical Notes)."
+  - "Sort and filter on the parsed date column, never on the upstream label: the upstream Month is a MM-YYYY string, so a text max() returns 12-2025 instead of 10-2026."
+  - "DATA.GOV.HK Terms and Conditions: free reuse for commercial and non-commercial purposes; name the RVD and DATA.GOV.HK as the source and acknowledge the HKSAR Government as owner of the intellectual property rights."
+  - "Overlap: hdb.resale_flat_prices (Singapore public-housing resale transactions), moi_lvr.sales (Taiwan transaction prices), hmlr.ukhpi, cbs.housing and fhfa house price indices cover other markets; this is the first Hong Kong property source and the official private-market series used by the HKMA and the HKSAR Government."
+  validations:
+  - id: odd.rvd_hk.latest.domestic_avg_rents
+    description: Compare the 15 class x region average rents for December 2025 (final, includes one NULL no-transaction cell) through a direct read_csv + UNPIVOT and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT CAST(strptime(Month, '%m-%Y') AS DATE) AS period_month,
+             regexp_extract(series, '^Class ([A-E]) ', 1) AS class,
+             regexp_extract(series, '^Class [A-E] (.+)$', 1) AS region,
+             TRY_CAST(val AS INTEGER) AS avg_rent_hkd_per_m2_month
+      FROM (UNPIVOT (SELECT COLUMNS(lambda c: NOT ends_with(c, ' - Remarks'))
+                     FROM read_csv('https://www.rvd.gov.hk/datagovhk/1.1M.csv', skip = 1, header = true, all_varchar = true))
+            ON COLUMNS(* EXCLUDE (Month)) INTO NAME series VALUE val)
+      WHERE period_month = DATE '2025-12-01'
+      ORDER BY class, region
+      LIMIT 15;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period_month, class, region, avg_rent_hkd_per_m2_month
+      FROM odd.rvd_hk.latest.domestic_avg_rents
+      WHERE period_month = DATE '2025-12-01'
+      ORDER BY class, region
+      LIMIT 15;
+    compare: exact
+    order_by:
+    - class
+    - region
+    limit: 15
+- id: domestic_price_index
+  ref: odd.rvd_hk.latest.domestic_price_index
+  rows_estimate: 3248
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "Hong Kong private domestic price index (1999 = 100), territory-wide, monthly from January 1993 (RVD table 1.4, file 1.4M.csv). One row is one month x class (A, B, C, D, E, the composites 'A, B & C' and 'D & E', and 'All') with the index value. 406 months x 8 series = 3,248 rows to October 2026. This is the official Hong Kong house price index quoted by the HKMA and the press."
+  columns_hint:
+    period_month: First day of the month as DATE (1993-01-01 onward).
+    class: "'A' (< 40 m2), 'B' (40-69.9 m2), 'C' (70-99.9 m2), 'D' (100-159.9 m2), 'E' (>= 160 m2), the composites 'A, B & C' (< 100 m2) and 'D & E' (>= 100 m2), or 'All' (All Classes). Territory-wide, no region split."
+    price_index: "Price index, 1999 = 100 (DOUBLE). Quality-adjusted via price / rateable value, unlike the average prices."
+    remarks: "RVD remark flag as published: NULL, 'P' (provisional, revised in later releases), 'Z' (fewer than 20 transactions; printed in brackets in the RVD XLS) or 'PZ' (both)."
+    provisional: "TRUE when remarks contains P (provisional figure; the latest 1-3 months are revised in place)."
+    few_transactions: "TRUE when remarks contains Z (based on fewer than 20 transactions; use with caution)."
+  ask_for:
+  - month or date range
+  - class (A-E, 'A, B & C', 'D & E' or 'All')
+  - whether provisional figures should be excluded
+  warnings:
+  - "For the headline territory-wide index filter class = 'All'. Composite indices are weighted by the number of transactions in the current and previous 11 months."
+  - "Index base 1999 = 100. The quarterly index back to Q4 1979 is the separate domestic_price_index_quarterly table (quarterly values are simple averages of the monthly indices)."
+  - "Smoke sample (2026-12-21): All Classes peaked at 172.9 in October 1997, bottomed at 58.4 in July 2003 and stood at 299.6 in December 2025 and 319.0 (P) in October 2026."
+  - "The CSVs on www.rvd.gov.hk/datagovhk/ are overwritten in place every month (about the 26th, with figures up to the previous month); no history is kept, so cite the access date. The latest 1-3 months carry the P (provisional) flag and are revised in later releases; filter `NOT provisional` for stable figures."
+  - "Private domestic only: units are classed by saleable area (Class A < 40 m2 ... Class E >= 160 m2). Public housing (Home Ownership Scheme, Tenants Purchase Scheme, Housing Authority rental estates), village houses (since 2002) and quarters are excluded (RVD Technical Notes)."
+  - "Sort and filter on the parsed date column, never on the upstream label: the upstream Month is a MM-YYYY string, so a text max() returns 12-2025 instead of 10-2026."
+  - "DATA.GOV.HK Terms and Conditions: free reuse for commercial and non-commercial purposes; name the RVD and DATA.GOV.HK as the source and acknowledge the HKSAR Government as owner of the intellectual property rights."
+  - "Overlap: hdb.resale_flat_prices (Singapore public-housing resale transactions), moi_lvr.sales (Taiwan transaction prices), hmlr.ukhpi, cbs.housing and fhfa house price indices cover other markets; this is the first Hong Kong property source and the official private-market series used by the HKMA and the HKSAR Government."
+  validations:
+  - id: odd.rvd_hk.latest.domestic_price_index
+    description: Compare the All Classes price index at the 1997 peak, the 2003 trough and December 2025 through a direct read_csv + UNPIVOT and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT CAST(strptime(Month, '%m-%Y') AS DATE) AS period_month,
+             CASE series WHEN 'All Classes' THEN 'All' ELSE regexp_replace(series, '^Class(es)? ', '') END AS class,
+             TRY_CAST(val AS DOUBLE) AS price_index
+      FROM (UNPIVOT (SELECT COLUMNS(lambda c: NOT ends_with(c, ' - Remarks'))
+                     FROM read_csv('https://www.rvd.gov.hk/datagovhk/1.4M.csv', skip = 1, header = true, all_varchar = true))
+            ON COLUMNS(* EXCLUDE (Month)) INTO NAME series VALUE val)
+      WHERE period_month IN (DATE '1997-10-01', DATE '2003-07-01', DATE '2025-12-01') AND class = 'All'
+      ORDER BY period_month
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period_month, class, price_index
+      FROM odd.rvd_hk.latest.domestic_price_index
+      WHERE period_month IN (DATE '1997-10-01', DATE '2003-07-01', DATE '2025-12-01') AND class = 'All'
+      ORDER BY period_month
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - period_month
+    limit: 3
+- id: domestic_rental_index
+  ref: odd.rvd_hk.latest.domestic_rental_index
+  rows_estimate: 3248
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "Hong Kong private domestic rental index (1999 = 100), territory-wide, monthly from January 1993 (RVD table 1.3, file 1.3M.csv). One row is one month x class (A, B, C, D, E, the composites 'A, B & C' and 'D & E', and 'All') with the index value. 406 months x 8 series = 3,248 rows to October 2026."
+  columns_hint:
+    period_month: First day of the month as DATE (1993-01-01 onward).
+    class: "'A' (< 40 m2), 'B' (40-69.9 m2), 'C' (70-99.9 m2), 'D' (100-159.9 m2), 'E' (>= 160 m2), the composites 'A, B & C' (< 100 m2) and 'D & E' (>= 100 m2), or 'All' (All Classes). Territory-wide, no region split."
+    rental_index: "Rental index, 1999 = 100 (DOUBLE). Quality-adjusted via rent / rateable value, unlike the average rents."
+    remarks: "RVD remark flag as published: NULL, 'P' (provisional, revised in later releases), 'Z' (fewer than 20 transactions; printed in brackets in the RVD XLS) or 'PZ' (both)."
+    provisional: "TRUE when remarks contains P (provisional figure; the latest 1-3 months are revised in place)."
+    few_transactions: "TRUE when remarks contains Z (based on fewer than 20 transactions; use with caution)."
+  ask_for:
+  - month or date range
+  - class (A-E, 'A, B & C', 'D & E' or 'All')
+  - whether provisional figures should be excluded
+  warnings:
+  - "For the headline territory-wide index filter class = 'All'. RVD notes the rental indices tend to understate market changes because concessions such as rent-free periods are not adjusted for."
+  - "Index base 1999 = 100. The quarterly index back to Q4 1979 is the separate domestic_rental_index_quarterly table."
+  - "Smoke sample (2026-12-21): December 2025 All Classes 200.5, Class A 219.8, Class E 141.7."
+  - "The CSVs on www.rvd.gov.hk/datagovhk/ are overwritten in place every month (about the 26th, with figures up to the previous month); no history is kept, so cite the access date. The latest 1-3 months carry the P (provisional) flag and are revised in later releases; filter `NOT provisional` for stable figures."
+  - "Private domestic only: units are classed by saleable area (Class A < 40 m2 ... Class E >= 160 m2). Public housing (Home Ownership Scheme, Tenants Purchase Scheme, Housing Authority rental estates), village houses (since 2002) and quarters are excluded (RVD Technical Notes)."
+  - "Sort and filter on the parsed date column, never on the upstream label: the upstream Month is a MM-YYYY string, so a text max() returns 12-2025 instead of 10-2026."
+  - "DATA.GOV.HK Terms and Conditions: free reuse for commercial and non-commercial purposes; name the RVD and DATA.GOV.HK as the source and acknowledge the HKSAR Government as owner of the intellectual property rights."
+  - "Overlap: hdb.resale_flat_prices (Singapore public-housing resale transactions), moi_lvr.sales (Taiwan transaction prices), hmlr.ukhpi, cbs.housing and fhfa house price indices cover other markets; this is the first Hong Kong property source and the official private-market series used by the HKMA and the HKSAR Government."
+  validations:
+  - id: odd.rvd_hk.latest.domestic_rental_index
+    description: Compare all eight class rental index values for December 2025 through a direct read_csv + UNPIVOT and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT CAST(strptime(Month, '%m-%Y') AS DATE) AS period_month,
+             CASE series WHEN 'All Classes' THEN 'All' ELSE regexp_replace(series, '^Class(es)? ', '') END AS class,
+             TRY_CAST(val AS DOUBLE) AS rental_index
+      FROM (UNPIVOT (SELECT COLUMNS(lambda c: NOT ends_with(c, ' - Remarks'))
+                     FROM read_csv('https://www.rvd.gov.hk/datagovhk/1.3M.csv', skip = 1, header = true, all_varchar = true))
+            ON COLUMNS(* EXCLUDE (Month)) INTO NAME series VALUE val)
+      WHERE period_month = DATE '2025-12-01'
+      ORDER BY class
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period_month, class, rental_index
+      FROM odd.rvd_hk.latest.domestic_rental_index
+      WHERE period_month = DATE '2025-12-01'
+      ORDER BY class
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - class
+    limit: 8
+- id: domestic_price_index_quarterly
+  ref: odd.rvd_hk.latest.domestic_price_index_quarterly
+  rows_estimate: 1504
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "Hong Kong private domestic price index (1999 = 100), territory-wide, quarterly from Q4 1979 (RVD table 1.4, file 1.4Q.csv). One row is one quarter x class (A, B, C, D, E, 'A, B & C', 'D & E', 'All') with the index value. 188 quarters x 8 series = 1,504 rows to Q3 2026; early quarters are NULL where RVD printed '-' (Class D and E before the 1980s)."
+  columns_hint:
+    period_quarter: "First day of the quarter as DATE (1979-10-01 onward), parsed from the upstream label MM-MM/YYYY such as '10-12/1979'."
+    class: "'A' (< 40 m2), 'B' (40-69.9 m2), 'C' (70-99.9 m2), 'D' (100-159.9 m2), 'E' (>= 160 m2), the composites 'A, B & C' (< 100 m2) and 'D & E' (>= 100 m2), or 'All' (All Classes). Territory-wide, no region split."
+    price_index: "Price index, 1999 = 100 (DOUBLE); the simple average of the three monthly indices from 1993. NULL where RVD printed '-'."
+    remarks: "RVD remark flag as published: NULL, 'P' (provisional, revised in later releases), 'Z' (fewer than 20 transactions; printed in brackets in the RVD XLS) or 'PZ' (both)."
+    provisional: "TRUE when remarks contains P (provisional figure; the latest 1-3 months are revised in place)."
+    few_transactions: "TRUE when remarks contains Z (based on fewer than 20 transactions; use with caution)."
+  ask_for:
+  - quarter or date range
+  - class (A-E, 'A, B & C', 'D & E' or 'All')
+  warnings:
+  - "Use this table for history before 1993; from 1993 the monthly domestic_price_index has the same series at monthly grain."
+  - "151 rows are NULL ('-'): the D, E and 'A, B & C' series start later than Q4 1979."
+  - "Smoke sample (2026-12-21): Q4 1979 Class A 17.2, All 16.5, Class E NULL; Q4 2025 Class A 317.2, All 297.7, Class E 267.5."
+  - "The CSVs on www.rvd.gov.hk/datagovhk/ are overwritten in place every month (about the 26th, with figures up to the previous month); no history is kept, so cite the access date. The latest 1-3 months carry the P (provisional) flag and are revised in later releases; filter `NOT provisional` for stable figures."
+  - "Private domestic only: units are classed by saleable area (Class A < 40 m2 ... Class E >= 160 m2). Public housing (Home Ownership Scheme, Tenants Purchase Scheme, Housing Authority rental estates), village houses (since 2002) and quarters are excluded (RVD Technical Notes)."
+  - "Sort and filter on the parsed date column, never on the upstream label: the upstream Month is a MM-YYYY string, so a text max() returns 12-2025 instead of 10-2026."
+  - "DATA.GOV.HK Terms and Conditions: free reuse for commercial and non-commercial purposes; name the RVD and DATA.GOV.HK as the source and acknowledge the HKSAR Government as owner of the intellectual property rights."
+  - "Overlap: hdb.resale_flat_prices (Singapore public-housing resale transactions), moi_lvr.sales (Taiwan transaction prices), hmlr.ukhpi, cbs.housing and fhfa house price indices cover other markets; this is the first Hong Kong property source and the official private-market series used by the HKMA and the HKSAR Government."
+  validations:
+  - id: odd.rvd_hk.latest.domestic_price_index_quarterly
+    description: Compare Class A, Class E and All Classes price indices for Q4 1979 (first quarter, Class E NULL) and Q4 2025 through a direct read_csv + UNPIVOT and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT CAST(strptime(split_part(Quarter, '-', 1) || '-' || split_part(Quarter, '/', 2), '%m-%Y') AS DATE) AS period_quarter,
+             CASE series WHEN 'All Classes' THEN 'All' ELSE regexp_replace(series, '^Class(es)? ', '') END AS class,
+             TRY_CAST(val AS DOUBLE) AS price_index
+      FROM (UNPIVOT (SELECT COLUMNS(lambda c: NOT ends_with(c, ' - Remarks'))
+                     FROM read_csv('https://www.rvd.gov.hk/datagovhk/1.4Q.csv', skip = 1, header = true, all_varchar = true))
+            ON COLUMNS(* EXCLUDE (Quarter)) INTO NAME series VALUE val)
+      WHERE period_quarter IN (DATE '1979-10-01', DATE '2025-10-01') AND class IN ('A', 'E', 'All')
+      ORDER BY period_quarter, class
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period_quarter, class, price_index
+      FROM odd.rvd_hk.latest.domestic_price_index_quarterly
+      WHERE period_quarter IN (DATE '1979-10-01', DATE '2025-10-01') AND class IN ('A', 'E', 'All')
+      ORDER BY period_quarter, class
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - period_quarter
+    - class
+    limit: 6
+- id: domestic_rental_index_quarterly
+  ref: odd.rvd_hk.latest.domestic_rental_index_quarterly
+  rows_estimate: 1504
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "Hong Kong private domestic rental index (1999 = 100), territory-wide, quarterly from Q4 1979 (RVD table 1.3, file 1.3Q.csv). One row is one quarter x class (A, B, C, D, E, 'A, B & C', 'D & E', 'All') with the index value. 188 quarters x 8 series = 1,504 rows to Q3 2026; early quarters are NULL where RVD printed '-'."
+  columns_hint:
+    period_quarter: "First day of the quarter as DATE (1979-10-01 onward), parsed from the upstream label MM-MM/YYYY such as '10-12/1979'."
+    class: "'A' (< 40 m2), 'B' (40-69.9 m2), 'C' (70-99.9 m2), 'D' (100-159.9 m2), 'E' (>= 160 m2), the composites 'A, B & C' (< 100 m2) and 'D & E' (>= 100 m2), or 'All' (All Classes). Territory-wide, no region split."
+    rental_index: "Rental index, 1999 = 100 (DOUBLE); the simple average of the three monthly indices from 1993. NULL where RVD printed '-'."
+    remarks: "RVD remark flag as published: NULL, 'P' (provisional, revised in later releases), 'Z' (fewer than 20 transactions; printed in brackets in the RVD XLS) or 'PZ' (both)."
+    provisional: "TRUE when remarks contains P (provisional figure; the latest 1-3 months are revised in place)."
+    few_transactions: "TRUE when remarks contains Z (based on fewer than 20 transactions; use with caution)."
+  ask_for:
+  - quarter or date range
+  - class (A-E, 'A, B & C', 'D & E' or 'All')
+  warnings:
+  - "Use this table for history before 1993; from 1993 the monthly domestic_rental_index has the same series at monthly grain."
+  - "The composite series ('A, B & C', 'D & E', 'All') are NULL ('-') in the first quarters."
+  - "Smoke sample (2026-12-21): Q4 1979 Class A 25.6, Class E 26.7 (Z), All NULL; Q4 2025 Class A 219.8, All 200.3, Class E 140.4."
+  - "The CSVs on www.rvd.gov.hk/datagovhk/ are overwritten in place every month (about the 26th, with figures up to the previous month); no history is kept, so cite the access date. The latest 1-3 months carry the P (provisional) flag and are revised in later releases; filter `NOT provisional` for stable figures."
+  - "Private domestic only: units are classed by saleable area (Class A < 40 m2 ... Class E >= 160 m2). Public housing (Home Ownership Scheme, Tenants Purchase Scheme, Housing Authority rental estates), village houses (since 2002) and quarters are excluded (RVD Technical Notes)."
+  - "Sort and filter on the parsed date column, never on the upstream label: the upstream Month is a MM-YYYY string, so a text max() returns 12-2025 instead of 10-2026."
+  - "DATA.GOV.HK Terms and Conditions: free reuse for commercial and non-commercial purposes; name the RVD and DATA.GOV.HK as the source and acknowledge the HKSAR Government as owner of the intellectual property rights."
+  - "Overlap: hdb.resale_flat_prices (Singapore public-housing resale transactions), moi_lvr.sales (Taiwan transaction prices), hmlr.ukhpi, cbs.housing and fhfa house price indices cover other markets; this is the first Hong Kong property source and the official private-market series used by the HKMA and the HKSAR Government."
+  validations:
+  - id: odd.rvd_hk.latest.domestic_rental_index_quarterly
+    description: Compare Class A, Class E and All Classes rental indices for Q4 1979 (All Classes NULL) and Q4 2025 through a direct read_csv + UNPIVOT and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT CAST(strptime(split_part(Quarter, '-', 1) || '-' || split_part(Quarter, '/', 2), '%m-%Y') AS DATE) AS period_quarter,
+             CASE series WHEN 'All Classes' THEN 'All' ELSE regexp_replace(series, '^Class(es)? ', '') END AS class,
+             TRY_CAST(val AS DOUBLE) AS rental_index
+      FROM (UNPIVOT (SELECT COLUMNS(lambda c: NOT ends_with(c, ' - Remarks'))
+                     FROM read_csv('https://www.rvd.gov.hk/datagovhk/1.3Q.csv', skip = 1, header = true, all_varchar = true))
+            ON COLUMNS(* EXCLUDE (Quarter)) INTO NAME series VALUE val)
+      WHERE period_quarter IN (DATE '1979-10-01', DATE '2025-10-01') AND class IN ('A', 'E', 'All')
+      ORDER BY period_quarter, class
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period_quarter, class, rental_index
+      FROM odd.rvd_hk.latest.domestic_rental_index_quarterly
+      WHERE period_quarter IN (DATE '1979-10-01', DATE '2025-10-01') AND class IN ('A', 'E', 'All')
+      ORDER BY period_quarter, class
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - period_quarter
+    - class
+    limit: 6
+- id: domestic_sales
+  ref: odd.rvd_hk.latest.domestic_sales
+  rows_estimate: 298
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "Hong Kong domestic primary and secondary sales, monthly from January 2002 (RVD table 7.3, file 7.3.csv; figures from the Land Registry). One row is one month with the number of sale and purchase agreements and their total consideration in HK$ million, split into primary (sold by developers) and secondary (all other sellers) sales. 298 rows to October 2026."
+  columns_hint:
+    period_month: First day of the month as DATE (2002-01-01 onward).
+    primary_sales: Number of primary (developer) sale and purchase agreements registered in the month (INTEGER).
+    primary_consideration_hkd_million: Total consideration of primary sales in HK$ million (INTEGER, nominal).
+    secondary_sales: Number of secondary sale and purchase agreements (sellers other than developers) (INTEGER).
+    secondary_consideration_hkd_million: Total consideration of secondary sales in HK$ million (INTEGER, nominal).
+  ask_for:
+  - month or date range
+  - primary, secondary or both
+  - number of agreements or consideration (HK$ million)
+  warnings:
+  - "Consideration is in millions of Hong Kong dollars (HK$ million), nominal; values are rounded, so primary + secondary may not add up to the RVD/Land Registry total domestic sales table."
+  - "Counts are Land Registry sale and purchase agreements for domestic property, including units not covered by the private domestic price statistics; they are volumes, not prices. This table has no remark flags."
+  - "Smoke sample (2026-12-21): 2025 had 20,540 primary and 42,292 secondary agreements; December 2025 primary 1,739 agreements / HK$20,098 million, secondary 4,144 / HK$31,129 million."
+  - "The CSV is overwritten in place every month; cite the access date."
+  - "DATA.GOV.HK Terms and Conditions: free reuse for commercial and non-commercial purposes; name the RVD and DATA.GOV.HK as the source and acknowledge the HKSAR Government as owner of the intellectual property rights."
+  validations:
+  - id: odd.rvd_hk.latest.domestic_sales
+    description: Compare the twelve months of 2025 primary and secondary sales through a direct read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT CAST(strptime(Month, '%m-%Y') AS DATE) AS period_month,
+             TRY_CAST("Primary Sales Number" AS INTEGER) AS primary_sales,
+             TRY_CAST("Primary Sales Consideration" AS INTEGER) AS primary_consideration_hkd_million,
+             TRY_CAST("Secondary Sales Number" AS INTEGER) AS secondary_sales,
+             TRY_CAST("Secondary Sales Consideration" AS INTEGER) AS secondary_consideration_hkd_million
+      FROM read_csv('https://www.rvd.gov.hk/datagovhk/7.3.csv', skip = 1, header = true, all_varchar = true)
+      WHERE period_month BETWEEN DATE '2025-01-01' AND DATE '2025-12-01'
+      ORDER BY period_month
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period_month, primary_sales, primary_consideration_hkd_million, secondary_sales, secondary_consideration_hkd_million
+      FROM odd.rvd_hk.latest.domestic_sales
+      WHERE period_month BETWEEN DATE '2025-01-01' AND DATE '2025-12-01'
+      ORDER BY period_month
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - period_month
+    limit: 12
+release:
+  latest:
+    method: static-monthly-regenerated-csv
+    url: https://www.rvd.gov.hk/en/publications/property_market_statistics.html
+discovery:
+  namespace: odd.rvd_hk.latest
+  # Keyless CSVs on www.rvd.gov.hk/datagovhk/, overwritten in place monthly.
+  # Each file has a title line (skip = 1), then a wide header: the period
+  # (Month MM-YYYY or Quarter MM-MM/YYYY) and one value column per series,
+  # each followed by a '<series> - Remarks' flag column. The source-controlled
+  # SQL reader unpivots every non-period column, pairs each value with its
+  # remark by series name and parses the period, so new months need no
+  # registry change. all_varchar keeps the '-' (no transaction) cells readable;
+  # TRY_CAST turns them into NULL.
+  discover_sql: |
+    SELECT 'domestic_avg_prices' AS name,
+           'sql' AS reader,
+           'SELECT CAST(strptime(Month, ''%m-%Y'') AS DATE) AS period_month,
+                       regexp_extract(series, ''^Class ([A-E]) '', 1) AS class,
+                       regexp_extract(series, ''^Class [A-E] (.+)$'', 1) AS region,
+                       TRY_CAST(max(val) FILTER (WHERE NOT is_remark) AS INTEGER) AS avg_price_hkd_per_m2,
+                       max(val) FILTER (WHERE is_remark) AS remarks,
+                       coalesce(contains(max(val) FILTER (WHERE is_remark), ''P''), false) AS provisional,
+                       coalesce(contains(max(val) FILTER (WHERE is_remark), ''Z''), false) AS few_transactions
+                FROM (SELECT Month, replace(col, '' - Remarks'', '''') AS series, ends_with(col, '' - Remarks'') AS is_remark, val
+                      FROM (UNPIVOT (SELECT * FROM read_csv(''https://www.rvd.gov.hk/datagovhk/1.2M.csv'', skip = 1, header = true, all_varchar = true))
+                            ON COLUMNS(* EXCLUDE (Month)) INTO NAME col VALUE val))
+                GROUP BY ALL' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'domestic_avg_rents' AS name,
+           'sql' AS reader,
+           'SELECT CAST(strptime(Month, ''%m-%Y'') AS DATE) AS period_month,
+                       regexp_extract(series, ''^Class ([A-E]) '', 1) AS class,
+                       regexp_extract(series, ''^Class [A-E] (.+)$'', 1) AS region,
+                       TRY_CAST(max(val) FILTER (WHERE NOT is_remark) AS INTEGER) AS avg_rent_hkd_per_m2_month,
+                       max(val) FILTER (WHERE is_remark) AS remarks,
+                       coalesce(contains(max(val) FILTER (WHERE is_remark), ''P''), false) AS provisional,
+                       coalesce(contains(max(val) FILTER (WHERE is_remark), ''Z''), false) AS few_transactions
+                FROM (SELECT Month, replace(col, '' - Remarks'', '''') AS series, ends_with(col, '' - Remarks'') AS is_remark, val
+                      FROM (UNPIVOT (SELECT * FROM read_csv(''https://www.rvd.gov.hk/datagovhk/1.1M.csv'', skip = 1, header = true, all_varchar = true))
+                            ON COLUMNS(* EXCLUDE (Month)) INTO NAME col VALUE val))
+                GROUP BY ALL' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'domestic_price_index' AS name,
+           'sql' AS reader,
+           'SELECT CAST(strptime(Month, ''%m-%Y'') AS DATE) AS period_month,
+                       CASE series WHEN ''All Classes'' THEN ''All'' ELSE regexp_replace(series, ''^Class(es)? '', '''') END AS class,
+                       TRY_CAST(max(val) FILTER (WHERE NOT is_remark) AS DOUBLE) AS price_index,
+                       max(val) FILTER (WHERE is_remark) AS remarks,
+                       coalesce(contains(max(val) FILTER (WHERE is_remark), ''P''), false) AS provisional,
+                       coalesce(contains(max(val) FILTER (WHERE is_remark), ''Z''), false) AS few_transactions
+                FROM (SELECT Month, replace(col, '' - Remarks'', '''') AS series, ends_with(col, '' - Remarks'') AS is_remark, val
+                      FROM (UNPIVOT (SELECT * FROM read_csv(''https://www.rvd.gov.hk/datagovhk/1.4M.csv'', skip = 1, header = true, all_varchar = true))
+                            ON COLUMNS(* EXCLUDE (Month)) INTO NAME col VALUE val))
+                GROUP BY ALL' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'domestic_rental_index' AS name,
+           'sql' AS reader,
+           'SELECT CAST(strptime(Month, ''%m-%Y'') AS DATE) AS period_month,
+                       CASE series WHEN ''All Classes'' THEN ''All'' ELSE regexp_replace(series, ''^Class(es)? '', '''') END AS class,
+                       TRY_CAST(max(val) FILTER (WHERE NOT is_remark) AS DOUBLE) AS rental_index,
+                       max(val) FILTER (WHERE is_remark) AS remarks,
+                       coalesce(contains(max(val) FILTER (WHERE is_remark), ''P''), false) AS provisional,
+                       coalesce(contains(max(val) FILTER (WHERE is_remark), ''Z''), false) AS few_transactions
+                FROM (SELECT Month, replace(col, '' - Remarks'', '''') AS series, ends_with(col, '' - Remarks'') AS is_remark, val
+                      FROM (UNPIVOT (SELECT * FROM read_csv(''https://www.rvd.gov.hk/datagovhk/1.3M.csv'', skip = 1, header = true, all_varchar = true))
+                            ON COLUMNS(* EXCLUDE (Month)) INTO NAME col VALUE val))
+                GROUP BY ALL' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'domestic_price_index_quarterly' AS name,
+           'sql' AS reader,
+           'SELECT CAST(strptime(split_part(Quarter, ''-'', 1) || ''-'' || split_part(Quarter, ''/'', 2), ''%m-%Y'') AS DATE) AS period_quarter,
+                       CASE series WHEN ''All Classes'' THEN ''All'' ELSE regexp_replace(series, ''^Class(es)? '', '''') END AS class,
+                       TRY_CAST(max(val) FILTER (WHERE NOT is_remark) AS DOUBLE) AS price_index,
+                       max(val) FILTER (WHERE is_remark) AS remarks,
+                       coalesce(contains(max(val) FILTER (WHERE is_remark), ''P''), false) AS provisional,
+                       coalesce(contains(max(val) FILTER (WHERE is_remark), ''Z''), false) AS few_transactions
+                FROM (SELECT Quarter, replace(col, '' - Remarks'', '''') AS series, ends_with(col, '' - Remarks'') AS is_remark, val
+                      FROM (UNPIVOT (SELECT * FROM read_csv(''https://www.rvd.gov.hk/datagovhk/1.4Q.csv'', skip = 1, header = true, all_varchar = true))
+                            ON COLUMNS(* EXCLUDE (Quarter)) INTO NAME col VALUE val))
+                GROUP BY ALL' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'domestic_rental_index_quarterly' AS name,
+           'sql' AS reader,
+           'SELECT CAST(strptime(split_part(Quarter, ''-'', 1) || ''-'' || split_part(Quarter, ''/'', 2), ''%m-%Y'') AS DATE) AS period_quarter,
+                       CASE series WHEN ''All Classes'' THEN ''All'' ELSE regexp_replace(series, ''^Class(es)? '', '''') END AS class,
+                       TRY_CAST(max(val) FILTER (WHERE NOT is_remark) AS DOUBLE) AS rental_index,
+                       max(val) FILTER (WHERE is_remark) AS remarks,
+                       coalesce(contains(max(val) FILTER (WHERE is_remark), ''P''), false) AS provisional,
+                       coalesce(contains(max(val) FILTER (WHERE is_remark), ''Z''), false) AS few_transactions
+                FROM (SELECT Quarter, replace(col, '' - Remarks'', '''') AS series, ends_with(col, '' - Remarks'') AS is_remark, val
+                      FROM (UNPIVOT (SELECT * FROM read_csv(''https://www.rvd.gov.hk/datagovhk/1.3Q.csv'', skip = 1, header = true, all_varchar = true))
+                            ON COLUMNS(* EXCLUDE (Quarter)) INTO NAME col VALUE val))
+                GROUP BY ALL' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'domestic_sales' AS name,
+           'sql' AS reader,
+           'SELECT CAST(strptime(Month, ''%m-%Y'') AS DATE) AS period_month,
+                       TRY_CAST("Primary Sales Number" AS INTEGER) AS primary_sales,
+                       TRY_CAST("Primary Sales Consideration" AS INTEGER) AS primary_consideration_hkd_million,
+                       TRY_CAST("Secondary Sales Number" AS INTEGER) AS secondary_sales,
+                       TRY_CAST("Secondary Sales Consideration" AS INTEGER) AS secondary_consideration_hkd_million
+                FROM read_csv(''https://www.rvd.gov.hk/datagovhk/7.3.csv'', skip = 1, header = true, all_varchar = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
