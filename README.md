@@ -149,6 +149,20 @@ Table namespaces today, each discovered from the source at first use. The replac
 | `odd.noaa.latest` | `ghcn_daily`, `storm_events_details`, `storm_events_fatalities`, `storm_events_locations` | `read_csv` | `noaa_ghcn_year`, `noaa_storm_events_year` |
 | `odd.wri.latest` | `global_power_plants` | `read_csv` | `wri_global_power_plants_release` |
 
+Parameterized API facades read the WHERE clause instead of a fixed file. The scan receives DuckDB's pushed-down constant filters on `series_id` (`=`, `IN`) and on the time column (`=`, `<`, `<=`, `>`, `>=`, `BETWEEN`), turns them into one bounded API request, and DuckDB re-applies every filter to the returned rows. A query without a constant `series_id` filter is refused instead of fetching the world:
+
+| table | reader | pushed filters | key |
+| --- | --- | --- | --- |
+| `odd.bls.latest.series` | `open_data_bls_series` | `series_id` (≤25 ids, 50 keyed), `year` (≤10 year span, 20 keyed) | optional `odd_bls_api_key` / `BLS_API_KEY` |
+| `odd.fred.latest.series` | `open_data_fred_series` | `series_id` (≤10 ids, one request each), `date` | required `odd_fred_api_key` / `FRED_API_KEY` |
+
+```sql
+SELECT series_id, year, period, value
+FROM odd.bls.latest.series
+WHERE series_id IN ('CES0000000001', 'LNS14000000') AND year >= 2025
+ORDER BY series_id, year, period;
+```
+
 ### Registry validation pairs
 
 The registry contract uses proof instead of brochure metadata. The old registry shape required descriptive fields such as `description` and `homepage`; those are now optional. The required source fields are the smaller legal/execution core: `id`, `name`, `status`, `source_type`, `authority`, `license_url`, `attribution`, and `duckdb`.

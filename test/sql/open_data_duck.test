@@ -626,3 +626,99 @@ statement error
 SELECT * FROM open_data_pxweb_v1_post('https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/2L/IMT/FOB/0022L4DXVD4.px', '[1, 2]');
 ----
 query_json must be a JSON object
+
+# Parameterized series scans (issue #1044): the WHERE clause is the request.
+# Everything below fails before any network call, so it runs offline.
+statement error
+SELECT * FROM open_data_bls_series('https://example.com/not-bls');
+----
+only accepts the BLS Public Data API v2 timeseries URL
+
+statement error
+SELECT * FROM open_data_fred_series('https://example.com/not-fred');
+----
+only accepts the FRED series observations URL
+
+# No series_id filter: refuse instead of fetching everything.
+statement error
+SELECT * FROM open_data_bls_series('https://api.bls.gov/publicAPI/v2/timeseries/data/');
+----
+needs a constant series_id filter
+
+# OR on series_id is not an AND tree of constants, so it is not pushed down.
+statement error
+SELECT * FROM open_data_bls_series('https://api.bls.gov/publicAPI/v2/timeseries/data/')
+WHERE series_id = 'LNS14000000' OR series_id = 'CES0000000001';
+----
+needs a constant series_id filter
+
+statement error
+SELECT * FROM open_data_bls_series('https://api.bls.gov/publicAPI/v2/timeseries/data/')
+WHERE series_id = 'abc def; drop';
+----
+rejected series id 'abc def; drop'
+
+# Unkeyed BLS limit is 10 years per query; reject up front rather than truncate.
+statement error
+SELECT * FROM open_data_bls_series('https://api.bls.gov/publicAPI/v2/timeseries/data/')
+WHERE series_id = 'LNS14000000' AND year BETWEEN 2000 AND 2026;
+----
+spans 27 years but the BLS API returns at most 10 per query
+
+# A contradictory year range is folded to an empty result by the optimizer
+# before the scan runs, so no request is made.
+query I
+SELECT count(*) FROM open_data_bls_series('https://api.bls.gov/publicAPI/v2/timeseries/data/')
+WHERE series_id = 'LNS14000000' AND year > 2026 AND year < 2020;
+----
+0
+
+# FRED without a key: the facade-level setup error, not an HTTP 400 from the API.
+statement error
+SELECT * FROM open_data_fred_series('https://api.stlouisfed.org/fred/series/observations?file_type=json&api_key={api_key}')
+WHERE series_id = 'UNRATE';
+----
+requires a FRED API key
+
+statement error
+SELECT * FROM open_data_fred_series('https://api.stlouisfed.org/fred/series/observations?file_type=json&api_key=dummy')
+WHERE series_id IN ('A','B','C','D','E','F','G','H','I','J','K');
+----
+at most 10 series ids per query
+
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM open_data_bls_series('https://api.bls.gov/publicAPI/v2/timeseries/data/'));
+----
+series_id	VARCHAR
+year	INTEGER
+period	VARCHAR
+period_name	VARCHAR
+value	DOUBLE
+footnotes	VARCHAR
+latest	BOOLEAN
+
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM open_data_fred_series('https://api.stlouisfed.org/fred/series/observations?file_type=json&api_key=dummy'));
+----
+series_id	VARCHAR
+date	DATE
+value	DOUBLE
+realtime_start	DATE
+realtime_end	DATE
+
+# The facades are listed in odd.tables; the keyed FRED one shows auth metadata without hiding the table.
+query TTT
+SELECT reader, CAST(auth_required AS VARCHAR), auth_status
+FROM odd.tables
+WHERE table_reference = 'odd.bls.latest.series';
+----
+open_data_bls_series	false	available
+
+query I
+SELECT count(*) = 1
+FROM odd.tables
+WHERE table_reference = 'odd.fred.latest.series' AND auth_required AND auth_status = 'missing_key';
+----
+true
