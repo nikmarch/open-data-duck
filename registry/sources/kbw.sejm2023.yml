@@ -1,0 +1,148 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: kbw.sejm2023
+name: Poland Sejm election 2023 official results (PKW / KBW) - list votes and full voting protocol for all 31,497 polling precincts with gmina TERYT codes, plus the 6,333-candidate register with personal votes and seats; keyless ZIP CSV via httpfs + community zipfs, CC0 1.0
+status: candidate
+source_type: other
+authority: Krajowe Biuro Wyborcze (KBW, National Electoral Office), the executive office of Państwowa Komisja Wyborcza (PKW, National Electoral Commission of Poland) - the body that certifies Polish election results under the Electoral Code (Kodeks wyborczy); these are the official precinct protocols behind the PKW announcement of 17 October 2023, also registered by KBW on dane.gov.pl (dataset 4582)
+license_url: https://dane.gov.pl/pl/dataset/4582
+attribution: 'Source: Państwowa Komisja Wyborcza / Krajowe Biuro Wyborcze, Dane Wyborcze - Wybory do Sejmu RP 2023, CC0 1.0, https://danewyborcze.kbw.gov.pl'
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: precinct_list_votes
+  ref: odd.kbw.sejm2023.precinct_list_votes
+  rows_estimate: 31497
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: Sejm election of 15 October 2023, member wyniki_gl_na_listy_po_obwodach_sejm_utf8.csv of the KBW results ZIP. One row is one polling precinct (obwodowa komisja wyborcza) with its full Sejm voting protocol (eligible voters, ballots issued, postal packages and return envelopes, invalid ballots and invalid-vote reasons, valid votes) and the valid votes for each of the 12 committee lists as one wide BIGINT column per committee. 31,497 precincts in 41 electoral districts and 2,494 gminas, including 416 abroad and 8 on ships.
+  columns_hint:
+    Nr komisji: Precinct number (BIGINT); unique only within a gmina, so key precincts on "TERYT Gminy" + "Nr komisji".
+    Siedziba: Precinct seat (polling-station name and address).
+    TERYT Gminy: "Gmina TERYT code (BIGINT, 6 digits without the leading zero, for example 126101 = Kraków; Warsaw is split into its city districts 146502-146519); NULL for the 424 abroad and ship precincts."
+    Gmina: Gmina (municipality) name.
+    Powiat: Powiat (county) name.
+    Województwo: Województwo (voivodeship) name.
+    Nr okręgu: Sejm electoral district 1-41 (BIGINT).
+    Liczba wyborców uprawnionych do głosowania: Eligible voters.
+    Liczba kart wyjętych z urny: Ballots taken out of the ballot box.
+    Liczba kart ważnych: Valid ballots.
+    Liczba głosów nieważnych: Invalid votes; the three "W tym z powodu ..." columns split it by reason.
+    Liczba głosów ważnych oddanych łącznie na wszystkie listy kandydatów: Valid votes for all lists together.
+    KOMITET WYBORCZY PRAWO I SPRAWIEDLIWOŚĆ: Valid votes for the PiS list. Every committee has its own column named by its full official name, e.g. "KOALICYJNY KOMITET WYBORCZY KOALICJA OBYWATELSKA PO .N IPL ZIELONI"; NULL where the committee had no list in the precinct's district.
+  ask_for:
+  - gmina (TERYT code or name), powiat, województwo, or Sejm district number (Nr okręgu)
+  - which committee(s), by their full column name
+  - whether to aggregate precincts to gmina, district or national level
+  warnings:
+  - Column names are long Polish strings with spaces, diacritics and typographic quotes („X”); always double-quote them and copy them exactly.
+  - Committee results are wide columns, one per committee; use UNPIVOT COLUMNS('^KO(MITET|ALICYJNY)') for a long table.
+  - Abroad (416) and ship (8) precincts have NULL TERYT Gminy and are all counted in district 19 (Warszawa).
+  - Warsaw appears as its 18 city districts (dzielnice), not as one gmina.
+  - "Read cost: the facade streams a 1.8 MB ZIP (7.2 MB CSV member) through community zipfs on every query, about 4 s. zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  - 'Smoke sample (2026-12-21): 31,497 rows, 44 columns; eligible 29,532,271; valid votes 21,596,382; list votes PiS 7,640,753, KO 6,629,356, Trzecia Droga 3,110,630, Nowa Lewica 1,858,999, Konfederacja 1,547,293. The PKW announcement of 17 October 2023 differs by under 0.01% (e.g. PiS 7,640,854); the cause is not documented, so do not expect exact equality with the announcement.'
+  - Overlap - europarl.elections has Poland only at national level for European Parliament elections; csu.volby_ps (Czechia), bundeswahlleiterin.btw25 (Germany) and kiesraad.tweede_kamer (Netherlands) are the other national precinct-level sources. This is the only Polish national-election source.
+  validations:
+  - id: odd.kbw.sejm2023.precinct_list_votes
+    description: Compare the first five Kraków precincts (eligible voters and PiS list votes) through a direct zipfs read_csv and the ODD facade.
+    release: sejm2023
+    source_release: '2023-10-17'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT "Nr komisji", "TERYT Gminy", "Liczba wyborców uprawnionych do głosowania", "KOMITET WYBORCZY PRAWO I SPRAWIEDLIWOŚĆ"
+      FROM read_csv('zip://https://danewyborcze.kbw.gov.pl/dane/2023/sejmsenat/wyniki_gl_na_listy_po_obwodach_sejm_csv.zip/wyniki_gl_na_listy_po_obwodach_sejm_utf8.csv',
+                    delim = ';', header = true)
+      WHERE "TERYT Gminy" = 126101
+      ORDER BY "Nr komisji"
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "Nr komisji", "TERYT Gminy", "Liczba wyborców uprawnionych do głosowania", "KOMITET WYBORCZY PRAWO I SPRAWIEDLIWOŚĆ"
+      FROM odd.kbw.sejm2023.precinct_list_votes
+      WHERE "TERYT Gminy" = 126101
+      ORDER BY "Nr komisji"
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - '"Nr komisji"'
+    limit: 5
+- id: candidates
+  ref: odd.kbw.sejm2023.candidates
+  rows_estimate: 6333
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: Sejm election of 15 October 2023, member kandydaci_sejm_utf8.csv of the KBW candidate ZIP. One row is one registered Sejm candidate (6,333 rows) with district, list number and position, name, committee, sex, declared occupation and residence (with TERYT), party membership, personal votes, share of the list and district vote, and whether a seat was won (460 seats).
+  columns_hint:
+    Nr okręgu: Sejm electoral district 1-41 (BIGINT).
+    Nr listy: List number on the ballot (BIGINT); a committee keeps the same number in every district.
+    Pozycja na liście: Position on the list (BIGINT).
+    Nazwisko i imiona: Given names followed by the SURNAME in capitals, e.g. 'Donald Franciszek TUSK'.
+    Nazwa komitetu: Full official committee name, matching the committee column names of precinct_list_votes.
+    Płeć: "Sex: 'Kobieta' (female) or 'Mężczyzna' (male)."
+    Zawód: Declared occupation.
+    Miejsce zamieszkania: Declared place of residence.
+    TERYT m. z.: TERYT code of the residence gmina (VARCHAR, zero-padded to 6 digits).
+    Przynależność do partii: "Declared party membership, e.g. 'członek partii politycznej: Prawo i Sprawiedliwość'."
+    Liczba głosów: Personal (preference) votes (BIGINT).
+    Procent głosów oddanych na listę: Share of the list's votes in the district, in percent (DOUBLE; the facade converts the source decimal comma).
+    Procent głosów oddanych w okręgu: Share of all valid votes in the district, in percent (DOUBLE).
+    Czy przyznano mandat: "Seat won: 'Tak' (yes) or 'Nie' (no)."
+  ask_for:
+  - district number (Nr okręgu) or committee name
+  - elected candidates only (Czy przyznano mandat = 'Tak') or all candidates
+  warnings:
+  - Column names and labels are Polish with spaces and diacritics; always double-quote column names.
+  - "The two percent columns are decimal-comma text in the source file; the facade reads them as DOUBLE, while a plain read_csv returns VARCHAR (use decimal_separator = ',')."
+  - Contains names, occupations and residences of public candidates as declared on the official register published by law.
+  - 'Smoke sample (2026-12-21): 6,333 candidates, 460 seats (PiS 194, KO 157, Trzecia Droga 65, Nowa Lewica 26, Konfederacja 18); top personal vote Donald TUSK 538,634 in district 19.'
+  - Per-precinct candidate votes (41 very wide per-district files in wyniki_gl_na_kandydatow_po_obwodach_sejm_csv.zip) and Senate and referendum results are not wired yet.
+  validations:
+  - id: odd.kbw.sejm2023.candidates
+    description: Compare the five candidates with the most personal votes nationally through a direct zipfs read_csv and the ODD facade.
+    release: sejm2023
+    source_release: '2023-10-17'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT "Nr okręgu", "Nr listy", "Pozycja na liście", "Nazwisko i imiona", "Liczba głosów", "Czy przyznano mandat"
+      FROM read_csv('zip://https://danewyborcze.kbw.gov.pl/dane/2023/sejmsenat/kandydaci_sejm_csv.zip/kandydaci_sejm_utf8.csv',
+                    delim = ';', header = true)
+      ORDER BY "Liczba głosów" DESC
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "Nr okręgu", "Nr listy", "Pozycja na liście", "Nazwisko i imiona", "Liczba głosów", "Czy przyznano mandat"
+      FROM odd.kbw.sejm2023.candidates
+      ORDER BY "Liczba głosów" DESC
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - '"Liczba głosów" DESC'
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://danewyborcze.kbw.gov.pl/indexc6e4.html?title=Parlament_2023
+    source_release: '2023-10-17'
+discovery:
+  namespace: odd.kbw.sejm2023
+  # Both members are UTF-8, semicolon-delimited CSVs inside keyless ZIPs read
+  # through community zipfs. Native validation rejects any semicolon in source
+  # SQL, hence delim = chr(59). The candidate percents use a decimal comma, and
+  # decimal_separator/types are not allowed read_csv reader options, so both
+  # tables use the source-controlled SQL reader. Code columns are pinned so
+  # sample inference cannot drift (TERYT m. z. keeps its leading zero).
+  discover_sql: |
+    SELECT 'precinct_list_votes' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_csv(''zip://https://danewyborcze.kbw.gov.pl/dane/2023/sejmsenat/wyniki_gl_na_listy_po_obwodach_sejm_csv.zip/wyniki_gl_na_listy_po_obwodach_sejm_utf8.csv'', delim = chr(59), header = true, types = {''Nr komisji'': ''BIGINT'', ''TERYT Gminy'': ''BIGINT'', ''Nr okręgu'': ''BIGINT''})' AS path
+    UNION ALL
+    SELECT 'candidates',
+           'sql',
+           'SELECT * FROM read_csv(''zip://https://danewyborcze.kbw.gov.pl/dane/2023/sejmsenat/kandydaci_sejm_csv.zip/kandydaci_sejm_utf8.csv'', delim = chr(59), header = true, decimal_separator = '','', types = {''TERYT m. z.'': ''VARCHAR'', ''Procent głosów oddanych na listę'': ''DOUBLE'', ''Procent głosów oddanych w okręgu'': ''DOUBLE''})';
