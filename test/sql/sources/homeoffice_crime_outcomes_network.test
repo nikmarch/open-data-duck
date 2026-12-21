@@ -1,0 +1,60 @@
+# name: test/sql/sources/homeoffice_crime_outcomes_network.test
+# description: homeoffice.crime_outcomes source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Range reads of the 26-44 MB workbooks stall; the facade needs a full download.
+statement ok
+SET force_download = true;
+
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.homeoffice_crime_outcomes.latest.%';
+----
+odd.homeoffice_crime_outcomes.latest.outcomes:sql:fy2025_26
+
+statement ok
+CREATE TEMP TABLE ho_outcomes_2025 AS
+SELECT * FROM odd.homeoffice_crime_outcomes.latest.outcomes;
+
+# 4 quarters x 44 forces x 184 offence codes x 24 outcome types; expired codes have NULL counts.
+query IIIIIII
+SELECT count(*), count(DISTINCT force_name), count(DISTINCT offence_code), count(DISTINCT outcome_type),
+       count(*) FILTER (WHERE offence_code_expired),
+       count(*) FILTER (WHERE offence_code_expired AND outcomes_recorded_in_quarter IS NOT NULL),
+       count(outcomes_closed_in_quarter)
+FROM ho_outcomes_2025;
+----
+777216	44	184	24	168960	0	744832
+
+query TTI
+SELECT force_name, outcome_group, sum(outcomes_recorded_in_quarter) AS outcomes
+FROM ho_outcomes_2025
+WHERE force_name = 'Metropolitan Police' AND offence_subgroup = 'Residential burglary'
+GROUP BY ALL
+ORDER BY outcomes DESC, outcome_group
+LIMIT 3;
+----
+Metropolitan Police	Investigation complete – no suspect identified	26823
+Metropolitan Police	Evidential difficulties (victim does not support action)	2287
+Metropolitan Police	Evidential difficulties (suspect identified; victim supports action)	1375
+
+query TTTT
+SELECT typeof(financial_quarter), typeof(outcome_type), typeof(outcomes_recorded_in_quarter), typeof(offence_code_expired)
+FROM ho_outcomes_2025
+LIMIT 1;
+----
+INTEGER	INTEGER	BIGINT	BOOLEAN
+
+# Partial current year: Q1 only.
+query III
+SELECT count(*), min(financial_quarter), max(financial_quarter)
+FROM odd.homeoffice_crime_outcomes.fy2026_27.outcomes;
+----
+194304	1	1

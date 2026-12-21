@@ -1,0 +1,255 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: dst.statbank.folketing
+name: Statistics Denmark StatBank Folketing (Danish Parliament) election results - party votes, vote totals and invalid-ballot reasons by 99 municipalities for six elections 2007-2026 (FVKOM), the 24 March 2026 fine count by about 1,300 polling districts x 988 result codes including per-candidate personal votes (FV26TOTA), 933 candidates with elected flag (FV26KAND) and turnout since 1971 (FVPCT); keyless StatBank API v1 BULK CSV
+status: candidate
+source_type: other
+authority: Statistics Denmark (Danmarks Statistik) — StatBank Denmark API v1, official compiler of the Folketing election results from the returning officers' fine count (fintælling) under the Folketing Elections Act
+license_url: https://www.dst.dk/en/presse/kildeangivelse
+attribution: 'Source: Statistics Denmark – StatBank.dk/FVKOM, FV26TOTA, FV26KAND, FVPCT (free reuse with source reference, equivalent to CC BY 4.0)'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: folketing_municipality
+  ref: odd.dst_statbank.latest.folketing_municipality
+  rows_estimate: 20973
+  rows_as_of: '2026-12-20'
+  rows_basis: full
+  description: Folketing election results by municipality from StatBank table FVKOM, read as one full-table BULK CSV call (20,973 rows, about 0.4 MB). One row is one result code (a party's valid votes, a total such as valid, invalid, personal or postal votes, an invalid-ballot reason, or the number of eligible voters) x one of 99 municipalities (98 municipalities plus Christiansø 411) x one election (2007, 2011, 2015, 2019, 2022, 2026). Zero cells are omitted. Summing the 99 municipalities gives All Denmark (2026 valid votes 3,567,625, eligible voters 4,303,429, matching the published fine count).
+  columns_hint:
+    VALRES: "Result code as VARCHAR. Totals: GYLD_IALT valid votes, VAELG eligible voters, PERS_IALT personal votes, BREV_IALT postal (advance) ballots counted, UGYLD_IALT invalid votes, UGYLD_AO invalid votes cast at the polling station, UGYLD_BREV invalid advance votes, UDENFOR_IALT independent candidates. Parties (letter in the label): 5891 A. Social Democrats, 5893 B. Social-Liberals, 5895 C. Conservatives, 1675319 D. New Right, 5897 F. Socialist People's Party, 2559203 H. Citizens' Party, 5907 I. Liberal Alliance, 5901 K. Christian Democrats, 1962293 M. Moderates, 5899 O. Danish People's Party, 1684467 P. Hard Line, 1962272 Q. Independent Greens, 5903 V. Venstre, 1968075 Æ. Danish Democrats, 5905 Ø. Red-Green Alliance, 1487618 Å. The Alternative. Numeric codes 1-14 are invalid-ballot reasons at the polling station and 15-26 invalid-advance-vote reasons (1 and 15 = blank ballots). Labels at https://api.statbank.dk/v1/tableinfo/FVKOM?lang=en&format=JSON."
+    OMRÅDE: "Municipality code as VARCHAR, 3 digits (101 Copenhagen, 147 Frederiksberg, 751 Aarhus, 461 Odense, 851 Aalborg, 411 Christiansø). Same codes as dst.statbank.crime, so the two join on this column. No country or region rows. Quote the name in SQL: \"OMRÅDE\"."
+    TID: "Election year as VARCHAR: '2007', '2011', '2015', '2019', '2022', '2026'."
+    INDHOLD: Number of votes or voters (BIGINT).
+  ask_for:
+  - election year (2007, 2011, 2015, 2019, 2022 or 2026)
+  - municipality (name or 3-digit code), or all municipalities
+  - party letter or code, or a total such as GYLD_IALT / VAELG / UGYLD_IALT
+  - whether they want counts (this table) or the 2026 polling-station or candidate detail
+  warnings:
+  - "VALRES mixes party codes, totals (GYLD_IALT, VAELG, PERS_IALT, BREV_IALT, UGYLD_*) and invalid-ballot reason codes 1-26: never sum all rows for a municipality. Filter to party codes for party totals or use GYLD_IALT for valid votes."
+  - "BULK output is sparse: cells with zero votes are omitted (min INDHOLD is 1), so a missing party x municipality x year row means 0, not unknown. Christiansø (411) has no 2026 rows yet, so 2026 covers 98 municipalities."
+  - "Municipalities only: there is no All Denmark or region row. Sum the municipalities for a national figure (2026: GYLD_IALT 3,567,625; VAELG 4,303,429)."
+  - "Party letters are stable across elections but numeric party codes are assigned when a party is founded; parties that did not stand in a year simply have no rows (D stood in 2019 and 2022, E and P only in 2019, Q only in 2022, M and Æ from 2022, H from 2026, K last in 2022). Compute shares as party / GYLD_IALT, not as a share of the row sum."
+  - "Column names contain Å: quote \"OMRÅDE\" in SQL."
+  - "The facade reads the whole table (about 0.4 MB, 1-3 s) on every query; filter after the read, there is no server-side pushdown."
+  - "URL wildcards must stay percent-encoded (%2A) and the Å variable name URL-encoded (OMR%C3%85DE): a literal * makes DuckDB treat the HTTP URL as a glob and fail."
+  - "Overlap: ssb.statbank.storting (Norway) and kiesraad.tweede_kamer (Netherlands) hold other countries' parliamentary results with different party systems; dst.statbank.crime and dst.statbank.trade share the publisher but hold no election data."
+  - "Smoke sample on 2026-12-20 (DuckDB 2.0.0): 20,973 rows, 51 result codes, 99 municipalities, TID 2007-2026; Copenhagen (101) 2026 Social Democrats (5891) = 51,975, Venstre (5903) = 12,185."
+  validations:
+  - id: odd.dst_statbank.latest.folketing_municipality
+    description: Compare the 2026 Social Democrat (5891) and Venstre (5903) votes in Copenhagen (101) and Aarhus (751) through direct httpfs read_csv on the StatBank BULK endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT VALRES, "OMRÅDE", TID, INDHOLD
+      FROM read_csv(
+        'https://api.statbank.dk/v1/data/FVKOM/BULK?lang=en&valuePresentation=Code&VALRES=%2A&OMR%C3%85DE=%2A&Tid=%2A',
+        delim = ';', header = true,
+        columns = {'VALRES': 'VARCHAR', 'OMRÅDE': 'VARCHAR', 'TID': 'VARCHAR', 'INDHOLD': 'BIGINT'}
+      )
+      WHERE "OMRÅDE" IN ('101', '751') AND TID = '2026' AND VALRES IN ('5891', '5903')
+      ORDER BY "OMRÅDE", VALRES
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT VALRES, "OMRÅDE", TID, INDHOLD
+      FROM odd.dst_statbank.latest.folketing_municipality
+      WHERE "OMRÅDE" IN ('101', '751') AND TID = '2026' AND VALRES IN ('5891', '5903')
+      ORDER BY "OMRÅDE", VALRES
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - OMRÅDE
+    - VALRES
+    limit: 4
+- id: folketing_2026_polling_districts
+  ref: odd.dst_statbank.latest.folketing_2026_polling_districts
+  rows_estimate: 141776
+  rows_as_of: '2026-12-20'
+  rows_basis: full
+  description: Full fine count of the 24 March 2026 Folketing election from StatBank table FV26TOTA, read as one full-table BULK CSV call (141,776 rows, about 3 MB). One row is one result code x one area, where the 1,420 areas nest from All Denmark (code 0) through 3 parts of the country (7, 8, 9), 10 storkredse (multi-member constituencies, codes 10-19) and 92 opstillingskredse (nomination districts, codes 20-111, labels in CAPITALS) down to 1,314 polling districts (4-6-digit codes, mixed-case labels). The 988 result codes are the party and ballot totals of folketing_municipality plus the personal votes of each of the 937 candidates (7-digit codes) and the reasons advance votes were set aside (BREV_EJ, B1-B9). Zero cells are omitted.
+  columns_hint:
+    VALRES: "Result code as VARCHAR: the totals and party codes of folketing_municipality (GYLD_IALT, VAELG, 5891 A, 5903 V, ...), invalid-ballot reasons 1-26, advance votes not counted (BREV_EJ total, B1-B7 and B9 reasons), and 7-digit candidate codes for personal votes (1003373 A. Mette Frederiksen, 1003238 O. Morten Messerschmidt). Candidate codes match OPKANDIDAT in folketing_2026_candidates. Labels at https://api.statbank.dk/v1/tableinfo/FV26TOTA?lang=en&format=JSON."
+    OMRÅDE: "Area code as VARCHAR, hierarchical: '0' All Denmark; '7' Hovedstaden, '8' Sjælland-Syddanmark, '9' Midtjylland-Nordjylland (parts of the country); '10'-'19' storkredse (10 Københavns, 14 Sjællands, 17 Østjyllands, 19 Nordjyllands); '20'-'111' the 92 nomination districts (2-3 digits, '20' 1. Østerbro ... '111' 9. Aalborg Nord); 4-6 digits polling districts ('1058' 5. Nørrebrohallen, '321046' Ulstedhallen). Not the municipality code: use folketing_municipality for municipalities. Quote the name in SQL: \"OMRÅDE\"."
+    TID: "Election year as VARCHAR, always '2026'."
+    INDHOLD: Number of votes or voters (BIGINT).
+  ask_for:
+  - area level (All Denmark, part of the country, storkreds, nomination district or polling district) and the area name or code
+  - party, candidate (name or 7-digit code) or a total such as GYLD_IALT / VAELG / UGYLD_IALT
+  - whether personal votes (candidate rows) or party votes are wanted
+  warnings:
+  - "The area hierarchy nests: All Denmark (0) contains the 3 parts, which contain the 10 storkredse, which contain the 92 nomination districts, which contain the polling districts. Filter to one level before summing (for example \"OMRÅDE\" = '0' for the national total, or length(\"OMRÅDE\") >= 4 for polling districts) or every vote is counted up to five times."
+  - "Area codes are only partly length-coded: 1-digit codes are the country and its parts, '10'-'19' are storkredse, '20'-'99' and '100'-'111' are nomination districts (the 12 three-digit codes '100'-'111' are nomination districts, not polling districts), 4-6 digits are polling districts. Nomination-district labels are in CAPITALS and polling-district labels in mixed case; fetch labels from the tableinfo endpoint or with valuePresentation=CodeAndValue."
+  - "Candidate rows (7-digit VALRES) are personal votes and are already included in the party totals; never add them to party rows. Party rows include list votes (party-only crosses) that have no candidate row."
+  - "2026 only: StatBank publishes a new FVyyTOTA table per election, so earlier elections are not in this table (use folketing_municipality for 2007-2022 at municipality level). A future election needs a new table entry here."
+  - "BULK output is sparse: zero cells are omitted (min INDHOLD is 1), so a missing candidate x polling district row means 0 personal votes there."
+  - "The facade reads the whole table (about 3 MB, 2-4 s) on every query; materialize it with CREATE TABLE AS when running many queries."
+  - "URL wildcards must stay percent-encoded (%2A) and the Å variable name URL-encoded (OMR%C3%85DE): a literal * makes DuckDB treat the HTTP URL as a glob and fail."
+  - "Smoke sample on 2026-12-20 (DuckDB 2.0.0): 141,776 rows, 988 result codes (937 candidate codes), 1,420 areas (1,314 polling districts); All Denmark GYLD_IALT = 3,567,625, VAELG = 4,303,429, Social Democrats (5891) = 779,252, Mette Frederiksen (1003373) = 41,721 personal votes."
+  validations:
+  - id: odd.dst_statbank.latest.folketing_2026_polling_districts
+    description: Compare the All Denmark (0) valid votes, eligible voters and Social Democrat votes of the 2026 fine count through direct httpfs read_csv on the StatBank BULK endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT VALRES, "OMRÅDE", TID, INDHOLD
+      FROM read_csv(
+        'https://api.statbank.dk/v1/data/FV26TOTA/BULK?lang=en&valuePresentation=Code&VALRES=%2A&OMR%C3%85DE=%2A&Tid=%2A',
+        delim = ';', header = true,
+        columns = {'VALRES': 'VARCHAR', 'OMRÅDE': 'VARCHAR', 'TID': 'VARCHAR', 'INDHOLD': 'BIGINT'}
+      )
+      WHERE "OMRÅDE" = '0' AND VALRES IN ('GYLD_IALT', 'VAELG', '5891')
+      ORDER BY VALRES
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT VALRES, "OMRÅDE", TID, INDHOLD
+      FROM odd.dst_statbank.latest.folketing_2026_polling_districts
+      WHERE "OMRÅDE" = '0' AND VALRES IN ('GYLD_IALT', 'VAELG', '5891')
+      ORDER BY VALRES
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - VALRES
+    limit: 3
+- id: folketing_2026_candidates
+  ref: odd.dst_statbank.latest.folketing_2026_candidates
+  rows_estimate: 933
+  rows_as_of: '2026-12-20'
+  rows_basis: full
+  description: Candidates at the 24 March 2026 Folketing election from StatBank table FV26KAND, read as one full-table BULK CSV call (933 rows). One row is one candidate with the elected flag, party, storkreds (multi-member constituency) and personal votes received. 933 candidates (927 on 12 party lists plus 6 independents), 175 flagged elected; the remaining 4 of the 179 seats are the Faroe Islands and Greenland members, who are not in this table. Personal votes total 1,607,920.
+  columns_hint:
+    OPKANDIDAT: "Candidate code as VARCHAR, 7 digits ('1003373' A. Mette Frederiksen, '1003238' O. Morten Messerschmidt). Names are in the label, not the code: fetch them from https://api.statbank.dk/v1/tableinfo/FV26KAND?lang=en&format=JSON (the label is '<party letter>. <name>'). Matches the 7-digit VALRES codes in folketing_2026_polling_districts."
+    VALRES: "Elected flag as VARCHAR: '1' elected, '0' not elected."
+    PARTI: "Party code as VARCHAR: 5891 A. Social Democrats, 5893 B. Social-Liberals, 5895 C. Conservatives, 5897 F. Socialist People's Party, 2559203 H. Citizens' Party, 5907 I. Liberal Alliance, 1962293 M. Moderates, 5899 O. Danish People's Party, 5903 V. Venstre, 1968075 Æ. Danish Democrats, 5905 Ø. Red-Green Alliance, 1487618 Å. The Alternative, 9999 independent candidates. Same codes as VALRES party rows in the other tables."
+    OMRÅDE: "Storkreds (multi-member constituency) the candidate stood in, as VARCHAR '10'-'19' (10 Københavns, 11 Københavns Omegns, 12 Nordsjællands, 13 Bornholms, 14 Sjællands, 15 Fyns, 16 Sydjyllands, 17 Østjyllands, 18 Vestjyllands, 19 Nordjyllands). Quote the name in SQL: \"OMRÅDE\"."
+    TID: "Election year as VARCHAR, always '2026'."
+    INDHOLD: Personal votes received by the candidate across the storkreds (BIGINT, min 17, max 50,819).
+  ask_for:
+  - candidate name (resolve to the 7-digit code through the tableinfo labels) or party
+  - storkreds (name or code 10-19)
+  - elected candidates only (VALRES = '1') or all candidates
+  - limit and ordering (top personal votes is the common ask)
+  warnings:
+  - "Personal votes only: list votes (party-only crosses) are not here, so candidate votes do not sum to the party total. Use folketing_municipality or folketing_2026_polling_districts party rows for party totals."
+  - "The elected flag reflects the result published with the fine count (175 elected); seats later filled by substitutes are not reflected. The 2 Faroese and 2 Greenlandic members are not in this table."
+  - "Candidate names are only in the StatBank labels, not in the CSV code column; a name lookup needs the tableinfo JSON or a valuePresentation=CodeAndValue read."
+  - "2026 only: StatBank publishes a new FVyyKAND table per election; a future election needs a new table entry here."
+  - "Column names contain Å: quote \"OMRÅDE\" in SQL."
+  - "URL wildcards must stay percent-encoded (%2A) and the Å variable name URL-encoded (OMR%C3%85DE): a literal * makes DuckDB treat the HTTP URL as a glob and fail."
+  - "Smoke sample on 2026-12-20 (DuckDB 2.0.0): 933 rows, 175 elected, 13 party codes, 10 storkredse; top personal vote Morten Messerschmidt (1003238, O) 50,819 in Sjællands Storkreds (14), Mette Frederiksen (1003373, A) 41,721 in Nordjyllands Storkreds (19)."
+  validations:
+  - id: odd.dst_statbank.latest.folketing_2026_candidates
+    description: Compare the elected flag, party, storkreds and personal votes of Mette Frederiksen (1003373) and Morten Messerschmidt (1003238) through direct httpfs read_csv on the StatBank BULK endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT OPKANDIDAT, VALRES, PARTI, "OMRÅDE", TID, INDHOLD
+      FROM read_csv(
+        'https://api.statbank.dk/v1/data/FV26KAND/BULK?lang=en&valuePresentation=Code&OPKANDIDAT=%2A&VALRES=%2A&PARTI=%2A&OMR%C3%85DE=%2A&Tid=%2A',
+        delim = ';', header = true,
+        columns = {'OPKANDIDAT': 'VARCHAR', 'VALRES': 'VARCHAR', 'PARTI': 'VARCHAR', 'OMRÅDE': 'VARCHAR', 'TID': 'VARCHAR', 'INDHOLD': 'BIGINT'}
+      )
+      WHERE OPKANDIDAT IN ('1003373', '1003238')
+      ORDER BY OPKANDIDAT
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT OPKANDIDAT, VALRES, PARTI, "OMRÅDE", TID, INDHOLD
+      FROM odd.dst_statbank.latest.folketing_2026_candidates
+      WHERE OPKANDIDAT IN ('1003373', '1003238')
+      ORDER BY OPKANDIDAT
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - OPKANDIDAT
+    limit: 2
+- id: folketing_turnout
+  ref: odd.dst_statbank.latest.folketing_turnout
+  rows_estimate: 60
+  rows_as_of: '2026-12-20'
+  rows_basis: full
+  description: National turnout, advance-vote share and invalid-vote share at every Folketing election since 1971 from StatBank table FVPCT, read as one BULK CSV call. One row is one indicator x one election year (20 elections, 1971-2026), in percent. 60 rows.
+  columns_hint:
+    VALRES: "Indicator as VARCHAR: STEMPCT voting percentage (turnout), BREVPCT advance (postal) vote percentage, UGYLPCT invalid vote percentage."
+    TID: "Election year as VARCHAR: '1971', '1973', '1975', '1977', '1979', '1981', '1984', '1987', '1988', '1990', '1994', '1998', '2001', '2005', '2007', '2011', '2015', '2019', '2022', '2026'."
+    INDHOLD: Percentage as DOUBLE (87.16 means 87.16 percent).
+  ask_for:
+  - election year or range
+  - indicator (turnout by default)
+  warnings:
+  - "Values are percentages (83.99 = 83.99 percent), not fractions. Turnout is valid plus invalid votes over eligible voters; BREVPCT is the advance-vote share of votes cast."
+  - "National level only; for turnout by municipality divide GYLD_IALT + UGYLD_IALT by VAELG in folketing_municipality."
+  - "Smoke sample on 2026-12-20 (DuckDB 2.0.0): 60 rows, 1971-2026; STEMPCT 1971 = 87.16, 2026 = 83.99; highest 1973 = 88.72."
+  validations:
+  - id: odd.dst_statbank.latest.folketing_turnout
+    description: Compare the 1971 and 2026 turnout, advance-vote and invalid-vote percentages through direct httpfs read_csv on the StatBank BULK endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT VALRES, TID, INDHOLD
+      FROM read_csv(
+        'https://api.statbank.dk/v1/data/FVPCT/BULK?lang=en&valuePresentation=Code&VALRES=%2A&Tid=%2A',
+        delim = ';', header = true,
+        columns = {'VALRES': 'VARCHAR', 'TID': 'VARCHAR', 'INDHOLD': 'DOUBLE'}
+      )
+      WHERE TID IN ('1971', '2026')
+      ORDER BY TID, VALRES
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT VALRES, TID, INDHOLD
+      FROM odd.dst_statbank.latest.folketing_turnout
+      WHERE TID IN ('1971', '2026')
+      ORDER BY TID, VALRES
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - TID
+    - VALRES
+    limit: 6
+release:
+  latest:
+    method: static-statbank-api-bulk-csv
+    url: https://api.statbank.dk/v1/data/FVKOM/BULK?lang=en&valuePresentation=Code&VALRES=%2A&OMR%C3%85DE=%2A&Tid=%2A
+discovery:
+  namespace: odd.dst_statbank.latest
+  # Four read_csv facades over the keyless StatBank BULK CSV endpoints, sharing
+  # the odd.dst_statbank.latest namespace with dst.statbank.crime and
+  # dst.statbank.trade under a folketing_ prefix. Explicit VARCHAR columns keep
+  # the code columns ('0', '101', '1003373') as text.
+  # Native source SQL validation rejects any semicolon, hence chr(59) for the delimiter.
+  discover_sql: |
+    SELECT 'folketing_municipality' AS name,
+           'read_csv' AS reader,
+           'https://api.statbank.dk/v1/data/FVKOM/BULK?lang=en&valuePresentation=Code&VALRES=%2A&OMR%C3%85DE=%2A&Tid=%2A' AS path,
+           NULL AS layer,
+           '{"delim":"' || chr(59) || '","header":true,"columns":{"VALRES":"VARCHAR","OMRÅDE":"VARCHAR","TID":"VARCHAR","INDHOLD":"BIGINT"}}' AS reader_options
+    UNION ALL
+    SELECT 'folketing_2026_polling_districts',
+           'read_csv',
+           'https://api.statbank.dk/v1/data/FV26TOTA/BULK?lang=en&valuePresentation=Code&VALRES=%2A&OMR%C3%85DE=%2A&Tid=%2A',
+           NULL,
+           '{"delim":"' || chr(59) || '","header":true,"columns":{"VALRES":"VARCHAR","OMRÅDE":"VARCHAR","TID":"VARCHAR","INDHOLD":"BIGINT"}}'
+    UNION ALL
+    SELECT 'folketing_2026_candidates',
+           'read_csv',
+           'https://api.statbank.dk/v1/data/FV26KAND/BULK?lang=en&valuePresentation=Code&OPKANDIDAT=%2A&VALRES=%2A&PARTI=%2A&OMR%C3%85DE=%2A&Tid=%2A',
+           NULL,
+           '{"delim":"' || chr(59) || '","header":true,"columns":{"OPKANDIDAT":"VARCHAR","VALRES":"VARCHAR","PARTI":"VARCHAR","OMRÅDE":"VARCHAR","TID":"VARCHAR","INDHOLD":"BIGINT"}}'
+    UNION ALL
+    SELECT 'folketing_turnout',
+           'read_csv',
+           'https://api.statbank.dk/v1/data/FVPCT/BULK?lang=en&valuePresentation=Code&VALRES=%2A&Tid=%2A',
+           NULL,
+           '{"delim":"' || chr(59) || '","header":true,"columns":{"VALRES":"VARCHAR","TID":"VARCHAR","INDHOLD":"DOUBLE"}}';

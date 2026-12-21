@@ -1,0 +1,106 @@
+# name: test/sql/sources/cbs_housing_network.test
+# description: cbs.housing source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# opendata.cbs.nl answers GET but returns 404 to HEAD.
+statement ok
+SET force_download = true;
+
+query I
+SELECT count(*) = 5
+FROM odd.tables
+WHERE table_reference IN (
+  'odd.cbs.latest.house_price_index_monthly',
+  'odd.cbs.latest.house_price_index_region_quarterly',
+  'odd.cbs.latest.house_price_index_corop_quarterly',
+  'odd.cbs.latest.average_price_municipality_annual',
+  'odd.cbs.latest.housing_regions'
+)
+  AND reader = 'sql';
+----
+true
+
+# Full monthly table: 1995 onwards, months plus JJ00 year rows, appended in place.
+# Recent months are provisional, so assert invariants instead of exact values.
+query I
+SELECT count(*) >= 540
+   AND min(period) = '1995JJ00'
+   AND count(*) FILTER (WHERE period LIKE '2025MM%') = 12
+   AND count(*) FILTER (WHERE period LIKE '%JJ00') >= 31
+   AND bool_and(price_index > 0)
+   AND bool_and(homes_sold > 0)
+FROM odd.cbs.latest.house_price_index_monthly;
+----
+true
+
+# 2020 = 100 base year.
+query I
+SELECT price_index
+FROM odd.cbs.latest.house_price_index_monthly
+WHERE period = '2020JJ00';
+----
+100.0
+
+# 21 regions: NL01, 4 landsdelen, 12 provinces and the 4 big cities, codes trimmed.
+query I
+SELECT count(DISTINCT region) = 21
+   AND bool_and(length(region) IN (4, 6))
+   AND count(*) FILTER (WHERE region = 'GM0363' AND period LIKE '2025KW%') = 4
+FROM odd.cbs.latest.house_price_index_region_quarterly;
+----
+true
+
+query I
+SELECT price_index
+FROM odd.cbs.latest.house_price_index_region_quarterly
+WHERE region = 'NL01' AND period = '2020JJ00';
+----
+100.0
+
+# 40 COROP regions, quarters only, confidence bounds bracket the index.
+query I
+SELECT count(DISTINCT region) = 40
+   AND bool_and(period LIKE '%KW%')
+   AND bool_and(price_index_ci_lower <= price_index AND price_index <= price_index_ci_upper)
+   AND min(period) = '1995KW01'
+FROM odd.cbs.latest.house_price_index_corop_quarterly;
+----
+true
+
+# Bounded municipality facade: 745 regions x the years 2020 onwards, half the cells suppressed.
+query I
+SELECT count(DISTINCT region) = 745
+   AND bool_and(period LIKE '202_JJ00')
+   AND count(avg_price_eur) < count(*)
+   AND count(*) FILTER (WHERE region = 'GM0363' AND avg_price_eur IS NOT NULL) >= 6
+FROM odd.cbs.latest.average_price_municipality_annual;
+----
+true
+
+# Lookup is the union of the 745 83625ENG codes and the 40 COROP codes.
+query II
+SELECT region_type, count(*)
+FROM odd.cbs.latest.housing_regions
+GROUP BY region_type
+ORDER BY region_type;
+----
+corop	40
+country	1
+landsdeel	4
+municipality	728
+province	12
+
+query T
+SELECT title
+FROM odd.cbs.latest.housing_regions
+WHERE region = 'CR23';
+----
+Groot-Amsterdam (CR)

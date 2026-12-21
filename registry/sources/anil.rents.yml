@@ -1,0 +1,178 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: anil.rents
+name: France Carte des loyers (Ministère de la Transition écologique / ANIL) - estimated asking rent per m² (charges included) with an 80% prediction interval for every commune x 4 dwelling types (all apartments, 1-2 rooms, 3+ rooms, houses); editions 2025 (default), 2024, 2023, 2022 and 2018; keyless CSV on data.gouv.fr, Licence Ouverte 2.0
+status: candidate
+source_type: other
+authority: Ministère de la Transition écologique (DGALN, Direction générale de l'aménagement, du logement et de la nature) with ANIL (Agence nationale pour l'information sur le logement), model by INRAE / AgroSup Dijon - the official national commune-level rent map, published yearly on data.gouv.fr
+license_url: https://www.etalab.gouv.fr/licence-ouverte-open-licence/
+attribution: "Estimations ANIL, à partir des données du Groupe SeLoger et de leboncoin - Carte des loyers, Ministère de la Transition écologique / ANIL (https://www.data.gouv.fr/fr/datasets/carte-des-loyers-indicateurs-de-loyers-dannonce-par-commune-en-2025/), Licence Ouverte / Open Licence 2.0. Changes: ODD stacks the per-dwelling-type files into one table with edition and dwelling_type columns, and maps the 2018 column names (INSEE, NBobs_commune, NBobs_maille, R2adj) to the 2022+ names with leading zeros restored."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - encodings
+tables:
+- id: rent_indicators
+  ref: odd.anil.latest.rent_indicators
+  rows_estimate: 139600
+  rows_as_of: '2026-12-20'
+  rows_basis: full
+  description: "Estimated asking rent in EUR per m² (charges included) for French communes, with an 80% prediction interval. One row is one commune (INSEE_C) x one dwelling type (dwelling_type) in one edition. The default release x2025 stacks the four 2025 files: 34,900 communes x app (all apartments), app12 (1-2 room apartments), app3 (3+ room apartments) and mai (houses) = 139,600 rows, covering metropolitan France, Corsica (2A/2B) and four overseas départements (971-974), with Paris, Lyon and Marseille split into arrondissements. Releases x2024 (34,960 communes, 139,840 rows), x2023 (34,970, 139,880), x2022 (34,980, 139,920) and x2018 (35,441 communes, app and mai only, 70,882 rows)."
+  columns_hint:
+    edition: "Edition year as INTEGER (2025, 2024, 2023, 2022 or 2018); one per release. The 2025 edition is built from listings published up to Q3 2025."
+    dwelling_type: "'app' all apartments, 'app12' 1-2 room apartments, 'app3' 3+ room apartments, 'mai' houses (maisons). Always filter one type; x2018 has only 'app' and 'mai'."
+    INSEE_C: "INSEE commune code as VARCHAR with leading zeros ('01001', '2A004', '97411'); Paris, Lyon and Marseille use arrondissement codes (75101-75120, 69381-69389, 13201-13216), not the city codes 75056 / 69123 / 13055. Joins datagouv.elections code_commune and ssmsi.delinquance CODGEO."
+    LIBGEO: "Commune name (UTF-8 after the Windows-1252 decode, for example 'Villers-aux-Nœuds')."
+    EPCI: "SIREN code of the commune's intercommunal body (EPCI) as VARCHAR ('200054781' Métropole du Grand Paris)."
+    DEP: "Département code as VARCHAR ('01', '2A', '75', '974'); 100 distinct."
+    REG: "Région code as VARCHAR ('11' Île-de-France, '84' Auvergne-Rhône-Alpes, '94' Corse, '01'-'04' overseas)."
+    loypredm2: "Predicted asking rent in EUR per m² per month, charges included (DOUBLE, for example 33.40 for Paris 16e apartments in 2025)."
+    lwr.IPm2: "Lower bound of the 80% prediction interval in EUR/m² (DOUBLE). The column name contains a dot - quote it: \"lwr.IPm2\"."
+    upr.IPm2: "Upper bound of the 80% prediction interval in EUR/m² (DOUBLE). Quote it: \"upr.IPm2\"."
+    TYPPRED: "Estimation level - 'commune' (model fitted on the commune's own listings), 'EPCI' (pooled over the intercommunal body) or 'maille' (pooled over a zone of neighbouring communes, id_zone). Most rows are pooled: 4,871 of 34,900 2025 apartment rows are commune-level."
+    nbobs_com: "Number of listings observed in the commune (BIGINT); 0 is common in small communes."
+    nbobs_mail: "Number of listings in the pooled zone used for the estimate (BIGINT); equals nbobs_com when TYPPRED = 'commune'."
+    R2_adj: "Adjusted R² of the hedonic model for the zone (DOUBLE, 0-1)."
+    id_zone: "Identifier of the pooling zone as VARCHAR (numeric in metropolitan France, 'DOM_1'...'DOM_17' overseas); communes sharing id_zone share the pooled estimate."
+  ask_for:
+  - commune (INSEE_C code or LIBGEO name), département (DEP) or région (REG)
+  - dwelling type (app all apartments by default, app12 1-2 rooms, app3 3+ rooms, mai houses)
+  - edition (release x2025 by default; SET VARIABLE anil_rents_edition = 'x2024', 'x2023', 'x2022' or 'x2018', or reference odd.anil.x2024.rent_indicators directly)
+  - limit
+  warnings:
+  - "Always filter dwelling_type: the table stacks four files, so every commune appears four times per edition (twice in x2018). Never average or sum across types."
+  - "These are model estimates of advertised (asking) rents from SeLoger and leboncoin listings, charges included - not signed-lease rents, not the rent-control reference rents (loyers de référence) and not a price index. Use the 80% prediction interval (lwr.IPm2 / upr.IPm2) when comparing communes."
+  - "Rows with TYPPRED 'maille' or 'EPCI' carry a value pooled over a group of communes (id_zone / EPCI), so neighbouring small communes share nearly the same estimate; filter TYPPRED = 'commune' for commune-specific estimates."
+  - "Averaging loypredm2 over communes is unweighted - every hamlet counts as much as Toulouse. Weight by nbobs_com or by a housing-stock count for regional means."
+  - "Commune lists differ between editions (34,980 in 2022, 34,900 in 2025, 35,441 in 2018) because of commune mergers; join editions on INSEE_C and expect unmatched codes. Paris, Lyon and Marseille are arrondissements only."
+  - "Releases are edition ids: x2025 (default), x2024, x2023, x2022 and x2018. Editions 2019-2021 were not published. Each edition is published in December and the next one will need a registry update."
+  - "Read cost: each dwelling-type file is about 4.8 MB of Windows-1252 CSV fetched through stable data.gouv.fr resource ids (302 redirect to static.data.gouv.fr); a query reads all four files of the edition (about 19 MB, 5-15 s cold). The facade decodes windows-1252 with the core encodings extension."
+  - "x2018 used other column names (INSEE, NBobs_commune, NBobs_maille, R2adj), dropped leading zeros from INSEE/DEP/REG and wrote TYPPRED 'epci' in lower case; the facade maps them to the 2022+ names and values, so the same SQL works on every release."
+  - "Overlap: arcgis.hud.fmr (US Fair Market Rents) is the only other rent-level source; hmlr.ukhpi, cbs.housing and hdb.resale_flat_prices cover prices or sales. This is the only French housing source."
+  - "Smoke sample (2026-12-20), x2025 app: Paris 16e (75116) 33.40 EUR/m² [26.27, 42.46] commune-level on 24,208 listings; Lyon 1er (69381) 17.06; Marseille 1er (13201) 14.67; Toulouse (31555) 13.98; national unweighted median 10.00. Most expensive apartments: Paris 6e 37.89."
+  validations:
+  - id: odd.anil.x2025.rent_indicators
+    description: Compare 2025 apartment rents for five communes (Paris 16e, Lyon 1er, Marseille 1er, Toulouse and the pooled-zone hamlet La Haute-Beaume) through a direct read_csv of the data.gouv.fr file and the ODD facade.
+    release: x2025
+    source_release: '2025-12-11'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      SELECT INSEE_C AS commune_code, LIBGEO AS commune_name,
+             round(loypredm2, 2) AS rent_eur_m2, round("lwr.IPm2", 2) AS lower_pi, round("upr.IPm2", 2) AS upper_pi,
+             TYPPRED AS prediction_level, nbobs_com
+      FROM read_csv('https://www.data.gouv.fr/api/1/datasets/r/55b34088-0964-415f-9df7-d87dd98a09be',
+                    delim = ';', decimal_separator = ',', header = true, encoding = 'windows-1252', types = {'INSEE_C': 'VARCHAR'})
+      WHERE INSEE_C IN ('75116', '69381', '13201', '31555', '05066')
+      ORDER BY commune_code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT INSEE_C AS commune_code, LIBGEO AS commune_name,
+             round(loypredm2, 2) AS rent_eur_m2, round("lwr.IPm2", 2) AS lower_pi, round("upr.IPm2", 2) AS upper_pi,
+             TYPPRED AS prediction_level, nbobs_com
+      FROM odd.anil.x2025.rent_indicators
+      WHERE dwelling_type = 'app' AND INSEE_C IN ('75116', '69381', '13201', '31555', '05066')
+      ORDER BY commune_code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - commune_code
+    limit: 5
+  - id: odd.anil.x2018.rent_indicators
+    description: Compare 2018 apartment rents for five communes through a direct read_csv of the 2018 file (old INSEE / NBobs_commune column names) and the ODD facade, which maps them to the 2022+ names.
+    release: x2018
+    source_release: '2020-12-03'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      SELECT INSEE AS commune_code, LIBGEO AS commune_name,
+             round(loypredm2, 2) AS rent_eur_m2, round("lwr.IPm2", 2) AS lower_pi, round("upr.IPm2", 2) AS upper_pi,
+             TYPPRED AS prediction_level, NBobs_commune AS nbobs_com
+      FROM read_csv('https://www.data.gouv.fr/api/1/datasets/r/8fac6fb7-cd07-4747-8e0b-b101c476f0da',
+                    delim = ';', decimal_separator = ',', header = true, encoding = 'windows-1252', types = {'INSEE': 'VARCHAR'})
+      WHERE INSEE IN ('75116', '69381', '13201', '31555', '2A004')
+      ORDER BY commune_code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT INSEE_C AS commune_code, LIBGEO AS commune_name,
+             round(loypredm2, 2) AS rent_eur_m2, round("lwr.IPm2", 2) AS lower_pi, round("upr.IPm2", 2) AS upper_pi,
+             TYPPRED AS prediction_level, nbobs_com
+      FROM odd.anil.x2018.rent_indicators
+      WHERE dwelling_type = 'app' AND INSEE_C IN ('75116', '69381', '13201', '31555', '2A004')
+      ORDER BY commune_code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - commune_code
+    limit: 5
+release:
+  latest:
+    method: static-edition-id
+    url: https://www.data.gouv.fr/api/1/datasets/carte-des-loyers-indicateurs-de-loyers-dannonce-par-commune-en-2025/
+    source_release: '2025-12-11'
+    resolve_sql: |
+      SELECT 'x2025' AS release;
+  pinned:
+    duckdb_setting: anil_rents_edition
+    example: x2024
+discovery:
+  namespace: odd.anil.latest
+  # The release is the edition id (x2025 default, x2024, x2023, x2022, x2018).
+  # Each edition publishes one CSV per dwelling type; the facade stacks them into
+  # one table through the `sql` reader because the files are semicolon-delimited
+  # with a decimal comma (decimal_separator is not a whitelisted reader option)
+  # and Windows-1252 encoded. Paths use stable data.gouv.fr resource ids, which
+  # 302-redirect to the timestamped static.data.gouv.fr URL. Code-like columns
+  # are pinned VARCHAR (leading zeros, 2A/2B, DOM_n pooling zones). The 2018
+  # files use other column names and drop leading zeros, so their branch maps
+  # them to the 2022+ names. chr(59) because source SQL may not contain a
+  # semicolon. An unknown edition returns no row, so the facade reports
+  # "no table" instead of a 404.
+  discover_sql: |
+    WITH files (edition, dwelling_type, resource_id) AS (
+      VALUES
+        (2025, 'app', '55b34088-0964-415f-9df7-d87dd98a09be'),
+        (2025, 'app12', '14a1fe11-b2d1-49b3-9f6b-83d12df9482c'),
+        (2025, 'app3', '5e3b28a4-cf56-43a3-ae79-43cceeb27f8c'),
+        (2025, 'mai', '129f764d-b613-44e4-952c-5ff50a8c9b73'),
+        (2024, 'app', '64c6e452-783a-4d71-95e6-22b1cdf96d37'),
+        (2024, 'app12', '89956da9-5b9b-41d7-8703-18dbec4d54a2'),
+        (2024, 'app3', 'b7f5522e-d7a9-4861-8b52-f0ed4c088944'),
+        (2024, 'mai', 'b3ec6ed0-1cb7-477e-bfd4-2aa370333994'),
+        (2023, 'app', '43618998-3b37-4a69-bb25-f321f1a93ed1'),
+        (2023, 'app12', 'edadefbc-9707-45ef-a841-283608709e58'),
+        (2023, 'app3', '08871624-ccb5-457a-83d5-fb134cba60da'),
+        (2023, 'mai', '34434cef-2f85-43b9-a601-c625ee426cb7'),
+        (2022, 'app', 'bc9d5d13-07cc-4d38-8254-88db065bd42b'),
+        (2022, 'app12', '7141612b-8029-44a4-a048-921a85a47b1f'),
+        (2022, 'app3', 'b398ede4-75f9-47ac-bfc5-d912c0012880'),
+        (2022, 'mai', 'dfb542cd-a808-41e2-9157-8d39b5c24edb'),
+        (2018, 'app', '8fac6fb7-cd07-4747-8e0b-b101c476f0da'),
+        (2018, 'mai', 'cf39b7e5-12fb-48e9-9ee7-b7e5496dcb75')
+    ),
+    picked AS (
+      SELECT * FROM files WHERE 'x' || edition = lower('{release}') OR CAST(edition AS VARCHAR) = '{release}'
+    )
+    SELECT 'rent_indicators' AS name,
+           'sql' AS reader,
+           string_agg(
+             CASE WHEN edition = 2018 THEN
+               'SELECT 2018 AS edition, ''' || dwelling_type || ''' AS dwelling_type, ' ||
+               'CASE WHEN length(INSEE) = 4 THEN ''0'' || INSEE ELSE INSEE END AS INSEE_C, LIBGEO, EPCI, ' ||
+               'CASE WHEN length(DEP) = 1 THEN ''0'' || DEP ELSE DEP END AS DEP, ' ||
+               'CASE WHEN length(REG) = 1 THEN ''0'' || REG ELSE REG END AS REG, ' ||
+               'loypredm2, "lwr.IPm2", "upr.IPm2", CASE WHEN TYPPRED = ''epci'' THEN ''EPCI'' ELSE TYPPRED END AS TYPPRED, NBobs_commune AS nbobs_com, NBobs_maille AS nbobs_mail, R2adj AS R2_adj, id_zone ' ||
+               'FROM read_csv(''https://www.data.gouv.fr/api/1/datasets/r/' || resource_id || ''', delim = chr(59), header = true, decimal_separator = '','', encoding = ''windows-1252'', ' ||
+               'types = {''INSEE'': ''VARCHAR'', ''EPCI'': ''VARCHAR'', ''DEP'': ''VARCHAR'', ''REG'': ''VARCHAR'', ''id_zone'': ''VARCHAR'', ''loypredm2'': ''DOUBLE'', ''lwr.IPm2'': ''DOUBLE'', ''upr.IPm2'': ''DOUBLE'', ''R2adj'': ''DOUBLE''})'
+             ELSE
+               'SELECT ' || edition || ' AS edition, ''' || dwelling_type || ''' AS dwelling_type, ' ||
+               'INSEE_C, LIBGEO, EPCI, DEP, REG, loypredm2, "lwr.IPm2", "upr.IPm2", TYPPRED, nbobs_com, nbobs_mail, R2_adj, id_zone ' ||
+               'FROM read_csv(''https://www.data.gouv.fr/api/1/datasets/r/' || resource_id || ''', delim = chr(59), header = true, decimal_separator = '','', encoding = ''windows-1252'', ' ||
+               'types = {''INSEE_C'': ''VARCHAR'', ''EPCI'': ''VARCHAR'', ''DEP'': ''VARCHAR'', ''REG'': ''VARCHAR'', ''id_zone'': ''VARCHAR'', ''loypredm2'': ''DOUBLE'', ''lwr.IPm2'': ''DOUBLE'', ''upr.IPm2'': ''DOUBLE'', ''nbobs_com'': ''BIGINT'', ''nbobs_mail'': ''BIGINT'', ''R2_adj'': ''DOUBLE''})'
+             END,
+             ' UNION ALL ' ORDER BY dwelling_type
+           ) AS path
+    FROM picked
+    HAVING count(*) > 0;

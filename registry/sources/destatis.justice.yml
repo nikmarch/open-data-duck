@@ -1,0 +1,446 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: destatis.justice
+name: Destatis GENESIS-Online German criminal justice statistics - persons convicted (24311-0002), public prosecution proceedings by Land (24211-0010) and sentenced prisoners by Land (24321-0002), keyless JSON-stat 2.0 REST API
+status: candidate
+source_type: other
+authority: Statistisches Bundesamt (Destatis), the Federal Statistical Office of Germany - statistics 24311 Strafverfolgungsstatistik (criminal prosecution statistics), 24211 Staatsanwaltschaftsstatistik (public prosecution offices) and 24321 Strafvollzugsstatistik (prison statistics), compiled from the Länder justice administrations and disseminated through the GENESIS-Online database
+license_url: https://www.govdata.de/dl-de/by-2-0
+attribution: 'Source: Statistisches Bundesamt (Destatis), GENESIS-Online, tables 24311-0002 / 24211-0010 / 24321-0002, Datenlizenz Deutschland – Namensnennung – Version 2.0. Changes: Open Data Duck flattens the JSON-stat cube into one row per dimension combination.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: convicted
+  ref: odd.destatis_justice.latest.convicted
+  rows_estimate: 91728
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: Persons convicted (Verurteilte) in Germany (GENESIS table 24311-0002). One row is one year (1976 onward) x offence type (26 STAT01 codes) x nationality x sex x age group, with the number of persons convicted. 91,728 rows for 1976-2024 on 2026-12-21.
+  columns_hint:
+    jahr: Reference year as INTEGER (1976 onward).
+    offence: "Offence type code (GENESIS STAT01) as VARCHAR, for example 'ST-INSG' all offences, 'STGBOV-32' murder and manslaughter, 'STGBOV-22' rape, 'STGBOV-41' theft, 'STGBOV-61' fraud, 'ST-SONSTBL10' Narcotics Act, 'ST-SONSTBL20' Residence Act, 'ST-V' road traffic. Join to odd.destatis_justice.latest.offences for names."
+    nationality: "'NATD' Germans, 'NATA' foreigners, '%TOTAL%' both."
+    sex: "'GESM' male, 'GESW' female, '%TOTAL%' both."
+    age_group: "GENESIS ALT118 code: 'ALT014B18' 14 to under 18, 'ALT018B21', 'ALT021B25', 'ALT025B30', 'ALT030B40', 'ALT040B50', 'ALT050UM' 50 and over, '%TOTAL%' all ages."
+    convicted: Number of persons convicted, DOUBLE; NULL when GENESIS status is '.' (unknown or secret).
+    status: "GENESIS cell status: 'e' (final value) or '.' (unknown or secret, value NULL)."
+  ask_for:
+  - year or year range
+  - offence type code such as 'ST-INSG' (all) or 'STGBOV-32' (murder and manslaughter)
+  - whether to use the total or a breakdown by nationality, sex or age group
+  warnings:
+  - "Every breakdown dimension has a '%TOTAL%' member. Filter the dimensions you are not using to '%TOTAL%', or totals will be double counted."
+  - "Offence codes are nested: 'ST-INSG' = 'ST-OV' + 'ST-V', 'ST-OV' = 'STGBOV' + 'ST-SONSTBL', and the 'STGBOV-*' codes roll up to 'STGBOV' (for example 'STGBOV-41' and 'STGBOV-42' sit inside 'STGBOV-40'). Do not sum across levels."
+  - "Until 2006 the data covers only the former territory of the Federal Republic plus Berlin; all of Germany has been covered since 2007, so there is a series break."
+  - "Status '.' (unknown or secret, 476 cells on 2026-12-21) becomes NULL, not 0."
+  - "The latest year is 2024; Destatis publishes each year's results about 12 months after the year ends."
+  - "Overlap: eurostat.crime has police-recorded offences only (from 2008); this table is the court stage. ine.convictions (Spain) and istat.crime (Italy) are the closest analogues for other EU countries."
+  - "The facade flattens a JSON-stat 2.0 cube in SQL: it reads the value and status arrays and maps every row-major offset through each dimension's category.index (which is not in display order). It fails with 'unexpected JSON-stat dimension order' if Destatis changes the cube layout."
+  - "Only the keyless https://genesis.destatis.de/genesis/api/rest path is used; the CSV tablefile endpoints on /genesisWS/rest/2020 need a user token and are not used."
+  - "Anonymous GENESIS access is throttled under load and can answer HTTP 200 with an HTML 'zu viele Anfragen' page instead of JSON, which surfaces as a JSON parse error. Materialize the table once (CREATE TABLE ... AS) instead of re-reading it per query."
+  - "Licence: Datenlizenz Deutschland – Namensnennung – Version 2.0; cite Statistisches Bundesamt (Destatis), GENESIS-Online, with the table code."
+  - "Smoke sample on 2026-12-21 (DuckDB 2.0.0): 91,728 rows, jahr 1976-2024, 26 offence codes; all offences 656,901 in 2023 (Germans 401,232, foreigners 255,669) and 632,115 in 2024 (374,311 / 257,804); murder and manslaughter 518 in 2023 and 567 in 2024."
+  validations:
+  - id: odd.destatis_justice.latest.convicted
+    description: Compare 2023 and 2024 convictions for all offences and for murder and manslaughter by nationality through an independent join-based JSON-stat flatten over direct httpfs read_json and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      WITH ds AS (
+        SELECT unnest(data) AS d
+        FROM read_json('https://genesis.destatis.de/genesis/api/rest/tables/24311-0002/data',
+                       columns = {'data': 'STRUCT(id VARCHAR[], size INT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]'},
+                       maximum_object_size = 200000000)
+      ),
+      pos AS (
+        SELECT dim, k AS code,
+               CAST(json_extract_string(d.dimension, '$.' || dim || '.category.index."' || k || '"') AS INT) AS p
+        FROM ds, (SELECT unnest(['NAT', 'GES', 'ALT118', 'STAT01', 'JAHR']) AS dim),
+             LATERAL (SELECT unnest(json_keys(json_extract(d.dimension, '$.' || dim || '.category.index'))) AS k)
+      ),
+      obs AS (
+        SELECT i - 1 AS i, d.value[i] AS value, d.size AS sz
+        FROM ds, range(1, len(d.value) + 1) r(i)
+      )
+      SELECT CAST(y.code AS INTEGER) AS jahr, s.code AS offence, n.code AS nationality, o.value AS convicted
+      FROM obs o
+      JOIN pos n ON n.dim = 'NAT'    AND n.p = (o.i // (o.sz[5] * o.sz[6] * o.sz[7] * o.sz[8])) % o.sz[4]
+      JOIN pos g ON g.dim = 'GES'    AND g.p = (o.i // (o.sz[6] * o.sz[7] * o.sz[8])) % o.sz[5]
+      JOIN pos a ON a.dim = 'ALT118' AND a.p = (o.i // (o.sz[7] * o.sz[8])) % o.sz[6]
+      JOIN pos s ON s.dim = 'STAT01' AND s.p = (o.i // o.sz[8]) % o.sz[7]
+      JOIN pos y ON y.dim = 'JAHR'   AND y.p = o.i % o.sz[8]
+      WHERE g.code = '%TOTAL%' AND a.code = '%TOTAL%'
+        AND s.code IN ('ST-INSG', 'STGBOV-32') AND y.code IN ('2023', '2024')
+      ORDER BY jahr, offence, nationality
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT jahr, offence, nationality, convicted
+      FROM odd.destatis_justice.latest.convicted
+      WHERE sex = '%TOTAL%' AND age_group = '%TOTAL%'
+        AND offence IN ('ST-INSG', 'STGBOV-32') AND jahr IN (2023, 2024)
+      ORDER BY jahr, offence, nationality
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - jahr
+    - offence
+    - nationality
+    limit: 12
+- id: prosecutions_by_land
+  ref: odd.destatis_justice.latest.prosecutions_by_land
+  rows_estimate: 4736
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: Investigation proceedings concluded by the public prosecution offices (GENESIS table 24211-0010). One row is one Land (16) x year (2018 onward) x subject area (36 SGSTA1 codes plus '%TOTAL%'), with the number of proceedings. 4,736 rows for 2018-2025 on 2026-12-21.
+  columns_hint:
+    land: "Two-digit DLAND code as VARCHAR: '01' Schleswig-Holstein, '02' Hamburg, '03' Niedersachsen, '04' Bremen, '05' Nordrhein-Westfalen, '06' Hessen, '07' Rheinland-Pfalz, '08' Baden-Württemberg, '09' Bayern, '10' Saarland, '11' Berlin, '12' Brandenburg, '13' Mecklenburg-Vorpommern, '14' Sachsen, '15' Sachsen-Anhalt, '16' Thüringen. Keep it VARCHAR; the leading zero matters."
+    land_name: Land name from the DLAND code list.
+    jahr: Reference year as INTEGER (2018 onward).
+    subject_area: "Subject area code (GENESIS SGSTA1) as VARCHAR, for example 'STRAF-SG25' theft and unlawful appropriation, 'STRAF-SG26' fraud and embezzlement, 'STRAF-SG21' intentional bodily harm, 'STRAF-SG42' tax offences, 'STRAF-SG60'/'STRAF-SG61' Narcotics Act, 'STRAF-SG62'/'STRAF-SG63' cannabis acts (MedCanG/KCanG), '%TOTAL%' all subject areas. Join to odd.destatis_justice.latest.subject_areas for names."
+    proceedings: Number of investigation proceedings concluded, DOUBLE.
+    status: "GENESIS cell status: 'e' (final value) or '-' (nothing; value 0)."
+  ask_for:
+  - Land code such as '09' Bayern or '11' Berlin
+  - year or year range
+  - subject area code, or '%TOTAL%' for all proceedings
+  warnings:
+  - "Filter subject_area to '%TOTAL%' for the Land total; summing every subject area as well as '%TOTAL%' doubles the count."
+  - "These are proceedings concluded, not persons and not offences."
+  - "Status '-' (nothing) arrives as value 0 and is kept as 0 (448 cells on 2026-12-21). Some subject areas exist only in later years: the cannabis-act codes 'STRAF-SG62'/'STRAF-SG63' are 0 with status '-' for 2018-2024 and start in 2025."
+  - "Overlap: eurostat.crime has police-recorded offences by NUTS region; this table is the prosecution stage by German Land."
+  - "The facade flattens a JSON-stat 2.0 cube in SQL: it reads the value and status arrays and maps every row-major offset through each dimension's category.index (which is not in display order). It fails with 'unexpected JSON-stat dimension order' if Destatis changes the cube layout."
+  - "Only the keyless https://genesis.destatis.de/genesis/api/rest path is used; the CSV tablefile endpoints on /genesisWS/rest/2020 need a user token and are not used."
+  - "Anonymous GENESIS access is throttled under load and can answer HTTP 200 with an HTML 'zu viele Anfragen' page instead of JSON, which surfaces as a JSON parse error. Materialize the table once (CREATE TABLE ... AS) instead of re-reading it per query."
+  - "Licence: Datenlizenz Deutschland – Namensnennung – Version 2.0; cite Statistisches Bundesamt (Destatis), GENESIS-Online, with the table code."
+  - "Smoke sample on 2026-12-21 (DuckDB 2.0.0): 4,736 rows, 16 Länder, jahr 2018-2025; 2025 totals were Nordrhein-Westfalen 1,259,031 (theft 165,972), Bayern 634,285 (theft 64,186) and Berlin 345,321 (theft 52,133); cannabis acts 2025 nationally 8,417 (STRAF-SG62) and 41,127 (STRAF-SG63)."
+  validations:
+  - id: odd.destatis_justice.latest.prosecutions_by_land
+    description: Compare 2025 total and theft proceedings in Nordrhein-Westfalen, Bayern and Berlin through a direct positional JSON-stat lookup over httpfs read_json and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      WITH ds AS (
+        SELECT unnest(data) AS d
+        FROM read_json('https://genesis.destatis.de/genesis/api/rest/tables/24211-0010/data',
+                       columns = {'data': 'STRUCT(id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]'},
+                       maximum_object_size = 200000000)
+      ),
+      pick AS (
+        SELECT d, l.code AS land, s.code AS subject_area,
+               CAST(json_extract_string(d.dimension, '$.JAHR.category.index."2025"') AS BIGINT) AS p_jahr,
+               CAST(json_extract_string(d.dimension, '$.DLAND.category.index."' || l.code || '"') AS BIGINT) AS p_land,
+               CAST(json_extract_string(d.dimension, '$.SGSTA1.category.index."' || s.code || '"') AS BIGINT) AS p_sg
+        FROM ds,
+             (SELECT unnest(['05', '09', '11']) AS code) l,
+             (SELECT unnest(['%TOTAL%', 'STRAF-SG25']) AS code) s
+      )
+      SELECT land, 2025 AS jahr, subject_area,
+             d.value[(p_jahr * d.size[4] + p_land) * d.size[5] + p_sg + 1] AS proceedings
+      FROM pick
+      ORDER BY land, subject_area
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT land, jahr, subject_area, proceedings
+      FROM odd.destatis_justice.latest.prosecutions_by_land
+      WHERE land IN ('05', '09', '11') AND jahr = 2025 AND subject_area IN ('%TOTAL%', 'STRAF-SG25')
+      ORDER BY land, subject_area
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - land
+    - subject_area
+    limit: 6
+- id: prisoners_by_land
+  ref: odd.destatis_justice.latest.prisoners_by_land
+  rows_estimate: 38880
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: Sentenced prisoners and persons in preventive detention on the 31 March reference date (GENESIS table 24321-0002). One row is one Land (16) x reference date (2017-03-31 onward) x type of detention x nationality x sex x age group, with the number of persons. 38,880 rows for 2017-2025 on 2026-12-21.
+  columns_hint:
+    land: "Two-digit DLAND code as VARCHAR: '01' Schleswig-Holstein, '02' Hamburg, '03' Niedersachsen, '04' Bremen, '05' Nordrhein-Westfalen, '06' Hessen, '07' Rheinland-Pfalz, '08' Baden-Württemberg, '09' Bayern, '10' Saarland, '11' Berlin, '12' Brandenburg, '13' Mecklenburg-Vorpommern, '14' Sachsen, '15' Sachsen-Anhalt, '16' Thüringen. Keep it VARCHAR; the leading zero matters."
+    land_name: Land name from the DLAND code list.
+    stichtag: Reference date (31 March of each year) as DATE.
+    detention_type: "'VOLLZ-FS' imprisonment (Freiheitsstrafe), 'VOLLZ-JS' youth custody (Jugendstrafe), 'VOLLZ-SV' preventive detention (Sicherungsverwahrung). There is no total member."
+    nationality: "'NATD' Germans, 'NATA' foreigners, '%TOTAL%' both."
+    sex: "'GESM' male, 'GESW' female, '%TOTAL%' both."
+    age_group: "GENESIS ALT024 code: 'ALT014B18' 14 to under 18, 'ALT018B21', 'ALT021B25', 'ALT025B30', 'ALT030B40', 'ALT040B50', 'ALT050B60', 'ALT060B70', 'ALT070UM' 70 and over, '%TOTAL%' all ages."
+    prisoners: Number of persons in custody on the reference date, DOUBLE.
+    status: "GENESIS cell status: 'e' (final value) or '-' (nothing; value 0)."
+  ask_for:
+  - Land code such as '05' Nordrhein-Westfalen
+  - reference date (31 March of a year from 2017)
+  - type of detention, or all three summed
+  warnings:
+  - "Filter nationality, sex and age_group to '%TOTAL%' unless you need that breakdown, or totals will be double counted."
+  - "There is no '%TOTAL%' member for detention_type: sum the three types yourself for all sentenced prisoners."
+  - "Pretrial detainees (Untersuchungshaft) and other forms of custody are not included; this is a stock on 31 March, not admissions over the year."
+  - "The facade flattens a JSON-stat 2.0 cube in SQL: it reads the value and status arrays and maps every row-major offset through each dimension's category.index (which is not in display order). It fails with 'unexpected JSON-stat dimension order' if Destatis changes the cube layout."
+  - "Only the keyless https://genesis.destatis.de/genesis/api/rest path is used; the CSV tablefile endpoints on /genesisWS/rest/2020 need a user token and are not used."
+  - "Anonymous GENESIS access is throttled under load and can answer HTTP 200 with an HTML 'zu viele Anfragen' page instead of JSON, which surfaces as a JSON parse error. Materialize the table once (CREATE TABLE ... AS) instead of re-reading it per query."
+  - "Licence: Datenlizenz Deutschland – Namensnennung – Version 2.0; cite Statistisches Bundesamt (Destatis), GENESIS-Online, with the table code."
+  - "Smoke sample on 2026-12-21 (DuckDB 2.0.0): 38,880 rows, 16 Länder, stichtag 2017-03-31 to 2025-03-31; on 2025-03-31 all Länder summed over the three detention types gave 43,971; Nordrhein-Westfalen had 9,846 in imprisonment, 678 in youth custody and 155 in preventive detention."
+  validations:
+  - id: odd.destatis_justice.latest.prisoners_by_land
+    description: Compare Nordrhein-Westfalen and Bayern prisoners on 2025-03-31 by detention type through a direct positional JSON-stat lookup over httpfs read_json and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      WITH ds AS (
+        SELECT unnest(data) AS d
+        FROM read_json('https://genesis.destatis.de/genesis/api/rest/tables/24321-0002/data',
+                       columns = {'data': 'STRUCT(id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]'},
+                       maximum_object_size = 200000000)
+      ),
+      pick AS (
+        SELECT d, l.code AS land, a.code AS detention_type,
+               CAST(json_extract_string(d.dimension, '$.NAT.category.index."%TOTAL%"') AS BIGINT) AS p_nat,
+               CAST(json_extract_string(d.dimension, '$.GES.category.index."%TOTAL%"') AS BIGINT) AS p_ges,
+               CAST(json_extract_string(d.dimension, '$.ARTDV1.category.index."' || a.code || '"') AS BIGINT) AS p_art,
+               CAST(json_extract_string(d.dimension, '$.STAG.category.index."2025-03-31"') AS BIGINT) AS p_stag,
+               CAST(json_extract_string(d.dimension, '$.ALT024.category.index."%TOTAL%"') AS BIGINT) AS p_alt,
+               CAST(json_extract_string(d.dimension, '$.DLAND.category.index."' || l.code || '"') AS BIGINT) AS p_land
+        FROM ds,
+             (SELECT unnest(['05', '09']) AS code) l,
+             (SELECT unnest(['VOLLZ-FS', 'VOLLZ-JS', 'VOLLZ-SV']) AS code) a
+      )
+      SELECT land, DATE '2025-03-31' AS stichtag, detention_type,
+             d.value[((((p_nat * d.size[4] + p_ges) * d.size[5] + p_art) * d.size[6] + p_stag) * d.size[7] + p_alt) * d.size[8] + p_land + 1] AS prisoners
+      FROM pick
+      ORDER BY land, detention_type
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT land, stichtag, detention_type, prisoners
+      FROM odd.destatis_justice.latest.prisoners_by_land
+      WHERE land IN ('05', '09') AND stichtag = DATE '2025-03-31'
+        AND nationality = '%TOTAL%' AND sex = '%TOTAL%' AND age_group = '%TOTAL%'
+      ORDER BY land, detention_type
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - land
+    - detention_type
+    limit: 6
+- id: offences
+  ref: odd.destatis_justice.latest.offences
+  rows_estimate: 26
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: Offence type code list (GENESIS variable STAT01) as a lookup table for the convicted table. One row is one offence code with its English and German name; 26 rows on 2026-12-21.
+  columns_hint:
+    offence: STAT01 offence code as VARCHAR, for example 'STGBOV-32'.
+    offence_name_en: English name, for example 'Murder and manslaughter'.
+    offence_name_de: German name, for example 'Mord und Totschlag'.
+  ask_for:
+  - offence name or code to look up
+  warnings:
+  - "The codes are hierarchical ('ST-INSG' > 'ST-OV'/'ST-V' > 'STGBOV' > 'STGBOV-40' > 'STGBOV-41'); the names do not show the level, so check the code before summing."
+  - "Smoke sample on 2026-12-21 (DuckDB 2.0.0): 26 rows; every offence code in the convicted cube has a label."
+  validations:
+  - id: odd.destatis_justice.latest.offences
+    description: Compare three offence labels through direct httpfs read_json on the GENESIS variable values endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT code AS offence, name.en AS offence_name_en, name.de AS offence_name_de
+      FROM read_json('https://genesis.destatis.de/genesis/api/rest/variables/STAT01/values', columns = {'code': 'VARCHAR', 'name': 'STRUCT(de VARCHAR, en VARCHAR)'})
+      WHERE code IN ('ST-INSG', 'STGBOV-22', 'STGBOV-32')
+      ORDER BY offence
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT offence, offence_name_en, offence_name_de
+      FROM odd.destatis_justice.latest.offences
+      WHERE offence IN ('ST-INSG', 'STGBOV-22', 'STGBOV-32')
+      ORDER BY offence
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - offence
+    limit: 3
+- id: subject_areas
+  ref: odd.destatis_justice.latest.subject_areas
+  rows_estimate: 36
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: Public prosecution subject area code list (GENESIS variable SGSTA1) as a lookup table for the prosecutions_by_land table. One row is one subject area code with its English and German name; 36 rows on 2026-12-21.
+  columns_hint:
+    subject_area: SGSTA1 subject area code as VARCHAR, for example 'STRAF-SG25'.
+    subject_area_name_en: English name, for example 'Theft and unlawful appropriation'.
+    subject_area_name_de: German name, for example 'Diebstahl und Unterschlagung'.
+  ask_for:
+  - subject area name or code to look up
+  warnings:
+  - "The '%TOTAL%' member used in prosecutions_by_land is not a row here."
+  - "Smoke sample on 2026-12-21 (DuckDB 2.0.0): 36 rows; every subject area code in the prosecutions cube except '%TOTAL%' has a label."
+  validations:
+  - id: odd.destatis_justice.latest.subject_areas
+    description: Compare three subject area labels through direct httpfs read_json on the GENESIS variable values endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT code AS subject_area, name.en AS subject_area_name_en, name.de AS subject_area_name_de
+      FROM read_json('https://genesis.destatis.de/genesis/api/rest/variables/SGSTA1/values', columns = {'code': 'VARCHAR', 'name': 'STRUCT(de VARCHAR, en VARCHAR)'})
+      WHERE code IN ('STRAF-SG25', 'STRAF-SG42', 'STRAF-SG63')
+      ORDER BY subject_area
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT subject_area, subject_area_name_en, subject_area_name_de
+      FROM odd.destatis_justice.latest.subject_areas
+      WHERE subject_area IN ('STRAF-SG25', 'STRAF-SG42', 'STRAF-SG63')
+      ORDER BY subject_area
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - subject_area
+    limit: 3
+release:
+  latest:
+    method: static-genesis-rest-jsonstat
+    url: https://genesis.destatis.de/genesis/api/rest/tables/24311-0002/data
+discovery:
+  namespace: odd.destatis_justice.latest
+  # GENESIS serves the cubes as JSON-stat 2.0 only. Each justice table is a
+  # source-controlled SELECT that reads the value/status arrays with a typed
+  # read_json schema, asserts the cube layout, sorts each dimension's
+  # category.index into position order and decodes every row-major offset.
+  discover_sql: |
+    SELECT 'convicted' AS name,
+           'sql' AS reader,
+           'WITH ds AS (
+             SELECT unnest(data) AS d
+             FROM read_json(''https://genesis.destatis.de/genesis/api/rest/tables/24311-0002/data'',
+                            columns = {''data'': ''STRUCT(id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]''},
+                            maximum_object_size = 200000000)
+           ),
+           c AS (
+             SELECT CASE WHEN d.id = [''statistic'', ''DINSG'', ''content'', ''NAT'', ''GES'', ''ALT118'', ''STAT01'', ''JAHR''] THEN d.size
+                         ELSE error(''destatis.justice: unexpected JSON-stat dimension order '' || CAST(d.id AS VARCHAR)) END AS sz,
+                    d.value AS v,
+                    d.status AS st,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.NAT.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.NAT.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS nat_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.GES.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.GES.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS ges_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.ALT118.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.ALT118.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS alt118_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.STAT01.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.STAT01.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS stat01_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.JAHR.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.JAHR.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS jahr_codes
+             FROM ds
+           ),
+           cells AS (
+             SELECT c.nat_codes[((j // (c.sz[5] * c.sz[6] * c.sz[7] * c.sz[8])) % c.sz[4]) + 1] AS nationality,
+                    c.ges_codes[((j // (c.sz[6] * c.sz[7] * c.sz[8])) % c.sz[5]) + 1] AS sex,
+                    c.alt118_codes[((j // (c.sz[7] * c.sz[8])) % c.sz[6]) + 1] AS age_group,
+                    c.stat01_codes[((j // (c.sz[8])) % c.sz[7]) + 1] AS offence,
+                    c.jahr_codes[(j % c.sz[8]) + 1] AS jahr_code,
+                    CASE WHEN c.st[j + 1] IN (''.'', ''...'', ''x'', ''/'') THEN NULL ELSE c.v[j + 1] END AS convicted,
+                    c.st[j + 1] AS status
+             FROM c, range(len(c.v)) r(j)
+           )
+           SELECT CAST(jahr_code AS INTEGER) AS jahr,
+                  offence,
+                  nationality,
+                  sex,
+                  age_group,
+                  convicted,
+                  status
+           FROM cells' AS path
+    UNION ALL
+    SELECT 'prosecutions_by_land' AS name,
+           'sql' AS reader,
+           'WITH ds AS (
+             SELECT unnest(data) AS d
+             FROM read_json(''https://genesis.destatis.de/genesis/api/rest/tables/24211-0010/data'',
+                            columns = {''data'': ''STRUCT(id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]''},
+                            maximum_object_size = 200000000)
+           ),
+           c AS (
+             SELECT CASE WHEN d.id = [''statistic'', ''content'', ''JAHR'', ''DLAND'', ''SGSTA1''] THEN d.size
+                         ELSE error(''destatis.justice: unexpected JSON-stat dimension order '' || CAST(d.id AS VARCHAR)) END AS sz,
+                    d.value AS v,
+                    d.status AS st,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.JAHR.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.JAHR.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS jahr_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.DLAND.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.DLAND.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS dland_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.SGSTA1.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.SGSTA1.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS sgsta1_codes
+             FROM ds
+           ),
+           cells AS (
+             SELECT c.jahr_codes[((j // (c.sz[4] * c.sz[5])) % c.sz[3]) + 1] AS jahr_code,
+                    c.dland_codes[((j // (c.sz[5])) % c.sz[4]) + 1] AS land,
+                    c.sgsta1_codes[(j % c.sz[5]) + 1] AS subject_area,
+                    CASE WHEN c.st[j + 1] IN (''.'', ''...'', ''x'', ''/'') THEN NULL ELSE c.v[j + 1] END AS proceedings,
+                    c.st[j + 1] AS status
+             FROM c, range(len(c.v)) r(j)
+           )
+           SELECT land,
+                  CASE land WHEN ''01'' THEN ''Schleswig-Holstein'' WHEN ''02'' THEN ''Hamburg'' WHEN ''03'' THEN ''Niedersachsen'' WHEN ''04'' THEN ''Bremen'' WHEN ''05'' THEN ''Nordrhein-Westfalen'' WHEN ''06'' THEN ''Hessen'' WHEN ''07'' THEN ''Rheinland-Pfalz'' WHEN ''08'' THEN ''Baden-Württemberg'' WHEN ''09'' THEN ''Bayern'' WHEN ''10'' THEN ''Saarland'' WHEN ''11'' THEN ''Berlin'' WHEN ''12'' THEN ''Brandenburg'' WHEN ''13'' THEN ''Mecklenburg-Vorpommern'' WHEN ''14'' THEN ''Sachsen'' WHEN ''15'' THEN ''Sachsen-Anhalt'' WHEN ''16'' THEN ''Thüringen'' END AS land_name,
+                  CAST(jahr_code AS INTEGER) AS jahr,
+                  subject_area,
+                  proceedings,
+                  status
+           FROM cells' AS path
+    UNION ALL
+    SELECT 'prisoners_by_land' AS name,
+           'sql' AS reader,
+           'WITH ds AS (
+             SELECT unnest(data) AS d
+             FROM read_json(''https://genesis.destatis.de/genesis/api/rest/tables/24321-0002/data'',
+                            columns = {''data'': ''STRUCT(id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]''},
+                            maximum_object_size = 200000000)
+           ),
+           c AS (
+             SELECT CASE WHEN d.id = [''statistic'', ''content'', ''NAT'', ''GES'', ''ARTDV1'', ''STAG'', ''ALT024'', ''DLAND''] THEN d.size
+                         ELSE error(''destatis.justice: unexpected JSON-stat dimension order '' || CAST(d.id AS VARCHAR)) END AS sz,
+                    d.value AS v,
+                    d.status AS st,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.NAT.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.NAT.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS nat_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.GES.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.GES.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS ges_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.ARTDV1.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.ARTDV1.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS artdv1_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.STAG.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.STAG.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS stag_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.ALT024.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.ALT024.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS alt024_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.DLAND.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.DLAND.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS dland_codes
+             FROM ds
+           ),
+           cells AS (
+             SELECT c.nat_codes[((j // (c.sz[4] * c.sz[5] * c.sz[6] * c.sz[7] * c.sz[8])) % c.sz[3]) + 1] AS nationality,
+                    c.ges_codes[((j // (c.sz[5] * c.sz[6] * c.sz[7] * c.sz[8])) % c.sz[4]) + 1] AS sex,
+                    c.artdv1_codes[((j // (c.sz[6] * c.sz[7] * c.sz[8])) % c.sz[5]) + 1] AS detention_type,
+                    c.stag_codes[((j // (c.sz[7] * c.sz[8])) % c.sz[6]) + 1] AS stichtag_code,
+                    c.alt024_codes[((j // (c.sz[8])) % c.sz[7]) + 1] AS age_group,
+                    c.dland_codes[(j % c.sz[8]) + 1] AS land,
+                    CASE WHEN c.st[j + 1] IN (''.'', ''...'', ''x'', ''/'') THEN NULL ELSE c.v[j + 1] END AS prisoners,
+                    c.st[j + 1] AS status
+             FROM c, range(len(c.v)) r(j)
+           )
+           SELECT land,
+                  CASE land WHEN ''01'' THEN ''Schleswig-Holstein'' WHEN ''02'' THEN ''Hamburg'' WHEN ''03'' THEN ''Niedersachsen'' WHEN ''04'' THEN ''Bremen'' WHEN ''05'' THEN ''Nordrhein-Westfalen'' WHEN ''06'' THEN ''Hessen'' WHEN ''07'' THEN ''Rheinland-Pfalz'' WHEN ''08'' THEN ''Baden-Württemberg'' WHEN ''09'' THEN ''Bayern'' WHEN ''10'' THEN ''Saarland'' WHEN ''11'' THEN ''Berlin'' WHEN ''12'' THEN ''Brandenburg'' WHEN ''13'' THEN ''Mecklenburg-Vorpommern'' WHEN ''14'' THEN ''Sachsen'' WHEN ''15'' THEN ''Sachsen-Anhalt'' WHEN ''16'' THEN ''Thüringen'' END AS land_name,
+                  CAST(stichtag_code AS DATE) AS stichtag,
+                  detention_type,
+                  nationality,
+                  sex,
+                  age_group,
+                  prisoners,
+                  status
+           FROM cells' AS path
+    UNION ALL
+    SELECT 'offences' AS name,
+           'sql' AS reader,
+           'SELECT code AS offence, name.en AS offence_name_en, name.de AS offence_name_de
+           FROM read_json(''https://genesis.destatis.de/genesis/api/rest/variables/STAT01/values'', columns = {''code'': ''VARCHAR'', ''name'': ''STRUCT(de VARCHAR, en VARCHAR)''})' AS path
+    UNION ALL
+    SELECT 'subject_areas' AS name,
+           'sql' AS reader,
+           'SELECT code AS subject_area, name.en AS subject_area_name_en, name.de AS subject_area_name_de
+           FROM read_json(''https://genesis.destatis.de/genesis/api/rest/variables/SGSTA1/values'', columns = {''code'': ''VARCHAR'', ''name'': ''STRUCT(de VARCHAR, en VARCHAR)''})' AS path

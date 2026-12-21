@@ -1,0 +1,60 @@
+# name: test/sql/sources/unctad_trade_matrix_network.test
+# description: unctad.trade_matrix source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Pin the ten-year window so the bilateral URL (Year in (2016..2025)) is stable.
+statement ok
+SET VARIABLE unctad_trade_matrix_year = '2025';
+
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.unctad.latest.%' AND reader = 'read_csv';
+----
+odd.unctad.latest.bilateral_total,odd.unctad.latest.economies,odd.unctad.latest.products,odd.unctad.latest.reporter_sitc_sections
+
+# Economy dimension: 305 codes, 231 individual economies, M49 codes keep leading zeros.
+query IIT
+SELECT count(*), count(*) FILTER (WHERE IsTarget), min(Code)
+FROM odd.unctad.latest.economies;
+----
+305	231	0000
+
+# SITC Rev.3 sections: TOTAL plus 0-9, 1995-2025, partner always World.
+query IIIII
+SELECT count(DISTINCT Product_Code), min(Year), max(Year), count(DISTINCT Partner_Code), count(DISTINCT Economy_Code)
+FROM odd.unctad.latest.reporter_sitc_sections;
+----
+11	1995	2025	1	304
+
+query ITTTII
+SELECT Year, Economy_Code, Flow_Code, Product_Code, M0100_Value, M0100_Footnote_Code
+FROM odd.unctad.latest.reporter_sitc_sections
+WHERE Year = 2024 AND Economy_Code IN ('156', '840') AND Product_Code = '7'
+ORDER BY Economy_Code, Flow_Code;
+----
+2024	156	01	7	851165628095	0
+2024	156	02	7	1744825354218	0
+2024	840	01	7	1458021360296	0
+2024	840	02	7	634602106103	0
+
+# Bilateral matrix for the pinned window: US 2024 imports from World, Canada, China, Mexico.
+query ITTTII
+SELECT Year, Economy_Code, Flow_Code, Partner_Code, M0100_Value, M0100_Footnote_Code
+FROM odd.unctad.latest.bilateral_total
+WHERE Year = 2024 AND Economy_Code = '840' AND Flow_Code = '01' AND Partner_Code IN ('0000', '124', '156', '484')
+ORDER BY Partner_Code;
+----
+2024	840	01	0000	3356812501330	0
+2024	840	01	124	421206326689	0
+2024	840	01	156	462620339617	0
+2024	840	01	484	509963317877	0
+
+statement ok
+RESET VARIABLE unctad_trade_matrix_year;

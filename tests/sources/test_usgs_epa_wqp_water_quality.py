@@ -9,9 +9,9 @@ from odd.registry import load_registry
 REGISTRY_PATH = Path("registry/sources.yml")
 SOURCE_ID = "usgs-epa.wqp.water-quality"
 NAMESPACE = "odd.wqp.latest"
-STATION_URL = "https://www.waterqualitydata.us/data/Station/search?statecode=US%3A11&mimeType=csv&zip=no"
+STATION_URL = "https://waterqualitydata.epa.gov/data/Station/search?statecode=US%3A11&mimeType=csv&zip=no"
 RESULT_URL = (
-    "https://www.waterqualitydata.us/data/Result/search?statecode=US%3A11&characteristicName=pH"
+    "https://waterqualitydata.epa.gov/data/Result/search?statecode=US%3A11&characteristicName=pH"
     "&startDateLo=01-01-2023&startDateHi=01-31-2023&mimeType=csv&zip=no"
 )
 BLOCKED_SOURCE_SQL_TOKENS = {
@@ -48,7 +48,11 @@ def test_wqp_discovery_pins_bounded_dc_queries() -> None:
     assert discover_sql.count("'sql' AS reader") == 2
     assert discover_sql.count(";") == 1
     # Every WQP query must stay bounded; an unfiltered national search is millions of rows.
-    for url in re.findall(r"https://www\.waterqualitydata\.us/data/\w+/search\?[^']+", discover_sql):
+    # www.waterqualitydata.us serves an *.epa.gov certificate that fails TLS verification.
+    assert "waterqualitydata.us" not in discover_sql
+    urls = re.findall(r"https://waterqualitydata\.epa\.gov/data/\w+/search\?[^']+", discover_sql)
+    assert len(urls) == 2
+    for url in urls:
         assert "statecode=US%3A11" in url
 
     # The native source-SQL validator tokenizes on non-alphanumerics, ignoring string literals.

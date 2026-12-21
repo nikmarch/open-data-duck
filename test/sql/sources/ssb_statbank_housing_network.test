@@ -1,0 +1,89 @@
+# name: test/sql/sources/ssb_statbank_housing_network.test
+# description: ssb.statbank.housing source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Three fixed PxWebApi v2 CSV queries (tables 07221, 14310, 06035), all read_csv
+# with codes instead of labels.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference IN (
+  'odd.ssb_statbank.latest.dwelling_price_index_quarterly',
+  'odd.ssb_statbank.latest.price_per_sqm_annual_2002_2024',
+  'odd.ssb_statbank.latest.price_per_sqm_quarterly'
+);
+----
+odd.ssb_statbank.latest.dwelling_price_index_quarterly:read_csv,odd.ssb_statbank.latest.price_per_sqm_annual_2002_2024:read_csv,odd.ssb_statbank.latest.price_per_sqm_quarterly:read_csv
+
+# New quarters are appended in place, so pin invariants, not the row count.
+# 2015 averages 100 for the national all-dwellings index.
+query I
+SELECT count(DISTINCT Region) = 12
+   AND count(DISTINCT Boligtype) = 4
+   AND min(Tid) = '1992K1'
+   AND count(*) = count(DISTINCT Region) * count(DISTINCT Boligtype) * count(DISTINCT Tid)
+   AND count(SesJustBoligindeks) < count(Boligindeks)
+   AND round(avg(Boligindeks) FILTER (WHERE Region = 'TOTAL' AND Boligtype = '00' AND Tid LIKE '2015K%'), 1) = 100.0
+FROM odd.ssb_statbank.latest.dwelling_price_index_quarterly;
+----
+true
+
+query TTTR
+SELECT Region, Boligtype, Tid, Boligindeks
+FROM odd.ssb_statbank.latest.dwelling_price_index_quarterly
+WHERE Region IN ('TOTAL', '001') AND Boligtype = '00' AND Tid IN ('2015K1', '2026K3')
+ORDER BY Region, Tid;
+----
+001	00	2015K1	97.4
+001	00	2026K3	170.5
+TOTAL	00	2015K1	98.3
+TOTAL	00	2026K3	158.3
+
+# Municipality sales add up to the national count; '.' must load as NULL.
+query I
+SELECT count(DISTINCT Region) = 375
+   AND count(KvPris) < count(Omsetninger)
+   AND sum(Omsetninger) FILTER (WHERE length(Region) = 4 AND Boligtype = '00' AND Tid = '2026K3')
+     = sum(Omsetninger) FILTER (WHERE Region = '0' AND Boligtype = '00' AND Tid = '2026K3')
+FROM odd.ssb_statbank.latest.price_per_sqm_quarterly;
+----
+true
+
+query TTTII
+SELECT Region, Boligtype, Tid, KvPris, Omsetninger
+FROM odd.ssb_statbank.latest.price_per_sqm_quarterly
+WHERE Region IN ('0', '0301', '4601', '5001') AND Boligtype = '03' AND Tid = '2026K3'
+ORDER BY Region;
+----
+0	03	2026K3	71644	14233
+0301	03	2026K3	101568	4570
+4601	03	2026K3	73406	1302
+5001	03	2026K3	61301	1106
+
+# Closed series: full shape is fixed.
+query IIIII
+SELECT count(*), count(KvPris), count(Omsetninger), count(DISTINCT Region), count(DISTINCT Tid)
+FROM odd.ssb_statbank.latest.price_per_sqm_annual_2002_2024;
+----
+67068	12742	59859	972	23
+
+query TTTII
+SELECT Region, Boligtype, Tid, KvPris, Omsetninger
+FROM odd.ssb_statbank.latest.price_per_sqm_annual_2002_2024
+WHERE Region IN ('0', '0301', '1201', '4601') AND Boligtype = '03' AND Tid IN ('2002', '2024')
+ORDER BY Region, Tid;
+----
+0	03	2002	20451	10790
+0	03	2024	69261	29727
+0301	03	2002	25202	4749
+0301	03	2024	102899	8103
+1201	03	2002	18415	800
+1201	03	2024	NULL	0
+4601	03	2002	NULL	0
+4601	03	2024	66048	2343

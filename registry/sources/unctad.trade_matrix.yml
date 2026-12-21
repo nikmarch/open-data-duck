@@ -1,0 +1,285 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: unctad.trade_matrix
+name: UNCTADstat merchandise trade matrix (US.TradeMatrix) - bilateral total exports and imports in current US$ for 304 reporter economies and groups x 322 partners for the newest ten years, plus reporter x World by SITC Rev.3 section 1995-2025 with estimate footnotes, keyless OData CSV API
+status: candidate
+source_type: other
+authority: "UN Trade and Development (UNCTAD), Statistics Service - UNCTADstat Data Centre table US.TradeMatrix (Merchandise: Trade matrix - Annual, analytical), the UN system's reference matrix of merchandise trade built from UN Comtrade reconciled against UNCTAD's total-trade series, IMF DOTS and mirror flows; served by the keyless Data Centre OData API (unctadstat-api.unctad.org/datamart-api)"
+license_url: https://creativecommons.org/licenses/by/3.0/igo/
+attribution: "Source: UN Trade and Development (UNCTAD), UNCTADstat Data Centre, Merchandise trade matrix (US.TradeMatrix), https://unctadstat.unctad.org/datacentre/dataviewer/US.TradeMatrix. CC BY 3.0 IGO. Changes: ODD selects a fixed column set through the OData $select, bounds the bilateral table to the newest ten years and renames the Order lookup column to SortOrder."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: bilateral_total
+  ref: odd.unctad.latest.bilateral_total
+  rows_estimate: 1440049
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: "Total merchandise exports and imports (Product_Code TOTAL) between every UNCTAD reporter economy or group and every partner economy or group for the newest ten years in the Data Centre (2016-2025 in the 2026-10-30 release; the window rolls forward with each release). One row is one year x reporter economy x flow (01 imports, 02 exports) x partner, value in current US dollars. 1,440,049 rows: 10 years x 304 reporters (231 individual economies plus 73 UNCTAD/UN groups) x 322 partners x 2 flows, 49,760 cells not applicable (NULL) and 396,466 cells flagged footnote 5 'Estimated'."
+  columns_hint:
+    Year: "Calendar year as INTEGER; the newest ten years of the current release (2016-2025 as of 2026-10-30)."
+    Product_Code: "Always 'TOTAL' (all products) in this table."
+    Economy_Code: "Reporter as VARCHAR UN M49 numeric code with leading zeros kept: '840' United States, '156' China, '276' Germany, '004' Afghanistan. '0000' is World; 4-digit codes >= 1400 are UNCTAD groups ('1400' developing economies, '1500' developed economies, '1610' LDCs, '1640' SIDS, '2711' BRICS, '3412' European Union, '3905' OECD, '3913' MERCOSUR, '3916' G20, '5100' Africa). Join economies.Code for labels."
+    Flow_Code: "'01' = Imports (CIF), '02' = Exports (FOB), as VARCHAR."
+    Partner_Code: "Partner economy or group, same code list as Economy_Code ('0000' = World total for the reporter)."
+    M0100_Value: "Trade value in current US dollars as BIGINT (not thousands; US imports from World 2024 = 3,356,812,501,330). NULL when the cell is not applicable."
+    M0100_Footnote_Code: "UNCTAD footnote code as INTEGER: 0 none, 5 Estimated, 14 Estimated (estimate), 15 Estimated (incomplete territorial aggregate), 16/17 estimated with product-share or SITC 931 caveats, 10/11/12 reliability flags; NULL when the value is NULL. Full list at /cur/Footnotes."
+    M0100_MissingValue_Code: "Reason a value is missing as VARCHAR: '_' not applicable, '..' no value reported, '...' not available, '-' not publishable, '***' negative accumulation; NULL when a value is present."
+  ask_for:
+  - reporter economy or group (name or M49 code, for example 840 United States, 156 China, 3412 European Union)
+  - partner economy or group, or 0000 for the reporter's World total
+  - flow (01 imports or 02 exports)
+  - year or years within the newest ten
+  - whether UNCTAD estimates (M0100_Footnote_Code 5 and 14-17) should be included
+  - limit
+  warnings:
+  - "Economy_Code and Partner_Code mix individual economies with aggregates (World, development groups, regions, EU, OECD, BRICS, G20). Sum only 3-digit codes (length(code) = 3) or join economies WHERE IsTarget before adding values, or totals double count."
+  - "Analytical, gap-filled series: UNCTAD fills Comtrade gaps from IMF DOTS and mirror flows and flags them with footnote 5 'Estimated'; about 27% of bilateral cells are estimates. Filter M0100_Footnote_Code = 0 to keep only reported values."
+  - "Mirror asymmetry is normal: US exports to Mexico 2024 = 334.0 bn while Mexico imports from US = 262.7 bn (FOB vs CIF valuation, re-exports, timing). Compare the same reporter's series over time rather than mixing mirrors."
+  - "Codes are VARCHAR with leading zeros ('004', '0000'); compare them as strings, never cast to INTEGER."
+  - "Values are current US dollars, not thousands or millions; divide by 1e9 for billions."
+  - "The facade is bounded to the newest ten years because the API rejects requests above 5,000,000 cells; the year window is derived from the latest year in /cur/Years, so it rolls forward on each annual release (around October) and older years drop out. Pin a window with SET VARIABLE unctad_trade_matrix_year = '2025' or read earlier years directly from the same URL pattern with a different Year in (...) list."
+  - "Values are revised with each annual release and the API path /cur/ always serves the newest version; results float with the upstream release."
+  - "Each query downloads the full 36 MB CSV (about 1.4 million rows, 6-10 s); filter Economy_Code, Partner_Code and Year after the read, there is no server-side pushdown."
+  - "Overlap: cepii.baci gives HS6 product detail for one year, growthlab.atlas_sitc gives SITC Rev.2 bilateral totals 1962-2024 from a frozen snapshot, and national customs sources give one reporter each. Prefer this source for UNCTAD's harmonised matrix with groups (EU, OECD, BRICS, LDCs, SIDS, G20) as reporters and partners and explicit estimate footnotes."
+  validations:
+  - id: odd.unctad.latest.bilateral_total
+    description: Compare United States 2024 total imports and exports with World, Canada, China and Mexico through a direct httpfs read_csv of the OData CSV endpoint and the ODD facade pinned to the 2025 release window.
+    release: latest
+    source_release: '2025'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT Year, Economy_Code, Flow_Code, Partner_Code, M0100_Value, M0100_Footnote_Code
+      FROM read_csv(
+        'https://unctadstat-api.unctad.org/datamart-api/US.TradeMatrix/cur/Facts?%24filter=Year%20in%20(2016%2C2017%2C2018%2C2019%2C2020%2C2021%2C2022%2C2023%2C2024%2C2025)%20and%20Product%2FCode%20eq%20%27TOTAL%27&%24format=csv&%24select=Year%2CProduct%2FCode%2CEconomy%2FCode%2CFlow%2FCode%2CPartner%2FCode%2CM0100%2FValue%2CM0100%2FFootnote%2FCode%2CM0100%2FMissingValue%2FCode',
+        header = true,
+        columns = {'Year': 'INTEGER', 'Product_Code': 'VARCHAR', 'Economy_Code': 'VARCHAR', 'Flow_Code': 'VARCHAR', 'Partner_Code': 'VARCHAR', 'M0100_Value': 'BIGINT', 'M0100_Footnote_Code': 'INTEGER', 'M0100_MissingValue_Code': 'VARCHAR'}
+      )
+      WHERE Year = 2024 AND Economy_Code = '840' AND Partner_Code IN ('0000', '124', '156', '484')
+      ORDER BY Flow_Code, Partner_Code
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE unctad_trade_matrix_year = '2025';
+      SELECT Year, Economy_Code, Flow_Code, Partner_Code, M0100_Value, M0100_Footnote_Code
+      FROM odd.unctad.latest.bilateral_total
+      WHERE Year = 2024 AND Economy_Code = '840' AND Partner_Code IN ('0000', '124', '156', '484')
+      ORDER BY Flow_Code, Partner_Code
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - Flow_Code
+    - Partner_Code
+    limit: 8
+- id: reporter_sitc_sections
+  ref: odd.unctad.latest.reporter_sitc_sections
+  rows_estimate: 201621
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: "Every UNCTAD reporter economy or group's merchandise trade with the World (Partner_Code 0000) by SITC Rev.3 section, 1995-2025. One row is one year x reporter x flow (01 imports, 02 exports) x product (TOTAL or SITC section 0-9), value in current US dollars. 201,621 rows: 31 years x 304 reporters x 2 flows x 11 products, 4,268 cells not applicable (NULL) and 90,918 rows with a non-zero footnote (mostly 5 'Estimated')."
+  columns_hint:
+    Year: "Calendar year as INTEGER, 1995-2025."
+    Product_Code: "'TOTAL' or SITC Rev.3 section as VARCHAR: '0' food and live animals, '1' beverages and tobacco, '2' crude materials except fuels, '3' mineral fuels, '4' animal and vegetable oils, '5' chemicals, '6' manufactured goods by material, '7' machinery and transport equipment, '8' miscellaneous manufactures, '9' commodities not classified elsewhere."
+    Economy_Code: "Reporter as VARCHAR UN M49 numeric code with leading zeros kept ('840' United States, '156' China, '276' Germany); '0000' World and 4-digit codes >= 1400 are UNCTAD groups. Join economies.Code for labels."
+    Flow_Code: "'01' = Imports (CIF), '02' = Exports (FOB), as VARCHAR."
+    Partner_Code: "Always '0000' (World) in this table."
+    M0100_Value: "Trade value in current US dollars as BIGINT (China exports of SITC 7 in 2024 = 1,744,825,354,218). NULL when the cell is not applicable."
+    M0100_Footnote_Code: "UNCTAD footnote code as INTEGER: 0 none, 5 Estimated, 14 Estimated (estimate), 15 Estimated (incomplete territorial aggregate); NULL when the value is NULL. Full list at /cur/Footnotes."
+    M0100_MissingValue_Code: "Reason a value is missing as VARCHAR ('_' not applicable); NULL when a value is present."
+  ask_for:
+  - reporter economy or group (name or M49 code)
+  - SITC section (0-9) or TOTAL
+  - flow (01 imports or 02 exports)
+  - year range within 1995-2025
+  - whether UNCTAD estimates (M0100_Footnote_Code 5 and 14-15) should be included
+  - limit
+  warnings:
+  - "Economy_Code mixes individual economies with aggregates (World, development groups, regions, EU, OECD, BRICS, G20). Sum only 3-digit codes (length(code) = 3) or join economies WHERE IsTarget before adding values, or totals double count."
+  - "SITC sections 0-9 do not sum exactly to TOTAL: UNCTAD removes unallocated products (SITC 911 and 931) from the sections, so the gap is the unclassified residual, not an error."
+  - "Analytical, gap-filled series: rows with M0100_Footnote_Code 5, 14 or 15 are UNCTAD estimates (about 45% of rows, concentrated in small economies and early years). Filter M0100_Footnote_Code = 0 to keep only reported values."
+  - "Codes are VARCHAR with leading zeros ('004', '0000'); compare them as strings, never cast to INTEGER."
+  - "Values are current US dollars, not thousands or millions."
+  - "Finer product detail is not exposed as a facade: SITC 2-digit (70 codes, Product/Level eq 3) and 3-digit (266 codes, Product/Level eq 4) and bilateral-by-product cuts live in the same API but exceed the 5,000,000-cell request cap unless bounded by Year and Economy/Code; read them directly from https://unctadstat-api.unctad.org/datamart-api/US.TradeMatrix/cur/Facts with your own $filter ($filter supports eq, in (...) and and only). Other product hierarchies (LDC01-LDC10 technology intensity, TDRA-TDRE skill intensity, A00/A11/A12/A17/A21) are listed in products."
+  - "Values are revised with each annual release and the API path /cur/ always serves the newest version; results float with the upstream release."
+  - "Each query downloads the full 5 MB CSV (about 200,000 rows, 2-4 s); filter after the read, there is no server-side pushdown."
+  - "Overlap: growthlab.atlas_sitc gives SITC Rev.2 bilateral detail from a frozen Dataverse snapshot; prefer this source for UNCTAD's live SITC Rev.3 section totals with groups as reporters and estimate footnotes."
+  validations:
+  - id: odd.unctad.latest.reporter_sitc_sections
+    description: Compare China, Germany and United States 2024 imports and exports for TOTAL and SITC section 7 through a direct httpfs read_csv of the OData CSV endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT Year, Economy_Code, Flow_Code, Product_Code, M0100_Value, M0100_Footnote_Code
+      FROM read_csv(
+        'https://unctadstat-api.unctad.org/datamart-api/US.TradeMatrix/cur/Facts?%24filter=Partner%2FCode%20eq%20%270000%27%20and%20Product%2FCode%20in%20(%27TOTAL%27%2C%270%27%2C%271%27%2C%272%27%2C%273%27%2C%274%27%2C%275%27%2C%276%27%2C%277%27%2C%278%27%2C%279%27)&%24format=csv&%24select=Year%2CProduct%2FCode%2CEconomy%2FCode%2CFlow%2FCode%2CPartner%2FCode%2CM0100%2FValue%2CM0100%2FFootnote%2FCode%2CM0100%2FMissingValue%2FCode',
+        header = true,
+        columns = {'Year': 'INTEGER', 'Product_Code': 'VARCHAR', 'Economy_Code': 'VARCHAR', 'Flow_Code': 'VARCHAR', 'Partner_Code': 'VARCHAR', 'M0100_Value': 'BIGINT', 'M0100_Footnote_Code': 'INTEGER', 'M0100_MissingValue_Code': 'VARCHAR'}
+      )
+      WHERE Year = 2024 AND Economy_Code IN ('156', '276', '840') AND Product_Code IN ('TOTAL', '7')
+      ORDER BY Economy_Code, Flow_Code, Product_Code
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Year, Economy_Code, Flow_Code, Product_Code, M0100_Value, M0100_Footnote_Code
+      FROM odd.unctad.latest.reporter_sitc_sections
+      WHERE Year = 2024 AND Economy_Code IN ('156', '276', '840') AND Product_Code IN ('TOTAL', '7')
+      ORDER BY Economy_Code, Flow_Code, Product_Code
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - Economy_Code
+    - Flow_Code
+    - Product_Code
+    limit: 12
+- id: economies
+  ref: odd.unctad.latest.economies
+  rows_estimate: 305
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: "UNCTADstat economy dimension of US.TradeMatrix from /cur/Economies. One row is one UN M49 economy or UNCTAD group code with its label, whether it is an individual economy (IsTarget, 231 rows) or an aggregate (74 rows: World, development status groups, regions, LDCs, SIDS, BRICS, EU, OECD, G20), and its hierarchy level. The same list serves Economy_Code and Partner_Code in the trade tables."
+  columns_hint:
+    Code: "UN M49 numeric code with leading zeros as VARCHAR ('004' Afghanistan, '840' United States); '0000' World, '0001' Individual economies header, 4-digit codes >= 1400 are UNCTAD groups."
+    Label: "English name, for example 'United States of America', 'China', 'European Union (2020 …)', 'Developing economies'."
+    IsTarget: "BOOLEAN; true for the 231 individual economies, false for World and every group."
+    ValidFrom: "First valid year of the code as INTEGER (1940 for most; later for successor states such as 2011 South Sudan)."
+    ValidTo: "Last valid year as INTEGER; 2102 means open-ended."
+    Level: "Hierarchy depth as INTEGER: 0 top-level groups, 1-3 regional subgroups, 5 individual economies."
+    Hidden: "BOOLEAN UNCTAD display flag; true for individual economies in the Data Centre tree."
+    Expand: "BOOLEAN UNCTAD display flag for the Data Centre tree."
+    Note: "Footnote text, for example the World definition including special-category exports and bunkers; mostly NULL."
+    SortOrder: "Display order in the Data Centre as INTEGER (upstream column name Order, renamed to avoid a reserved word)."
+  ask_for:
+  - economy or group name or M49 code
+  - individual economies only (IsTarget) or groups
+  warnings:
+  - "Join trade tables on Economy_Code = Code or Partner_Code = Code; filter IsTarget to keep individual economies before aggregating values."
+  - "Labels follow UN usage ('China, Hong Kong SAR', 'Türkiye', 'Netherlands (Kingdom of the)'); search with ILIKE."
+  - "Live dimension without a version; UNCTAD may add or rename groups with a release."
+  validations:
+  - id: odd.unctad.latest.economies
+    description: Compare the codes, labels and IsTarget flags of World, the United States, China, the EU and the OECD through a direct httpfs read_csv of the OData CSV dimension and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT Code, Label, IsTarget, Level
+      FROM read_csv(
+        'https://unctadstat-api.unctad.org/datamart-api/US.TradeMatrix/cur/Economies?%24format=csv',
+        header = true,
+        columns = {'Code': 'VARCHAR', 'Label': 'VARCHAR', 'IsTarget': 'BOOLEAN', 'ValidFrom': 'INTEGER', 'ValidTo': 'INTEGER', 'Level': 'INTEGER', 'Hidden': 'BOOLEAN', 'Expand': 'BOOLEAN', 'Note': 'VARCHAR', 'SortOrder': 'INTEGER'}
+      )
+      WHERE Code IN ('0000', '156', '3412', '3905', '840')
+      ORDER BY Code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Code, Label, IsTarget, Level
+      FROM odd.unctad.latest.economies
+      WHERE Code IN ('0000', '156', '3412', '3905', '840')
+      ORDER BY Code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - Code
+    limit: 5
+- id: products
+  ref: odd.unctad.latest.products
+  rows_estimate: 386
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: "UNCTADstat product dimension of US.TradeMatrix from /cur/Products. One row is one product code with its label and hierarchy level: TOTAL, the SITC Rev.3 sections (Level 2, 10 codes), divisions (Level 3, 70 codes) and groups (Level 4, 266 codes), plus UNCTAD analytical groupings (A00/A11/A12/A17/A21 primary vs manufactured, TDRA-TDRE skill and technology intensity, LDC01-LDC99 Lall technology classification). 386 rows."
+  columns_hint:
+    Code: "Product code as VARCHAR: 'TOTAL', SITC section '0'-'9', division '01'-'97', group '011'-'971', or analytical codes such as 'A12', 'TDRE1', 'LDC09'."
+    Label: "English label, for example 'Machinery and transport equipment' (7), 'Medium-skill: Electronics (excluding parts and components) (SITC 775)' (TDRD2)."
+    Level: "Hierarchy depth as INTEGER: 0 classification headers (TOTAL, SITC1, SITC2, SITC3, TDRA, LALL, memo items), 1 analytical groups, 2 SITC sections and sub-groups, 3 SITC divisions, 4 SITC groups, 5-7 deeper analytical splits."
+    Hidden: "BOOLEAN UNCTAD display flag for the Data Centre tree."
+    Expand: "BOOLEAN UNCTAD display flag for the Data Centre tree."
+    Note: "Footnote text; mostly NULL."
+    SortOrder: "Display order in the Data Centre as INTEGER (upstream column name Order, renamed to avoid a reserved word)."
+  ask_for:
+  - product code or label keyword
+  - SITC level (section, division, group) or an analytical classification (Lall, skill intensity)
+  warnings:
+  - "Only TOTAL and the SITC sections 0-9 are exposed in reporter_sitc_sections; divisions, groups and analytical codes are listed here for direct API reads with Product/Code in (...) or Product/Level eq N filters."
+  - "Codes are VARCHAR with leading zeros ('01', '011'); compare them as strings."
+  - "Live dimension without a version; UNCTAD may add analytical groupings with a release."
+  validations:
+  - id: odd.unctad.latest.products
+    description: Compare the labels and levels of TOTAL and SITC sections 0, 3, 7 and 9 through a direct httpfs read_csv of the OData CSV dimension and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT Code, Label, Level
+      FROM read_csv(
+        'https://unctadstat-api.unctad.org/datamart-api/US.TradeMatrix/cur/Products?%24format=csv',
+        header = true,
+        columns = {'Code': 'VARCHAR', 'Label': 'VARCHAR', 'Level': 'INTEGER', 'Hidden': 'BOOLEAN', 'Expand': 'BOOLEAN', 'Note': 'VARCHAR', 'SortOrder': 'INTEGER'}
+      )
+      WHERE Code IN ('TOTAL', '0', '3', '7', '9')
+      ORDER BY Code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Code, Label, Level
+      FROM odd.unctad.latest.products
+      WHERE Code IN ('TOTAL', '0', '3', '7', '9')
+      ORDER BY Code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - Code
+    limit: 5
+release:
+  latest:
+    method: odata-years-dimension
+    url: https://unctadstat-api.unctad.org/datamart-api/US.TradeMatrix/cur/Years?%24format=csv
+    # The newest year in the Years dimension; bilateral_total reads the ten
+    # years ending there (the API caps one request at 5,000,000 cells).
+    resolve_sql: |
+      SELECT CAST(max(Code) AS VARCHAR) AS release
+      FROM read_csv('https://unctadstat-api.unctad.org/datamart-api/US.TradeMatrix/cur/Years?%24format=csv',
+                    header = true,
+                    columns = {'Code': 'INTEGER', 'Label': 'INTEGER', 'Hidden': 'BOOLEAN', 'Note': 'VARCHAR', 'SortOrder': 'INTEGER'})
+  pinned:
+    duckdb_setting: unctad_trade_matrix_year
+    example: '2025'
+discovery:
+  namespace: odd.unctad.latest
+  # Four read_csv facades over the keyless OData CSV endpoints. The Facts
+  # reads pass an explicit $select so the server flattens Economy/Code etc.
+  # into Economy_Code columns, and explicit column types so M49 codes keep
+  # their leading zeros. bilateral_total builds its Year in (...) list from
+  # {release} (the newest year) because $filter has no ge/le operators.
+  discover_sql: |
+    SELECT 'bilateral_total' AS name,
+           'read_csv' AS reader,
+           'https://unctadstat-api.unctad.org/datamart-api/US.TradeMatrix/cur/Facts?%24filter=Year%20in%20('
+             || (SELECT string_agg(CAST(y AS VARCHAR), '%2C' ORDER BY y) FROM range({release} - 9, {release} + 1) AS t(y))
+             || ')%20and%20Product%2FCode%20eq%20%27TOTAL%27&%24format=csv&%24select=Year%2CProduct%2FCode%2CEconomy%2FCode%2CFlow%2FCode%2CPartner%2FCode%2CM0100%2FValue%2CM0100%2FFootnote%2FCode%2CM0100%2FMissingValue%2FCode' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"Year":"INTEGER","Product_Code":"VARCHAR","Economy_Code":"VARCHAR","Flow_Code":"VARCHAR","Partner_Code":"VARCHAR","M0100_Value":"BIGINT","M0100_Footnote_Code":"INTEGER","M0100_MissingValue_Code":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'reporter_sitc_sections',
+           'read_csv',
+           'https://unctadstat-api.unctad.org/datamart-api/US.TradeMatrix/cur/Facts?%24filter=Partner%2FCode%20eq%20%270000%27%20and%20Product%2FCode%20in%20(%27TOTAL%27%2C%270%27%2C%271%27%2C%272%27%2C%273%27%2C%274%27%2C%275%27%2C%276%27%2C%277%27%2C%278%27%2C%279%27)&%24format=csv&%24select=Year%2CProduct%2FCode%2CEconomy%2FCode%2CFlow%2FCode%2CPartner%2FCode%2CM0100%2FValue%2CM0100%2FFootnote%2FCode%2CM0100%2FMissingValue%2FCode',
+           NULL,
+           '{"header":true,"columns":{"Year":"INTEGER","Product_Code":"VARCHAR","Economy_Code":"VARCHAR","Flow_Code":"VARCHAR","Partner_Code":"VARCHAR","M0100_Value":"BIGINT","M0100_Footnote_Code":"INTEGER","M0100_MissingValue_Code":"VARCHAR"}}'
+    UNION ALL
+    SELECT 'economies',
+           'read_csv',
+           'https://unctadstat-api.unctad.org/datamart-api/US.TradeMatrix/cur/Economies?%24format=csv',
+           NULL,
+           '{"header":true,"columns":{"Code":"VARCHAR","Label":"VARCHAR","IsTarget":"BOOLEAN","ValidFrom":"INTEGER","ValidTo":"INTEGER","Level":"INTEGER","Hidden":"BOOLEAN","Expand":"BOOLEAN","Note":"VARCHAR","SortOrder":"INTEGER"}}'
+    UNION ALL
+    SELECT 'products',
+           'read_csv',
+           'https://unctadstat-api.unctad.org/datamart-api/US.TradeMatrix/cur/Products?%24format=csv',
+           NULL,
+           '{"header":true,"columns":{"Code":"VARCHAR","Label":"VARCHAR","Level":"INTEGER","Hidden":"BOOLEAN","Expand":"BOOLEAN","Note":"VARCHAR","SortOrder":"INTEGER"}}';

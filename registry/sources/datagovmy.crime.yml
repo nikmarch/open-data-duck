@@ -1,0 +1,82 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: datagovmy.crime
+name: Malaysia recorded index crimes by PDRM police district, state and crime type (murder, rape, robbery, break-in, vehicle theft), annual 2016-2023
+status: candidate
+source_type: parquet
+authority: Royal Malaysia Police (PDRM) and Department of Statistics Malaysia (DOSM), published by the Government of Malaysia open data portal data.gov.my
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Source: Royal Malaysia Police (PDRM) / Department of Statistics Malaysia via data.gov.my, Crimes by District & Crime Type (https://data.gov.my/data-catalogue/crime_district), CC BY 4.0. Cite with the access date; the file is refreshed in place."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: crime_district
+  ref: odd.datagovmy.latest.crime_district
+  rows_estimate: 19152
+  rows_as_of: '2026-12-20'
+  rows_basis: full
+  description: Malaysia recorded index crimes at police-district grain. One row is one state x PDRM police district x crime category x crime type x calendar year, with the number of recorded crimes. 19,152 rows = 1,368 geography cells (159 police districts plus an 'All' row per state and a national 'Malaysia'/'All' row) x 14 (category, type) combinations, years 2016-2023 with date set to 1 January of the reference year.
+  columns_hint:
+    state: VARCHAR one of 14 state or federal-territory names (Johor, Kedah, Kelantan, Melaka, Negeri Sembilan, Pahang, Perak, Perlis, Pulau Pinang, Sabah, Sarawak, Selangor, Terengganu, W.P. Kuala Lumpur) or 'Malaysia' for the national total. W.P. Putrajaya is counted under W.P. Kuala Lumpur and W.P. Labuan under Sabah.
+    district: VARCHAR PDRM police district name (159 distinct, for example Petaling Jaya, Johor Bahru Selatan, Kuala Muda) or 'All' for the state or national subtotal. Police districts are not administrative districts; Selangor has 16 (incl. both 'Sg. Buloh' and 'Sungai Buloh'), Sarawak 28, Sabah 20.
+    category: VARCHAR crime category, 'assault' (violent crime) or 'property'.
+    type: VARCHAR 'all' for the category subtotal or one of 12 index-crime types. assault = causing_injury, murder, rape, robbery_gang_armed, robbery_gang_unarmed, robbery_solo_armed, robbery_solo_unarmed; property = break_in, theft_other, theft_vehicle_lorry, theft_vehicle_motorcar, theft_vehicle_motorcycle.
+    date: DATE 1 January of the reference year (annual data, 2016-01-01 to 2023-01-01).
+    crimes: BIGINT number of recorded crimes in that cell; no NULLs.
+  ask_for:
+  - state and/or police district (or 'All' for state and national totals)
+  - crime category (assault or property) or specific crime type
+  - year or year range (date is 1 January of the year)
+  warnings:
+  - Always filter type (or exclude type = 'all') and district (or exclude district = 'All'), and exclude state = 'Malaysia' when summing over states. The file carries its own subtotals, so an unfiltered SUM(crimes) double- and triple-counts (national 2023 totals are assault all = 10,453 and property all = 41,991).
+  - Index crimes only (the 12 listed types); unreported crime is excluded by definition. Not comparable one-for-one with ICCS-based series such as eurostat.crime or statcan.crime.
+  - Known inconsistency in the published file. For property crime in 2020 and 2021 the sum of district rows (52,664 and 41,848) exceeds the state 'All' rows (52,344 and 41,479); every other year ties exactly. Prefer the 'All' rows for totals.
+  - The catalogue description of the crimes column says 'actual crimes where a conviction was secured', which conflicts with the dataset title (recorded crimes). Treat the counts as recorded index crimes per PDRM but mention the ambiguity when it matters.
+  - Police districts do not match DOSM administrative districts, so a join to dosm.population.state-district works at state level only.
+  - Annual file, data through 2023, last updated 2024-10-16 with the next update listed for 2027-12-31. The URL is overwritten in place, so pin a year for reproducible results.
+  - Tiny table (about 29 KB Parquet); a full scan is safe.
+  validations:
+  - id: odd.datagovmy.latest.crime_district
+    description: Compare the 2023 murder, break-in and motorcycle-theft counts for the Petaling Jaya and Shah Alam police districts through direct httpfs read_parquet and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT state, district, category, type, crimes
+      FROM read_parquet('https://storage.data.gov.my/publicsafety/crime_district.parquet')
+      WHERE date = DATE '2023-01-01'
+        AND state = 'Selangor'
+        AND district IN ('Petaling Jaya', 'Shah Alam')
+        AND type IN ('murder', 'break_in', 'theft_vehicle_motorcycle')
+      ORDER BY district, category, type
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT state, district, category, type, crimes
+      FROM odd.datagovmy.latest.crime_district
+      WHERE date = DATE '2023-01-01'
+        AND state = 'Selangor'
+        AND district IN ('Petaling Jaya', 'Shah Alam')
+        AND type IN ('murder', 'break_in', 'theft_vehicle_motorcycle')
+      ORDER BY district, category, type
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - district
+    - category
+    - type
+    limit: 6
+release:
+  latest:
+    method: static-parquet
+    url: https://data.gov.my/data-catalogue/crime_district
+discovery:
+  namespace: odd.datagovmy.latest
+  # data.gov.my lists this storage URL on the catalogue page and overwrites it in place on each annual refresh.
+  discover_sql: |
+    SELECT 'crime_district' AS name,
+           'read_parquet' AS reader,
+           'https://storage.data.gov.my/publicsafety/crime_district.parquet' AS path;
