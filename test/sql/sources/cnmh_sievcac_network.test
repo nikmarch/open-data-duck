@@ -1,0 +1,58 @@
+# name: test/sql/sources/cnmh_sievcac_network.test
+# description: cnmh.sievcac source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# CNMH SIEVCAC armed-conflict records on datos.gov.co: 11 modalities x cases/victims.
+query I
+SELECT count(*)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.cnmh.latest.%';
+----
+22
+
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.cnmh.latest.massacre_%';
+----
+odd.cnmh.latest.massacre_cases,odd.cnmh.latest.massacre_victims
+
+# Semestral revisions move counts, so check shape and plausible ranges rather
+# than exact totals.
+query IIIII
+SELECT count(*) BETWEEN 4000 AND 8000 AS plausible_count,
+       count(*) FILTER (WHERE ano = 0) < 100 AS few_unknown_years,
+       count(*) FILTER (WHERE length(codigo_dane_de_municipio) <> 5) = 0 AS dane_codes_five_chars,
+       count(*) FILTER (WHERE latitud IS NULL OR longitud IS NULL) = 0 AS points_parsed,
+       sum(total_de_victimas_del_caso) >= 3 * count(*) AS massacres_have_three_plus_victims
+FROM odd.cnmh.latest.massacre_cases;
+----
+true	true	true	true	true
+
+# Every case's victim count equals its rows in the victims table.
+query I
+SELECT count(*) = 0
+FROM (
+    SELECT c.id_caso
+    FROM odd.cnmh.latest.massacre_cases AS c
+    JOIN odd.cnmh.latest.massacre_victims AS v USING (id_caso)
+    GROUP BY c.id_caso, c.total_de_victimas_del_caso
+    HAVING count(*) <> c.total_de_victimas_del_caso
+);
+----
+true
+
+query III
+SELECT count(*) > 0,
+       count(*) FILTER (WHERE sexo IN ('HOMBRE', 'MUJER', 'SIN INFORMACION')) = count(*),
+       count(*) FILTER (WHERE calidad_de_la_victima = 'CIVIL') > 0
+FROM odd.cnmh.latest.massacre_victims
+WHERE codigo_dane_de_municipio = '05001';
+----
+true	true	true
