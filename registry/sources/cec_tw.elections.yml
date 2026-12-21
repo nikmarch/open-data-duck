@@ -1,0 +1,204 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cec_tw.elections
+name: Taiwan Central Election Commission (CEC) election database - official 2024 presidential election results by polling station (投開票所), candidate votes for all 17,795 stations plus per-station turnout; keyless static JSON per county/city from db.cec.gov.tw via httpfs + json, Government Data Open License v1
+status: candidate
+source_type: other
+authority: 中央選舉委員會 (Central Election Commission, CEC), Taiwan - the statutory body that administers and certifies national and local elections; db.cec.gov.tw is its official election database (選舉資料庫), released as open data under data.gov.tw dataset 13119
+license_url: https://data.gov.tw/license
+attribution: '中央選舉委員會 (Central Election Commission, Taiwan) - 選舉資料庫 (https://db.cec.gov.tw/), 政府資料開放授權條款-第1版 (https://data.gov.tw/license)'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: president_2024_station_votes
+  ref: odd.cec_tw.latest.president_2024_station_votes
+  rows_estimate: 106770
+  rows_as_of: '2026-12-20'
+  rows_basis: full
+  description: Official candidate votes by polling station (投開票所) in the 16th presidential and vice-presidential election of 13 January 2024. One row is one person on a ticket (president or running mate) at one polling station - 17,795 stations in 22 counties/cities x 3 tickets x 2 people = 106,770 rows. Running-mate rows (is_vice = 'Y') repeat the ticket's votes. Non-vice totals match the national count - 賴清德 5,586,019, 侯友宜 4,671,021, 柯文哲 3,690,466.
+  columns_hint:
+    prv_code: Province / special-municipality code as text with leading zeros ('63' 臺北市, '64' 高雄市, '65' 新北市, '66' 臺中市, '67' 臺南市, '68' 桃園市, '10' Taiwan Province counties, '09' Fujian Province - 金門縣 and 連江縣).
+    city_code: County/city code within prv_code as text ('000' for special municipalities, '002' 宜蘭縣 ... '020' 嘉義市 under '10', '007' 連江縣 and '020' 金門縣 under '09'). prv_code + city_code identifies the county/city.
+    area_code: Electoral-district code; '00' for the presidential election (one national constituency).
+    dept_code: Township / city-district (鄉鎮市區) code as text within the county/city, for example '010' 松山區 in 臺北市.
+    li_code: Village / neighbourhood (村里) code as text within the township, for example '0002' 莊敬里.
+    tbox_no: Polling-station number as 4-digit text ('0597'), unique only within one prv_code + city_code.
+    area_name: Polling-station label ('第0597投開票所').
+    cand_no: Ballot number of the ticket (INTEGER) - 1 柯文哲/吳欣盈 (台灣民眾黨), 2 賴清德/蕭美琴 (民主進步黨), 3 侯友宜/趙少康 (中國國民黨).
+    ticket_num: Votes for the ticket at the station (BIGINT); identical on the president and running-mate rows.
+    ticket_percent: Ticket's share of valid votes at the station, percent (DOUBLE).
+    is_victor: "'*' on the elected presidential candidate's rows (賴清德), ' ' (a space) otherwise, including the winning running mate's rows - compare with trim()."
+    ris_prv_code: Registration (戶籍) province code; equals prv_code here.
+    ris_city_code: Registration county/city code; equals city_code here.
+    ris_area_code: Registration electoral-district code.
+    ris_dept_code: Registration township code; equals dept_code here.
+    cand_id: CEC candidate id (BIGINT), stable within the election.
+    cand_name: Candidate name in Traditional Chinese.
+    cand_sex: "'1' male, '2' female."
+    cand_birthyear: Birth year as text ('1959').
+    cand_edu: Highest education as published ('博士', '碩士').
+    party_code: CEC party code (INTEGER) - 16 民主進步黨, 1 中國國民黨, 350 台灣民眾黨.
+    party_name: Party name in Traditional Chinese.
+    is_current: "'Y' on the incumbent's rows as flagged by the CEC (賴清德, the sitting vice president), 'N' otherwise."
+    is_vice: "'Y' on the running-mate (vice-president) row, ' ' (a space) on the presidential-candidate row."
+  ask_for:
+  - county/city (prv_code + city_code), township (dept_code) or village (li_code), or the national total
+  - ticket (cand_no 1-3) or party, or all tickets
+  - whether to aggregate stations to village, township or county/city level
+  warnings:
+  - "Filter trim(is_vice) = '' before summing ticket_num: every ticket appears twice per station (president row + running-mate row with the same votes), so an unfiltered sum doubles the count."
+  - "tbox_no is unique only within one prv_code + city_code (station 0001 exists in every county/city); always key stations on prv_code, city_code and tbox_no."
+  - "All codes are text with leading zeros; compare with string literals ('63', '010', '0002'), never integers. Names (area_name, cand_name, party_name) are Traditional Chinese only."
+  - "is_victor and is_vice use a single space for 'no' - use trim() or compare with '*' / 'Y'."
+  - "Read cost: the facade fetches 22 static JSON files (one per county/city, about 50 MB in total) from db.cec.gov.tw and casts them to a typed map - about 3-5 s per query; filter early and reuse results with CREATE TABLE ... AS when querying repeatedly."
+  - "Release p2024 is the 13 January 2024 presidential election (theme 4d83db17c1707e3defae5dc4d4e9c800). The CEC database uses the same URL scheme for elections back to 1994 (2020/2016 presidential, legislative L0, local C1/C2/T1/T2, the 2026-11-28 local elections), but county codes change between cycles, so other elections are not wired yet."
+  - "The data.gov.tw 13119 listing cites the bulk votedata.zip CSV archive of the same database; its Big5-encoded member names cannot be opened by DuckDB zipfs, so the facade reads the database's static JSON distribution behind db.cec.gov.tw instead."
+  - "Smoke sample (2026-12-20): 106,770 rows, 17,795 stations, 7,738 villages; 臺北市 松山區 莊敬里 (63/010/0002) station 0597 - 柯文哲 179, 賴清德 281, 侯友宜 338; station 0598 - 181, 273, 331."
+  - Overlap - ine_mx.federal_elections, onpe.general_elections, kiesraad.tweede_kamer, csu.volby_ps and datagouv.elections hold polling-station results for other countries; this is the only Taiwan (and East Asian) election source.
+  validations:
+  - id: odd.cec_tw.p2024.president_2024_station_votes
+    description: Compare the presidential-candidate votes at the first two polling stations of 臺北市 松山區 莊敬里 through a direct read_json_objects of the Taipei file and the ODD facade over all 22 county files.
+    release: p2024
+    source_release: '2024-01-13'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      WITH j AS (
+        SELECT CAST(json AS MAP(VARCHAR, STRUCT(prv_code VARCHAR, city_code VARCHAR, area_code VARCHAR, dept_code VARCHAR, li_code VARCHAR, tbox_no VARCHAR, cand_no INTEGER, ticket_num BIGINT, ticket_percent DOUBLE, is_victor VARCHAR, ris_prv_code VARCHAR, ris_city_code VARCHAR, ris_area_code VARCHAR, ris_dept_code VARCHAR, area_name VARCHAR, cand_id BIGINT, cand_name VARCHAR, cand_sex VARCHAR, cand_birthyear VARCHAR, cand_edu VARCHAR, party_code INTEGER, party_name VARCHAR, is_current VARCHAR, is_vice VARCHAR)[])) AS m
+        FROM read_json_objects('https://db.cec.gov.tw/static/elections/data/tickets/ELC/P0/00/4d83db17c1707e3defae5dc4d4e9c800/T/63_000_00_000_0000.json', maximum_object_size = 200000000)
+      ),
+      r AS (SELECT unnest(flatten(map_values(m)), recursive := true) FROM j)
+      SELECT prv_code, dept_code, li_code, tbox_no, cand_no, cand_name, party_name, ticket_num
+      FROM r
+      WHERE prv_code = '63' AND dept_code = '010' AND li_code = '0002' AND trim(is_vice) = ''
+      ORDER BY tbox_no, cand_no
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT prv_code, dept_code, li_code, tbox_no, cand_no, cand_name, party_name, ticket_num
+      FROM odd.cec_tw.p2024.president_2024_station_votes
+      WHERE prv_code = '63' AND dept_code = '010' AND li_code = '0002' AND trim(is_vice) = ''
+      ORDER BY tbox_no, cand_no
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - tbox_no
+    - cand_no
+    limit: 6
+- id: president_2024_station_turnout
+  ref: odd.cec_tw.latest.president_2024_station_turnout
+  rows_estimate: 17795
+  rows_as_of: '2026-12-20'
+  rows_basis: full
+  description: Official turnout profile by polling station (投開票所) in the 13 January 2024 presidential election. One row is one polling station (17,795) with valid, invalid and cast ballots, registered electors and turnout percent. Totals - 13,947,506 valid, 100,805 invalid, 14,048,311 ballots cast, 19,548,531 electors (71.86 percent turnout), matching the national profile.
+  columns_hint:
+    prv_code: Province / special-municipality code as text ('63' 臺北市 ... '68' 桃園市, '10' Taiwan Province counties, '09' Fujian Province); same coding as president_2024_station_votes.
+    city_code: County/city code within prv_code as text ('000' for special municipalities).
+    area_code: Electoral-district code; '00' for the presidential election.
+    dept_code: Township / city-district (鄉鎮市區) code as text.
+    li_code: Village / neighbourhood (村里) code as text.
+    tbox_no: Polling-station number as 4-digit text, unique only within one prv_code + city_code.
+    valid_ticket: Valid ballots (BIGINT).
+    invalid_ticket: Invalid ballots (BIGINT).
+    vote_ticket: Ballots cast = valid_ticket + invalid_ticket (BIGINT).
+    votable_population: Registered electors (選舉人數) at the station (BIGINT).
+    population: Population; 0 at station level (BIGINT).
+    cand_num: Number of tickets on the ballot (INTEGER, 3).
+    elected_num: Number of tickets elected (INTEGER, 1).
+    cand_male_num: Male presidential candidates (INTEGER).
+    cand_female_num: Female presidential candidates (INTEGER).
+    elected_male_num: Male candidates elected (INTEGER).
+    elected_female_num: Female candidates elected (INTEGER).
+    elect_to_population: Electors as a share of population, percent; 0.0 at station level (DOUBLE).
+    vote_to_elect: Turnout percent = vote_ticket / votable_population x 100, rounded to 2 decimals (DOUBLE).
+    elected_to_cand: Elected tickets as a share of tickets, percent (DOUBLE).
+    area_name: Polling-station label ('第0597投開票所').
+    ris_prv_code: Registration province code; equals prv_code here.
+    ris_city_code: Registration county/city code; equals city_code here.
+    ris_area_code: Registration electoral-district code.
+    ris_dept_code: Registration township code; equals dept_code here.
+  ask_for:
+  - county/city (prv_code + city_code), township (dept_code) or village (li_code), or the national total
+  - whether turnout should be ballots cast (vote_ticket) or valid ballots over registered electors
+  warnings:
+  - "vote_to_elect is a rounded per-station percent; when aggregating stations, sum vote_ticket and votable_population first and divide, never average vote_to_elect."
+  - "tbox_no is unique only within one prv_code + city_code; join to president_2024_station_votes on prv_code, city_code, dept_code, li_code and tbox_no."
+  - "population and elect_to_population are 0 at polling-station level; candidate/elected counts are constant (3 tickets, 1 elected) and only meaningful in other elections."
+  - "All codes are text with leading zeros; compare with string literals."
+  - "Read cost: 22 static JSON files (about 20 MB) fetched from db.cec.gov.tw per query - a few seconds."
+  - "Smoke sample (2026-12-20): 17,795 rows; sum(valid_ticket) 13,947,506, sum(invalid_ticket) 100,805, sum(vote_ticket) 14,048,311, sum(votable_population) 19,548,531; 臺北市 松山區 莊敬里 station 0597 - 798 valid, 2 invalid, 1,045 electors, 76.56 percent."
+  validations:
+  - id: odd.cec_tw.p2024.president_2024_station_turnout
+    description: Compare the turnout of the four polling stations of 臺北市 松山區 莊敬里 through a direct read_json_objects of the Taipei profile file and the ODD facade.
+    release: p2024
+    source_release: '2024-01-13'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      WITH j AS (
+        SELECT CAST(json AS MAP(VARCHAR, STRUCT(prv_code VARCHAR, city_code VARCHAR, area_code VARCHAR, dept_code VARCHAR, li_code VARCHAR, tbox_no VARCHAR, valid_ticket BIGINT, invalid_ticket BIGINT, vote_ticket BIGINT, votable_population BIGINT, population BIGINT, cand_num INTEGER, elected_num INTEGER, cand_male_num INTEGER, cand_female_num INTEGER, elected_male_num INTEGER, elected_female_num INTEGER, elect_to_population DOUBLE, vote_to_elect DOUBLE, elected_to_cand DOUBLE, area_name VARCHAR, ris_prv_code VARCHAR, ris_city_code VARCHAR, ris_area_code VARCHAR, ris_dept_code VARCHAR)[])) AS m
+        FROM read_json_objects('https://db.cec.gov.tw/static/elections/data/profiles/ELC/P0/00/4d83db17c1707e3defae5dc4d4e9c800/T/63_000_00_000_0000.json', maximum_object_size = 200000000)
+      ),
+      r AS (SELECT unnest(flatten(map_values(m)), recursive := true) FROM j)
+      SELECT prv_code, dept_code, li_code, tbox_no, valid_ticket, invalid_ticket, vote_ticket, votable_population, vote_to_elect
+      FROM r
+      WHERE prv_code = '63' AND dept_code = '010' AND li_code = '0002'
+      ORDER BY tbox_no
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT prv_code, dept_code, li_code, tbox_no, valid_ticket, invalid_ticket, vote_ticket, votable_population, vote_to_elect
+      FROM odd.cec_tw.p2024.president_2024_station_turnout
+      WHERE prv_code = '63' AND dept_code = '010' AND li_code = '0002'
+      ORDER BY tbox_no
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - tbox_no
+    limit: 5
+release:
+  latest:
+    method: static-election-id
+    url: https://db.cec.gov.tw/ElecTable/Election?type=President
+    source_release: '2024-01-13'
+    resolve_sql: |
+      SELECT 'p2024' AS release;
+discovery:
+  namespace: odd.cec_tw.latest
+  # The release is the election id; only p2024 (16th presidential election,
+  # 13 January 2024, CEC theme 4d83db17c1707e3defae5dc4d4e9c800) is wired, and
+  # any other id yields NULL paths so the facade reports "no table" instead of a
+  # 404. db.cec.gov.tw serves one static JSON per county/city at polling-station
+  # level (T): an object keyed by village code whose values are row arrays. The
+  # county list comes from the election's own C-level file (22 for 2024; codes
+  # change between cycles). Each table is a `sql` reader that casts every file
+  # to MAP(VARCHAR, STRUCT(...)[]) with all keys listed (a generic json_each
+  # unnest used >14 GB of RAM) and unnests the rows.
+  discover_sql: |
+    WITH release AS (
+      SELECT CASE '{release}' WHEN 'p2024' THEN '4d83db17c1707e3defae5dc4d4e9c800' END AS theme
+    ),
+    counties AS (
+      SELECT unnest(['09_007', '09_020', '10_002', '10_004', '10_005', '10_007', '10_008', '10_009', '10_010', '10_013', '10_014',
+                     '10_015', '10_016', '10_017', '10_018', '10_020', '63_000', '64_000', '65_000', '66_000', '67_000', '68_000']) AS county
+    ),
+    files AS (
+      SELECT string_agg('''https://db.cec.gov.tw/static/elections/data/tickets/ELC/P0/00/' || theme || '/T/' || county || '_00_000_0000.json''', ', ' ORDER BY county) AS tickets,
+             string_agg('''https://db.cec.gov.tw/static/elections/data/profiles/ELC/P0/00/' || theme || '/T/' || county || '_00_000_0000.json''', ', ' ORDER BY county) AS profiles
+      FROM release, counties
+      WHERE theme IS NOT NULL
+    )
+    SELECT 'president_2024_station_votes' AS name,
+           'sql' AS reader,
+           'WITH j AS (SELECT CAST(json AS MAP(VARCHAR, STRUCT(prv_code VARCHAR, city_code VARCHAR, area_code VARCHAR, dept_code VARCHAR, li_code VARCHAR, tbox_no VARCHAR, cand_no INTEGER, ticket_num BIGINT, ticket_percent DOUBLE, is_victor VARCHAR, ris_prv_code VARCHAR, ris_city_code VARCHAR, ris_area_code VARCHAR, ris_dept_code VARCHAR, area_name VARCHAR, cand_id BIGINT, cand_name VARCHAR, cand_sex VARCHAR, cand_birthyear VARCHAR, cand_edu VARCHAR, party_code INTEGER, party_name VARCHAR, is_current VARCHAR, is_vice VARCHAR)[])) AS m FROM read_json_objects([' || tickets || '], maximum_object_size = 200000000)) SELECT unnest(flatten(map_values(m)), recursive := true) FROM j' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM files
+    UNION ALL
+    SELECT 'president_2024_station_turnout',
+           'sql',
+           'WITH j AS (SELECT CAST(json AS MAP(VARCHAR, STRUCT(prv_code VARCHAR, city_code VARCHAR, area_code VARCHAR, dept_code VARCHAR, li_code VARCHAR, tbox_no VARCHAR, valid_ticket BIGINT, invalid_ticket BIGINT, vote_ticket BIGINT, votable_population BIGINT, population BIGINT, cand_num INTEGER, elected_num INTEGER, cand_male_num INTEGER, cand_female_num INTEGER, elected_male_num INTEGER, elected_female_num INTEGER, elect_to_population DOUBLE, vote_to_elect DOUBLE, elected_to_cand DOUBLE, area_name VARCHAR, ris_prv_code VARCHAR, ris_city_code VARCHAR, ris_area_code VARCHAR, ris_dept_code VARCHAR)[])) AS m FROM read_json_objects([' || profiles || '], maximum_object_size = 200000000)) SELECT unnest(flatten(map_values(m)), recursive := true) FROM j',
+           NULL,
+           NULL
+    FROM files;

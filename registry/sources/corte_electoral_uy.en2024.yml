@@ -1,0 +1,309 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: corte_electoral_uy.en2024
+name: Uruguay Corte Electoral 2024 national election official results by polling station - valid votes per ballot sheet at all 7,340 stations, station totals with YES votes for both constitutional plebiscites, the circuit plan, the 218k-row ballot-sheet candidate roster and the 24 November 2024 presidential runoff (balotaje); keyless CKAN CSV on catalogodatos.gub.uy via httpfs
+status: candidate
+source_type: other
+authority: Corte Electoral, República Oriental del Uruguay - the constitutional body that runs and certifies every Uruguayan election; datasets "Elecciones Nacionales 2024" and "Balotaje 2024" on the national open data catalogue catalogodatos.gub.uy (AGESIC)
+license_url: https://www.gub.uy/agencia-gobierno-electronico-sociedad-informacion-conocimiento/sites/agencia-gobierno-electronico-sociedad-informacion-conocimiento/files/documentos/publicaciones/licencia_de_datos_abiertos_0.pdf
+attribution: "Corte Electoral (Uruguay), Elecciones Nacionales 2024 / Balotaje 2024, catalogodatos.gub.uy, Licencia de Datos Abiertos – Uruguay. Changes: ODD drops the candidate voter-credential columns (CredencialSerie, CredencialNumero) from ballot_candidates and trims the trailing space from the plan-circuital 'Local ' header."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: votes
+  ref: odd.corte_electoral_uy.en2024.votes
+  rows_estimate: 354176
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "Valid party votes in the 27 October 2024 national election (desglose-de-votos.csv). One row is the votes for one ballot sheet (hoja de votación, TipoRegistro 'HOJA_EN') or one party-only envelope (voto al lema, 'VOTO_LEMA') at one polling station (Comisión Receptora de Votos, CRV). 354,176 rows across 19 departments and 7,340 stations: 342,062 HOJA_EN rows with 2,303,664 votes and 12,114 VOTO_LEMA rows with 20,483 votes. National party totals: Frente Amplio 1,071,826, Partido Nacional 655,426, Partido Colorado 392,592."
+  columns_hint:
+    TipoRegistro: "'HOJA_EN' = votes for a single ballot sheet number; 'VOTO_LEMA' = an envelope with several sheets of the same party, counted for the party (lema) only."
+    Departamento: "2-letter department code (VARCHAR), for example 'MO' = Montevideo, 'CA' = Canelones, 'MA' = Maldonado. The codes are the ISO 3166-2:UY suffixes, so 'UY-' || Departamento gives the ISO code."
+    CRV: "Polling station number (BIGINT), unique only within a department; key on Departamento + CRV."
+    Series: "Voter-credential series served by the station, for example 'AAA' or 'ALA ALB' (space-separated when several)."
+    Lema: "Party, for example 'Partido Frente Amplio', 'Partido Nacional', 'Partido Colorado'."
+    Descripcion1: "VARCHAR. For HOJA_EN the ballot sheet number (joins ballot_candidates.Numero after a cast); for VOTO_LEMA a ';'-separated list of sheet numbers, for example '141;1358'."
+    CantidadVotos: "Valid votes (BIGINT)."
+  ask_for:
+  - department (Departamento code) and/or polling station (CRV)
+  - party (Lema), or a ballot sheet number
+  warnings:
+  - "Party totals = sum of CantidadVotos over both TipoRegistro values. Sheet-level totals use HOJA_EN rows only; VOTO_LEMA votes cannot be assigned to a single sheet."
+  - "Only valid party votes are here. Blank, annulled and plebiscite-only (TotalSoloSi) ballots are in station_totals."
+  - "Descripcion1 stays VARCHAR because of the ';' lists; use TRY_CAST(Descripcion1 AS BIGINT) to join HOJA_EN rows to ballot_candidates.Numero (and match Departamento too)."
+  - "Party names differ from ballot_candidates: votes.Lema is 'Partido Asamblea Popular' while ballot_candidates.PartidoPolitico is 'ASAMBLEA POPULAR'."
+  - "Read cost: one 16.8 MB CSV per query. The 2024 files are one-time publications (Publicación única), so values are stable."
+  - "Overlap - tse.candidate_votes_munzona (Brazil), onpe.general_elections (Peru) and ine_mx.federal_elections (Mexico) cover other Latin American elections; this is the only Uruguayan election source."
+  validations:
+  - id: odd.corte_electoral_uy.en2024.votes
+    description: Compare the five largest parties in Montevideo through a direct read_csv and the ODD facade.
+    release: en2024
+    source_release: '2025-07-21'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT Lema, sum(CantidadVotos) AS votes
+      FROM read_csv('https://catalogodatos.gub.uy/dataset/7aaa1ff0-8ea5-4302-a3e6-c2d589b484a3/resource/f74aa981-47d3-4165-81be-5d2abcc5f6d5/download/desglose-de-votos.csv')
+      WHERE Departamento = 'MO'
+      GROUP BY Lema
+      ORDER BY votes DESC, Lema
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Lema, sum(CantidadVotos) AS votes
+      FROM odd.corte_electoral_uy.en2024.votes
+      WHERE Departamento = 'MO'
+      GROUP BY Lema
+      ORDER BY votes DESC, Lema
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - votes DESC
+    - Lema
+    limit: 5
+- id: station_totals
+  ref: odd.corte_electoral_uy.en2024.station_totals
+  rows_estimate: 7352
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "Polling-station totals for the 27 October 2024 national election and the two constitutional plebiscites held the same day (totales-generales-por-comision-receptora-de-votos-y-plebiscitos-constitucionales.csv). One row is one station (7,352 rows): registered voters, ballots cast, observed and unobserved votes, annulled and blank votes, plebiscite-only YES ballots and YES votes for each plebiscite. National: 2,727,120 registered, 2,443,801 cast, SiArt11 961,926 (39.36 percent), SiArt67 947,381 (38.77 percent); both failed."
+  columns_hint:
+    Departamento: "2-letter department code; 'UY-' || Departamento gives the ISO 3166-2:UY code."
+    CRV: "Polling station number (BIGINT), unique within a department."
+    Serie: "Voter-credential series served by the station."
+    TotalHabilitados: "Registered voters (BIGINT)."
+    TotalVotosEmitidos: "Ballots cast (BIGINT)."
+    TotalVotosNoObservados: "Votes cast by voters on the station's own roll (BIGINT)."
+    TotalVotosObservados: "Observed votes - cast by voters outside their own station, in sealed envelopes (BIGINT)."
+    TotalAnulados: "Annulled votes (BIGINT)."
+    TotalEnBlanco: "Blank votes (BIGINT)."
+    TotalSoloSi: "Envelopes containing only a plebiscite YES ballot and no party vote (BIGINT)."
+    SiArt11: "YES votes for the plebiscite amending article 11 (night-time home raids) (BIGINT)."
+    SiArt67: "YES votes for the plebiscite amending article 67 (social security) (BIGINT)."
+  ask_for:
+  - department (Departamento code) and/or polling station (CRV)
+  - which plebiscite (SiArt11 or SiArt67) if the question is about the plebiscites
+  warnings:
+  - "The plebiscites had YES ballots only, with no NO votes. A reform passes with more than 50 percent of all votes cast, so compute the share as SiArt11 / TotalVotosEmitidos (or SiArt67), not against valid votes."
+  - "Join to votes on Departamento + CRV. Join to polling_stations on Departamento + CRV = NroCircuito; 127 stations here have no polling_stations row."
+  - "Read cost: one 0.3 MB CSV per query."
+  validations:
+  - id: odd.corte_electoral_uy.en2024.station_totals
+    description: Compare ballots cast and YES votes for both plebiscites in the three largest departments through a direct read_csv and the ODD facade.
+    release: en2024
+    source_release: '2025-07-21'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT Departamento, sum(TotalVotosEmitidos) AS emitidos, sum(SiArt11) AS si_art11, sum(SiArt67) AS si_art67
+      FROM read_csv('https://catalogodatos.gub.uy/dataset/7aaa1ff0-8ea5-4302-a3e6-c2d589b484a3/resource/0f149bb6-4fff-463b-bc3a-8ab671bcdf34/download/totales-generales-por-comision-receptora-de-votos-y-plebiscitos-constitucionales.csv')
+      GROUP BY Departamento
+      ORDER BY emitidos DESC, Departamento
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Departamento, sum(TotalVotosEmitidos) AS emitidos, sum(SiArt11) AS si_art11, sum(SiArt67) AS si_art67
+      FROM odd.corte_electoral_uy.en2024.station_totals
+      GROUP BY Departamento
+      ORDER BY emitidos DESC, Departamento
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - emitidos DESC
+    - Departamento
+    limit: 3
+- id: polling_stations
+  ref: odd.corte_electoral_uy.en2024.polling_stations
+  rows_estimate: 7276
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "The 2024 circuit plan (plan-circuital.csv). One row is one credential range served by one polling station (circuito): department, circuit number, credential series and number range, locality, venue name and street address, accessibility and urban/rural type. 7,276 rows for 7,225 distinct stations; 801 rural rows."
+  columns_hint:
+    Departamento: "2-letter department code; 'UY-' || Departamento gives the ISO 3166-2:UY code."
+    NroCircuito: "Circuit (polling station) number (BIGINT); equals CRV in votes, station_totals and runoff_2024."
+    Serie: "Voter-credential series, for example 'AAA'."
+    Desde: "First credential number of the range served (BIGINT)."
+    Hasta: "Last credential number of the range served (BIGINT)."
+    Localidad: "Locality, for example 'MONTEVIDEO'."
+    Local: "Venue name and street address in one string, for example 'DIRECCIÓN GENERAL FORESTAL M.G.A.P.-CERRITO 318 ESQ. COLÓN'. The upstream header is 'Local ' with a trailing space; ODD names it Local."
+    Accesibilidad: "'S' = accessible venue, 'N' = not accessible."
+    TipoCircuito: "'U' = urban, 'R' = rural."
+  ask_for:
+  - department and/or locality
+  - circuit number (NroCircuito)
+  warnings:
+  - "A station can have several rows (one per credential series range): 51 stations have more than one row. Use count(DISTINCT (Departamento, NroCircuito)) to count stations."
+  - "No coordinates. Addresses are free text in Local."
+  - "127 stations in station_totals have no row here; expect a few unmatched rows when joining on Departamento + NroCircuito = CRV."
+  - "Read cost: one 0.7 MB CSV per query."
+  validations:
+  - id: odd.corte_electoral_uy.en2024.polling_stations
+    description: Compare circuit-plan rows, rural rows and accessible rows in the three largest departments through a direct read_csv and the ODD facade.
+    release: en2024
+    source_release: '2025-07-21'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT Departamento, count(*) AS rows, count(*) FILTER (WHERE TipoCircuito = 'R') AS rural, count(*) FILTER (WHERE Accesibilidad = 'S') AS accessible
+      FROM read_csv('https://catalogodatos.gub.uy/dataset/7aaa1ff0-8ea5-4302-a3e6-c2d589b484a3/resource/cd75fe38-2668-4487-992f-e39ea25ee1b6/download/plan-circuital.csv')
+      GROUP BY Departamento
+      ORDER BY rows DESC, Departamento
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Departamento, count(*) AS rows, count(*) FILTER (WHERE TipoCircuito = 'R') AS rural, count(*) FILTER (WHERE Accesibilidad = 'S') AS accessible
+      FROM odd.corte_electoral_uy.en2024.polling_stations
+      GROUP BY Departamento
+      ORDER BY rows DESC, Departamento
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - rows DESC
+    - Departamento
+    limit: 3
+- id: ballot_candidates
+  ref: odd.corte_electoral_uy.en2024.ballot_candidates
+  rows_estimate: 217932
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "Candidates on every 2024 national-election ballot sheet (integracion-de-hojas-de-votacion-eleccion-nacional.csv). One row is one candidate position on one ballot sheet in one department: president, vice-president, senator, deputy (representante) or departmental electoral board member, with party, faction (agrupación), sub-lema, order and titular/substitute flag. 217,932 rows, 338 distinct sheet numbers, 1,735 sheet x department pairs; SENADOR 173,143, REPRESENTANTE 26,948, JUNTA ELECTORAL 14,371, PRESIDENCIAL 1,735, VICEPRESIDENCIAL 1,735 rows."
+  columns_hint:
+    Numero: "Ballot sheet number (BIGINT); joins votes.Descripcion1 (HOJA_EN rows, after TRY_CAST) together with Departamento."
+    Departamento: "2-letter department code where the sheet is distributed; the same sheet number repeats in every department it runs in."
+    PartidoPolitico: "Party in upper case without the 'Partido' prefix for most parties, for example 'FRENTE AMPLIO', 'PARTIDO NACIONAL', 'CABILDO ABIERTO'."
+    Agrupacion: "Faction within the party, for example 'TODOS CON MANINI'; 'NO APLICA' for presidential rows."
+    Candidatura: "Office: 'PRESIDENCIAL', 'VICEPRESIDENCIAL', 'SENADOR', 'REPRESENTANTE' or 'JUNTA ELECTORAL'."
+    SistemaSuplentes: "Substitute system, for example 'RESPECTIVO'; 'NO APLICA' for presidential rows."
+    Sublema: "Sub-lema (list alliance within the party); 'NO APLICA' where none."
+    Nombre: "Candidate name as 'SURNAMES, GIVEN NAMES'."
+    Sexo: "'F' or 'M'."
+    Ordinal: "Position on the list as VARCHAR, for example '1', '29.2' (titular 29, second substitute); 'NO APLICA' for presidential rows."
+    TitularSuplente: "'T' = titular, 'S' = substitute, 'NO APLICA' for presidential rows."
+  ask_for:
+  - ballot sheet number or party
+  - office (Candidatura)
+  - department
+  warnings:
+  - "The upstream file also publishes each candidate's voter credential (CredencialSerie, CredencialNumero). ODD leaves those columns out of the facade on purpose."
+  - "Presidential and vice-presidential rows repeat on every sheet of the party in every department: count(DISTINCT Nombre) per party, not count(*)."
+  - "Party names do not match votes.Lema ('ASAMBLEA POPULAR' vs 'Partido Asamblea Popular'); join on sheet number + department instead."
+  - "Read cost: one 28.4 MB CSV per query, about 10 s. A plain download of this file was cut by the server twice in testing while DuckDB's ranged reads succeeded."
+  validations:
+  - id: odd.corte_electoral_uy.en2024.ballot_candidates
+    description: Compare presidential candidates and their number of ballot sheets in Montevideo through a direct read_csv and the ODD facade.
+    release: en2024
+    source_release: '2025-07-21'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT PartidoPolitico, Nombre, count(DISTINCT Numero) AS sheets
+      FROM read_csv('https://catalogodatos.gub.uy/dataset/7aaa1ff0-8ea5-4302-a3e6-c2d589b484a3/resource/7bf5feeb-3d75-41e2-b21a-0a9706174f18/download/-integracion-de-hojas-de-votacion-eleccion-nacional.csv')
+      WHERE Candidatura = 'PRESIDENCIAL' AND Departamento = 'MO'
+      GROUP BY ALL
+      ORDER BY sheets DESC, PartidoPolitico
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT PartidoPolitico, Nombre, count(DISTINCT Numero) AS sheets
+      FROM odd.corte_electoral_uy.en2024.ballot_candidates
+      WHERE Candidatura = 'PRESIDENCIAL' AND Departamento = 'MO'
+      GROUP BY ALL
+      ORDER BY sheets DESC, PartidoPolitico
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - sheets DESC
+    - PartidoPolitico
+    limit: 5
+- id: runoff_2024
+  ref: odd.corte_electoral_uy.en2024.runoff_2024
+  rows_estimate: 7348
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "Polling-station results of the 24 November 2024 presidential runoff (balotaje-2024.csv). One row is one station (7,348 rows): registered voters, ballots cast, observed and unobserved votes, annulled and blank votes, and votes for each ticket. National: 2,727,120 registered, 2,436,780 cast, Orsi-Cosse 1,212,833, Delgado-Ripoll 1,119,537."
+  columns_hint:
+    Departamento: "2-letter department code; 'UY-' || Departamento gives the ISO 3166-2:UY code."
+    CRV: "Polling station number (BIGINT), unique within a department."
+    Serie: "Voter-credential series served by the station."
+    TotalHabilitados: "Registered voters (BIGINT)."
+    TotalVotosEmitidos: "Ballots cast (BIGINT)."
+    TotalVotosNoObservados: "Votes cast by voters on the station's own roll (BIGINT)."
+    TotalVotosObservados: "Observed votes cast outside the voter's own station (BIGINT)."
+    TotalAnulados: "Annulled votes (BIGINT)."
+    TotalEnBlanco: "Blank votes (BIGINT)."
+    TotalOrsiCosse: "Votes for the Yamandú Orsi - Carolina Cosse ticket (Frente Amplio, winner) (BIGINT)."
+    TotalDelgadoRipoll: "Votes for the Álvaro Delgado - Valeria Ripoll ticket (Partido Nacional) (BIGINT)."
+  ask_for:
+  - department (Departamento code) and/or polling station (CRV)
+  warnings:
+  - "The ticket columns are named after the 2024 candidates; a future runoff will have different column names."
+  - "Station numbering matches the first round, so Departamento + CRV joins station_totals and votes for first-round vs runoff comparisons."
+  - "Read cost: one 0.3 MB CSV per query, from the separate Balotaje 2024 dataset."
+  validations:
+  - id: odd.corte_electoral_uy.en2024.runoff_2024
+    description: Compare runoff ballots cast and ticket votes in the three largest departments through a direct read_csv and the ODD facade.
+    release: en2024
+    source_release: '2025-07-21'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT Departamento, sum(TotalVotosEmitidos) AS emitidos, sum(TotalOrsiCosse) AS orsi_cosse, sum(TotalDelgadoRipoll) AS delgado_ripoll
+      FROM read_csv('https://catalogodatos.gub.uy/dataset/2dc312e4-f3f7-41aa-b56d-74389083e7e1/resource/ac4cbd7c-dc15-4d3f-87ba-c00fb47604b7/download/balotaje-2024.csv')
+      GROUP BY Departamento
+      ORDER BY emitidos DESC, Departamento
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Departamento, sum(TotalVotosEmitidos) AS emitidos, sum(TotalOrsiCosse) AS orsi_cosse, sum(TotalDelgadoRipoll) AS delgado_ripoll
+      FROM odd.corte_electoral_uy.en2024.runoff_2024
+      GROUP BY Departamento
+      ORDER BY emitidos DESC, Departamento
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - emitidos DESC
+    - Departamento
+    limit: 3
+release:
+  latest:
+    method: static-url
+    url: https://catalogodatos.gub.uy/dataset/corte-electoral-elecciones-nacionales-2024
+    source_release: '2025-07-21'
+discovery:
+  namespace: odd.corte_electoral_uy.en2024
+  # Static CKAN resource CSVs (comma-delimited, UTF-8, one-time publications).
+  # Every table pins `columns` so types stay stable: Descripcion1 must stay
+  # VARCHAR (VOTO_LEMA rows hold ';' lists), the plan-circuital 'Local ' header
+  # loses its trailing space, and ballot_candidates drops the candidates' voter
+  # credential columns. columns-with-types is not a whitelisted read_csv reader
+  # option, so every table uses the source-controlled SQL reader.
+  discover_sql: |
+    WITH files AS (
+      SELECT 'https://catalogodatos.gub.uy/dataset/7aaa1ff0-8ea5-4302-a3e6-c2d589b484a3/resource/' AS base,
+             'https://catalogodatos.gub.uy/dataset/2dc312e4-f3f7-41aa-b56d-74389083e7e1/resource/' AS runoff_base
+    )
+    SELECT 'votes' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_csv(''' || base || 'f74aa981-47d3-4165-81be-5d2abcc5f6d5/download/desglose-de-votos.csv'', delim = '','', header = true, columns = {''TipoRegistro'': ''VARCHAR'', ''Departamento'': ''VARCHAR'', ''CRV'': ''BIGINT'', ''Series'': ''VARCHAR'', ''Lema'': ''VARCHAR'', ''Descripcion1'': ''VARCHAR'', ''CantidadVotos'': ''BIGINT''})' AS path
+    FROM files
+    UNION ALL
+    SELECT 'station_totals',
+           'sql',
+           'SELECT * FROM read_csv(''' || base || '0f149bb6-4fff-463b-bc3a-8ab671bcdf34/download/totales-generales-por-comision-receptora-de-votos-y-plebiscitos-constitucionales.csv'', delim = '','', header = true, columns = {''Departamento'': ''VARCHAR'', ''CRV'': ''BIGINT'', ''Serie'': ''VARCHAR'', ''TotalHabilitados'': ''BIGINT'', ''TotalVotosEmitidos'': ''BIGINT'', ''TotalVotosNoObservados'': ''BIGINT'', ''TotalVotosObservados'': ''BIGINT'', ''TotalAnulados'': ''BIGINT'', ''TotalEnBlanco'': ''BIGINT'', ''TotalSoloSi'': ''BIGINT'', ''SiArt11'': ''BIGINT'', ''SiArt67'': ''BIGINT''})'
+    FROM files
+    UNION ALL
+    SELECT 'polling_stations',
+           'sql',
+           'SELECT * FROM read_csv(''' || base || 'cd75fe38-2668-4487-992f-e39ea25ee1b6/download/plan-circuital.csv'', delim = '','', header = true, columns = {''Departamento'': ''VARCHAR'', ''NroCircuito'': ''BIGINT'', ''Serie'': ''VARCHAR'', ''Desde'': ''BIGINT'', ''Hasta'': ''BIGINT'', ''Localidad'': ''VARCHAR'', ''Local'': ''VARCHAR'', ''Accesibilidad'': ''VARCHAR'', ''TipoCircuito'': ''VARCHAR''})'
+    FROM files
+    UNION ALL
+    SELECT 'ballot_candidates',
+           'sql',
+           'SELECT * EXCLUDE (CredencialSerie, CredencialNumero) FROM read_csv(''' || base || '7bf5feeb-3d75-41e2-b21a-0a9706174f18/download/-integracion-de-hojas-de-votacion-eleccion-nacional.csv'', delim = '','', header = true, columns = {''Numero'': ''BIGINT'', ''Departamento'': ''VARCHAR'', ''PartidoPolitico'': ''VARCHAR'', ''Agrupacion'': ''VARCHAR'', ''Candidatura'': ''VARCHAR'', ''SistemaSuplentes'': ''VARCHAR'', ''Sublema'': ''VARCHAR'', ''Nombre'': ''VARCHAR'', ''CredencialSerie'': ''VARCHAR'', ''CredencialNumero'': ''VARCHAR'', ''Sexo'': ''VARCHAR'', ''Ordinal'': ''VARCHAR'', ''TitularSuplente'': ''VARCHAR''})'
+    FROM files
+    UNION ALL
+    SELECT 'runoff_2024',
+           'sql',
+           'SELECT * FROM read_csv(''' || runoff_base || 'ac4cbd7c-dc15-4d3f-87ba-c00fb47604b7/download/balotaje-2024.csv'', delim = '','', header = true, columns = {''Departamento'': ''VARCHAR'', ''CRV'': ''BIGINT'', ''Serie'': ''VARCHAR'', ''TotalHabilitados'': ''BIGINT'', ''TotalVotosEmitidos'': ''BIGINT'', ''TotalVotosNoObservados'': ''BIGINT'', ''TotalVotosObservados'': ''BIGINT'', ''TotalAnulados'': ''BIGINT'', ''TotalEnBlanco'': ''BIGINT'', ''TotalOrsiCosse'': ''BIGINT'', ''TotalDelgadoRipoll'': ''BIGINT''})'
+    FROM files;

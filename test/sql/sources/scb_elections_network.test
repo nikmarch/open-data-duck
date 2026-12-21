@@ -1,0 +1,159 @@
+# name: test/sql/sources/scb_elections_network.test
+# description: scb.elections source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.scb_elections.latest.%'
+ORDER BY table_reference;
+----
+odd.scb_elections.latest.municipal_council_results	read_csv
+odd.scb_elections.latest.riksdag_results	read_csv
+odd.scb_elections.latest.riksdag_seats	read_csv
+odd.scb_elections.latest.voting_rates	read_csv
+
+# The explicit columns schema must keep Tid as VARCHAR (the sniffer would make it BIGINT),
+# votes as integers and shares as doubles. Reading the whole table also proves the
+# latin-1 binding works (ÖVRIGA has a non-ASCII byte that fails as UTF-8).
+query TTTTT
+SELECT typeof(Region), typeof(Partimm), typeof(Tid), typeof(ME0104B6), typeof(ME0104B7)
+FROM odd.scb_elections.latest.riksdag_results
+LIMIT 1;
+----
+VARCHAR	VARCHAR	VARCHAR	BIGINT	DOUBLE
+
+# The party dimension must survive the latin-1 decode: all 11 codes including ÖVRIGA.
+query I
+SELECT count(DISTINCT Partimm) = 11
+   AND bool_or(Partimm = 'ÖVRIGA')
+   AND bool_or(Partimm = 'VALSKOLKARE')
+FROM odd.scb_elections.latest.riksdag_results;
+----
+true
+
+# New elections get appended every fourth year, so assert stable invariants:
+# 1973 is the first election, 291 municipalities + 32 constituency codes, VR00 is Sweden.
+query I
+SELECT min(Tid) = '1973'
+   AND max(Tid) >= '2026'
+   AND count(DISTINCT Region) = 323
+   AND count(DISTINCT Region) FILTER (WHERE Region LIKE 'VR%') = 32
+   AND count(*) FILTER (WHERE Region = 'VR00' AND Partimm = 'S') = count(DISTINCT Tid)
+FROM odd.scb_elections.latest.riksdag_results;
+----
+true
+
+# 2022 is final; pin the three largest parties for Sweden and Stockholm municipality.
+query TTTIR
+SELECT Region, Partimm, Tid, ME0104B6, ME0104B7
+FROM odd.scb_elections.latest.riksdag_results
+WHERE Region IN ('VR00', '0180') AND Tid = '2022' AND Partimm IN ('S', 'M', 'SD')
+ORDER BY Region, Partimm;
+----
+0180	M	2022	115706	19.1
+0180	S	2022	170308	28.1
+0180	SD	2022	64730	10.7
+VR00	M	2022	1237428	19.1
+VR00	S	2022	1964474	30.3
+VR00	SD	2022	1330325	20.5
+
+# Share of valid votes is NULL for invalid ballots and non-voters, and the 2022
+# Sweden municipality votes sum to the VR00 total (so VR00 must not be summed with them).
+query I
+SELECT count(*) FILTER (WHERE Partimm IN ('OGILTIGA', 'VALSKOLKARE') AND ME0104B7 IS NOT NULL) = 0
+   AND sum(ME0104B6) FILTER (WHERE length(Region) = 4 AND Region NOT LIKE 'VR%' AND Partimm = 'S' AND Tid = '2022')
+       = sum(ME0104B6) FILTER (WHERE Region = 'VR00' AND Partimm = 'S' AND Tid = '2022')
+FROM odd.scb_elections.latest.riksdag_results;
+----
+true
+
+# Municipal council results: Sweden total is 00 here, 292 regions.
+query TTTIR
+SELECT Region, Partimm, Tid, ME0104B1, ME0104B2
+FROM odd.scb_elections.latest.municipal_council_results
+WHERE Region = '00' AND Tid = '2022' AND Partimm IN ('S', 'M', 'SD')
+ORDER BY Partimm;
+----
+00	M	2022	1332813	20.5
+00	S	2022	1904957	29.3
+00	SD	2022	945258	14.5
+
+query I
+SELECT min(Tid) = '1973'
+   AND count(DISTINCT Region) = 292
+   AND bool_or(Region = '00')
+   AND NOT bool_or(Region LIKE 'VR%')
+FROM odd.scb_elections.latest.municipal_council_results;
+----
+true
+
+# Riksdag seats: 349 seats for Sweden in every election since 1976 (350 in 1973),
+# and the constituencies sum to the same total.
+query I
+SELECT bool_and(total = 349) FILTER (WHERE Tid >= '1976')
+   AND bool_and(total = 350) FILTER (WHERE Tid = '1973')
+FROM (
+  SELECT Tid, sum(ME0104C3) AS total
+  FROM odd.scb_elections.latest.riksdag_seats
+  WHERE Region = 'VR00'
+  GROUP BY Tid
+);
+----
+true
+
+query I
+SELECT sum(ME0104C3) FILTER (WHERE Region <> 'VR00') = sum(ME0104C3) FILTER (WHERE Region = 'VR00')
+FROM odd.scb_elections.latest.riksdag_seats
+WHERE Tid = '2022';
+----
+true
+
+query TTTI
+SELECT Region, Parti, Tid, ME0104C3
+FROM odd.scb_elections.latest.riksdag_seats
+WHERE Region = 'VR00' AND Tid = '2022'
+ORDER BY ME0104C3 DESC, Parti;
+----
+VR00	S	2022	107
+VR00	SD	2022	73
+VR00	M	2022	68
+VR00	C	2022	24
+VR00	V	2022	24
+VR00	KD	2022	19
+VR00	MP	2022	18
+VR00	FP	2022	16
+VR00	NYD	2022	0
+
+# Turnout: three tiers as doubles, Riksdag turnout is the highest, Gotland has no county council.
+query TTTTT
+SELECT typeof(Region), typeof(Tid), typeof(ME0104B8), typeof(ME0104C5), typeof(ME0104C6)
+FROM odd.scb_elections.latest.voting_rates
+LIMIT 1;
+----
+VARCHAR	VARCHAR	DOUBLE	DOUBLE	DOUBLE
+
+query TTRRR
+SELECT Region, Tid, ME0104B8, ME0104C5, ME0104C6
+FROM odd.scb_elections.latest.voting_rates
+WHERE Region IN ('00', '0980') AND Tid IN ('2018', '2022')
+ORDER BY Region, Tid;
+----
+00	2018	87.2	83.7	84.1
+00	2022	84.2	80.2	80.5
+0980	2018	88.7	NULL	86.8
+0980	2022	87.1	NULL	83.8
+
+query I
+SELECT count(DISTINCT Region) = 292
+   AND min(Tid) = '1973'
+   AND bool_and(ME0104B8 >= ME0104C6) FILTER (WHERE Region = '00')
+FROM odd.scb_elections.latest.voting_rates;
+----
+true

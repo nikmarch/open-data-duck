@@ -1,0 +1,138 @@
+# name: test/sql/sources/csu_volby_ps_network.test
+# description: csu.volby_ps source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Chamber of Deputies 2025 (default release): two data-ZIP members and two
+# register-ZIP members on volby.cz behind community zipfs.
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.csu_volby_ps.latest.%';
+----
+odd.csu_volby_ps.latest.candidates:read_csv:ps2025,odd.csu_volby_ps.latest.lists:read_csv:ps2025,odd.csu_volby_ps.latest.precinct_party_votes:read_csv:ps2025,odd.csu_volby_ps.latest.precinct_turnout:read_csv:ps2025
+
+query IIIII
+SELECT count(*), count(DISTINCT OBEC), count(DISTINCT OBEC || '|' || OKRSEK), count(DISTINCT KSTRANA), sum(POC_HLASU)
+FROM odd.csu_volby_ps.latest.precinct_party_votes;
+----
+179877	6389	14819	26	5621717
+
+query IIIII
+SELECT OBEC, OKRSEK, KSTRANA, POC_HLASU, HLASY_01
+FROM odd.csu_volby_ps.latest.precinct_party_votes
+WHERE OBEC = 500054 AND OKRSEK = 1001
+ORDER BY POC_HLASU DESC, KSTRANA
+LIMIT 3;
+----
+500054	1001	11	232	44
+500054	1001	16	147	29
+500054	1001	23	91	5
+
+# Precinct turnout: registered voters, envelopes, the 2025 postal votes and the
+# valid-vote total that matches the party file. ZAKRSTRANA stays a 60-char text.
+query IIIIII
+SELECT count(*), sum(VOL_SEZNAM), sum(VYD_OBALKY), sum(DOR_OBALKY), sum(PL_HL_CELK), count(*) FILTER (WHERE OBEC = 999997)
+FROM odd.csu_volby_ps.latest.precinct_turnout;
+----
+14819	8253316	5690635	8978	5621717	108
+
+query TI
+SELECT typeof(ZAKRSTRANA), length(ZAKRSTRANA)
+FROM odd.csu_volby_ps.latest.precinct_turnout
+WHERE OBEC = 500054 AND OKRSEK = 1001;
+----
+VARCHAR	60
+
+# Register: 4,475 candidates, 200 elected; list numbers resolve to names and seats.
+query III
+SELECT count(*), count(*) FILTER (WHERE MANDAT = 'A'), sum(POCHLASU)
+FROM odd.csu_volby_ps.latest.candidates;
+----
+4475	200	4041960
+
+query IITTI
+SELECT VOLKRAJ, KSTRANA, JMENO, PRIJMENI, POCHLASU
+FROM odd.csu_volby_ps.latest.candidates
+WHERE MANDAT = 'A'
+ORDER BY POCHLASU DESC, VOLKRAJ, KSTRANA, PORCISLO
+LIMIT 2;
+----
+14	22	Andrej	Babiš	72119
+1	11	Jan	Lipavský	62728
+
+query ITI
+SELECT KSTRANA, ZKRATKAK8, POCMANDCR
+FROM odd.csu_volby_ps.latest.lists
+WHERE POCMANDCR > 0
+ORDER BY POCMANDCR DESC, KSTRANA
+LIMIT 3;
+----
+22	ANO	80
+11	SPOLU	52
+23	STAN	22
+
+query TI
+SELECT typeof(STAVREG), sum(POCMANDCR)
+FROM odd.csu_volby_ps.latest.lists
+GROUP BY 1;
+----
+VARCHAR	200
+
+# Older elections are the same scheme under their own dated ZIPs; reach them
+# through the exact-release reference or the pinned variable. 2017 members are
+# semicolon-delimited at the ZIP root and the register is Windows-1250.
+query IIII
+SELECT count(*), count(DISTINCT KSTRANA), sum(POC_HLASU), count(DISTINCT OBEC || '|' || OKRSEK)
+FROM odd.csu_volby_ps.ps2021.precinct_party_votes;
+----
+192934	22	5375090	14886
+
+query III
+SELECT count(*), count(*) FILTER (WHERE MANDAT = 'A'), sum(POCHLASU)
+FROM odd.csu_volby_ps.ps2017.candidates;
+----
+7540	200	2584857
+
+query TTI
+SELECT JMENO, PRIJMENI, POCHLASU
+FROM odd.csu_volby_ps.ps2017.candidates
+ORDER BY POCHLASU DESC
+LIMIT 1;
+----
+Andrej	Babiš	48645
+
+query ITI
+SELECT KSTRANA, ZKRATKAK30, POCMANDCR
+FROM odd.csu_volby_ps.ps2017.lists
+ORDER BY POCMANDCR DESC, KSTRANA
+LIMIT 2;
+----
+21	ANO 2011	78
+1	Občanská demokratická strana	25
+
+statement ok
+SET VARIABLE csu_volby_election = 'ps2013';
+
+query IIII
+SELECT count(*), sum(VOL_SEZNAM), sum(VYD_OBALKY), sum(PL_HL_CELK)
+FROM odd.csu_volby_ps.latest.precinct_turnout;
+----
+14873	8424227	5010944	4969984
+
+query ITI
+SELECT KSTRANA, ZKRATKAK30, POCMANDCR
+FROM odd.csu_volby_ps.latest.lists
+ORDER BY POCMANDCR DESC, KSTRANA
+LIMIT 2;
+----
+1	Česká str.sociálně demokrat.	50
+20	ANO 2011	47
+
+statement ok
+RESET VARIABLE csu_volby_election;

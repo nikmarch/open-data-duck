@@ -1,0 +1,146 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: bocsar.incidents
+name: NSW BOCSAR recorded criminal incidents by suburb and postcode and month (New South Wales, Australia, January 1995 onward) - police-recorded incidents for 4,515 suburbs and 622 postcodes x 61 offence subcategories, unpivoted to one row per month; keyless ZIP CSV via httpfs + community zipfs, CC BY 4.0
+status: candidate
+source_type: other
+authority: NSW Bureau of Crime Statistics and Research (BOCSAR), Department of Communities and Justice, State of New South Wales - the NSW Government's official crime statistics agency; counts are criminal incidents recorded by the NSW Police Force (COPS system)
+license_url: https://dcj.nsw.gov.au/statements/copyright-and-disclaimer.html
+attribution: "© State of New South Wales (Department of Communities and Justice), NSW Bureau of Crime Statistics and Research, Recorded Criminal Incidents by month, CC BY 4.0 (https://dcj.nsw.gov.au/statements/copyright-and-disclaimer.html). Changes: ODD unpivots the month columns into one row per month and renames columns to snake_case."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: incidents_by_suburb_monthly
+  ref: odd.bocsar.latest.incidents_by_suburb_monthly
+  rows_estimate: 104933115
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "NSW police-recorded criminal incidents by suburb and month, from the BOCSAR file SuburbData.zip. One row is one New South Wales suburb x one offence category/subcategory x one month, with the number of criminal incidents recorded by NSW Police. 104,933,115 rows: 4,515 suburbs x 61 subcategories (21 categories) x 381 months, January 1995 to September 2026 (release of 15 December 2026)."
+  columns_hint:
+    suburb: "NSW suburb (locality) name, for example 'Bondi', 'Newtown', 'Parramatta'."
+    offence_category: "Offence category (21 values), for example 'Theft', 'Assault', 'Homicide', 'Drug offences'."
+    subcategory: "Offence subcategory within the category (61 pairs), for example 'Break and enter dwelling', 'Domestic violence related assault'. 'Murder *' and 'Manslaughter *' carry a literal asterisk. Categories without a split repeat the category name."
+    month: "First day of the month as DATE, 1995-01-01 onward."
+    incidents: "Criminal incidents recorded by NSW Police in that month (BIGINT, 0 when none)."
+  ask_for:
+  - suburb name
+  - offence category and subcategory
+  - month or year range
+  warnings:
+  - "Each query downloads the whole 13 MB ZIP and parses the 436 MB wide CSV (381 month columns) before unpivoting, about 20-30 s. Filter on suburb and offence first."
+  - "Counts are criminal incidents recorded by police, not offenders, victims or convictions. See the BOCSAR definitions and explanations before comparing categories."
+  - "'Murder *' and 'Manslaughter *' subcategories carry a literal asterisk in the label."
+  - "BOCSAR refreshes the ZIP in place every quarter and the CSV member name carries the quarter (SuburbData26Q3.csv). ODD globs the member name, so past months can be revised between reads."
+  - "Overlap: incidents_by_postcode_monthly has the same offences by postcode but ends earlier (December 2025 in this release)."
+  - "zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  validations:
+  - id: odd.bocsar.latest.incidents_by_suburb_monthly
+    description: Compare break and enter dwelling incidents in Bondi and Newtown for June and December 2025 through a direct zipfs read_csv + UNPIVOT and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT suburb, offence_category, subcategory, CAST(strptime(month, '%b %Y') AS DATE) AS month, CAST(incidents AS BIGINT) AS incidents
+      FROM (UNPIVOT (
+              SELECT "Suburb" AS suburb, "Offence category" AS offence_category, "Subcategory" AS subcategory, "Jun 2025", "Dec 2025"
+              FROM read_csv('zip://https://bocsarblob.blob.core.windows.net/bocsar-open-data/SuburbData.zip/*.csv', all_varchar = true))
+            ON "Jun 2025", "Dec 2025" INTO NAME month VALUE incidents)
+      WHERE suburb IN ('Bondi', 'Newtown') AND offence_category = 'Theft' AND subcategory = 'Break and enter dwelling'
+      ORDER BY suburb, month
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT suburb, offence_category, subcategory, month, incidents
+      FROM odd.bocsar.latest.incidents_by_suburb_monthly
+      WHERE suburb IN ('Bondi', 'Newtown') AND offence_category = 'Theft'
+        AND subcategory = 'Break and enter dwelling' AND month IN (DATE '2025-06-01', DATE '2025-12-01')
+      ORDER BY suburb, month
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - suburb
+    - month
+    limit: 4
+- id: incidents_by_postcode_monthly
+  ref: odd.bocsar.latest.incidents_by_postcode_monthly
+  rows_estimate: 14345808
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "NSW police-recorded criminal incidents by postcode and month, from the BOCSAR file PostcodeData.zip. One row is one New South Wales postcode x one offence category/subcategory x one month, with the number of criminal incidents recorded by NSW Police. 14,345,808 rows: 622 postcodes, 61 subcategories (21 categories), January 1995 to December 2025 (release of 15 December 2026)."
+  columns_hint:
+    postcode: "4-digit NSW postcode as VARCHAR, for example '2026' (Bondi), '2042' (Newtown)."
+    offence_category: "Offence category (21 values), for example 'Theft', 'Assault'."
+    subcategory: "Offence subcategory within the category, for example 'Break and enter dwelling'."
+    month: "First day of the month as DATE, 1995-01-01 onward."
+    incidents: "Criminal incidents recorded by NSW Police in that month (BIGINT, 0 when none)."
+  ask_for:
+  - postcode
+  - offence category and subcategory
+  - month or year range
+  warnings:
+  - "Each query downloads the whole 4 MB ZIP and parses the wide CSV (372 month columns) before unpivoting, about 5-10 s. Filter on postcode and offence first."
+  - "Counts are criminal incidents recorded by police, not offenders, victims or convictions."
+  - "BOCSAR updates the postcode file annually, so it ends earlier than incidents_by_suburb_monthly (December 2025 in this release). The ZIP is refreshed in place and past months can be revised between reads."
+  - "Postcodes and suburbs do not nest cleanly; do not add suburbs up to a postcode total."
+  - "zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  validations:
+  - id: odd.bocsar.latest.incidents_by_postcode_monthly
+    description: Compare break and enter dwelling incidents in postcodes 2026 and 2042 for June and December 2025 through a direct zipfs read_csv + UNPIVOT and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT postcode, offence_category, subcategory, CAST(strptime(month, '%b %Y') AS DATE) AS month, CAST(incidents AS BIGINT) AS incidents
+      FROM (UNPIVOT (
+              SELECT "Postcode" AS postcode, "Offence category" AS offence_category, "Subcategory" AS subcategory, "Jun 2025", "Dec 2025"
+              FROM read_csv('zip://https://bocsarblob.blob.core.windows.net/bocsar-open-data/PostcodeData.zip/*.csv', all_varchar = true))
+            ON "Jun 2025", "Dec 2025" INTO NAME month VALUE incidents)
+      WHERE postcode IN ('2026', '2042') AND offence_category = 'Theft' AND subcategory = 'Break and enter dwelling'
+      ORDER BY postcode, month
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT postcode, offence_category, subcategory, month, incidents
+      FROM odd.bocsar.latest.incidents_by_postcode_monthly
+      WHERE postcode IN ('2026', '2042') AND offence_category = 'Theft'
+        AND subcategory = 'Break and enter dwelling' AND month IN (DATE '2025-06-01', DATE '2025-12-01')
+      ORDER BY postcode, month
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - postcode
+    - month
+    limit: 4
+release:
+  latest:
+    method: static-zip-member
+    url: https://bocsar.nsw.gov.au/statistics-dashboards/open-datasets/criminal-offences-data.html
+discovery:
+  namespace: odd.bocsar.latest
+  # Keyless ZIPs on public Azure Blob, read through community zipfs. The CSV
+  # member name carries the quarter (SuburbData26Q3.csv), so it is globbed.
+  # The source is wide (one VARCHAR column per month, "Jan 1995" ...), so the
+  # source-controlled SQL reader unpivots every non-key column into
+  # (month DATE, incidents BIGINT); new months need no registry change.
+  discover_sql: |
+    WITH files(name, archive, key_header, key_column) AS (
+      VALUES ('incidents_by_postcode_monthly', 'PostcodeData', 'Postcode', 'postcode'),
+             ('incidents_by_suburb_monthly', 'SuburbData', 'Suburb', 'suburb')
+    )
+    SELECT name,
+           'sql' AS reader,
+           'SELECT ' || key_column || ', offence_category, subcategory, '
+           || 'CAST(strptime(month, ''%b %Y'') AS DATE) AS month, CAST(incidents AS BIGINT) AS incidents '
+           || 'FROM (UNPIVOT (SELECT * RENAME ("' || key_header || '" AS ' || key_column || ', '
+           || '"Offence category" AS offence_category, "Subcategory" AS subcategory) '
+           || 'FROM read_csv(''zip://https://bocsarblob.blob.core.windows.net/bocsar-open-data/' || archive || '.zip/*.csv'', header = true, all_varchar = true)) '
+           || 'ON COLUMNS(* EXCLUDE (' || key_column || ', offence_category, subcategory)) INTO NAME month VALUE incidents)' AS path
+    FROM files
+    ORDER BY name;

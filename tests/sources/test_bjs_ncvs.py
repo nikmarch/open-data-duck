@@ -40,7 +40,7 @@ def _sample_url(table_id: str) -> str:
     return (
         f"{BASE_URL}/{dataset}.csv"
         f"?$select={','.join(columns)}"
-        "&$where=year=%272024%27"
+        "&year=2024"
         f"&$order={key},yearq,newoff,newwgt&$limit=50000"
     )
 

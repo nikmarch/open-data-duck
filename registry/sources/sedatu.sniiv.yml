@@ -1,0 +1,296 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: sedatu.sniiv
+name: Mexico SEDATU SNIIV housing finance - monthly mortgages, home-improvement loans and housing subsidies by municipality x financing agency (INFONAVIT, FOVISSSTE, commercial banks via CNBV, SHF, CONAVI...) x borrower sex, age and income band x home value band, one keyless CSV per year 2013-2026, CC BY 4.0
+status: candidate
+source_type: other
+authority: Secretaría de Desarrollo Agrario, Territorial y Urbano (SEDATU), Government of Mexico - Sistema Nacional de Información e Indicadores de Vivienda (SNIIV), the federal housing information system SEDATU runs under the Ley de Vivienda; the files are the monthly reports of the national housing agencies (INFONAVIT, FOVISSSTE, CNBV for commercial banks, SHF, CONAVI, Banjercito, ISSFAM, state housing institutes and others), published on sniiv.sedatu.gob.mx and catalogued on datos.gob.mx (package financiamientos_subsidios_vivienda)
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Fuente: SEDATU, Sistema Nacional de Información e Indicadores de Vivienda (SNIIV), con información de los Organismos Nacionales de Vivienda, CC BY 4.0 (https://www.datos.gob.mx/dataset/financiamientos_subsidios_vivienda). Changes: ODD renames columns to English, zero-pads INEGI state and municipality codes, adds the 5-digit cvegeo code and casts codes and counts to numbers."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: housing_finance
+  ref: odd.sedatu.latest.housing_finance
+  rows_estimate: 325649
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "All housing finance reported to SNIIV for one year (file financiamientos_YYYY.csv): mortgages, home-improvement loans, co-financing and subsidies from every national housing agency and the commercial banks. One row is one month x municipality x financing agency (organismo) x modality x purpose (destino) x credit type x borrower sex x age band x income band x home value band, with the number of loans or actions (acciones) and the amount in current Mexican pesos (monto). It is pre-aggregated, not one row per loan. Release x2025 has 325,649 rows (998,745 actions, MXN 617.25 bn, 8 agencies); x2013 has 305,121 rows (25 agencies); x2026 holds January-September 2026 (227,458 rows)."
+  columns_hint:
+    year: "Data year as INTEGER (equals the release year, for example 2025 in release x2025)."
+    month: "Month as INTEGER 1-12."
+    cve_ent: "2-digit INEGI state code as VARCHAR, zero-padded by ODD ('01' Aguascalientes, '09' Ciudad de México, '15' México). NULL for national amounts not allocated to a state (entidad = 'No distribuido')."
+    entidad: "State name in Spanish, or 'No distribuido' for unallocated rows."
+    cve_mun: "3-digit INEGI municipality code within the state as VARCHAR, zero-padded by ODD ('001'). The source mixes '1' and '001' even inside one year; ODD always pads. NULL for unallocated rows."
+    municipio: "Municipality name in Spanish (the 2013-2017 files spell this column 'minicipio'; ODD reads it by position)."
+    cvegeo: "5-digit INEGI municipality key cve_ent || cve_mun as VARCHAR, for example '01001' (Aguascalientes), '02004' (Tijuana). Joins to sesnsp.incidencia cve_municipio and INEGI census ENTIDAD || MUN. NULL when either part is missing."
+    organismo: "Financing agency code as INTEGER: 1 INFONAVIT, 2 CNBV (commercial banks), 3 FOVISSSTE, 4 SHF, 5 CONAVI, 6 INVI (Mexico City), 7 Banjercito, 8 Hábitat México, 9 CFE, 10 ISSFAM, 11 PEMEX, 12 FONHAPO, 13-25 other federal programmes and state housing institutes, 26 INSUS (Instituto Nacional del Suelo Sustentable)."
+    modalidad: "Modality as INTEGER: 1 new home, 2 improvements, 3 used home, 4 other programmes."
+    destino: "Purpose as INTEGER: 1 improvement, 2 new home, 3 used home, 4 debt payment, 5 with own land, 6 liquidity, 7 land purchase, 8 reconstruction, 9 extension, 10 self-build, 11 rental, 12 building materials, 13 residential urbanisation, 14 serviced lots, 15 guarantees, 16 institutional programmes, 17 counter-guarantees, 18 settlement regularisation."
+    tipo: "Credit type as INTEGER: 1 individual credit, 2 co-financing and subsidies; NULL = not available."
+    sexo: "Borrower sex as INTEGER: 1 male, 2 female; NULL = not available."
+    edad_rango: "Borrower age band as INTEGER: 1 29 or younger, 2 30-59, 3 60 or older; NULL = not specified."
+    ingresos_rango: "Borrower monthly income band in UMA multiples as INTEGER: 1 up to 2.6, 2 2.61-4, 3 4.01-6, 4 6.01-9, 5 9.01-12, 6 more than 12; NULL = not specified."
+    vivienda_valor: "Home value band as INTEGER: 1 económica, 2 popular, 3 tradicional, 4 media, 5 residencial, 6 residencial plus; NULL = not specified (common for improvement loans)."
+    acciones: "Number of loans, subsidies or other actions (BIGINT)."
+    monto: "Amount financed in current Mexican pesos as DECIMAL(18,2), not inflation-adjusted."
+  ask_for:
+  - year (release x2013 ... x2026; latest is x2026, January-September; SET VARIABLE sedatu_sniiv_year = 'x2025' or reference odd.sedatu.x2025.housing_finance directly)
+  - state (cve_ent) or municipality (cvegeo), or national totals
+  - financing agency (organismo), for example INFONAVIT (1) or commercial banks (2)
+  - whether counts (acciones) or amounts (monto) are wanted
+  warnings:
+  - "One release is one year and one CSV of about 15-22 MB; every query downloads and parses the whole file (about 20-30 s from sistemas.sedatu.gob.mx). Materialize with CREATE TEMP TABLE when running several queries, and use one release per year for multi-year series."
+  - "Rows with cve_ent NULL (entidad 'No distribuido') are national amounts not allocated to a state. Leave them out of maps but keep them for national totals."
+  - "Always key municipalities on cvegeo (or cve_ent + cve_mun). The source mixes unpadded '1' and padded '001' codes inside one year; ODD zero-pads both."
+  - "monto is 0 on some agency rows (for example SHF, organismo 4, reports actions without an amount). Do not compute monto / acciones across agencies without excluding zero amounts."
+  - "acciones counts financing actions per agency. A co-financed home (tipo 2, for example INFONAVIT plus a bank) can be counted by more than one agency, so a sum across agencies counts actions, not homes."
+  - "The set of reporting agencies changes over time (25 in 2013, 8 in 2025) and destino codes 13-18 and organismo 26 were added in later years. Compare years on the large agencies."
+  - "latest is x2026, the current year; SEDATU replaces that file every month (cut at September 2026 on 2026-12-21), so it floats. Closed years (x2013-x2025) only change if SEDATU republishes them. A new year needs a registry update."
+  - "Overlap: bank_mortgages repeats the organismo 2 (CNBV) rows with the lending bank and credit scheme; conavi_subsidies repeats the organismo 5 (CONAVI) rows. Use one table per question; never union them with this one."
+  validations:
+  - id: odd.sedatu.x2025.housing_finance
+    description: Compare March 2025 housing finance in Aguascalientes municipality (01001) by financing agency through a direct read_csv of the 2025 file and the ODD facade pinned to release x2025.
+    release: x2025
+    source_release: '2025'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SET VARIABLE sniiv_csv = (SELECT documento FROM read_json('https://sniiv.sedatu.gob.mx/api/ReporteAPI/GetDocumentoAnio/2/2025/1'));
+      SELECT CAST("año" AS INTEGER) AS year, CAST(mes AS INTEGER) AS month,
+             lpad(cve_ent, 2, '0') || lpad(cve_mun, 3, '0') AS cvegeo,
+             CAST(organismo AS INTEGER) AS organismo,
+             sum(CAST(CAST(acciones AS DOUBLE) AS BIGINT)) AS acciones,
+             sum(CAST(monto AS DECIMAL(18, 2))) AS monto
+      FROM read_csv(getvariable('sniiv_csv'), encoding = 'latin-1', header = true, delim = ',', quote = '"', all_varchar = true)
+      WHERE cve_ent = '01' AND lpad(cve_mun, 3, '0') = '001' AND CAST(mes AS INTEGER) = 3
+      GROUP BY ALL
+      ORDER BY organismo
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, month, cvegeo, organismo, sum(acciones) AS acciones, sum(monto) AS monto
+      FROM odd.sedatu.x2025.housing_finance
+      WHERE cvegeo = '01001' AND month = 3
+      GROUP BY ALL
+      ORDER BY organismo
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - organismo
+    limit: 5
+- id: bank_mortgages
+  ref: odd.sedatu.latest.bank_mortgages
+  rows_estimate: 94763
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "Commercial-bank housing loans reported by the CNBV (banking regulator) to SNIIV for one year (file cnbv_YYYY.csv), the only SNIIV table that names the lending bank. One row is one month x municipality x modality x credit line x scheme x financial intermediary (CNBV institution code) x borrower sex x age band x income band x home value band x indigenous-population flag x zone, with the number of loans (acciones) and the amount in current Mexican pesos (monto). Release x2025 has 94,763 rows from 18 banks; x2016 has 82,209 rows. Available from x2016; releases x2013-x2015 have no bank_mortgages table."
+  columns_hint:
+    year: "Data year as INTEGER."
+    month: "Month as INTEGER 1-12."
+    cve_ent: "2-digit INEGI state code as VARCHAR, zero-padded by ODD."
+    entidad: "State name in Spanish."
+    cve_mun: "3-digit INEGI municipality code as VARCHAR, zero-padded by ODD."
+    municipio: "Municipality name in Spanish."
+    cvegeo: "5-digit INEGI municipality key cve_ent || cve_mun as VARCHAR, for example '09015' (Cuauhtémoc, Mexico City)."
+    modalidad: "Modality as INTEGER under the CNBV coding, which differs from housing_finance: 1 new home, 2 used home, 3 improvements, 4 other programmes."
+    linea_credito: "Credit line (what the loan pays for) as INTEGER: 1 land purchase, 2 land plus construction, 3 own-home construction, 4 new home purchase, 5 used home purchase, 6 improvements and extensions, 7 mortgage refinancing (pago de pasivos), 8 liquidity, 11 loans to the bank's former employees, 13 self-build, 45 arrears payment."
+    esquema: "Credit scheme as INTEGER: 7 individual (bank-only), 1 Aliados plus, 2 Apoyo INFONAVIT, 3 INFONAVIT co-financing, 4 FOVISSSTE co-financing, 5 Cofinavit, 6 Cofinavit pesos, 8 Infonavit conyugal, 9 Infonavit total, 10 Mejoravit, 11 Renueva tu hogar, 12 Respaldados, 13 Respaldados M, 14 INFONAVIT improvements, 15 Alia 2; NULL in 2016, when the field was not reported."
+    intermediario_financiero: "6-digit CNBV institution code of the lending bank as VARCHAR, zero-padded by ODD (the 2016 file drops the leading zero), for example '040012' BBVA México, '040002' Banamex, '040014' Santander, '040021' HSBC, '040072' Banorte."
+    sexo: "Borrower sex as INTEGER: 1 male, 2 female; NULL in 2016."
+    edad_rango: "Borrower age band as INTEGER: 1 29 or younger, 2 30-59, 3 60 or older; NULL in 2016."
+    ingresos_rango: "Borrower income band in UMA multiples as INTEGER 1-6 (same bands as housing_finance); 0 in the 2016 file means not specified."
+    vivienda_valor: "Home value band as INTEGER 1-6 (económica ... residencial plus); 0 in the 2016 file means not specified."
+    poblacion_indigena: "Indigenous-population class of the municipality (INPI 2017 catalogue) as INTEGER: 1 indigenous municipality, 2 with indigenous presence, 3 with dispersed indigenous population, 4 without indigenous population; NULL = not available."
+    zona: "Zone type as INTEGER: 1 urban, 2 semi-urban, 3 mixed, 4 rural; NULL = not available."
+    monto: "Amount lent in current Mexican pesos as DECIMAL(18,2)."
+    acciones: "Number of loans (BIGINT)."
+  ask_for:
+  - year (release x2016 ... x2026)
+  - state or municipality (cvegeo)
+  - bank (intermediario_financiero CNBV code)
+  - counts (acciones) or amounts (monto)
+  warnings:
+  - "Each query downloads the whole yearly file (about 6-7 MB). Materialize with CREATE TEMP TABLE when running several queries."
+  - "Banks only; public housing agencies are in housing_finance. The same loans are the organismo 2 (CNBV) rows of housing_finance (2025 - 114,980 loans and MXN 278.94 bn here, 114,976 and MXN 278.93 bn there), so never add the two tables together."
+  - "modalidad uses the CNBV coding (2 = used home, 3 = improvements), the reverse of housing_finance (2 = improvements, 3 = used home). Translate before joining the two tables."
+  - "The 2016 file has no scheme, sex or age (NULL) and codes income and home value 'not specified' as 0; later files use NULL. Compare borrower profiles from x2017 on."
+  - "intermediario_financiero is a CNBV code, not a name; bank mergers and renames change who a code stands for over time."
+  - "latest is x2026, replaced monthly by SEDATU, so it floats. Closed years only change if SEDATU republishes them."
+  validations:
+  - id: odd.sedatu.x2025.bank_mortgages
+    description: Compare the five banks with the largest 2025 lending in Aguascalientes state (cve_ent 01) through a direct read_csv of the 2025 CNBV file and the ODD facade pinned to release x2025.
+    release: x2025
+    source_release: '2025'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SET VARIABLE sniiv_csv = (SELECT documento FROM read_json('https://sniiv.sedatu.gob.mx/api/ReporteAPI/GetDocumentoAnio/7/2025/1'));
+      SELECT lpad(intermediario_financiero, 6, '0') AS intermediario_financiero,
+             sum(CAST(CAST(acciones AS DOUBLE) AS BIGINT)) AS acciones,
+             sum(CAST(monto AS DECIMAL(18, 2))) AS monto
+      FROM read_csv(getvariable('sniiv_csv'), encoding = 'latin-1', header = true, delim = ',', quote = '"', all_varchar = true)
+      WHERE lpad(cve_ent, 2, '0') = '01'
+      GROUP BY ALL
+      ORDER BY monto DESC, intermediario_financiero
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT intermediario_financiero, sum(acciones) AS acciones, sum(monto) AS monto
+      FROM odd.sedatu.x2025.bank_mortgages
+      WHERE cve_ent = '01'
+      GROUP BY ALL
+      ORDER BY monto DESC, intermediario_financiero
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - monto DESC
+    - intermediario_financiero
+    limit: 5
+- id: conavi_subsidies
+  ref: odd.sedatu.latest.conavi_subsidies
+  rows_estimate: 4236
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: "Federal housing subsidies paid by CONAVI (Comisión Nacional de Vivienda) for one year (file subsidios_YYYY.csv). One row is one month x municipality x modality x purpose x beneficiary sex x age band x income band x home value band, with the number of subsidies (acciones) and the amount in current Mexican pesos (monto). Release x2025 has 4,236 rows; x2013 has 24,300 rows."
+  columns_hint:
+    year: "Data year as INTEGER."
+    month: "Month as INTEGER 1-12."
+    cve_ent: "2-digit INEGI state code as VARCHAR, zero-padded by ODD."
+    entidad: "State name in Spanish."
+    cve_mun: "3-digit INEGI municipality code as VARCHAR, zero-padded by ODD."
+    municipio: "Municipality name in Spanish."
+    cvegeo: "5-digit INEGI municipality key cve_ent || cve_mun as VARCHAR."
+    modalidad: "Modality as INTEGER: 1 new home, 2 improvements, 3 used home, 4 other programmes."
+    destino: "Purpose as INTEGER, same codes as housing_finance.destino (for example 1 improvement, 2 new home, 6 liquidity, 14 serviced lots, 18 settlement regularisation)."
+    sexo: "Beneficiary sex as INTEGER: 1 male, 2 female."
+    edad_rango: "Beneficiary age band as INTEGER: 1 29 or younger, 2 30-59, 3 60 or older."
+    ingresos_rango: "Beneficiary income band in UMA multiples as INTEGER 1-6; NULL = not specified."
+    vivienda_valor: "Home value band as INTEGER 1-6; NULL = not specified."
+    acciones: "Number of subsidies (BIGINT)."
+    monto: "Subsidy amount in current Mexican pesos as DECIMAL(18,2)."
+  ask_for:
+  - year (release x2013 ... x2026)
+  - state or municipality (cvegeo)
+  - counts (acciones) or amounts (monto)
+  warnings:
+  - "The same subsidies are the organismo 5 (CONAVI) rows of housing_finance (2025 - 165,937 subsidies and MXN 16.11 bn in both), so never add the two tables together; this table is a smaller download for CONAVI-only questions."
+  - "Subsidy volume swings with federal programme budgets (24,300 rows in 2013, 4,236 in 2025); a drop is a policy change, not missing data."
+  - "latest is x2026, replaced monthly by SEDATU, so it floats. Closed years only change if SEDATU republishes them."
+  validations:
+  - id: odd.sedatu.x2025.conavi_subsidies
+    description: Compare the five states with the most CONAVI subsidies in 2025 through a direct read_csv of the 2025 subsidy file and the ODD facade pinned to release x2025.
+    release: x2025
+    source_release: '2025'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SET VARIABLE sniiv_csv = (SELECT documento FROM read_json('https://sniiv.sedatu.gob.mx/api/ReporteAPI/GetDocumentoAnio/1/2025/1'));
+      SELECT lpad(cve_ent, 2, '0') AS cve_ent,
+             sum(CAST(CAST(acciones AS DOUBLE) AS BIGINT)) AS acciones,
+             sum(CAST(monto AS DECIMAL(18, 2))) AS monto
+      FROM read_csv(getvariable('sniiv_csv'), encoding = 'latin-1', header = true, delim = ',', quote = '"', all_varchar = true)
+      GROUP BY ALL
+      ORDER BY acciones DESC, cve_ent
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT cve_ent, sum(acciones) AS acciones, sum(monto) AS monto
+      FROM odd.sedatu.x2025.conavi_subsidies
+      GROUP BY ALL
+      ORDER BY acciones DESC, cve_ent
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - acciones DESC
+    - cve_ent
+    limit: 5
+release:
+  latest:
+    method: static-yearly-csv
+    url: https://sniiv.sedatu.gob.mx/Reporte/Datos_abiertos
+    resolve_sql: |
+      SELECT 'x2026' AS release;
+  pinned:
+    duckdb_setting: sedatu_sniiv_year
+    example: x2025
+discovery:
+  namespace: odd.sedatu.latest
+  # The release is the data year (x2013 ... x2026). Each yearly CSV sits in
+  # SEDATU's Alfresco repository under an opaque node id that changes when a
+  # file is replaced (the current year is replaced monthly), so discovery asks
+  # the keyless SNIIV endpoint GetDocumentoAnio/{tipo}/{year}/1 for the URL:
+  # tipo 2 = all financing, 7 = CNBV bank credit (from 2016), 1 = CONAVI
+  # subsidies; the trailing 1 asks for CSV. The endpoint answers 204 for a
+  # year it does not have, so the URL list only names files that exist; an
+  # unknown release still asks for one valid URL and then returns no rows, so
+  # the facade reports "no table" instead of an HTTP error.
+  # The files are Latin-1; one 2025 municipality name holds a quoted comma, so
+  # delim and quote are explicit. Columns are read by position (the 2013-2017
+  # files spell municipio as 'minicipio'), codes are zero-padded and the
+  # numbers cast. Quoted empty fields ("") become NULL through nullif.
+  discover_sql: |
+    WITH files AS (
+      SELECT CAST(regexp_extract(filename, 'GetDocumentoAnio/([0-9]+)/', 1) AS INTEGER) AS tipo, documento
+      FROM read_json(
+        CASE WHEN regexp_full_match('{release}', 'x20(1[6-9]|2[0-6])')
+             THEN ['https://sniiv.sedatu.gob.mx/api/ReporteAPI/GetDocumentoAnio/2/' || substr('{release}', 2) || '/1',
+                   'https://sniiv.sedatu.gob.mx/api/ReporteAPI/GetDocumentoAnio/7/' || substr('{release}', 2) || '/1',
+                   'https://sniiv.sedatu.gob.mx/api/ReporteAPI/GetDocumentoAnio/1/' || substr('{release}', 2) || '/1']
+             WHEN regexp_full_match('{release}', 'x201[3-5]')
+             THEN ['https://sniiv.sedatu.gob.mx/api/ReporteAPI/GetDocumentoAnio/2/' || substr('{release}', 2) || '/1',
+                   'https://sniiv.sedatu.gob.mx/api/ReporteAPI/GetDocumentoAnio/1/' || substr('{release}', 2) || '/1']
+             ELSE ['https://sniiv.sedatu.gob.mx/api/ReporteAPI/GetDocumentoAnio/2/2025/1']
+        END,
+        filename = true, columns = {documento: 'VARCHAR'})
+      WHERE regexp_full_match('{release}', 'x20(1[3-9]|2[0-6])') AND documento LIKE 'https://%.csv?a=true'
+    ),
+    shapes(tipo, name, select_list, columns) AS (
+      VALUES
+        (2, 'housing_finance',
+         'CAST(c00 AS INTEGER) AS year, CAST(c01 AS INTEGER) AS month, '
+         || 'lpad(nullif(trim(c02), ''''), 2, ''0'') AS cve_ent, c03 AS entidad, '
+         || 'lpad(nullif(trim(c04), ''''), 3, ''0'') AS cve_mun, c05 AS municipio, '
+         || 'lpad(nullif(trim(c02), ''''), 2, ''0'') || lpad(nullif(trim(c04), ''''), 3, ''0'') AS cvegeo, '
+         || 'CAST(nullif(trim(c06), '''') AS INTEGER) AS organismo, CAST(nullif(trim(c07), '''') AS INTEGER) AS modalidad, '
+         || 'CAST(nullif(trim(c08), '''') AS INTEGER) AS destino, CAST(nullif(trim(c09), '''') AS INTEGER) AS tipo, '
+         || 'CAST(nullif(trim(c10), '''') AS INTEGER) AS sexo, CAST(nullif(trim(c11), '''') AS INTEGER) AS edad_rango, '
+         || 'CAST(nullif(trim(c12), '''') AS INTEGER) AS ingresos_rango, CAST(nullif(trim(c13), '''') AS INTEGER) AS vivienda_valor, '
+         || 'CAST(CAST(nullif(trim(c14), '''') AS DOUBLE) AS BIGINT) AS acciones, CAST(nullif(trim(c15), '''') AS DECIMAL(18, 2)) AS monto',
+         16),
+        (7, 'bank_mortgages',
+         'CAST(c00 AS INTEGER) AS year, CAST(c01 AS INTEGER) AS month, '
+         || 'lpad(nullif(trim(c02), ''''), 2, ''0'') AS cve_ent, c03 AS entidad, '
+         || 'lpad(nullif(trim(c04), ''''), 3, ''0'') AS cve_mun, c05 AS municipio, '
+         || 'lpad(nullif(trim(c02), ''''), 2, ''0'') || lpad(nullif(trim(c04), ''''), 3, ''0'') AS cvegeo, '
+         || 'CAST(nullif(trim(c06), '''') AS INTEGER) AS modalidad, CAST(nullif(trim(c07), '''') AS INTEGER) AS linea_credito, '
+         || 'CAST(nullif(trim(c08), '''') AS INTEGER) AS esquema, lpad(nullif(trim(c09), ''''), 6, ''0'') AS intermediario_financiero, '
+         || 'CAST(nullif(trim(c10), '''') AS INTEGER) AS sexo, CAST(nullif(trim(c11), '''') AS INTEGER) AS edad_rango, '
+         || 'CAST(nullif(trim(c12), '''') AS INTEGER) AS ingresos_rango, CAST(nullif(trim(c13), '''') AS INTEGER) AS vivienda_valor, '
+         || 'CAST(nullif(trim(c14), '''') AS INTEGER) AS poblacion_indigena, CAST(nullif(trim(c15), '''') AS INTEGER) AS zona, '
+         || 'CAST(nullif(trim(c16), '''') AS DECIMAL(18, 2)) AS monto, CAST(CAST(nullif(trim(c17), '''') AS DOUBLE) AS BIGINT) AS acciones',
+         18),
+        (1, 'conavi_subsidies',
+         'CAST(c00 AS INTEGER) AS year, CAST(c01 AS INTEGER) AS month, '
+         || 'lpad(nullif(trim(c02), ''''), 2, ''0'') AS cve_ent, c03 AS entidad, '
+         || 'lpad(nullif(trim(c04), ''''), 3, ''0'') AS cve_mun, c05 AS municipio, '
+         || 'lpad(nullif(trim(c02), ''''), 2, ''0'') || lpad(nullif(trim(c04), ''''), 3, ''0'') AS cvegeo, '
+         || 'CAST(nullif(trim(c06), '''') AS INTEGER) AS modalidad, CAST(nullif(trim(c07), '''') AS INTEGER) AS destino, '
+         || 'CAST(nullif(trim(c08), '''') AS INTEGER) AS sexo, CAST(nullif(trim(c09), '''') AS INTEGER) AS edad_rango, '
+         || 'CAST(nullif(trim(c10), '''') AS INTEGER) AS ingresos_rango, CAST(nullif(trim(c11), '''') AS INTEGER) AS vivienda_valor, '
+         || 'CAST(CAST(nullif(trim(c12), '''') AS DOUBLE) AS BIGINT) AS acciones, CAST(nullif(trim(c13), '''') AS DECIMAL(18, 2)) AS monto',
+         14)
+    )
+    SELECT shapes.name,
+           'sql' AS reader,
+           'SELECT ' || shapes.select_list || ' FROM read_csv(''' || files.documento || ''', '
+           || 'encoding = ''latin-1'', header = true, delim = '','', quote = ''"'', columns = {'
+           || (SELECT string_agg('''c' || lpad(CAST(i AS VARCHAR), 2, '0') || ''': ''VARCHAR''', ', ' ORDER BY i)
+               FROM range(shapes.columns) AS r(i))
+           || '})' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM files
+    JOIN shapes USING (tipo)
+    ORDER BY shapes.name;
