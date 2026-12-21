@@ -1,0 +1,133 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: homeoffice.crime_outcomes
+name: Home Office police recorded crime outcomes for England and Wales - outcomes (charged/summonsed, no suspect identified, victim does not support action, out-of-court disposals...) by financial quarter x 44 police forces x ~184 Home Office offence codes x up to 24 outcome types, one XLSX per financial year 2014/15-2026/27 (up to 777,216 rows per year), keyless, core excel extension with force_download, Open Government Licence v3.0
+status: candidate
+source_type: other
+authority: Home Office (UK Government), Crime and Policing Analysis - the department that collects police recorded crime and outcome returns from every police force in England and Wales; these open data tables are the data behind the official "Crime outcomes in England and Wales" statistical bulletin, published on GOV.UK as "Police recorded crime and outcomes open data tables"
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Home Office, Police recorded crime and outcomes open data tables (https://www.gov.uk/government/statistical-data-sets/police-recorded-crime-and-outcomes-open-data-tables), Crown copyright, licensed under the Open Government Licence v3.0. Changes: ODD renames the headers to snake_case, casts quarter, outcome type and the two counts to integers (the 'N/A' markers become NULL) and maps the 'x' expired-code flag to a BOOLEAN."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - excel
+tables:
+- id: outcomes
+  ref: odd.homeoffice_crime_outcomes.latest.outcomes
+  rows_estimate: 777216
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: Police recorded crime outcomes for England and Wales for one financial year (April-March). One row is one financial quarter x police force area x Home Office offence code x outcome type, with two different counts - outcomes assigned to offences recorded in that quarter, and outcomes of investigations closed in that quarter. Release fy2025_26 has 777,216 rows = 4 quarters x 44 forces x 184 offence codes x 24 outcome types; fy2014_15 has 524,656 rows (159 codes, 19 outcome types); the partial fy2026_27 release (Q1 only) has 194,304 rows.
+  columns_hint:
+    financial_year: "Financial year as printed by the Home Office, for example '2025/26' (April 2025 to March 2026)."
+    financial_quarter: Financial quarter of the year as INTEGER 1-4 (1 = April-June, 4 = January-March).
+    force_name: "Police force area, 44 values: the 43 territorial forces of England and Wales plus 'British Transport Police', for example 'Metropolitan Police', 'Greater Manchester', 'West Midlands', 'London, City of', 'South Wales'."
+    offence_description: Home Office offence description, for example 'Burglary - residential' or 'Assault without injury on a constable'.
+    offence_group: "One of 10 offence groups, for example 'Violence against the person', 'Theft offences', 'Sexual offences', 'Robbery', 'Drug offences'."
+    offence_subgroup: "One of about 25 offence subgroups, for example 'Residential burglary', 'Homicide', 'Violence without injury', 'Shoplifting', 'Rape'."
+    offence_code: "Home Office offence classification code as VARCHAR, for example '105A', '28E' or combined codes such as '1/4.1/4.10/4.2' (homicide)."
+    offence_code_expired: BOOLEAN; true where the Home Office prints 'x' because the offence code was retired before this year - both counts are NULL on those rows.
+    outcome_description: "Detailed outcome description, for example 'Charged/Summonsed', 'Investigation complete – no suspect identified' (with an en dash), 'Not yet assigned an outcome'."
+    outcome_group: "One of 14 outcome groups (2025/26), for example 'Charged/Summonsed', 'Out-of-court (formal)', 'Evidential difficulties (victim does not support action)', 'Investigation complete – no suspect identified'."
+    outcome_type: Home Office outcome number as INTEGER (0 = not yet assigned an outcome, 1 = charged/summonsed, 14 = no suspect identified ... 22 diversionary activity); the set of types grows over the years (19 in 2014/15, 24 from 2023/24).
+    outcomes_recorded_in_quarter: "Outcomes assigned (by the time of the snapshot) to offences that were recorded in this quarter (BIGINT); NULL where the offence code expired or the force did not provide data."
+    outcomes_closed_in_quarter: "Outcomes of investigations closed in this quarter (BIGINT); NULL for outcome type 0 'Not yet assigned an outcome' (upstream 'N/A') and for expired codes."
+  ask_for:
+  - financial year (release fy2014_15 ... fy2025_26, or the partial fy2026_27; fy2025_26 is the default, SET VARIABLE homeoffice_crime_outcomes_year = 'fy2024_25' for another year)
+  - police force (force_name) or all of England and Wales
+  - offence group, subgroup or Home Office offence code
+  - whether outcomes by quarter recorded (outcomes_recorded_in_quarter) or by quarter closed (outcomes_closed_in_quarter) are wanted
+  - limit
+  warnings:
+  - "Run `SET force_download = true;` before reading this facade: without it DuckDB's httpfs range reads of the 26-44 MB XLSX did not finish in 7 minutes, while a full download plus parse takes about 6 seconds per year (the validation odd_sql shows the exact statement). Each query downloads the whole file; materialize with CREATE TEMP TABLE when running several queries."
+  - "outcomes_recorded_in_quarter and outcomes_closed_in_quarter are different measures of the same outcomes (by when the crime was recorded vs by when the investigation closed). Never add them together; pick one per question."
+  - "Expired offence codes (offence_code_expired = true) carry 'N/A - Offence code expired' upstream and are NULL here, not 0; 'Not yet assigned an outcome' has no closed-in-quarter count (NULL). Use sum() which ignores NULLs, and do not COALESCE them to 0 when computing rates."
+  - "Each release is a snapshot. 'Not yet assigned an outcome' (outcome_type 0) shrinks between releases as investigations close, and older years are re-issued with new file URLs; cite the release and file date. A charge rate is Charged/Summonsed over all outcomes for that offence set, as in the Home Office bulletin."
+  - "The release is the financial year: fy2025_26 (default, the latest full year) back to fy2014_15, plus fy2026_27 which holds Q1 (April-June 2026) only. SET VARIABLE homeoffice_crime_outcomes_year = 'fy2024_25' or reference odd.homeoffice_crime_outcomes.fy2024_25.outcomes directly. Years 2006/07-2013/14 are in an older ODS file and are not exposed."
+  - "The offence code list and outcome types change over time (159 codes and 19 outcome types in 2014/15, 184 codes and 24 types from 2023/24); compare years on offence_group / offence_subgroup and outcome_group rather than raw codes."
+  - "Coverage is England and Wales police forces plus British Transport Police; Scotland is in scotgov.recorded_crime and Northern Ireland is not covered. Overlap: police_uk.street_crimes is a fixed street-level sample with per-crime outcome categories; this is the official national outcome statistics behind the published charge rates."
+  - "Smoke sample (2026-12-21), fy2025_26 Metropolitan Police residential burglary by quarter recorded: no suspect identified 26,823; victim does not support action 2,287; suspect identified, victim supports action 1,375; not yet assigned 1,254; charged/summonsed 912."
+  - "Open Government Licence v3.0 (the GOV.UK default for Crown-copyright statistics; the licence is not restated on the attachment itself): free commercial and non-commercial reuse with the attribution statement."
+  validations:
+  - id: odd.homeoffice_crime_outcomes.fy2025_26.outcomes
+    description: Compare the five largest 2025/26 outcome groups for Metropolitan Police residential burglary (outcomes for offences recorded in the quarter) through a direct read_xlsx with force_download and the ODD facade pinned to release fy2025_26.
+    release: fy2025_26
+    source_release: '2025/26'
+    direct_sql: |
+      INSTALL excel;
+      LOAD excel;
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT "Force Name" AS force_name, "Outcome Group" AS outcome_group,
+             sum(TRY_CAST("Outcomes for offences that were recorded in the quarter" AS BIGINT)) AS outcomes
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/6ad8b6c5b63982f71c3bd411/prc-outcomes-open-data-mar2026-tables-221026.xlsx', sheet = 'Outcomes open data 2025_26', header = true, all_varchar = true)
+      WHERE "Force Name" = 'Metropolitan Police' AND "Offence Subgroup" = 'Residential burglary'
+      GROUP BY ALL
+      ORDER BY outcomes DESC, outcome_group
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT force_name, outcome_group,
+             sum(outcomes_recorded_in_quarter) AS outcomes
+      FROM odd.homeoffice_crime_outcomes.fy2025_26.outcomes
+      WHERE force_name = 'Metropolitan Police' AND offence_subgroup = 'Residential burglary'
+      GROUP BY ALL
+      ORDER BY outcomes DESC, outcome_group
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - outcomes DESC
+    - outcome_group
+    limit: 5
+release:
+  latest:
+    method: static-yearly-xlsx
+    url: https://www.gov.uk/government/statistical-data-sets/police-recorded-crime-and-outcomes-open-data-tables
+    source_release: '2025/26'
+    resolve_sql: |
+      SELECT 'fy2025_26' AS release;
+  pinned:
+    duckdb_setting: homeoffice_crime_outcomes_year
+    example: fy2024_25
+discovery:
+  namespace: odd.homeoffice_crime_outcomes.latest
+  # The release is the financial year (fy2014_15 ... fy2026_27). Each maps to
+  # one XLSX on assets.publishing.service.gov.uk whose URL carries a media hash
+  # and a refresh date stamp, and to the one data sheet whose name is not
+  # consistent across years (underscores vs spaces, hyphen vs underscore). The
+  # URLs come from the GOV.UK Content API attachments list
+  # (https://www.gov.uk/api/content/government/statistical-data-sets/police-recorded-crime-and-outcomes-open-data-tables)
+  # and must be re-pinned when the Home Office re-issues a year. The header row
+  # is identical in all 13 files. read_xlsx is not a whitelisted facade reader
+  # and the counts carry 'N/A' markers, so the table uses the source-controlled
+  # SQL reader with all_varchar and TRY_CAST. An unknown release yields a NULL
+  # path, so the facade reports "no table" instead of a 404.
+  discover_sql: |
+    WITH release AS (
+      SELECT CASE '{release}'
+               WHEN 'fy2014_15' THEN ['https://assets.publishing.service.gov.uk/media/6807a0704dd7e0f8897a6195/prc-outcomes-open-data-mar2015-tables-241024.xlsx', 'Outcomes_open_data_2014-15']
+               WHEN 'fy2015_16' THEN ['https://assets.publishing.service.gov.uk/media/6807a0c13bdfd1243078e6d8/prc-outcomes-open-data-mar2016-tables-240724.xlsx', 'Outcomes_open_data_2015-16']
+               WHEN 'fy2016_17' THEN ['https://assets.publishing.service.gov.uk/media/6807a0f90324470d6a394e70/prc-outcomes-open-data-mar2017-tables-240724.xlsx', 'Outcomes_open_data_2016-17']
+               WHEN 'fy2017_18' THEN ['https://assets.publishing.service.gov.uk/media/6807a12b4dd7e0f8897a6196/prc-outcomes-open-data-mar2018-tables-240724.xlsx', 'Outcomes_open_data_2017-18']
+               WHEN 'fy2018_19' THEN ['https://assets.publishing.service.gov.uk/media/6807a1618c1316be7978e6d7/prc-outcomes-open-data-mar2019-tables-240724.xlsx', 'Outcomes_open_data_2018-19']
+               WHEN 'fy2019_20' THEN ['https://assets.publishing.service.gov.uk/media/6807a1914dd7e0f8897a6197/prc-outcomes-open-data-mar2020-tables-240724.xlsx', 'Outcomes_open_data_2019_20']
+               WHEN 'fy2020_21' THEN ['https://assets.publishing.service.gov.uk/media/6880899d77a3acd9f4d0e26c/prc-outcomes-open-data-mar2021-tables-240425.xlsx', 'Outcomes_open_data_2020_21']
+               WHEN 'fy2021_22' THEN ['https://assets.publishing.service.gov.uk/media/6890c52123e00ee4ad463ebf/prc-outcomes-open-data-mar2022-tables-240725.xlsx', 'Outcomes open data 2021_22']
+               WHEN 'fy2022_23' THEN ['https://assets.publishing.service.gov.uk/media/6a5e57d624d44672cf1b4648/prc-outcomes-open-data-mar2023-tables-230726.xlsx', 'Outcomes_open_data_2022_23']
+               WHEN 'fy2023_24' THEN ['https://assets.publishing.service.gov.uk/media/6ad2345c49ba86d6c953cb0c/prc-outcomes-open-data-mar2024-tables-221026.xlsx', 'Outcomes_open_data_2023_24']
+               WHEN 'fy2024_25' THEN ['https://assets.publishing.service.gov.uk/media/6ad23484e5db84746b479748/prc-outcomes-open-data-mar2025-tables-221026.xlsx', 'Outcomes open data 2024_25']
+               WHEN 'fy2025_26' THEN ['https://assets.publishing.service.gov.uk/media/6ad8b6c5b63982f71c3bd411/prc-outcomes-open-data-mar2026-tables-221026.xlsx', 'Outcomes open data 2025_26']
+               WHEN 'fy2026_27' THEN ['https://assets.publishing.service.gov.uk/media/6ad2342649ba86d6c953cb0b/prc-outcomes-open-data-jun2026-tables-221026.xlsx', 'Outcomes open data 2026_27']
+             END AS file
+    )
+    SELECT 'outcomes' AS name,
+           'sql' AS reader,
+           CASE WHEN file IS NULL THEN NULL
+                ELSE 'SELECT "Financial Year" AS financial_year, TRY_CAST("Financial Quarter" AS INTEGER) AS financial_quarter, "Force Name" AS force_name, "Offence Description" AS offence_description, "Offence Group" AS offence_group, "Offence Subgroup" AS offence_subgroup, "Offence Code" AS offence_code, coalesce("Offence code expired" = ''x'', false) AS offence_code_expired, "Outcome Description" AS outcome_description, "Outcome Group" AS outcome_group, TRY_CAST("Outcome Type" AS INTEGER) AS outcome_type, TRY_CAST("Outcomes for offences that were recorded in the quarter" AS BIGINT) AS outcomes_recorded_in_quarter, TRY_CAST("Outcomes for investigations closed in the quarter" AS BIGINT) AS outcomes_closed_in_quarter FROM read_xlsx(''' || file[1] || ''', sheet = ''' || file[2] || ''', header = true, all_varchar = true)'
+           END AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM release;
