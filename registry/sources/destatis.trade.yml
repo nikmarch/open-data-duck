@@ -1,0 +1,330 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: destatis.trade
+name: Destatis GENESIS-Online foreign trade by German Land and partner country (tables 51000-0032 annual and 51000-0033 monthly), keyless JSON-stat 2.0 REST API
+status: candidate
+source_type: other
+authority: Statistisches Bundesamt (Destatis), the Federal Statistical Office of Germany - statistic 51000 Außenhandel (foreign trade in goods, compiled from customs declarations and Intrastat) disseminated through the GENESIS-Online database
+license_url: https://www.govdata.de/dl-de/by-2-0
+attribution: 'Source: Statistisches Bundesamt (Destatis), GENESIS-Online, tables 51000-0032 / 51000-0033 (Außenhandel), Datenlizenz Deutschland – Namensnennung – Version 2.0. Changes: Open Data Duck flattens the JSON-stat cube into one row per Land x period x partner.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: laender_partner_annual
+  ref: odd.destatis_trade.latest.laender_partner_annual
+  rows_estimate: 113184
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: German foreign trade in goods by Land and partner country, annual (GENESIS table 51000-0032). One row is one Land (16 Länder plus '17' Foreign countries and '18' Residual item) x one year (2002 onward) x one partner country or territory (262 STLAH codes), with exports and imports in EUR thousand and net mass in tonnes. 113,184 rows for 2002-2025 on 2026-12-21.
+  columns_hint:
+    land: "Two-digit DLANDX code as VARCHAR: '01' Schleswig-Holstein, '02' Hamburg, '03' Niedersachsen, '04' Bremen, '05' Nordrhein-Westfalen, '06' Hessen, '07' Rheinland-Pfalz, '08' Baden-Württemberg, '09' Bayern, '10' Saarland, '11' Berlin, '12' Brandenburg, '13' Mecklenburg-Vorpommern, '14' Sachsen, '15' Sachsen-Anhalt, '16' Thüringen, '17' Foreign countries (goods whose Land of origin is abroad), '18' Residual item. Keep it VARCHAR; the leading zero matters."
+    land_name: Land name from the DLANDX code list (German Land names; '17' Foreign countries, '18' Residual item).
+    jahr: Reference year as INTEGER (2002 onward).
+    partner: "Partner country code as VARCHAR in the Destatis external-trade country nomenclature STLAH, for example 'STLAH001' France, 'STLAH400' United States, 'STLAH720' China, 'STLAH977' Confidential countries. Join to odd.destatis_trade.latest.partners for names."
+    exports_eur_k: Exports (WERTA$QMU), EUR thousand, DOUBLE; allocated to the Land of origin of the goods.
+    imports_eur_k: Imports (WERTE$QMU), EUR thousand, DOUBLE; allocated to the Land of destination of the goods.
+    exports_tonnes: Exports net mass (GEWA$QMU) in tonnes, DOUBLE.
+    imports_tonnes: Imports net mass (GEWE$QMU) in tonnes, DOUBLE.
+    provisional: BOOLEAN, true when any of the four measures carries GENESIS status 'p' (provisional).
+  ask_for:
+  - Land code or codes such as '08' Baden-Württemberg or '09' Bayern
+  - partner STLAH code such as 'STLAH400' United States or 'STLAH720' China (look names up in partners)
+  - year or year range
+  - flow (exports or imports) and value in EUR thousand or net mass in tonnes
+  warnings:
+  - "Exports are allocated to the Land where the goods were produced (Land of origin) and imports to the Land of destination; neither is the trading firm's seat."
+  - "land '17' (Foreign countries) holds goods whose Land of origin is abroad, such as re-exported or transit goods, and '18' is the residual item. Both are large ('17' had EUR 361 bn of 2025 exports), so the 16 Länder sum to well under the German total; add '17' and '18' before reconciling with national totals such as eurostat.comext."
+  - "There is no world-total partner code in these cubes: summing all 262 partner codes for one Land gives that Land's total. STLAH977 'Confidential countries' holds partner detail that Destatis suppresses."
+  - "Values are nominal EUR thousand (statistical value free German border) and net mass in tonnes; neither is inflation-adjusted."
+  - "The facade flattens a JSON-stat 2.0 cube in SQL: it reads the value and status arrays, maps every row-major offset through each dimension's category.index (which is not in display order), and pivots the four content measures to columns. It fails with 'unexpected JSON-stat dimension order' if Destatis changes the cube layout."
+  - "Status '-' (nothing) arrives as value 0 and is kept as 0; status '...' (not yet available) also arrives as 0 and becomes NULL; rows where all four measures are '...' (future months) are dropped. provisional is true when any of the four measures has status 'p'."
+  - "Only the keyless https://genesis.destatis.de/genesis/api/rest path is used. It serves JSON-stat only (ffcsv returns 406); the CSV tablefile endpoints on /genesisWS/rest/2020 need a user token and are not used."
+  - "Anonymous GENESIS access is throttled under load and can answer HTTP 200 with an HTML 'zu viele Anfragen' page instead of JSON, which surfaces as a JSON parse error. Materialize the table once (CREATE TABLE ... AS) instead of re-reading it per query, and never loop per partner or Land."
+  - "Licence: Datenlizenz Deutschland – Namensnennung – Version 2.0; cite Statistisches Bundesamt (Destatis), GENESIS-Online, with the table code."
+  - "Overlap: eurostat.comext.ds-045409 has Germany only as a national reporter. Prefer this source for flows by German Land; douane.regional, istat.regional_trade and aeat.comex are the French, Italian and Spanish regional analogues."
+  - "The latest year is revised in place when Destatis publishes revisions; the facade always reads the current cube (one ~4.5 MB GET, about 6-10 s)."
+  - "Smoke sample on 2026-12-21 (DuckDB 2.0.0): 113,184 rows, 18 land codes, 262 partners, jahr 2002-2025; 2025 exports/imports in EUR thousand were Baden-Württemberg-USA 30,547,630/18,787,937, Baden-Württemberg-China 13,357,717/21,312,966, Bayern-USA 26,013,379/11,393,252, Bayern-China 13,980,247/37,247,224."
+  validations:
+  - id: odd.destatis_trade.latest.laender_partner_annual
+    description: Compare 2025 exports and imports of Baden-Württemberg and Bayern with the USA and China through an independent join-based JSON-stat flatten over direct httpfs read_json and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      WITH ds AS (
+        SELECT unnest(data) AS d
+        FROM read_json('https://genesis.destatis.de/genesis/api/rest/tables/51000-0032/data',
+                       columns = {'data': 'STRUCT(id VARCHAR[], size INT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]'},
+                       maximum_object_size = 200000000)
+      ),
+      pos AS (
+        SELECT dim, k AS code,
+               CAST(json_extract_string(d.dimension, '$.' || dim || '.category.index."' || k || '"') AS INT) AS p
+        FROM ds, (SELECT unnest(['content', 'DLANDX', 'JAHR', 'STLAH']) AS dim),
+             LATERAL (SELECT unnest(json_keys(json_extract(d.dimension, '$.' || dim || '.category.index'))) AS k)
+      ),
+      obs AS (
+        SELECT i - 1 AS i, d.value[i] AS value, d.size AS sz
+        FROM ds, range(1, len(d.value) + 1) r(i)
+      )
+      SELECT l.code AS land, CAST(y.code AS INTEGER) AS jahr, s.code AS partner,
+             max(o.value) FILTER (WHERE c.code = 'WERTA$QMU') AS exports_eur_k,
+             max(o.value) FILTER (WHERE c.code = 'WERTE$QMU') AS imports_eur_k
+      FROM obs o
+      JOIN pos c ON c.dim = 'content' AND c.p = o.i // (o.sz[3] * o.sz[4] * o.sz[5])
+      JOIN pos l ON l.dim = 'DLANDX' AND l.p = (o.i // (o.sz[4] * o.sz[5])) % o.sz[3]
+      JOIN pos y ON y.dim = 'JAHR' AND y.p = (o.i // o.sz[5]) % o.sz[4]
+      JOIN pos s ON s.dim = 'STLAH' AND s.p = o.i % o.sz[5]
+      WHERE l.code IN ('08', '09') AND y.code = '2025' AND s.code IN ('STLAH400', 'STLAH720')
+      GROUP BY ALL
+      ORDER BY land, partner
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT land, jahr, partner, exports_eur_k, imports_eur_k
+      FROM odd.destatis_trade.latest.laender_partner_annual
+      WHERE land IN ('08', '09') AND jahr = 2025 AND partner IN ('STLAH400', 'STLAH720')
+      ORDER BY land, partner
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - land
+    - partner
+    limit: 4
+- id: laender_partner_monthly
+  ref: odd.destatis_trade.latest.laender_partner_monthly
+  rows_estimate: 1405368
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: German foreign trade in goods by Land and partner country, monthly (GENESIS table 51000-0033). One row is one Land (16 Länder plus '17' and '18') x one month (2002-01 onward) x one partner country or territory (262 STLAH codes), with exports and imports in EUR thousand and net mass in tonnes. 1,405,368 rows for 2002-01 to 2026-10 on 2026-12-21.
+  columns_hint:
+    land: "Two-digit DLANDX code as VARCHAR: '01' Schleswig-Holstein, '02' Hamburg, '03' Niedersachsen, '04' Bremen, '05' Nordrhein-Westfalen, '06' Hessen, '07' Rheinland-Pfalz, '08' Baden-Württemberg, '09' Bayern, '10' Saarland, '11' Berlin, '12' Brandenburg, '13' Mecklenburg-Vorpommern, '14' Sachsen, '15' Sachsen-Anhalt, '16' Thüringen, '17' Foreign countries (goods whose Land of origin is abroad), '18' Residual item. Keep it VARCHAR; the leading zero matters."
+    land_name: Land name from the DLANDX code list (German Land names; '17' Foreign countries, '18' Residual item).
+    jahr: Reference year as INTEGER (2002 onward).
+    monat: Reference month as INTEGER 1-12 (from GENESIS MONAT01-MONAT12).
+    partner: "Partner country code as VARCHAR in the Destatis STLAH nomenclature, for example 'STLAH400' United States, 'STLAH720' China. Join to odd.destatis_trade.latest.partners for names."
+    exports_eur_k: Exports (WERTA$QMU), EUR thousand, DOUBLE; NULL when GENESIS reports '...' (not yet available).
+    imports_eur_k: Imports (WERTE$QMU), EUR thousand, DOUBLE; NULL when GENESIS reports '...'.
+    exports_tonnes: Exports net mass (GEWA$QMU) in tonnes, DOUBLE.
+    imports_tonnes: Imports net mass (GEWE$QMU) in tonnes, DOUBLE.
+    provisional: BOOLEAN, true when any of the four measures carries GENESIS status 'p' (provisional).
+  ask_for:
+  - Land code or codes such as '08' Baden-Württemberg or '09' Bayern
+  - partner STLAH code such as 'STLAH400' United States or 'STLAH720' China
+  - month range (jahr and monat)
+  - flow (exports or imports) and value in EUR thousand or net mass in tonnes
+  warnings:
+  - "Exports are allocated to the Land where the goods were produced (Land of origin) and imports to the Land of destination; neither is the trading firm's seat."
+  - "land '17' (Foreign countries) holds goods whose Land of origin is abroad, such as re-exported or transit goods, and '18' is the residual item. Both are large ('17' had EUR 361 bn of 2025 exports), so the 16 Länder sum to well under the German total; add '17' and '18' before reconciling with national totals such as eurostat.comext."
+  - "There is no world-total partner code in these cubes: summing all 262 partner codes for one Land gives that Land's total. STLAH977 'Confidential countries' holds partner detail that Destatis suppresses."
+  - "Values are nominal EUR thousand (statistical value free German border) and net mass in tonnes; neither is inflation-adjusted."
+  - "The facade flattens a JSON-stat 2.0 cube in SQL: it reads the value and status arrays, maps every row-major offset through each dimension's category.index (which is not in display order), and pivots the four content measures to columns. It fails with 'unexpected JSON-stat dimension order' if Destatis changes the cube layout."
+  - "Status '-' (nothing) arrives as value 0 and is kept as 0; status '...' (not yet available) also arrives as 0 and becomes NULL; rows where all four measures are '...' (future months) are dropped. provisional is true when any of the four measures has status 'p'."
+  - "Only the keyless https://genesis.destatis.de/genesis/api/rest path is used. It serves JSON-stat only (ffcsv returns 406); the CSV tablefile endpoints on /genesisWS/rest/2020 need a user token and are not used."
+  - "Anonymous GENESIS access is throttled under load and can answer HTTP 200 with an HTML 'zu viele Anfragen' page instead of JSON, which surfaces as a JSON parse error. Materialize the table once (CREATE TABLE ... AS) instead of re-reading it per query, and never loop per partner or Land."
+  - "Licence: Datenlizenz Deutschland – Namensnennung – Version 2.0; cite Statistisches Bundesamt (Destatis), GENESIS-Online, with the table code."
+  - "Overlap: eurostat.comext.ds-045409 has Germany only as a national reporter. Prefer this source for flows by German Land; douane.regional, istat.regional_trade and aeat.comex are the French, Italian and Spanish regional analogues."
+  - "Each query downloads the whole monthly cube: one ~52 MB JSON GET (about 25-35 s) flattened to 1.4 million rows with about 1.3 GB peak memory. Materialize it once with CREATE TABLE ... AS before running several queries."
+  - "Recent months are provisional (provisional = true) and revised in place; future months of the current year are dropped because GENESIS reports them as '...'."
+  - "The documented startyear/endyear query parameters were ignored by the keyless endpoint on 2026-12-21 (startyear=2025 still returned all years), so the facade reads the full cube."
+  - "Smoke sample on 2026-12-21 (DuckDB 2.0.0): 1,405,368 rows, 2002-01 to 2026-10; monthly 2024 exports summed to the annual 2024 total within rounding; Bayern-China 2024 exports/imports in EUR thousand were 1,378,375/2,730,359 in January, 1,365,249/2,716,832 in June and 978,661/3,037,830 in December."
+  validations:
+  - id: odd.destatis_trade.latest.laender_partner_monthly
+    description: Compare Bayern-China exports and imports for January, June and December 2024 through a direct positional JSON-stat lookup over httpfs read_json and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      WITH ds AS (
+        SELECT unnest(data) AS d
+        FROM read_json('https://genesis.destatis.de/genesis/api/rest/tables/51000-0033/data',
+                       columns = {'data': 'STRUCT(id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]'},
+                       maximum_object_size = 200000000)
+      ),
+      pick AS (
+        SELECT d, m.code AS monat_code, w.code AS content_code,
+               CAST(json_extract_string(d.dimension, '$.content.category.index."' || w.code || '"') AS BIGINT) AS p_content,
+               CAST(json_extract_string(d.dimension, '$.MONAT.category.index."' || m.code || '"') AS BIGINT) AS p_monat,
+               CAST(json_extract_string(d.dimension, '$.DLANDX.category.index."09"') AS BIGINT) AS p_land,
+               CAST(json_extract_string(d.dimension, '$.JAHR.category.index."2024"') AS BIGINT) AS p_jahr,
+               CAST(json_extract_string(d.dimension, '$.STLAH.category.index."STLAH720"') AS BIGINT) AS p_partner
+        FROM ds,
+             (SELECT unnest(['MONAT01', 'MONAT06', 'MONAT12']) AS code) m,
+             (SELECT unnest(['WERTA$QMU', 'WERTE$QMU']) AS code) w
+      ),
+      cells AS (
+        SELECT monat_code, content_code,
+               d.value[((((p_content * d.size[3] + p_monat) * d.size[4] + p_land) * d.size[5] + p_jahr) * d.size[6] + p_partner) + 1] AS value
+        FROM pick
+      )
+      SELECT '09' AS land, 2024 AS jahr, CAST(substr(monat_code, 6, 2) AS INTEGER) AS monat, 'STLAH720' AS partner,
+             max(value) FILTER (WHERE content_code = 'WERTA$QMU') AS exports_eur_k,
+             max(value) FILTER (WHERE content_code = 'WERTE$QMU') AS imports_eur_k
+      FROM cells
+      GROUP BY ALL
+      ORDER BY monat
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT land, jahr, monat, partner, exports_eur_k, imports_eur_k
+      FROM odd.destatis_trade.latest.laender_partner_monthly
+      WHERE land = '09' AND jahr = 2024 AND partner = 'STLAH720' AND monat IN (1, 6, 12)
+      ORDER BY monat
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - monat
+    limit: 3
+- id: partners
+  ref: odd.destatis_trade.latest.partners
+  rows_estimate: 262
+  rows_as_of: '2026-12-21'
+  rows_basis: full
+  description: Destatis external-trade country nomenclature (GENESIS variable STLAH) as a lookup table. One row is one partner code with its English and German name; 262 rows on 2026-12-21, covering every partner code used in the two trade cubes.
+  columns_hint:
+    partner: STLAH partner code as VARCHAR, for example 'STLAH400'.
+    partner_name_en: English name, for example 'United States'; historical codes carry their validity in the name, for example 'Belgium and Luxembourg (until 1998)'.
+    partner_name_de: German name, for example 'Vereinigte Staaten von Amerika'.
+  ask_for:
+  - partner name or code to look up
+  warnings:
+  - STLAH codes are Destatis-specific and are not ISO 3166 codes; map them by name if you need to join other sources.
+  - Some codes are historical or special (for example 'Belgium and Luxembourg (until 1998)', 'Confidential countries'); check the name before treating a code as a current country.
+  - "Smoke sample on 2026-12-21 (DuckDB 2.0.0): 262 rows; every partner code in both trade cubes has a label."
+  validations:
+  - id: odd.destatis_trade.latest.partners
+    description: Compare four partner labels through direct httpfs read_json on the GENESIS variable values endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT code AS partner, name.en AS partner_name_en, name.de AS partner_name_de
+      FROM read_json('https://genesis.destatis.de/genesis/api/rest/variables/STLAH/values', columns = {'code': 'VARCHAR', 'name': 'STRUCT(de VARCHAR, en VARCHAR)'})
+      WHERE code IN ('STLAH001', 'STLAH400', 'STLAH720', 'STLAH977')
+      ORDER BY partner
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT partner, partner_name_en, partner_name_de
+      FROM odd.destatis_trade.latest.partners
+      WHERE partner IN ('STLAH001', 'STLAH400', 'STLAH720', 'STLAH977')
+      ORDER BY partner
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - partner
+    limit: 4
+release:
+  latest:
+    method: static-genesis-rest-jsonstat
+    url: https://genesis.destatis.de/genesis/api/rest/tables/51000-0032/data
+discovery:
+  namespace: odd.destatis_trade.latest
+  # GENESIS serves the cubes as JSON-stat 2.0 only. Each trade table is a
+  # source-controlled SELECT that reads the value/status arrays with a typed
+  # read_json schema, sorts each dimension's category.index into position order,
+  # and decodes every row-major offset into Land, period and partner codes.
+  discover_sql: |
+    SELECT 'laender_partner_annual' AS name,
+           'sql' AS reader,
+           'WITH ds AS (
+             SELECT unnest(data) AS d
+             FROM read_json(''https://genesis.destatis.de/genesis/api/rest/tables/51000-0032/data'',
+                            columns = {''data'': ''STRUCT(id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]''},
+                            maximum_object_size = 200000000)
+           ),
+           c AS (
+             SELECT CASE WHEN d.id = [''statistic'', ''content'', ''DLANDX'', ''JAHR'', ''STLAH''] THEN d.size
+                         ELSE error(''destatis.trade: unexpected JSON-stat dimension order '' || CAST(d.id AS VARCHAR)) END AS sz,
+                    d.size[3] * d.size[4] * d.size[5] AS n,
+                    d.value AS v,
+                    d.status AS st,
+                    CAST(json_extract_string(d.dimension, ''$.content.category.index."WERTA$QMU"'') AS BIGINT) AS p_wa,
+                    CAST(json_extract_string(d.dimension, ''$.content.category.index."WERTE$QMU"'') AS BIGINT) AS p_we,
+                    CAST(json_extract_string(d.dimension, ''$.content.category.index."GEWA$QMU"'') AS BIGINT) AS p_ga,
+                    CAST(json_extract_string(d.dimension, ''$.content.category.index."GEWE$QMU"'') AS BIGINT) AS p_ge,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.DLANDX.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.DLANDX.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS dlandx_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.JAHR.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.JAHR.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS jahr_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.STLAH.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.STLAH.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS stlah_codes
+             FROM ds
+           ),
+           cells AS (
+             SELECT c.dlandx_codes[(j // (c.sz[4] * c.sz[5])) + 1] AS land,
+                    c.jahr_codes[((j // c.sz[5]) % c.sz[4]) + 1] AS jahr_code,
+                    c.stlah_codes[(j % c.sz[5]) + 1] AS partner,
+                    CASE WHEN c.st[c.p_wa * c.n + j + 1] = ''...'' THEN NULL ELSE c.v[c.p_wa * c.n + j + 1] END AS exports_eur_k,
+                    CASE WHEN c.st[c.p_we * c.n + j + 1] = ''...'' THEN NULL ELSE c.v[c.p_we * c.n + j + 1] END AS imports_eur_k,
+                    CASE WHEN c.st[c.p_ga * c.n + j + 1] = ''...'' THEN NULL ELSE c.v[c.p_ga * c.n + j + 1] END AS exports_tonnes,
+                    CASE WHEN c.st[c.p_ge * c.n + j + 1] = ''...'' THEN NULL ELSE c.v[c.p_ge * c.n + j + 1] END AS imports_tonnes,
+                    list_contains([c.st[c.p_wa * c.n + j + 1], c.st[c.p_we * c.n + j + 1], c.st[c.p_ga * c.n + j + 1], c.st[c.p_ge * c.n + j + 1]], ''p'') AS provisional
+             FROM c, range(c.n) r(j)
+           )
+           SELECT land,
+                  CASE land WHEN ''01'' THEN ''Schleswig-Holstein'' WHEN ''02'' THEN ''Hamburg'' WHEN ''03'' THEN ''Niedersachsen'' WHEN ''04'' THEN ''Bremen'' WHEN ''05'' THEN ''Nordrhein-Westfalen'' WHEN ''06'' THEN ''Hessen'' WHEN ''07'' THEN ''Rheinland-Pfalz'' WHEN ''08'' THEN ''Baden-Württemberg'' WHEN ''09'' THEN ''Bayern'' WHEN ''10'' THEN ''Saarland'' WHEN ''11'' THEN ''Berlin'' WHEN ''12'' THEN ''Brandenburg'' WHEN ''13'' THEN ''Mecklenburg-Vorpommern'' WHEN ''14'' THEN ''Sachsen'' WHEN ''15'' THEN ''Sachsen-Anhalt'' WHEN ''16'' THEN ''Thüringen'' WHEN ''17'' THEN ''Foreign countries'' WHEN ''18'' THEN ''Residual item'' END AS land_name,
+                  CAST(jahr_code AS INTEGER) AS jahr,
+                  partner,
+                  exports_eur_k,
+                  imports_eur_k,
+                  exports_tonnes,
+                  imports_tonnes,
+                  provisional
+           FROM cells
+           WHERE exports_eur_k IS NOT NULL OR imports_eur_k IS NOT NULL OR exports_tonnes IS NOT NULL OR imports_tonnes IS NOT NULL' AS path
+    UNION ALL
+    SELECT 'laender_partner_monthly' AS name,
+           'sql' AS reader,
+           'WITH ds AS (
+             SELECT unnest(data) AS d
+             FROM read_json(''https://genesis.destatis.de/genesis/api/rest/tables/51000-0033/data'',
+                            columns = {''data'': ''STRUCT(id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]''},
+                            maximum_object_size = 200000000)
+           ),
+           c AS (
+             SELECT CASE WHEN d.id = [''statistic'', ''content'', ''MONAT'', ''DLANDX'', ''JAHR'', ''STLAH''] THEN d.size
+                         ELSE error(''destatis.trade: unexpected JSON-stat dimension order '' || CAST(d.id AS VARCHAR)) END AS sz,
+                    d.size[3] * d.size[4] * d.size[5] * d.size[6] AS n,
+                    d.value AS v,
+                    d.status AS st,
+                    CAST(json_extract_string(d.dimension, ''$.content.category.index."WERTA$QMU"'') AS BIGINT) AS p_wa,
+                    CAST(json_extract_string(d.dimension, ''$.content.category.index."WERTE$QMU"'') AS BIGINT) AS p_we,
+                    CAST(json_extract_string(d.dimension, ''$.content.category.index."GEWA$QMU"'') AS BIGINT) AS p_ga,
+                    CAST(json_extract_string(d.dimension, ''$.content.category.index."GEWE$QMU"'') AS BIGINT) AS p_ge,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.MONAT.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.MONAT.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS monat_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.DLANDX.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.DLANDX.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS dlandx_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.JAHR.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.JAHR.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS jahr_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.STLAH.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.STLAH.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS stlah_codes
+             FROM ds
+           ),
+           cells AS (
+             SELECT c.monat_codes[(j // (c.sz[4] * c.sz[5] * c.sz[6])) + 1] AS monat_code,
+                    c.dlandx_codes[((j // (c.sz[5] * c.sz[6])) % c.sz[4]) + 1] AS land,
+                    c.jahr_codes[((j // c.sz[6]) % c.sz[5]) + 1] AS jahr_code,
+                    c.stlah_codes[(j % c.sz[6]) + 1] AS partner,
+                    CASE WHEN c.st[c.p_wa * c.n + j + 1] = ''...'' THEN NULL ELSE c.v[c.p_wa * c.n + j + 1] END AS exports_eur_k,
+                    CASE WHEN c.st[c.p_we * c.n + j + 1] = ''...'' THEN NULL ELSE c.v[c.p_we * c.n + j + 1] END AS imports_eur_k,
+                    CASE WHEN c.st[c.p_ga * c.n + j + 1] = ''...'' THEN NULL ELSE c.v[c.p_ga * c.n + j + 1] END AS exports_tonnes,
+                    CASE WHEN c.st[c.p_ge * c.n + j + 1] = ''...'' THEN NULL ELSE c.v[c.p_ge * c.n + j + 1] END AS imports_tonnes,
+                    list_contains([c.st[c.p_wa * c.n + j + 1], c.st[c.p_we * c.n + j + 1], c.st[c.p_ga * c.n + j + 1], c.st[c.p_ge * c.n + j + 1]], ''p'') AS provisional
+             FROM c, range(c.n) r(j)
+           )
+           SELECT land,
+                  CASE land WHEN ''01'' THEN ''Schleswig-Holstein'' WHEN ''02'' THEN ''Hamburg'' WHEN ''03'' THEN ''Niedersachsen'' WHEN ''04'' THEN ''Bremen'' WHEN ''05'' THEN ''Nordrhein-Westfalen'' WHEN ''06'' THEN ''Hessen'' WHEN ''07'' THEN ''Rheinland-Pfalz'' WHEN ''08'' THEN ''Baden-Württemberg'' WHEN ''09'' THEN ''Bayern'' WHEN ''10'' THEN ''Saarland'' WHEN ''11'' THEN ''Berlin'' WHEN ''12'' THEN ''Brandenburg'' WHEN ''13'' THEN ''Mecklenburg-Vorpommern'' WHEN ''14'' THEN ''Sachsen'' WHEN ''15'' THEN ''Sachsen-Anhalt'' WHEN ''16'' THEN ''Thüringen'' WHEN ''17'' THEN ''Foreign countries'' WHEN ''18'' THEN ''Residual item'' END AS land_name,
+                  CAST(jahr_code AS INTEGER) AS jahr,
+                  CAST(substr(monat_code, 6, 2) AS INTEGER) AS monat,
+                  partner,
+                  exports_eur_k,
+                  imports_eur_k,
+                  exports_tonnes,
+                  imports_tonnes,
+                  provisional
+           FROM cells
+           WHERE exports_eur_k IS NOT NULL OR imports_eur_k IS NOT NULL OR exports_tonnes IS NOT NULL OR imports_tonnes IS NOT NULL' AS path
+    UNION ALL
+    SELECT 'partners' AS name,
+           'sql' AS reader,
+           'SELECT code AS partner, name.en AS partner_name_en, name.de AS partner_name_de
+           FROM read_json(''https://genesis.destatis.de/genesis/api/rest/variables/STLAH/values'', columns = {''code'': ''VARCHAR'', ''name'': ''STRUCT(de VARCHAR, en VARCHAR)''})' AS path
