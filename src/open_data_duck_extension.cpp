@@ -24,6 +24,7 @@
 
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
@@ -40,6 +41,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <mutex>
@@ -1389,19 +1392,56 @@ static void ValidateNasaPowerDailyPointUrl(const string &url) {
 	}
 }
 
-static string HttpGetBody(ClientContext &context, const string &url) {
+//! One HTTP request through DuckDB's core transport, shared by the bounded API
+//! wrappers. `label` names the wrapper in errors ("NASA POWER", "PxWeb"). An
+//! empty `post_body` sends GET; otherwise POST with `content_type`.
+//!
+//! DuckDB core ships a GET-only client; httpfs supplies the one that can POST.
+//! For POST, try the autoloader first so `autoload_known_extensions` users never
+//! see the raw "POST request not implemented", then fail with setup guidance.
+static string HttpRequestBody(ClientContext &context, const string &label, const string &url,
+                              const string &post_body = string(), const string &content_type = string()) {
+	const bool is_post = !post_body.empty();
+	if (is_post && !DatabaseInstance::GetDatabase(context).ExtensionIsLoaded("httpfs")) {
+		ExtensionHelper::TryAutoLoadExtension(context, "httpfs");
+		if (!DatabaseInstance::GetDatabase(context).ExtensionIsLoaded("httpfs")) {
+			throw InvalidInputException("open_data_duck: %s requests need the httpfs extension to send POST. Run "
+			                            "INSTALL httpfs; LOAD httpfs; and retry.",
+			                            label);
+		}
+	}
 	auto &transport_manager = DBConfig::GetConfig(context).GetHTTPTransportManager();
 	auto session = transport_manager.CreateSession(context, url);
 	HTTPHeaders headers;
 	headers.Insert("Accept", "application/json");
-	headers.Insert("User-Agent", "open-data-duck/dev");
-	GetRequestInfo request(url, headers, session.Parameters(), nullptr, nullptr);
-	auto response = session.Request(request);
+	headers.Insert("User-Agent", OpenDataDuckUserAgent());
+	if (is_post && !content_type.empty()) {
+		headers.Insert("Content-Type", content_type);
+	}
+	unique_ptr<HTTPResponse> response;
+	string buffered_body;
+	if (is_post) {
+		PostRequestInfo request(url, headers, session.Parameters(), const_data_ptr_cast(post_body.data()),
+		                        post_body.size());
+		try {
+			response = session.Request(request);
+		} catch (NotImplementedException &) {
+			throw InvalidInputException("open_data_duck: %s requests need the httpfs extension to send POST. Run "
+			                            "INSTALL httpfs; LOAD httpfs; and retry.",
+			                            label);
+		}
+		// httpfs clients stream into buffer_out and copy it to body; keep whichever arrived.
+		buffered_body = std::move(request.buffer_out);
+	} else {
+		GetRequestInfo request(url, headers, session.Parameters(), nullptr, nullptr);
+		response = session.Request(request);
+	}
 	if (!response || !response->Success()) {
 		const auto error = response ? response->GetError() : string("no response");
-		throw IOException("open_data_duck: GET request failed for NASA POWER URL '%s': %s", url, error);
+		throw IOException("open_data_duck: %s request failed for %s URL '%s': %s", is_post ? "POST" : "GET", label, url,
+		                  error);
 	}
-	return response->body;
+	return buffered_body.empty() ? response->body : buffered_body;
 }
 
 static double RequiredJsonNumber(const JSONValue &value, const string &label) {
@@ -1486,7 +1526,7 @@ static unique_ptr<FunctionData> NasaPowerDailyPointBind(ClientContext &context, 
 	return_types.emplace_back(LogicalType::DOUBLE);
 
 	auto result = make_uniq<NasaPowerDailyPointBindData>();
-	result->rows = ParseNasaPowerDailyPointResponse(HttpGetBody(context, url));
+	result->rows = ParseNasaPowerDailyPointResponse(HttpRequestBody(context, "NASA POWER", url));
 	return std::move(result);
 }
 
@@ -1508,6 +1548,226 @@ static void NasaPowerDailyPointScan(ClientContext &context, TableFunctionInput &
 		output.data[col++].Append(Value::DOUBLE(row.value));
 		output.data[col++].Append(Value::DOUBLE(row.latitude));
 		output.data[col++].Append(Value::DOUBLE(row.longitude));
+		count++;
+	}
+}
+
+//===--------------------------------------------------------------------===//
+// PxWeb API v1 POST wrapper
+//===--------------------------------------------------------------------===//
+// PxWeb API v1 tables only return data for a POSTed JSON query; a GET returns
+// table metadata. DuckDB readers cannot POST, so this bounded wrapper sends the
+// query through DuckDB core's HTTP transport (httpfs implements it) and returns
+// long rows: one VARCHAR column per dimension, one DOUBLE column per measure.
+
+struct PxWebV1PostBindData : public TableFunctionData {
+	idx_t dimension_count = 0;
+	idx_t measure_count = 0;
+	vector<vector<string>> keys;
+	vector<vector<Value>> values;
+};
+
+struct PxWebV1PostGlobalState : public GlobalTableFunctionState {
+	idx_t offset = 0;
+
+	idx_t MaxThreads() const override {
+		return 1;
+	}
+};
+
+static void ValidatePxWebV1PostUrl(const string &url) {
+	auto lower = StringUtil::Lower(Stripped(url));
+	if (!StringUtil::StartsWith(lower, "https://")) {
+		throw InvalidInputException("open_data_duck: open_data_pxweb_v1_post() only accepts https:// table URLs");
+	}
+	if (!StringUtil::Contains(lower, "/api/v1/")) {
+		throw InvalidInputException(
+		    "open_data_duck: open_data_pxweb_v1_post() table URL must contain /api/v1/ (PxWeb API v1)");
+	}
+	if (!StringUtil::EndsWith(lower, ".px")) {
+		throw InvalidInputException("open_data_duck: open_data_pxweb_v1_post() table URL must end with .px");
+	}
+}
+
+//! Validate the PxWeb v1 query body and force `response.format = json` so the
+//! response shape is stable. Any caller-provided `response` object is replaced.
+static string PxWebV1PostQueryBody(const string &query_json) {
+	JSONParseError error;
+	auto document = JSONDocument::TryParse(query_json.c_str(), query_json.size(), error);
+	if (!document) {
+		throw InvalidInputException("open_data_duck: open_data_pxweb_v1_post() query_json is not valid JSON: %s",
+		                            error.message);
+	}
+	auto root = document->GetRoot();
+	if (!root.IsObject()) {
+		throw InvalidInputException("open_data_duck: open_data_pxweb_v1_post() query_json must be a JSON object");
+	}
+	auto query = root.GetMember("query");
+	if (!query.IsValid() || !query.IsArray()) {
+		throw InvalidInputException(
+		    "open_data_duck: open_data_pxweb_v1_post() query_json must contain a \"query\" array");
+	}
+	JSONWriter writer;
+	auto out = writer.CreateObject();
+	root.IterateObject([&](const string &key, JSONValue value) {
+		if (key == "response") {
+			return;
+		}
+		out.Add(key, writer.CreateCopy(value));
+	});
+	auto response = writer.CreateObject();
+	response.AddString("format", "json");
+	out.Add("response", response);
+	writer.SetRoot(out);
+	return writer.ToString();
+}
+
+static Value PxWebMeasureValue(const string &raw) {
+	auto text = Stripped(raw);
+	if (text.empty() || text == ".." || text == "." || text == "-" || text == "...") {
+		return Value(LogicalType::DOUBLE);
+	}
+	char *end = nullptr;
+	errno = 0;
+	double parsed = std::strtod(text.c_str(), &end);
+	if (errno != 0 || end == text.c_str() || *end != '\0' || !std::isfinite(parsed)) {
+		return Value(LogicalType::DOUBLE);
+	}
+	return Value::DOUBLE(parsed);
+}
+
+static void ParsePxWebV1Response(string body, PxWebV1PostBindData &result, vector<LogicalType> &return_types,
+                                 vector<Identifier> &names) {
+	if (body.size() >= 3 && static_cast<unsigned char>(body[0]) == 0xEF &&
+	    static_cast<unsigned char>(body[1]) == 0xBB && static_cast<unsigned char>(body[2]) == 0xBF) {
+		body.erase(0, 3);
+	}
+	JSONParseError error;
+	auto document = JSONDocument::TryParse(body.c_str(), body.size(), error);
+	if (!document) {
+		throw InvalidInputException("open_data_duck: PxWeb v1 response is not valid JSON: %s", error.message);
+	}
+	auto root = document->GetRoot();
+	auto columns = root.GetMember("columns");
+	auto data = root.GetMember("data");
+	if (!root.IsObject() || !columns.IsValid() || !columns.IsArray() || !data.IsValid() || !data.IsArray()) {
+		throw InvalidInputException("open_data_duck: PxWeb v1 response must contain \"columns\" and \"data\" arrays");
+	}
+	vector<string> dimension_names;
+	vector<string> measure_names;
+	columns.IterateArray([&](JSONValue column) {
+		if (!column.IsObject()) {
+			throw InvalidInputException("open_data_duck: PxWeb v1 response columns must be JSON objects");
+		}
+		auto name = JsonString(column, "code");
+		if (name.empty()) {
+			name = JsonString(column, "text");
+		}
+		auto type = StringUtil::Lower(JsonString(column, "type"));
+		if (type == "c") {
+			measure_names.push_back(name);
+		} else if (type == "d" || type == "t") {
+			dimension_names.push_back(name);
+		} else {
+			throw InvalidInputException("open_data_duck: PxWeb v1 response column '%s' has unsupported type '%s'", name,
+			                            type);
+		}
+	});
+	if (dimension_names.empty() && measure_names.empty()) {
+		throw InvalidInputException("open_data_duck: PxWeb v1 response has no columns");
+	}
+	case_insensitive_map_t<idx_t> seen;
+	auto add_column = [&](const string &raw_name, const LogicalType &type) {
+		auto base = raw_name.empty() ? string("column") : raw_name;
+		auto candidate = base;
+		idx_t suffix = 1;
+		while (seen.find(candidate) != seen.end()) {
+			suffix++;
+			candidate = base + "_" + std::to_string(suffix);
+		}
+		seen[candidate] = names.size();
+		names.emplace_back(candidate);
+		return_types.emplace_back(type);
+	};
+	for (auto &name : dimension_names) {
+		add_column(name, LogicalType::VARCHAR);
+	}
+	for (auto &name : measure_names) {
+		add_column(name, LogicalType::DOUBLE);
+	}
+	result.dimension_count = dimension_names.size();
+	result.measure_count = measure_names.size();
+
+	data.IterateArray([&](JSONValue row) {
+		if (!row.IsObject()) {
+			throw InvalidInputException("open_data_duck: PxWeb v1 response data rows must be JSON objects");
+		}
+		vector<string> key;
+		auto key_value = row.GetMember("key");
+		if (key_value.IsValid() && key_value.IsArray()) {
+			key_value.IterateArray(
+			    [&](JSONValue item) { key.push_back(item.IsString() ? item.GetString() : item.ToString()); });
+		}
+		if (key.size() != result.dimension_count) {
+			throw InvalidInputException("open_data_duck: PxWeb v1 response row has %s keys but %s dimension columns",
+			                            std::to_string(key.size()), std::to_string(result.dimension_count));
+		}
+		vector<Value> measures;
+		auto values_value = row.GetMember("values");
+		if (values_value.IsValid() && values_value.IsArray()) {
+			values_value.IterateArray([&](JSONValue item) {
+				if (item.IsNumber()) {
+					measures.push_back(Value::DOUBLE(item.GetNumber()));
+				} else if (item.IsString()) {
+					measures.push_back(PxWebMeasureValue(item.GetString()));
+				} else {
+					measures.push_back(Value(LogicalType::DOUBLE));
+				}
+			});
+		}
+		if (measures.size() != result.measure_count) {
+			throw InvalidInputException("open_data_duck: PxWeb v1 response row has %s values but %s measure columns",
+			                            std::to_string(measures.size()), std::to_string(result.measure_count));
+		}
+		result.keys.push_back(std::move(key));
+		result.values.push_back(std::move(measures));
+	});
+}
+
+static unique_ptr<FunctionData> PxWebV1PostBind(ClientContext &context, TableFunctionBindInput &input,
+                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
+	if (input.inputs.size() < 2 || input.inputs[0].IsNull() || input.inputs[1].IsNull()) {
+		throw BinderException("open_data_duck: open_data_pxweb_v1_post(table_url, query_json) requires non-NULL "
+		                      "arguments");
+	}
+	auto url = Stripped(StringValue::Get(input.inputs[0]));
+	ValidatePxWebV1PostUrl(url);
+	auto body = PxWebV1PostQueryBody(StringValue::Get(input.inputs[1]));
+
+	auto result = make_uniq<PxWebV1PostBindData>();
+	ParsePxWebV1Response(HttpRequestBody(context, "PxWeb", url, body, "application/json"), *result, return_types,
+	                     names);
+	return std::move(result);
+}
+
+static unique_ptr<GlobalTableFunctionState> PxWebV1PostInit(ClientContext &context, TableFunctionInitInput &input) {
+	return make_uniq<PxWebV1PostGlobalState>();
+}
+
+static void PxWebV1PostScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &bind_data = data_p.bind_data->Cast<PxWebV1PostBindData>();
+	auto &state = data_p.global_state->Cast<PxWebV1PostGlobalState>();
+
+	idx_t count = 0;
+	while (state.offset < bind_data.keys.size() && count < STANDARD_VECTOR_SIZE) {
+		auto row = state.offset++;
+		idx_t col = 0;
+		for (auto &key : bind_data.keys[row]) {
+			output.data[col++].Append(Value(key));
+		}
+		for (auto &value : bind_data.values[row]) {
+			output.data[col++].Append(value);
+		}
 		count++;
 	}
 }
@@ -1620,6 +1880,49 @@ static unique_ptr<ParsedExpression> ReaderOptionExpression(const string &source_
 	}
 	throw InvalidInputException("open_data_duck: source '%s' table '%s' reader option '%s' has unsupported JSON value",
 	                            source_id, table_name, option);
+}
+
+//! Discovery rows for the PxWeb v1 POST wrapper carry the POST body in
+//! reader_options_json as {"query": <string or object>}. Only `query` is allowed;
+//! it becomes the wrapper's second positional argument.
+static string PxWebV1PostQueryFromReaderOptions(const string &source_id, const OpenDataTable &table) {
+	auto options = Stripped(table.reader_options);
+	if (options.empty()) {
+		throw InvalidInputException(
+		    "open_data_duck: source '%s' table '%s' uses open_data_pxweb_v1_post but declares no reader option 'query'",
+		    source_id, table.name);
+	}
+	auto document = JSONDocument::Parse(options.c_str(), options.size());
+	auto root = document->GetRoot();
+	if (!root.IsObject()) {
+		throw InvalidInputException("open_data_duck: source '%s' table '%s' reader options must be a JSON object",
+		                            source_id, table.name);
+	}
+	string query;
+	bool found = false;
+	root.IterateObject([&](const string &key, JSONValue value) {
+		auto option = StringUtil::Lower(Stripped(key));
+		if (option != "query") {
+			throw InvalidInputException("open_data_duck: source '%s' table '%s' has unsafe reader option '%s'",
+			                            source_id, table.name, key);
+		}
+		if (value.IsString()) {
+			query = value.GetString();
+		} else if (value.IsObject()) {
+			query = value.ToString();
+		} else {
+			throw InvalidInputException(
+			    "open_data_duck: source '%s' table '%s' reader option 'query' must be a JSON object or string",
+			    source_id, table.name);
+		}
+		found = true;
+	});
+	if (!found) {
+		throw InvalidInputException(
+		    "open_data_duck: source '%s' table '%s' uses open_data_pxweb_v1_post but declares no reader option 'query'",
+		    source_id, table.name);
+	}
+	return query;
 }
 
 static void AppendReaderOptions(const string &source_id, const OpenDataTable &table, vector<FunctionArgument> &children) {
@@ -1796,6 +2099,14 @@ static unique_ptr<TableRef> OpenDataDuckReplacementScan(ClientContext &context, 
 			auto table_function = make_uniq<TableFunctionRef>();
 			vector<FunctionArgument> children;
 			children.emplace_back(ConstantExpression::String(ResolveAuthenticatedPath(context, source, table.path)));
+			if (StringUtil::Lower(table.reader) == "open_data_pxweb_v1_post") {
+				// The POST body is the second positional argument, not a named reader
+				// option: AppendReaderOptions only admits CSV/JSON readers.
+				children.emplace_back(ConstantExpression::String(PxWebV1PostQueryFromReaderOptions(source.id, table)));
+				table_function->function = make_uniq<FunctionExpression>(Identifier(table.reader), std::move(children));
+				table_function->alias = Identifier(table.name);
+				return std::move(table_function);
+			}
 			if (!table.layer.empty() && StringUtil::Lower(table.reader) == "st_read") {
 				// Same shape as AppendReaderOptions: the DuckDB v2.0.0 distribution
 				// binder only keeps the `name = expression` comparison form as a named
@@ -1956,6 +2267,10 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                                     NasaPowerDailyPointScan, NasaPowerDailyPointBind,
 	                                     NasaPowerDailyPointInit);
 	loader.RegisterFunction(nasa_power_daily_point);
+
+	TableFunction pxweb_v1_post("open_data_pxweb_v1_post", {LogicalType::VARCHAR, LogicalType::VARCHAR},
+	                            PxWebV1PostScan, PxWebV1PostBind, PxWebV1PostInit);
+	loader.RegisterFunction(pxweb_v1_post);
 
 	StorageExtension::Register(DBConfig::GetConfig(loader.GetDatabaseInstance()), "open_data_duck",
 	                           make_shared_ptr<OpenDataDuckStorageExtension>());
