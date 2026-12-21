@@ -342,11 +342,6 @@ static void EnsureSourceHttpIdentity(ClientContext &context, const OpenDataSourc
 static constexpr const char *SOURCE_EXTENSION_INSTALL_ERROR = "open_data_duck: could not install DuckDB extension";
 static constexpr const char *SOURCE_EXTENSION_LOAD_ERROR = "open_data_duck: could not load DuckDB extension";
 
-static bool IsSourceExtensionError(const string &message) {
-	return StringUtil::StartsWith(message, SOURCE_EXTENSION_INSTALL_ERROR) ||
-	       StringUtil::StartsWith(message, SOURCE_EXTENSION_LOAD_ERROR);
-}
-
 static void EnsureSourceExtensions(Connection &connection, const OpenDataSource &source) {
 	for (auto &extension : source.extensions) {
 		auto extension_name = ValidateExtensionIdentifier(source.id, "name", extension.name);
@@ -1225,16 +1220,45 @@ struct OpenDataTablesGlobalState : public GlobalTableFunctionState {
 	string current_release;
 	bool current_auth_required = false;
 	string current_auth_status;
+	string current_discovery_status;
+	string current_discovery_error;
 
 	idx_t MaxThreads() const override {
 		return 1;
 	}
 };
 
+static constexpr const char *STRICT_DISCOVERY_SETTING = "odd_strict_discovery";
+
+//! SET odd_strict_discovery = true restores fail-fast catalog discovery for CI and canaries.
+static bool StrictDiscoveryEnabled(ClientContext &context) {
+	Value strict;
+	if (!context.TryGetCurrentSetting(Identifier(STRICT_DISCOVERY_SETTING), strict) || strict.IsNull()) {
+		return false;
+	}
+	return BooleanValue::Get(strict.DefaultCastAs(LogicalType::BOOLEAN));
+}
+
+//! Errors that must never be downgraded to a per-source discovery_status row.
+static bool IsUnrecoverableDiscoveryError(const ErrorData &error) {
+	switch (error.Type()) {
+	case ExceptionType::FATAL:
+	case ExceptionType::INTERNAL:
+	case ExceptionType::INTERRUPT:
+	case ExceptionType::OUT_OF_MEMORY:
+		return true;
+	default:
+		return false;
+	}
+}
+
 // Discovery happens during scan, not bind, so browsing odd.tables does not let one
 // unrelated key-gated source hold the whole catalog hostage. Required API-key sources
 // without usable credentials still list their registry-declared table refs with
 // auth_required/auth_status metadata, while direct facade queries raise the setup error.
+// Likewise a source whose release.latest.resolve_sql or discover_sql fails (upstream
+// 403, offline, missing reader extension) lists its registry-declared tables with
+// discovery_status = 'unreachable' and the error text, unless odd_strict_discovery is set.
 static unique_ptr<FunctionData> OpenDataTablesBind(ClientContext &context, TableFunctionBindInput &input,
                                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
 	const char *varchar_columns[] = {"source_id", "table_reference", "reader", "path", "release", "source_release", "resolved_table_reference"};
@@ -1245,6 +1269,10 @@ static unique_ptr<FunctionData> OpenDataTablesBind(ClientContext &context, Table
 	names.emplace_back("auth_required");
 	return_types.emplace_back(LogicalType::BOOLEAN);
 	names.emplace_back("auth_status");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("discovery_status");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("discovery_error");
 	return_types.emplace_back(LogicalType::VARCHAR);
 	return make_uniq<OpenDataTablesBindData>();
 }
@@ -1272,6 +1300,9 @@ static void OpenDataTablesScan(ClientContext &context, TableFunctionInput &data_
 			output.data[col++].Append(Value(TableReferenceForRelease(state.current_namespace, state.current_release, table.name)));
 			output.data[col++].Append(Value::BOOLEAN(state.current_auth_required));
 			output.data[col++].Append(Value(state.current_auth_status));
+			output.data[col++].Append(Value(state.current_discovery_status));
+			output.data[col++].Append(state.current_discovery_error.empty() ? Value(LogicalType::VARCHAR)
+			                                                                : Value(state.current_discovery_error));
 			count++;
 			break;
 		}
@@ -1288,6 +1319,8 @@ static void OpenDataTablesScan(ClientContext &context, TableFunctionInput &data_
 		state.current_release.clear();
 		state.current_auth_required = false;
 		state.current_auth_status.clear();
+		state.current_discovery_status.clear();
+		state.current_discovery_error.clear();
 		if (source.tables_namespace.empty()) {
 			continue;
 		}
@@ -1297,22 +1330,24 @@ static void OpenDataTablesScan(ClientContext &context, TableFunctionInput &data_
 		state.current_auth_status = SourceAuthStatus(context, source);
 		if (source.auth_required && source.auth_type == "api_key" && state.current_auth_status == "missing_key") {
 			state.discovered = StaticCatalogTables(source);
-			if (state.discovered.tables.empty()) {
-				continue;
-			}
+			state.current_discovery_status = "auth_required";
 			continue;
 		}
 		try {
 			state.discovered = DiscoverTables(context, source);
-		} catch (InvalidInputException &ex) {
-			// A source whose reader extension cannot be installed here (offline, no
-			// httpfs build for this DuckDB) must not abort the whole catalog scan.
-			// List its registry-declared tables instead; querying one still raises
-			// the install error at bind time.
-			if (!IsSourceExtensionError(ErrorData(ex).RawMessage())) {
+			state.current_discovery_status = "discovered";
+		} catch (std::exception &ex) {
+			// One source whose release lookup or discovery fails (upstream 403, offline,
+			// no httpfs build for this DuckDB) must not abort the whole catalog scan.
+			// List its registry-declared tables instead; querying one still raises the
+			// real error at bind time. SET odd_strict_discovery = true keeps fail-fast.
+			ErrorData error(ex);
+			if (IsUnrecoverableDiscoveryError(error) || StrictDiscoveryEnabled(context)) {
 				throw;
 			}
 			state.discovered = StaticCatalogTables(source);
+			state.current_discovery_status = "unreachable";
+			state.current_discovery_error = error.RawMessage();
 		}
 		state.current_release = state.discovered.release;
 	}
@@ -1858,6 +1893,12 @@ struct OpenDataDuckStorageExtension : StorageExtension {
 
 static void RegisterSourceAuthSettings(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
+	if (!config.HasExtensionOption(Identifier(STRICT_DISCOVERY_SETTING))) {
+		config.AddExtensionOption(Identifier(STRICT_DISCOVERY_SETTING),
+		                          "Fail odd.tables / open_data_tables() on the first source whose release "
+		                          "lookup or table discovery fails instead of listing it as unreachable",
+		                          LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	}
 	for (auto &source : GetEmbeddedRegistry()) {
 		if (source.auth_variable.empty()) {
 			continue;
