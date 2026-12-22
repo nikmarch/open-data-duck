@@ -111,8 +111,8 @@ def test_fhfa_pudb_tables_have_matching_validation_pairs() -> None:
         assert "zipfs" not in odd_sql
 
         def tail(sql: str) -> str:
-            select = sql.index("SELECT")
-            return sql[select : sql.index("\nFROM", select)] + sql[sql.index("WHERE") :]
+            start = sql.index("SELECT")
+            return sql[start : sql.index("FROM", start)] + sql[sql.index("WHERE") :]
 
         assert tail(direct_sql) == tail(odd_sql)
     enterprise_direct = _tables()["enterprise_sf_national_b"]["validations"][0]["direct_sql"]
