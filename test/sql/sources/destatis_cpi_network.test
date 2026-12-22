@@ -1,0 +1,82 @@
+# name: test/sql/sources/destatis_cpi_network.test
+# description: destatis.cpi source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.destatis_cpi.latest.%'
+ORDER BY table_reference;
+----
+odd.destatis_cpi.latest.coicop_codes	sql
+odd.destatis_cpi.latest.cpi_coicop_monthly	sql
+odd.destatis_cpi.latest.cpi_headline_monthly	sql
+
+# Headline: one row per published month from 1991-01, the 2020 base averages 100,
+# unpublished '...' months are dropped and rates with status '.' are NULL, not 0.
+query I
+SELECT min(period) = DATE '1991-01-01'
+   AND max(period) >= DATE '2026-11-01'
+   AND count(*) = count(DISTINCT period)
+   AND count(*) FILTER (WHERE index_status = '...') = 0
+   AND count(*) FILTER (WHERE index_2020_100 IS NULL) = 0
+   AND round(avg(index_2020_100) FILTER (WHERE jahr = 2020), 1) = 100.0
+   AND count(*) FILTER (WHERE yoy_status = '.' AND pct_change_yoy IS NOT NULL) = 0
+FROM odd.destatis_cpi.latest.cpi_headline_monthly;
+----
+true
+
+query I
+SELECT index_2020_100 = 122.7 AND pct_change_yoy = 2.3 AND pct_change_mom = -0.2
+FROM odd.destatis_cpi.latest.cpi_headline_monthly
+WHERE jahr = 2025 AND monat = 11;
+----
+true
+
+# COICOP: the four cubes are stacked with one level tag each and no duplicate keys;
+# '-' / '.' cells are NULL, never 0.
+query III
+SELECT coicop_level, count(DISTINCT coicop), count(*) = count(DISTINCT (coicop, jahr, monat))
+FROM odd.destatis_cpi.latest.cpi_coicop_monthly
+GROUP BY coicop_level
+ORDER BY coicop_level;
+----
+2	12	true
+3	44	true
+4	110	true
+5	275	true
+
+query I
+SELECT count(*) FILTER (WHERE status IN ('-', '.') AND index_2020_100 IS NOT NULL) = 0
+   AND count(*) FILTER (WHERE status = '...') = 0
+   AND count(*) FILTER (WHERE index_2020_100 = 0) = 0
+FROM odd.destatis_cpi.latest.cpi_coicop_monthly;
+----
+true
+
+# The 2-digit cube has a different dimension order than the others; decoding it by
+# stride must still land November 2025 food (CC13-01) and its 3-digit child (CC13-011).
+query TIR
+SELECT coicop, coicop_level, index_2020_100
+FROM odd.destatis_cpi.latest.cpi_coicop_monthly
+WHERE coicop IN ('CC13-01', 'CC13-011', 'CC13-045') AND jahr = 2025 AND monat = 11
+ORDER BY coicop;
+----
+CC13-01	2	136.8
+CC13-011	3	136.1
+CC13-045	3	147.0
+
+# Every code in the cubes has a label at the same level.
+query I
+SELECT count(*) = 0
+FROM (SELECT DISTINCT coicop, coicop_level FROM odd.destatis_cpi.latest.cpi_coicop_monthly) c
+LEFT JOIN odd.destatis_cpi.latest.coicop_codes l USING (coicop, coicop_level)
+WHERE l.coicop_name_en IS NULL;
+----
+true

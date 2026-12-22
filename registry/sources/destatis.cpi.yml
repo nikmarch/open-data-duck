@@ -1,0 +1,327 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: destatis.cpi
+name: Destatis GENESIS-Online German consumer price index (Verbraucherpreisindex, VPI 2020=100) - headline monthly index with year-on-year and month-on-month rates (61111-0002) and monthly indices by COICOP 2018 2-, 3-, 4- and 5-digit purpose (61111-0004), keyless JSON-stat 2.0 REST API
+status: candidate
+source_type: other
+authority: Statistisches Bundesamt (Destatis), the Federal Statistical Office of Germany - statistic 61111 Verbraucherpreisindex für Deutschland (the national consumer price index used for German wage, rent and contract indexation, distinct from the harmonised HICP), disseminated through the GENESIS-Online database
+license_url: https://www.govdata.de/dl-de/by-2-0
+attribution: 'Source: Statistisches Bundesamt (Destatis), GENESIS-Online, tables 61111-0002 / 61111-0004 (Verbraucherpreisindex), Datenlizenz Deutschland – Namensnennung – Version 2.0. Changes: Open Data Duck flattens the JSON-stat cubes into one row per month (x COICOP code) and maps non-published cells to NULL.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: cpi_headline_monthly
+  ref: odd.destatis_cpi.latest.cpi_headline_monthly
+  rows_estimate: 431
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: German consumer price index, all-items headline (GENESIS table 61111-0002, VPI 2020=100). One row is one month from 1991-01 to the latest published month, with the index level, the percentage change on the same month of the previous year and the percentage change on the previous month, plus the GENESIS status flag of each measure. 431 rows for 1991-01 to 2026-11 on 2026-12-22.
+  columns_hint:
+    jahr: Reference year as INTEGER (1991 onward).
+    monat: Reference month as INTEGER 1-12 (GENESIS MONAT01..MONAT12 with the prefix stripped).
+    period: First day of the reference month as DATE (make_date(jahr, monat, 1)); use it for ordering and date arithmetic.
+    index_2020_100: All-items consumer price index, 2020 = 100, DOUBLE (GENESIS content PREIS1$QMU). NULL when the cell is not published.
+    pct_change_yoy: Percentage change on the same month of the previous year, DOUBLE (PREIS1$CH0004). NULL for 1991 (no 1990 base in this cube) and for status '.'; 0 when GENESIS reports '-' (no change).
+    pct_change_mom: Percentage change on the previous month, DOUBLE (PREIS1$CH0005). NULL for 1991-01 and for status '.'; 0 when GENESIS reports '-' (no change).
+    index_status: "GENESIS cell status of the index: 'e' final (every published month so far)."
+    yoy_status: "GENESIS cell status of the year-on-year rate: 'e' final, '-' exactly zero change, '.' unknown or secret (NULL)."
+    mom_status: "GENESIS cell status of the month-on-month rate: 'e' final, '-' exactly zero change, '.' unknown or secret (NULL)."
+  ask_for:
+  - year or month range (1991-01 onward)
+  - which measure - index level (2020=100), year-on-year % or month-on-month %
+  warnings:
+  - "This is the national VPI (Verbraucherpreisindex), the index used for German wage, rent and contract indexation. For euro-area comparisons use the HICP (eurostat.dissemination-api / ecb sources); the two differ in coverage (owner-occupied housing, weights) and can diverge by several tenths of a point."
+  - "Rates are already computed by Destatis from rounded indices; recomputing them from index_2020_100 can differ by 0.1 point. '-' in yoy_status/mom_status means a rate of exactly 0.0, which the facade keeps as 0, not NULL."
+  - "The base year 2020 = 100 applies to the whole series; earlier bases (2015=100, 2010=100) have been chain-linked back to 1991. Until 2026-12-22 the twelve months of 2020 average exactly 100.0."
+  - "Months not yet published arrive with status '...' and value 0 and are dropped by the facade (the latest row is the latest published month, 2026-11 on 2026-12-22). The flash estimate for a month appears at the end of that month and the final value about two weeks later; the cube is updated in place, so the latest month can change between reads."
+  - "The facade flattens a JSON-stat 2.0 cube in SQL: it reads the value and status arrays, maps every row-major offset through each dimension's category.index (which is not in display order), and pivots the three content measures to columns. It fails with 'unexpected JSON-stat dimension order' if Destatis changes the cube layout."
+  - "Only the keyless https://genesis.destatis.de/genesis/api/rest path is used; the CSV tablefile endpoints on /genesisWS/rest/2020 need a user token and are not used."
+  - "Anonymous GENESIS access is throttled under load and can answer HTTP 200 with an HTML 'zu viele Anfragen' page instead of JSON, which surfaces as a JSON parse error. Materialize the table once (CREATE TABLE ... AS) instead of re-reading it per query."
+  - "Licence: Datenlizenz Deutschland – Namensnennung – Version 2.0; cite Statistisches Bundesamt (Destatis), GENESIS-Online, with the table code."
+  - "Overlap: fred.series-observations carries an OECD-sourced German CPI headline only; bls.cpi-flat-files is the US CPI; abs.data-api.cpi and dosm.cpi are the Australian and Malaysian analogues. Prefer this table for German inflation."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0): 431 rows, 1991-01 to 2026-11, no NULL index; November 2025 index 122.7 (y/y 2.3 %, m/m -0.2 %), November 2026 index 125.9 (y/y 2.6 %, m/m -0.5 %); the highest year-on-year rate in the series is 8.8 % in October and November 2022; 1991-01 index 60.5. The cube payload is 12 KB and the read takes about 1 s."
+  validations:
+  - id: odd.destatis_cpi.latest.cpi_headline_monthly
+    description: Compare the November 2025 and November 2026 headline index, year-on-year and month-on-month rates through a direct positional JSON-stat lookup over httpfs read_json and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      WITH ds AS (
+        SELECT unnest(data) AS d
+        FROM read_json('https://genesis.destatis.de/genesis/api/rest/tables/61111-0002/data',
+                       columns = {'data': 'STRUCT(code VARCHAR, id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]'},
+                       maximum_object_size = 200000000)
+      ),
+      pick AS (
+        SELECT d, y.jahr,
+               CAST(json_extract_string(d.dimension, '$.content.category.index."PREIS1$QMU"') AS BIGINT) AS p_idx,
+               CAST(json_extract_string(d.dimension, '$.content.category.index."PREIS1$CH0004"') AS BIGINT) AS p_yoy,
+               CAST(json_extract_string(d.dimension, '$.content.category.index."PREIS1$CH0005"') AS BIGINT) AS p_mom,
+               CAST(json_extract_string(d.dimension, '$.MONAT.category.index."MONAT11"') AS BIGINT) AS p_mon,
+               CAST(json_extract_string(d.dimension, '$.JAHR.category.index."' || y.jahr || '"') AS BIGINT) AS p_jahr
+        FROM ds, (SELECT unnest(['2025', '2026']) AS jahr) y
+      )
+      SELECT CAST(jahr AS INTEGER) AS jahr, 11 AS monat,
+             d.value[(p_idx * d.size[4] + p_mon) * d.size[5] + p_jahr + 1] AS index_2020_100,
+             d.value[(p_yoy * d.size[4] + p_mon) * d.size[5] + p_jahr + 1] AS pct_change_yoy,
+             d.value[(p_mom * d.size[4] + p_mon) * d.size[5] + p_jahr + 1] AS pct_change_mom
+      FROM pick
+      ORDER BY jahr
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT jahr, monat, index_2020_100, pct_change_yoy, pct_change_mom
+      FROM odd.destatis_cpi.latest.cpi_headline_monthly
+      WHERE jahr IN (2025, 2026) AND monat = 11
+      ORDER BY jahr
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - jahr
+    limit: 2
+- id: cpi_coicop_monthly
+  ref: odd.destatis_cpi.latest.cpi_coicop_monthly
+  rows_estimate: 190071
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: German consumer price index by purpose of consumption (GENESIS table 61111-0004, VPI 2020=100, COICOP 2018 as used by Destatis). One row is one COICOP code at one level (2-digit division such as 'CC13-01', 3-digit group 'CC13-011', 4-digit class 'CC13-0111' or 5-digit sub-class 'CC13-01111') x one month from 1991-01 to the latest published month, with the index level and the GENESIS status flag. All four levels of the cube are stacked and tagged with coicop_level. 190,071 rows (12 + 44 + 110 + 275 codes x 431 months) on 2026-12-22, 105,838 of them with an index.
+  columns_hint:
+    coicop: "Destatis COICOP 2018 code as VARCHAR with the 'CC13-' prefix, for example 'CC13-01' food and non-alcoholic beverages, 'CC13-011' food, 'CC13-045' electricity, gas and other fuels, 'CC13-072' goods and services for vehicles, 'CC13-0451' electricity, 'CC13-04510' electricity (5-digit). Join to odd.destatis_cpi.latest.coicop_codes for names."
+    coicop_level: "INTEGER 2, 3, 4 or 5: the COICOP level of the code (GENESIS cubes DS_001 CC13A2, DS_004 CC13A3, DS_002 CC13A4, DS_003 CC13A5). Always filter on one level, or parents and children are mixed in aggregates."
+    jahr: Reference year as INTEGER (1991 onward).
+    monat: Reference month as INTEGER 1-12.
+    period: First day of the reference month as DATE.
+    index_2020_100: Consumer price index for the code, 2020 = 100, DOUBLE. NULL when GENESIS status is '-' (nothing), '.' (unknown or secret) or '...' (not yet available).
+    status: "GENESIS cell status: 'e' final, '()' limited reliability (value kept), '-' nothing (NULL), '.' unknown or secret (NULL). '...' cells (unpublished future months) are dropped."
+  ask_for:
+  - COICOP code(s) and level (2 to 5 digits), or a name to look up in coicop_codes
+  - year or month range (1991-01 onward; many 4- and 5-digit codes start in 1995, 2000, 2010 or 2015)
+  warnings:
+  - "Always filter coicop_level (or a code set from one level). The facade stacks the four GENESIS cubes, so an unfiltered sum or average over a month mixes divisions, groups, classes and sub-classes."
+  - "The all-items index is not in this table; use odd.destatis_cpi.latest.cpi_headline_monthly. COICOP indices cannot be summed: the all-items index is a weighted average with Destatis' expenditure weights, which this cube does not carry."
+  - "Coverage grows with the level: all 12 divisions and most 3-digit groups run from 1991-01, but '-' (nothing) marks codes that start later (3-digit codes with '-' until 1994, 1999, 2009 or 2014) and the 5-digit sub-classes are '.' (unknown or secret, 79,366 cells) for 1991-2014 and 24 cells a year afterwards. Non-published cells arrive with value 0 and become NULL, never 0."
+  - "'()' marks limited statistical reliability (547 cells, almost all in 2020-2021 pandemic months for package holidays, accommodation, clothing and the like); the value is kept and the status is exposed so you can exclude it."
+  - "The facade reads one 1.7 MB GET and flattens 190,512 cells; expect 3-6 s per read. Materialize the table once (CREATE TABLE ... AS) instead of re-reading it per query. Months not yet published arrive as '...' and are dropped; the cube is updated in place (flash at month end, final about two weeks later)."
+  - "This is the national VPI (Verbraucherpreisindex), not the HICP. The COICOP 2018 codes follow Destatis' 'CC13-' nomenclature (CC13A2..CC13A5 variables); they match the first digits of the ECOICOP codes used in eurostat HICP tables after dropping the 'CC13-' prefix at the 2- to 4-digit levels, but the 5-digit sub-classes are a national breakdown."
+  - "The facade flattens four JSON-stat 2.0 cubes in SQL: it identifies each cube by its dimension set (the 2-digit cube orders its dimensions differently from the other three), computes the row-major stride of MONAT, JAHR and the COICOP dimension per cube, and maps every offset through each dimension's category.index (which is not in display order). It fails with 'unexpected JSON-stat dimensions' if Destatis adds or renames a cube."
+  - "Only the keyless https://genesis.destatis.de/genesis/api/rest path is used; the CSV tablefile endpoints on /genesisWS/rest/2020 need a user token and are not used."
+  - "Anonymous GENESIS access is throttled under load and can answer HTTP 200 with an HTML 'zu viele Anfragen' page instead of JSON, which surfaces as a JSON parse error. Materialize the table once (CREATE TABLE ... AS) instead of re-reading it per query."
+  - "Licence: Datenlizenz Deutschland – Namensnennung – Version 2.0; cite Statistisches Bundesamt (Destatis), GENESIS-Online, with the table code."
+  - "Overlap: eurostat.dissemination-api exposes the German HICP by ECOICOP through a generic raw API sample only; this table is the national VPI at 2- to 5-digit detail. abs.data-api.cpi and dosm.cpi are the Australian and Malaysian COICOP analogues."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0): 190,071 rows (level 2: 5,172 / 12 codes; level 3: 18,964 / 44; level 4: 47,410 / 110; level 5: 118,525 / 275), 1991-01 to 2026-11, status mix 'e' 105,838 / '.' 79,366 / '-' 4,320 / '()' 547, no duplicate (coicop, jahr, monat); every level averages exactly 100.0 over 2020; November 2025 vs 2026: 'CC13-011' food 136.1 / 137.2, 'CC13-045' electricity, gas and other fuels 147.0 / 151.4, 'CC13-072' goods and services for vehicles 132.2 / 145.7. Read 4.1 s."
+  validations:
+  - id: odd.destatis_cpi.latest.cpi_coicop_monthly
+    description: Compare the November 2025 and 2026 indices for food, electricity/gas/other fuels and goods and services for vehicles (3-digit cube DS_004) through a direct positional JSON-stat lookup over httpfs read_json and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      WITH ds AS (
+        SELECT unnest(data) AS d
+        FROM read_json('https://genesis.destatis.de/genesis/api/rest/tables/61111-0004/data',
+                       columns = {'data': 'STRUCT(code VARCHAR, id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]'},
+                       maximum_object_size = 200000000)
+      ),
+      cube AS (SELECT d FROM ds WHERE d.code = 'DS_004'),
+      pick AS (
+        SELECT d, w.coicop, y.jahr,
+               CAST(json_extract_string(d.dimension, '$.MONAT.category.index."MONAT11"') AS BIGINT) AS p_mon,
+               CAST(json_extract_string(d.dimension, '$.JAHR.category.index."' || y.jahr || '"') AS BIGINT) AS p_jahr,
+               CAST(json_extract_string(d.dimension, '$.CC13A3.category.index."' || w.coicop || '"') AS BIGINT) AS p_cc
+        FROM cube,
+             (SELECT unnest(['CC13-011', 'CC13-045', 'CC13-072']) AS coicop) w,
+             (SELECT unnest(['2025', '2026']) AS jahr) y
+      )
+      SELECT coicop, 3 AS coicop_level, CAST(jahr AS INTEGER) AS jahr, 11 AS monat,
+             d.value[(p_mon * d.size[5] + p_jahr) * d.size[6] + p_cc + 1] AS index_2020_100,
+             d.status[(p_mon * d.size[5] + p_jahr) * d.size[6] + p_cc + 1] AS status
+      FROM pick
+      ORDER BY coicop, jahr
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT coicop, coicop_level, jahr, monat, index_2020_100, status
+      FROM odd.destatis_cpi.latest.cpi_coicop_monthly
+      WHERE coicop IN ('CC13-011', 'CC13-045', 'CC13-072') AND jahr IN (2025, 2026) AND monat = 11
+      ORDER BY coicop, jahr
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - coicop
+    - jahr
+    limit: 6
+- id: coicop_codes
+  ref: odd.destatis_cpi.latest.coicop_codes
+  rows_estimate: 441
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: COICOP 2018 code list for the cpi_coicop_monthly table, read from the GENESIS variable value endpoints CC13A2, CC13A3, CC13A4 and CC13A5. One row is one code at one level with its German and English name; 441 rows (12 + 44 + 110 + 275) on 2026-12-22.
+  columns_hint:
+    coicop: "Destatis COICOP code as VARCHAR, for example 'CC13-045'."
+    coicop_level: INTEGER 2, 3, 4 or 5, matching cpi_coicop_monthly.coicop_level.
+    coicop_name_en: English name, for example 'Electricity, gas and other fuels'.
+    coicop_name_de: German name, for example 'Strom, Gas und andere Brennstoffe'.
+  ask_for:
+  - a name fragment or code to look up, and the level wanted
+  warnings:
+  - "Names repeat across levels when a class has a single sub-class (for example 'Other services n.e.c.' is 'CC13-127', 'CC13-1270' and 'CC13-12704'); filter on coicop_level before joining by name."
+  - "Four small keyless GETs (one per level); the same throttling caveat as the cubes applies."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0): 441 rows; every code in the cpi_coicop_monthly cubes has a label."
+  validations:
+  - id: odd.destatis_cpi.latest.coicop_codes
+    description: Compare three 3-digit COICOP labels through direct httpfs read_json on the GENESIS variable values endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT code AS coicop, 3 AS coicop_level, name.en AS coicop_name_en, name.de AS coicop_name_de
+      FROM read_json('https://genesis.destatis.de/genesis/api/rest/variables/CC13A3/values', columns = {'code': 'VARCHAR', 'name': 'STRUCT(de VARCHAR, en VARCHAR)'})
+      WHERE code IN ('CC13-011', 'CC13-045', 'CC13-072')
+      ORDER BY coicop
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT coicop, coicop_level, coicop_name_en, coicop_name_de
+      FROM odd.destatis_cpi.latest.coicop_codes
+      WHERE coicop IN ('CC13-011', 'CC13-045', 'CC13-072')
+      ORDER BY coicop
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - coicop
+    limit: 3
+release:
+  latest:
+    method: static-genesis-rest-jsonstat
+    url: https://genesis.destatis.de/genesis/api/rest/tables/61111-0002/data
+discovery:
+  namespace: odd.destatis_cpi.latest
+  # GENESIS serves the cubes as JSON-stat 2.0 only. The headline table pivots
+  # the three content measures of one cube; the COICOP table stacks the four
+  # cubes of 61111-0004, each identified by its dimension set because the
+  # 2-digit cube orders its dimensions differently from the other three.
+  discover_sql: |
+    SELECT 'cpi_headline_monthly' AS name,
+           'sql' AS reader,
+           'WITH ds AS (
+             SELECT unnest(data) AS d
+             FROM read_json(''https://genesis.destatis.de/genesis/api/rest/tables/61111-0002/data'',
+                            columns = {''data'': ''STRUCT(code VARCHAR, id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]''},
+                            maximum_object_size = 200000000)
+           ),
+           c AS (
+             SELECT CASE WHEN d.id = [''statistic'', ''DINSG'', ''content'', ''MONAT'', ''JAHR''] THEN d.size
+                         ELSE error(''destatis.cpi: unexpected JSON-stat dimension order '' || CAST(d.id AS VARCHAR)) END AS sz,
+                    d.size[4] * d.size[5] AS n,
+                    d.value AS v,
+                    d.status AS st,
+                    CAST(json_extract_string(d.dimension, ''$.content.category.index."PREIS1$QMU"'') AS BIGINT) AS p_idx,
+                    CAST(json_extract_string(d.dimension, ''$.content.category.index."PREIS1$CH0004"'') AS BIGINT) AS p_yoy,
+                    CAST(json_extract_string(d.dimension, ''$.content.category.index."PREIS1$CH0005"'') AS BIGINT) AS p_mom,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.MONAT.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.MONAT.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS monat_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.JAHR.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.JAHR.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS jahr_codes
+             FROM ds
+           ),
+           cells AS (
+             SELECT c.jahr_codes[(j % c.sz[5]) + 1] AS jahr_code,
+                    c.monat_codes[(j // c.sz[5]) + 1] AS monat_code,
+                    CASE WHEN c.st[c.p_idx * c.n + j + 1] IN (''e'', ''()'', ''p'') THEN c.v[c.p_idx * c.n + j + 1] END AS index_2020_100,
+                    CASE WHEN c.st[c.p_yoy * c.n + j + 1] IN (''e'', ''()'', ''p'', ''-'') THEN c.v[c.p_yoy * c.n + j + 1] END AS pct_change_yoy,
+                    CASE WHEN c.st[c.p_mom * c.n + j + 1] IN (''e'', ''()'', ''p'', ''-'') THEN c.v[c.p_mom * c.n + j + 1] END AS pct_change_mom,
+                    c.st[c.p_idx * c.n + j + 1] AS index_status,
+                    c.st[c.p_yoy * c.n + j + 1] AS yoy_status,
+                    c.st[c.p_mom * c.n + j + 1] AS mom_status
+             FROM c, range(c.n) r(j)
+           )
+           SELECT CAST(jahr_code AS INTEGER) AS jahr,
+                  CAST(substr(monat_code, 6) AS INTEGER) AS monat,
+                  make_date(CAST(jahr_code AS INTEGER), CAST(substr(monat_code, 6) AS INTEGER), 1) AS period,
+                  index_2020_100,
+                  pct_change_yoy,
+                  pct_change_mom,
+                  index_status,
+                  yoy_status,
+                  mom_status
+           FROM cells
+           WHERE index_status <> ''...''' AS path
+    UNION ALL
+    SELECT 'cpi_coicop_monthly' AS name,
+           'sql' AS reader,
+           'WITH ds AS (
+             SELECT unnest(data) AS d
+             FROM read_json(''https://genesis.destatis.de/genesis/api/rest/tables/61111-0004/data'',
+                            columns = {''data'': ''STRUCT(code VARCHAR, id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]''},
+                            maximum_object_size = 200000000)
+           ),
+           c AS (
+             SELECT CASE list_sort(d.id)
+                      WHEN [''CC13A2'', ''DINSG'', ''JAHR'', ''MONAT'', ''content'', ''statistic''] THEN ''CC13A2''
+                      WHEN [''CC13A3'', ''DINSG'', ''JAHR'', ''MONAT'', ''content'', ''statistic''] THEN ''CC13A3''
+                      WHEN [''CC13A4'', ''DINSG'', ''JAHR'', ''MONAT'', ''content'', ''statistic''] THEN ''CC13A4''
+                      WHEN [''CC13A5'', ''DINSG'', ''JAHR'', ''MONAT'', ''content'', ''statistic''] THEN ''CC13A5''
+                      ELSE error(''destatis.cpi: unexpected JSON-stat dimensions in cube '' || d.code || '' '' || CAST(d.id AS VARCHAR))
+                    END AS cc_dim,
+                    d.id AS dims,
+                    d.size AS sz,
+                    d.value AS v,
+                    d.status AS st,
+                    d.dimension AS dim
+             FROM ds
+           ),
+           k AS (
+             SELECT cc_dim,
+                    CAST(substr(cc_dim, 6) AS INTEGER) AS coicop_level,
+                    sz, v, st, dim,
+                    list_position(dims, ''MONAT'') AS i_m,
+                    list_position(dims, ''JAHR'') AS i_j,
+                    list_position(dims, cc_dim) AS i_c
+             FROM c
+           ),
+           s AS (
+             SELECT k.*,
+                    CASE WHEN len(v) = sz[i_m] * sz[i_j] * sz[i_c] THEN len(v)
+                         ELSE error(''destatis.cpi: cube '' || cc_dim || '' has '' || len(v) || '' cells for sizes '' || CAST(sz AS VARCHAR)) END AS n,
+                    CAST(coalesce(list_aggregate(sz[i_m + 1:], ''product''), 1) AS BIGINT) AS stride_m,
+                    CAST(coalesce(list_aggregate(sz[i_j + 1:], ''product''), 1) AS BIGINT) AS stride_j,
+                    CAST(coalesce(list_aggregate(sz[i_c + 1:], ''product''), 1) AS BIGINT) AS stride_c,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(dim, ''$.MONAT.category.index'')), lambda x: [lpad(json_extract_string(dim, ''$.MONAT.category.index."'' || x || ''"''), 6, ''0''), x])), lambda x: x[2]) AS monat_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(dim, ''$.JAHR.category.index'')), lambda x: [lpad(json_extract_string(dim, ''$.JAHR.category.index."'' || x || ''"''), 6, ''0''), x])), lambda x: x[2]) AS jahr_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(dim, ''$.'' || cc_dim || ''.category.index'')), lambda x: [lpad(json_extract_string(dim, ''$.'' || cc_dim || ''.category.index."'' || x || ''"''), 6, ''0''), x])), lambda x: x[2]) AS cc_codes
+             FROM k
+           ),
+           cells AS (
+             SELECT cc_codes[((j // stride_c) % sz[i_c]) + 1] AS coicop,
+                    coicop_level,
+                    jahr_codes[((j // stride_j) % sz[i_j]) + 1] AS jahr_code,
+                    monat_codes[((j // stride_m) % sz[i_m]) + 1] AS monat_code,
+                    CASE WHEN st[j + 1] IN (''-'', ''.'', ''...'', ''x'', ''/'') THEN NULL ELSE v[j + 1] END AS index_2020_100,
+                    st[j + 1] AS status
+             FROM s, range(s.n) r(j)
+           )
+           SELECT coicop,
+                  coicop_level,
+                  CAST(jahr_code AS INTEGER) AS jahr,
+                  CAST(substr(monat_code, 6) AS INTEGER) AS monat,
+                  make_date(CAST(jahr_code AS INTEGER), CAST(substr(monat_code, 6) AS INTEGER), 1) AS period,
+                  index_2020_100,
+                  status
+           FROM cells
+           WHERE status <> ''...''' AS path
+    UNION ALL
+    SELECT 'coicop_codes' AS name,
+           'sql' AS reader,
+           'SELECT code AS coicop,
+                  CAST(regexp_extract(filename, ''CC13A([2-5])/values'', 1) AS INTEGER) AS coicop_level,
+                  name.en AS coicop_name_en,
+                  name.de AS coicop_name_de
+           FROM read_json([''https://genesis.destatis.de/genesis/api/rest/variables/CC13A2/values'',
+                           ''https://genesis.destatis.de/genesis/api/rest/variables/CC13A3/values'',
+                           ''https://genesis.destatis.de/genesis/api/rest/variables/CC13A4/values'',
+                           ''https://genesis.destatis.de/genesis/api/rest/variables/CC13A5/values''],
+                          columns = {''code'': ''VARCHAR'', ''name'': ''STRUCT(de VARCHAR, en VARCHAR)''},
+                          filename = true)' AS path
