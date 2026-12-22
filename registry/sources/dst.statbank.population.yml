@@ -1,0 +1,144 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: dst.statbank.population
+name: Statistics Denmark StatBank table FOLK1A quarterly population for All Denmark, 5 regions and 98 municipalities by sex and single year of age (StatBank API v1 BULK CSV)
+status: candidate
+source_type: other
+authority: Statistics Denmark (Danmarks Statistik) — StatBank Denmark API v1, compiled from the Central Person Register (CPR); the official quarterly population count
+license_url: https://www.dst.dk/en/presse/kildeangivelse
+attribution: 'Source: Statistics Denmark – StatBank.dk/FOLK1A (free reuse with source reference, equivalent to CC BY 4.0)'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: population_quarterly
+  ref: odd.dst_statbank.latest.population_quarterly
+  rows_estimate: 23940
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Population of Denmark on the first day of each quarter from StatBank table FOLK1A, read as one BULK CSV call with all ages (ALDER=IALT) and all marital states (CIVILSTAND=TOT) pinned (23,940 rows, about 0.7 MB, 2-3 s). One row is one area (000 All Denmark, one of 5 regions 081-085, or one of 98 municipalities plus Christiansø 411) x one sex (TOT both sexes, 1 men, 2 women) x one quarter from 2008Q1 (TID '2008K1') to the newest published quarter, with the number of persons registered as resident. Municipalities sum exactly to the regions and to All Denmark (2026K4 All Denmark 6,044,001; Copenhagen 101 674,381; Aarhus 751 381,363). A new quarter is appended about six weeks after the reference date.
+  columns_hint:
+    OMRÅDE: "Area code as VARCHAR (keep leading zeros): 000 = All Denmark, 081 Region Nordjylland, 082 Region Midtjylland, 083 Region Syddanmark, 084 Region Hovedstaden, 085 Region Sjælland, then 3-digit municipality codes >= 101 (101 Copenhagen, 147 Frederiksberg, 411 Christiansø, 461 Odense, 751 Aarhus, 851 Aalborg). Same codes as dst.statbank.crime and dst.statbank.folketing, so they join directly. Quote the name in SQL: \"OMRÅDE\"."
+    KØN: "Sex code as VARCHAR: TOT = both sexes, 1 = men, 2 = women. Quote the name in SQL: \"KØN\"."
+    ALDER: Age code as VARCHAR; always 'IALT' (all ages) in this table. Use population_by_age_latest for single years of age.
+    CIVILSTAND: Marital status code as VARCHAR; always 'TOT' (all marital states) in this table.
+    TID: "Quarter as VARCHAR in YYYYKq form (K = kvartal), for example '2026K4' = 1 October 2026; sorts correctly as text. The StatBank label form uses Q ('2026Q4')."
+    INDHOLD: Number of persons resident on the first day of the quarter (BIGINT).
+  ask_for:
+  - municipality, region or All Denmark (name or 3-digit code)
+  - sex (both, men, women)
+  - quarter or year range (YYYYKq, for example 2026K1)
+  warnings:
+  - "OMRÅDE mixes country (000), region (081-085) and municipality rows: summing all rows triples the population. Filter \"OMRÅDE\" = '000' for Denmark, 081-085 for regions, or 3-digit codes >= '101' for municipalities."
+  - "KØN = 'TOT' is the both-sexes total; exclude it (or select it alone) before summing over sex. ALDER and CIVILSTAND are pinned to the totals 'IALT' and 'TOT' in this table."
+  - "TID uses K for quarter in Code mode ('2026K4'); the label-mode CSV says '2026Q4'. The value is the population on the first day of the quarter (2026K4 = 1 October 2026)."
+  - "Column names contain Å/Ø: quote them in SQL (\"OMRÅDE\", \"KØN\")."
+  - "URL wildcards must stay percent-encoded (%2A) and the Å/Ø variable names URL-encoded (OMR%C3%85DE, K%C3%98N): a literal * makes DuckDB treat the HTTP URL as a glob and fail. BULK requires a value for every variable; dropping CIVILSTAND from the URL returns HTTP 400 EXTRACT-NOTALLOWED."
+  - "Denominator for per-capita rates: join on OMRÅDE and TID with dst.statbank.crime (STRAF11 reported offences by municipality and quarter) or on OMRÅDE with dst.statbank.folketing (election year to the nearest quarter)."
+  - "Overlap: eurostat.dissemination-api demo_pjan carries annual national and NUTS population for EU comparisons; ssb.statbank.population (Norway) and cso.pxstat (Ireland) are the neighbouring national analogues. Prefer FOLK1A for anything Danish and sub-national."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0, httpfs): 23,940 rows, 105 areas, 76 quarters 2008K1-2026K4, min INDHOLD 34 (Christiansø women); the 98 municipalities plus Christiansø sum to All Denmark 6,044,001 in 2026K4."
+  validations:
+  - id: odd.dst_statbank.latest.population_quarterly
+    description: Compare All Denmark (000), Copenhagen (101) and Aarhus (751) both-sexes population for 2025Q4 and 2026Q4 through direct httpfs read_csv on the StatBank BULK endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "OMRÅDE" AS area, "KØN" AS sex, TID AS quarter, INDHOLD AS persons
+      FROM read_csv(
+        'https://api.statbank.dk/v1/data/FOLK1A/BULK?lang=en&valuePresentation=Code&OMR%C3%85DE=%2A&K%C3%98N=%2A&ALDER=IALT&CIVILSTAND=TOT&Tid=%2A',
+        delim = ';', header = true,
+        columns = {'OMRÅDE': 'VARCHAR', 'KØN': 'VARCHAR', 'ALDER': 'VARCHAR', 'CIVILSTAND': 'VARCHAR', 'TID': 'VARCHAR', 'INDHOLD': 'BIGINT'}
+      )
+      WHERE "OMRÅDE" IN ('000', '101', '751') AND "KØN" = 'TOT' AND TID IN ('2025K4', '2026K4')
+      ORDER BY area, quarter
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "OMRÅDE" AS area, "KØN" AS sex, TID AS quarter, INDHOLD AS persons
+      FROM odd.dst_statbank.latest.population_quarterly
+      WHERE "OMRÅDE" IN ('000', '101', '751') AND "KØN" = 'TOT' AND TID IN ('2025K4', '2026K4')
+      ORDER BY area, quarter
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - area
+    - quarter
+    limit: 10
+- id: population_by_age_latest
+  ref: odd.dst_statbank.latest.population_by_age_latest
+  rows_estimate: 32573
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Population by single year of age for the newest published quarter from StatBank table FOLK1A, read as one BULK CSV call with ALDER=* and the StatBank period rule Tid=(1) (newest period), CIVILSTAND=TOT pinned (32,573 rows, about 0.8 MB, 2-3 s). One row is one area (000 All Denmark, 5 regions, 98 municipalities plus Christiansø) x one sex (TOT, 1 men, 2 women) x one age (single years '0'..'125' plus 'IALT' all ages) for the newest quarter (2026K4 on 2026-12-22). Ages with zero persons are omitted, so small municipalities have fewer than 127 age rows; the single-year rows sum exactly to the IALT row. Every quarter from 2008K1 by single year of age is 2.47 million rows and a 70-110 s read; use the StatBank URL directly with a pinned Tid=YYYYKq for one historical quarter.
+  columns_hint:
+    OMRÅDE: "Area code as VARCHAR (keep leading zeros): 000 = All Denmark, 081-085 = regions, 3-digit municipality codes >= 101 (101 Copenhagen, 751 Aarhus). Quote the name in SQL: \"OMRÅDE\"."
+    KØN: "Sex code as VARCHAR: TOT = both sexes, 1 = men, 2 = women. Quote the name in SQL: \"KØN\"."
+    ALDER: "Age as VARCHAR: single years '0' to '125' (text, so cast with TRY_CAST(ALDER AS INTEGER) for ranges) plus 'IALT' = all ages. Cells with zero persons are omitted."
+    CIVILSTAND: Marital status code as VARCHAR; always 'TOT' (all marital states) in this table.
+    TID: "Quarter as VARCHAR in YYYYKq form; only the newest published quarter is present ('2026K4' on 2026-12-22), moving forward each release."
+    INDHOLD: Number of persons of that age resident on the first day of the quarter (BIGINT).
+  ask_for:
+  - municipality, region or All Denmark (name or 3-digit code)
+  - sex (both, men, women)
+  - age or age range (single years 0-125)
+  warnings:
+  - "The table holds only the newest quarter (StatBank period rule (1)); the quarter it contains changes with each release. Read TID from the data instead of hard-coding it. For a historical quarter query the BULK URL directly with Tid=YYYYKq."
+  - "ALDER = 'IALT' is the all-ages total and KØN = 'TOT' the both-sexes total: exclude both before summing, or the total doubles. ALDER is text; use TRY_CAST(ALDER AS INTEGER) BETWEEN 0 AND 17 for age bands (IALT becomes NULL)."
+  - "OMRÅDE mixes country (000), region (081-085) and municipality rows; filter one level before summing."
+  - "Zero cells are omitted (min INDHOLD is 1), so a missing area x sex x age row means 0 persons, not unknown; the oldest ages (110+) exist only for All Denmark and a few areas."
+  - "Column names contain Å/Ø: quote them in SQL (\"OMRÅDE\", \"KØN\"). URL wildcards stay percent-encoded (%2A, Tid=%281%29) and the Å/Ø variable names URL-encoded (OMR%C3%85DE, K%C3%98N)."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0, httpfs): 32,573 rows, 105 areas, 112 distinct ages (0-110 with data plus IALT), TID = 2026K4 only; All Denmark both sexes IALT 6,044,001 equals the sum of the single-year rows; Copenhagen age 0 = 9,404, age 30 = 17,307."
+  validations:
+  - id: odd.dst_statbank.latest.population_by_age_latest
+    description: Compare the All Denmark and Copenhagen (101) both-sexes rows for ages 0, 30 and IALT in the newest quarter through direct httpfs read_csv on the StatBank BULK endpoint (Tid=(1)) and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "OMRÅDE" AS area, "KØN" AS sex, ALDER AS age, TID AS quarter, INDHOLD AS persons
+      FROM read_csv(
+        'https://api.statbank.dk/v1/data/FOLK1A/BULK?lang=en&valuePresentation=Code&OMR%C3%85DE=%2A&K%C3%98N=%2A&ALDER=%2A&CIVILSTAND=TOT&Tid=%281%29',
+        delim = ';', header = true,
+        columns = {'OMRÅDE': 'VARCHAR', 'KØN': 'VARCHAR', 'ALDER': 'VARCHAR', 'CIVILSTAND': 'VARCHAR', 'TID': 'VARCHAR', 'INDHOLD': 'BIGINT'}
+      )
+      WHERE "OMRÅDE" IN ('000', '101') AND "KØN" = 'TOT' AND ALDER IN ('0', '30', 'IALT')
+      ORDER BY area, age
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "OMRÅDE" AS area, "KØN" AS sex, ALDER AS age, TID AS quarter, INDHOLD AS persons
+      FROM odd.dst_statbank.latest.population_by_age_latest
+      WHERE "OMRÅDE" IN ('000', '101') AND "KØN" = 'TOT' AND ALDER IN ('0', '30', 'IALT')
+      ORDER BY area, age
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - area
+    - age
+    limit: 10
+release:
+  latest:
+    method: static-statbank-api-bulk-csv
+    url: https://api.statbank.dk/v1/data/FOLK1A/BULK?lang=en&valuePresentation=Code&OMR%C3%85DE=%2A&K%C3%98N=%2A&ALDER=IALT&CIVILSTAND=TOT&Tid=%2A
+discovery:
+  namespace: odd.dst_statbank.latest
+  # Two read_csv facades over the keyless StatBank FOLK1A BULK CSV endpoint,
+  # sharing the odd.dst_statbank.latest namespace with dst.statbank.crime,
+  # dst.statbank.trade and dst.statbank.folketing under a population_ prefix.
+  # Explicit VARCHAR columns keep the leading zeros of area codes ('000', '081').
+  # Native source SQL validation rejects any semicolon, hence chr(59) for the delimiter.
+  discover_sql: |
+    SELECT 'population_quarterly' AS name,
+           'read_csv' AS reader,
+           'https://api.statbank.dk/v1/data/FOLK1A/BULK?lang=en&valuePresentation=Code&OMR%C3%85DE=%2A&K%C3%98N=%2A&ALDER=IALT&CIVILSTAND=TOT&Tid=%2A' AS path,
+           NULL AS layer,
+           '{"delim":"' || chr(59) || '","header":true,"columns":{"OMRÅDE":"VARCHAR","KØN":"VARCHAR","ALDER":"VARCHAR","CIVILSTAND":"VARCHAR","TID":"VARCHAR","INDHOLD":"BIGINT"}}' AS reader_options
+    UNION ALL
+    SELECT 'population_by_age_latest',
+           'read_csv',
+           'https://api.statbank.dk/v1/data/FOLK1A/BULK?lang=en&valuePresentation=Code&OMR%C3%85DE=%2A&K%C3%98N=%2A&ALDER=%2A&CIVILSTAND=TOT&Tid=%281%29',
+           NULL,
+           '{"delim":"' || chr(59) || '","header":true,"columns":{"OMRÅDE":"VARCHAR","KØN":"VARCHAR","ALDER":"VARCHAR","CIVILSTAND":"VARCHAR","TID":"VARCHAR","INDHOLD":"BIGINT"}}';
