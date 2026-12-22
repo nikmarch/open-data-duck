@@ -16,6 +16,8 @@ import yaml
 DEFAULT_PLAN = Path("docs/source-coverage.yml")
 DEFAULT_SOURCES_DIR = Path("registry/sources")
 UNCLASSIFIED = "unclassified"
+# Statuses of sources that cannot be queried yet.
+NOT_QUERYABLE = {"metadata-only", "connector-blocked"}
 
 
 @dataclass
@@ -24,6 +26,7 @@ class CoveragePlan:
     domains: dict[str, dict[str, Any]]
     closed_families: list[dict[str, str]]
     classify: dict[str, list[str]]
+    wanted: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -41,6 +44,7 @@ def load_plan(path: Path = DEFAULT_PLAN) -> CoveragePlan:
         domains=data["domains"],
         closed_families=data.get("closed_families", []),
         classify=data["classify"],
+        wanted=data.get("wanted", []),
     )
 
 
@@ -65,6 +69,20 @@ def registry_source_ids(sources_dir: Path = DEFAULT_SOURCES_DIR) -> list[str]:
     return ids
 
 
+def registry_source_statuses(sources_dir: Path = DEFAULT_SOURCES_DIR) -> dict[str, str]:
+    statuses = {}
+    for path in sorted(sources_dir.glob("*.yml")):
+        source = yaml.safe_load(path.read_text(encoding="utf-8"))
+        statuses[source["id"]] = source.get("status", "")
+    return statuses
+
+
+def open_wanted(plan: CoveragePlan, statuses: dict[str, str]) -> list[dict[str, Any]]:
+    """Wanted topics that no queryable registry source answers yet, in plan order."""
+    queryable = {source_id for source_id, status in statuses.items() if status not in NOT_QUERYABLE}
+    return [item for item in plan.wanted if not queryable & set(item["satisfied_by"])]
+
+
 def build_report(source_ids: list[str], plan: CoveragePlan) -> CoverageReport:
     report = CoverageReport(total=len(source_ids))
     for source_id in source_ids:
@@ -82,7 +100,7 @@ def next_domains(report: CoverageReport, plan: CoveragePlan, limit: int = 5) -> 
     return ranked[:limit]
 
 
-def format_report(report: CoverageReport, plan: CoveragePlan) -> str:
+def format_report(report: CoverageReport, plan: CoveragePlan, wanted: list[dict[str, Any]] | None = None) -> str:
     lines = [f"Sources: {report.total}", "", "Geography (current share -> target share of new sources):"]
     geographies = list(plan.geography_targets) + [g for g in report.by_geography if g not in plan.geography_targets]
     for geography in geographies:
@@ -96,6 +114,10 @@ def format_report(report: CoverageReport, plan: CoveragePlan) -> str:
     other = {d: c for d, c in report.by_domain.items() if d not in plan.domains}
     for domain, count in sorted(other.items()):
         lines.append(f"  -- {domain:<26} {count:>4}")
+    if wanted:
+        lines += ["", "Wanted first (a data user is waiting; do these before Scout next):"]
+        for item in wanted:
+            lines.append(f"  {item['topic']} ({item['wanted_by']}): " + "; ".join(item.get("candidates", [])))
     lines += ["", "Scout next: " + ", ".join(next_domains(report, plan))]
     if plan.closed_families:
         lines.append("Closed families: " + ", ".join(f["prefix"] for f in plan.closed_families))
