@@ -1,0 +1,225 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statee.trade
+name: Statistics Estonia foreign trade in goods - monthly exports and imports in euros by 247 partner countries 2004M01-2026M10 with m/m and y/y change and country share (VKK12), trade balance by partner (VKK12), and CN chapter x partner x flow for the three newest months (VKK10), keyless PxWeb API v1 POST, CC BY-SA 4.0
+status: candidate
+source_type: other
+authority: Statistics Estonia (Statistikaamet), Estonia's national statistical office under the Official Statistics Act and the official compiler of Intrastat and Extrastat foreign trade in goods; disseminated through the PxWeb statistical database andmed.stat.ee (foreign-trade database statsql, folder majandus/valiskaubandus/kaupade_vk)
+license_url: https://stat.ee/en/statistics-estonia/about-us/strategy/principles-dissemination-official-statistics
+attribution: 'Source: Statistics Estonia, foreign trade in goods, tables VKK12 / VKK10 (andmed.stat.ee), CC BY-SA 4.0. Any use of the data must reference Statistics Estonia as the source; redistributed data stays under the same licence.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: trade_by_country_monthly
+  ref: odd.statee.latest.trade_by_country_monthly
+  rows_estimate: 135356
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Statistics Estonia PxWeb table VKK12 "Exports, imports of goods and their change by country (monthly)", exports and imports for every partner country fetched in one POST. One row is the value of Estonia's goods exports or imports with one partner country (or the TOTAL) in one month, in euros, with the month-on-month and year-on-year percentage change and the partner's share of the flow. 247 partners (incl. TOTAL) x 2 flows x 274 months (2004M01-2026M10) = 135,356 rows, about 3 s.
+  columns_hint:
+    FLOW: 'Trade flow code (VARCHAR): EXP = exports, IMP = imports. The balance flows BAL and BAL_RT_EXP live in trade_balance_by_country_monthly.'
+    PART_COUNTRY: Partner country as ISO 3166-1 alpha-2 code (VARCHAR, 246 codes incl. XK Kosovo and QU = not specified) plus TOTAL for all partners; English names are only in the PxWeb metadata valueTexts.
+    TIME: Month as VARCHAR in YYYYMmm form (2004M01 ... 2026M10, 274 months); sorts chronologically as text.
+    TRD_VAL: Commodity value in euros (DOUBLE, full units, not thousands); NULL where PxWeb publishes '..' (no trade or suppressed, about 54 percent of partner-month cells, mostly small partners).
+    TRD_VAL_PREV: Change of the commodity value compared with the previous month, percent (DOUBLE); NULL when either month is '..' and for 2004M01.
+    TRD_VAL_SPREV: Change of the commodity value compared with the same month of the previous year, percent (DOUBLE); NULL for 2004 and where either month is '..'.
+    COUNTRY_SHARE: Share of the partner in Estonia's total exports or imports that month, percent (DOUBLE, 2 decimals); 100.00 for TOTAL.
+  ask_for:
+  - partner country (ISO 3166-1 alpha-2, for example FI, LV, DE, SE, LT) or TOTAL
+  - month or month range (YYYYMmm)
+  - exports (FLOW = 'EXP') or imports (FLOW = 'IMP')
+  - value in euros, percent change m/m or y/y, or share of the flow
+  warnings:
+  - Values are euros in full units (TOTAL exports 2026M10 = 1,920,969,097 EUR), not thousands or millions; percent columns are already percentages (-3.08 means -3.08 percent).
+  - PxWeb '..' cells (no trade with that partner, or not applicable) become NULL; 72,643 of 135,356 TRD_VAL cells are NULL, concentrated in small partners. Filter TRD_VAL IS NOT NULL before averaging shares or changes.
+  - The newest one or two months are preliminary and revised at each monthly release (2026M10 published 2026-12-10). Use a month at least three releases old, such as 2025M12, when results must be reproducible.
+  - PART_COUNTRY has elimination enabled in PxWeb, so a direct POST that omits the dimension returns only the TOTAL row. The facade requests every partner; per-partner values sum to TOTAL within rounding (2025M12 exports 1,547,196,447 vs TOTAL 1,547,196,437 EUR).
+  - TOTAL is a partner row, not a flag; exclude PART_COUNTRY = 'TOTAL' before summing partners. QU (not specified) carries real value (2025M12 exports 8,254,857 EUR).
+  - The facade keeps the PxWeb measure codes as column names (TRD_VAL, TRD_VAL_PREV, TRD_VAL_SPREV, COUNTRY_SHARE) because the POST asks for more than one ContentsCode; a single-measure POST returns the measure text ("Commodity value, euros") instead.
+  - 'Each facade read is one POST of 135,356 cells x 4 measures (about 9 MB of JSON, 3 s); the API allows 25,000,000 cells per call and 1,000 calls per 10 s, so direct POSTs can be far larger than on other PxWeb hosts.'
+  - 'The table URL carries no .px suffix (https://andmed.stat.ee/api/v1/en/statsql/VKK12); the .px form answers HTTP 400. Needs open_data_pxweb_v1_post() with the suffix-less URL support from #1052.'
+  - CC BY-SA 4.0 share-alike applies to redistributed data; always cite Statistics Estonia as the source.
+  - 'Smoke sample on 2026-12-22 (DuckDB 2.0.0 + httpfs): 135,356 rows, 247 partners, 274 months, 72,643 NULL values; 2025M12 DE exports 118,857,809 / imports 199,578,352 EUR, FI 208,045,595 / 237,438,262, LV 174,306,031 / 203,056,494; DE share of exports 7.68 percent, m/m -3.08, y/y +20.82.'
+  validations:
+  - id: odd.statee.latest.trade_by_country_monthly
+    description: Compare Estonia's December 2025 exports and imports with Germany, Finland, Lithuania, Latvia and Sweden - value, m/m and y/y change and share - through the direct PxWeb v1 POST wrapper and the ODD facade. 2025M12 is final, so the pair does not drift with monthly revisions.
+    release: latest
+    source_release: 2026M10
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT FLOW AS flow, PART_COUNTRY AS country, TIME AS month,
+             TRD_VAL AS value_eur, TRD_VAL_PREV AS mom_pct, TRD_VAL_SPREV AS yoy_pct, COUNTRY_SHARE AS share_pct
+      FROM open_data_pxweb_v1_post(
+        'https://andmed.stat.ee/api/v1/en/statsql/VKK12',
+        '{"query":[{"code":"FLOW","selection":{"filter":"item","values":["EXP","IMP"]}},{"code":"PART_COUNTRY","selection":{"filter":"item","values":["DE","FI","LT","LV","SE"]}},{"code":"ContentsCode","selection":{"filter":"item","values":["TRD_VAL","TRD_VAL_PREV","TRD_VAL_SPREV","COUNTRY_SHARE"]}},{"code":"TIME","selection":{"filter":"item","values":["2025M12"]}}]}'
+      )
+      ORDER BY flow, country, month
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT FLOW AS flow, PART_COUNTRY AS country, TIME AS month,
+             TRD_VAL AS value_eur, TRD_VAL_PREV AS mom_pct, TRD_VAL_SPREV AS yoy_pct, COUNTRY_SHARE AS share_pct
+      FROM odd.statee.latest.trade_by_country_monthly
+      WHERE PART_COUNTRY IN ('DE', 'FI', 'LT', 'LV', 'SE') AND TIME = '2025M12'
+      ORDER BY flow, country, month
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - flow
+    - country
+    - month
+    limit: 20
+- id: trade_balance_by_country_monthly
+  ref: odd.statee.latest.trade_balance_by_country_monthly
+  rows_estimate: 67678
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Statistics Estonia PxWeb table VKK12, the balance flow (BAL) for every partner country in one POST. One row is Estonia's goods trade balance (exports minus imports) with one partner country (or the TOTAL) in one month, in euros, together with the balance of the previous month and of the same month a year earlier. 247 partners x 274 months (2004M01-2026M10) = 67,678 rows, about 3 s.
+  columns_hint:
+    FLOW: Always BAL (VARCHAR) in this facade; the ratio flow BAL_RT_EXP (balance to exports, percent, TOTAL only) is not included and needs a direct POST.
+    PART_COUNTRY: Partner country as ISO 3166-1 alpha-2 code (VARCHAR, 246 codes incl. XK and QU) plus TOTAL for all partners.
+    TIME: Month as VARCHAR in YYYYMmm form (2004M01 ... 2026M10).
+    BAL_VAL: Trade balance in euros (DOUBLE, exports minus imports; negative = deficit); NULL where PxWeb publishes '..' (29,715 of 67,678 cells, partners with no trade either way).
+    BAL_VAL_PREV: Balance value in the previous month, euros (DOUBLE); published for TOTAL only, NULL for every individual partner.
+    BAL_VAL_SPREV: Balance value in the same month of the previous year, euros (DOUBLE); published for TOTAL only, NULL for every individual partner and for 2004.
+  ask_for:
+  - partner country (ISO 3166-1 alpha-2) or TOTAL
+  - month or month range (YYYYMmm)
+  - whether the previous-period comparison is needed (TOTAL only)
+  warnings:
+  - BAL_VAL_PREV and BAL_VAL_SPREV are populated only for PART_COUNTRY = 'TOTAL' (273 and 262 non-NULL cells); per-partner comparisons must be computed from BAL_VAL with a window function or from trade_by_country_monthly.
+  - Values are euros in full units; a negative balance is a deficit (TOTAL 2026M10 = -322,531,532 EUR, 2025M12 = -231,058,813 EUR). Per-partner balances equal TRD_VAL(EXP) minus TRD_VAL(IMP) in trade_by_country_monthly (DE 2025M12 = 118,857,809 - 199,578,352 = -80,720,543, published -80,720,542 after rounding).
+  - PxWeb '..' cells become NULL; a partner with trade in only one direction still has a balance, but a partner with no trade at all is NULL, not 0.
+  - The newest one or two months are preliminary and revised monthly; use 2025M12 or older for reproducible results.
+  - PART_COUNTRY has elimination enabled; the facade lists every partner explicitly. Column names are the PxWeb measure codes because the POST asks for three ContentsCode values.
+  - 'Each facade read is one POST of 67,678 cells x 3 measures (about 3 s); API limits are 25,000,000 cells per call and 1,000 calls per 10 s. Table URL has no .px suffix (needs #1052).'
+  - 'Smoke sample on 2026-12-22 (DuckDB 2.0.0 + httpfs): 67,678 rows, 247 partners, 274 months; 2025M12 TOTAL -231,058,813 (previous -318,878,494, year earlier -412,450,464), DE -80,720,542, FI -29,392,667, LV -28,750,463, LT -49,818,383, SE +18,090,240 EUR.'
+  validations:
+  - id: odd.statee.latest.trade_balance_by_country_monthly
+    description: Compare Estonia's December 2025 goods trade balance with the TOTAL and with Germany, Finland, Lithuania, Latvia and Sweden through the direct PxWeb v1 POST wrapper and the ODD facade. 2025M12 is final.
+    release: latest
+    source_release: 2026M10
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT FLOW AS flow, PART_COUNTRY AS country, TIME AS month,
+             BAL_VAL AS balance_eur, BAL_VAL_PREV AS balance_prev_eur, BAL_VAL_SPREV AS balance_year_ago_eur
+      FROM open_data_pxweb_v1_post(
+        'https://andmed.stat.ee/api/v1/en/statsql/VKK12',
+        '{"query":[{"code":"FLOW","selection":{"filter":"item","values":["BAL"]}},{"code":"PART_COUNTRY","selection":{"filter":"item","values":["TOTAL","DE","FI","LT","LV","SE"]}},{"code":"ContentsCode","selection":{"filter":"item","values":["BAL_VAL","BAL_VAL_PREV","BAL_VAL_SPREV"]}},{"code":"TIME","selection":{"filter":"item","values":["2025M12"]}}]}'
+      )
+      ORDER BY flow, country, month
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT FLOW AS flow, PART_COUNTRY AS country, TIME AS month,
+             BAL_VAL AS balance_eur, BAL_VAL_PREV AS balance_prev_eur, BAL_VAL_SPREV AS balance_year_ago_eur
+      FROM odd.statee.latest.trade_balance_by_country_monthly
+      WHERE PART_COUNTRY IN ('TOTAL', 'DE', 'FI', 'LT', 'LV', 'SE') AND TIME = '2025M12'
+      ORDER BY flow, country, month
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - flow
+    - country
+    - month
+    limit: 20
+- id: trade_by_cn_chapter_country_monthly
+  ref: odd.statee.latest.trade_by_cn_chapter_country_monthly
+  rows_estimate: 305760
+  rows_as_of: '2026-12-22'
+  rows_basis: sample
+  description: Statistics Estonia PxWeb table VKK10 "Exports and imports of goods by commodity (CN) and country (monthly)", fetched for the 98 CN chapters (2-digit), every partner and the three newest months. One row is Estonia's goods trade in one CN chapter with one partner country (or aggregate) in one month for one flow (exports, exports of Estonian-origin goods, imports by country of consignment, imports by country of origin), in euros. 4 flows x 98 chapters x 260 partners x 3 months = 305,760 rows, about 6 s. The full table holds 22,691 CN codes (sections, chapters, headings, subheadings and 14,783 CN8 lines) x 260 partners x 4 flows x 3 measures x 274 months and is read by direct POSTs with explicit CN and partner lists.
+  columns_hint:
+    FLOW: 'Trade flow code (VARCHAR): EXP = exports, EXP_EE = exports of goods of Estonian origin, IMP_CON = imports by country of consignment, IMP_ORI = imports by country of origin.'
+    CN_PRODUCT: Combined Nomenclature chapter as CN + 2 digits (VARCHAR, 98 chapters CN01-CN99 without CN77; CN98 complete industrial plant, CN99 other goods n.e.c.); the full table also has TOTAL, sections CNI-CNXXII and CN4/CN6/CN8 codes. Labels are in the PxWeb metadata only.
+    PART_COUNTRY: Partner country as ISO 3166-1 alpha-2 code plus aggregates (VARCHAR, 260 values; TOTAL, INT_EU27_2020, EXT_EU27_2020, EA21/EA20/EA19, continents EUR/ASI/AFR/AME, QU = not specified, ES630 Ceuta, FRA1 Guadeloupe, RS_ME former Serbia and Montenegro).
+    TIME: Month as VARCHAR in YYYYMmm form; the facade holds the three newest months (2026M08-2026M10 on 2026-12-22).
+    Commodity value, euros: Trade value in euros (DOUBLE, full units); the single-measure POST returns the PxWeb measure text as the column name, so quote and alias it, for example AS value_eur.
+  ask_for:
+  - CN chapter (2-digit, for example CN27 mineral fuels, CN44 wood, CN85 electrical machinery) or, for a direct POST, the CN4/CN6/CN8 codes
+  - partner country (ISO 3166-1 alpha-2) or aggregate (TOTAL, INT_EU27_2020, EXT_EU27_2020)
+  - flow (EXP, EXP_EE, IMP_CON or IMP_ORI)
+  - month within the three newest months, or a direct POST with an explicit TIME list for older months
+  warnings:
+  - The facade requests TIME with the PxWeb filter top(3), so it holds only the three newest months and shifts forward at every monthly release; older months, CN4/CN6/CN8 codes, net weight (NET_UNIT, kg) and supplementary units (SUPPL_UNIT) need a direct open_data_pxweb_v1_post call with explicit CN_PRODUCT and PART_COUNTRY item lists. The full table is 22,691 x 260 x 4 x 3 x 274 = about 19 billion cells against a 25,000,000-cell POST limit.
+  - Four flows overlap - EXP contains EXP_EE, and IMP_CON and IMP_ORI are two views of the same imports - so always filter FLOW before summing (EXP + IMP_ORI, or EXP + IMP_CON, never all four). IMP_ORI DE CN87 2025M12 = 36,143,156 vs IMP_CON 33,724,259 EUR.
+  - PART_COUNTRY mixes countries with aggregates (TOTAL, intra/extra-EU, euro area, continents); exclude the aggregates before summing partners. CN_PRODUCT and PART_COUNTRY both have elimination enabled, so a direct POST that omits either returns totals.
+  - Net weight and supplementary units are published as 0 at chapter level and only carry values at CN4 and finer (CN4407 sawn wood to LV 2025M12 = 2,488,951 EUR / 5,734,586 kg; CN44071190 = 494,593 EUR / 1,225,012 kg / 2,389 supplementary units), which is why the facade asks for TRD_VAL only.
+  - 'The measure column is literally named "Commodity value, euros"; double-quote it in SQL and alias it, for example AS value_eur. Values are euros in full units.'
+  - The newest one or two months are preliminary and revised at the next monthly release, and this facade only contains new months, so results change between reads; validations compare shape and consistency, not fixed values. Chapter values sum to the VKK12 partner totals within rounding (EXP TOTAL 2025M12 chapters 1,547,196,438 vs VKK12 1,547,196,437 EUR).
+  - 'Each facade read is one POST of 305,760 cells (about 18 MB of JSON, 6 s); API limits are 25,000,000 cells per call and 1,000 calls per 10 s. Table URL has no .px suffix (https://andmed.stat.ee/api/v1/en/statsql/VKK10, needs #1052).'
+  - 'Smoke sample on 2026-12-22 (DuckDB 2.0.0 + httpfs): 305,760 rows, 98 chapters, 260 partners, 4 flows, months 2026M08-2026M10, 0 NULL; EXP CN44 to LV 2026M10 = 10,596,685 EUR, EXP CN27 to FI 2026M10 = 32,291,756 EUR, IMP_ORI CN85 from DE 2026M10 = 18,210,925 EUR.'
+  validations:
+  - id: odd.statee.latest.trade_by_cn_chapter_country_monthly
+    description: Compare Estonia's exports and origin-based imports of mineral fuels (CN27), wood (CN44) and electrical machinery (CN85) with Finland, Latvia and Sweden in the newest available month through the direct PxWeb v1 POST wrapper and the ODD facade. The month is picked as max(TIME) so the pair never ages out of the top(3) window.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH trade AS (
+        SELECT FLOW AS flow, CN_PRODUCT AS cn, PART_COUNTRY AS country, TIME AS month,
+               "Commodity value, euros" AS value_eur
+        FROM open_data_pxweb_v1_post(
+          'https://andmed.stat.ee/api/v1/en/statsql/VKK10',
+          '{"query":[{"code":"FLOW","selection":{"filter":"item","values":["EXP","IMP_ORI"]}},{"code":"CN_PRODUCT","selection":{"filter":"item","values":["CN27","CN44","CN85"]}},{"code":"PART_COUNTRY","selection":{"filter":"item","values":["FI","LV","SE"]}},{"code":"ContentsCode","selection":{"filter":"item","values":["TRD_VAL"]}},{"code":"TIME","selection":{"filter":"top","values":["3"]}}]}'
+        )
+      )
+      SELECT flow, cn, country, month, value_eur
+      FROM trade
+      WHERE month = (SELECT max(month) FROM trade)
+      ORDER BY flow, cn, country, month
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      WITH trade AS (
+        SELECT FLOW AS flow, CN_PRODUCT AS cn, PART_COUNTRY AS country, TIME AS month,
+               "Commodity value, euros" AS value_eur
+        FROM odd.statee.latest.trade_by_cn_chapter_country_monthly
+        WHERE FLOW IN ('EXP', 'IMP_ORI') AND CN_PRODUCT IN ('CN27', 'CN44', 'CN85') AND PART_COUNTRY IN ('FI', 'LV', 'SE')
+      )
+      SELECT flow, cn, country, month, value_eur
+      FROM trade
+      WHERE month = (SELECT max(month) FROM trade)
+      ORDER BY flow, cn, country, month
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - flow
+    - cn
+    - country
+    - month
+    limit: 20
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://andmed.stat.ee/api/v1/en/statsql/majandus/valiskaubandus/kaupade_vk
+discovery:
+  namespace: odd.statee.latest
+  # Statistics Estonia statsql tables are addressed without a .px suffix.
+  # Each row is one PxWeb v1 POST; reader_options.query is the whole POST body.
+  # VKK10 is bounded to the 98 CN chapters (item list) and the three newest months.
+  discover_sql: |
+    SELECT 'trade_by_country_monthly' AS name,
+           'open_data_pxweb_v1_post' AS reader,
+           'https://andmed.stat.ee/api/v1/en/statsql/VKK12' AS path,
+           NULL AS layer,
+           '{"query":{"query":[{"code":"FLOW","selection":{"filter":"item","values":["EXP","IMP"]}},{"code":"PART_COUNTRY","selection":{"filter":"all","values":["*"]}},{"code":"ContentsCode","selection":{"filter":"item","values":["TRD_VAL","TRD_VAL_PREV","TRD_VAL_SPREV","COUNTRY_SHARE"]}},{"code":"TIME","selection":{"filter":"all","values":["*"]}}]}}' AS reader_options
+    UNION ALL
+    SELECT 'trade_balance_by_country_monthly',
+           'open_data_pxweb_v1_post',
+           'https://andmed.stat.ee/api/v1/en/statsql/VKK12',
+           NULL,
+           '{"query":{"query":[{"code":"FLOW","selection":{"filter":"item","values":["BAL"]}},{"code":"PART_COUNTRY","selection":{"filter":"all","values":["*"]}},{"code":"ContentsCode","selection":{"filter":"item","values":["BAL_VAL","BAL_VAL_PREV","BAL_VAL_SPREV"]}},{"code":"TIME","selection":{"filter":"all","values":["*"]}}]}}'
+    UNION ALL
+    SELECT 'trade_by_cn_chapter_country_monthly',
+           'open_data_pxweb_v1_post',
+           'https://andmed.stat.ee/api/v1/en/statsql/VKK10',
+           NULL,
+           '{"query":{"query":[{"code":"FLOW","selection":{"filter":"all","values":["*"]}},{"code":"CN_PRODUCT","selection":{"filter":"item","values":["CN01","CN02","CN03","CN04","CN05","CN06","CN07","CN08","CN09","CN10","CN11","CN12","CN13","CN14","CN15","CN16","CN17","CN18","CN19","CN20","CN21","CN22","CN23","CN24","CN25","CN26","CN27","CN28","CN29","CN30","CN31","CN32","CN33","CN34","CN35","CN36","CN37","CN38","CN39","CN40","CN41","CN42","CN43","CN44","CN45","CN46","CN47","CN48","CN49","CN50","CN51","CN52","CN53","CN54","CN55","CN56","CN57","CN58","CN59","CN60","CN61","CN62","CN63","CN64","CN65","CN66","CN67","CN68","CN69","CN70","CN71","CN72","CN73","CN74","CN75","CN76","CN78","CN79","CN80","CN81","CN82","CN83","CN84","CN85","CN86","CN87","CN88","CN89","CN90","CN91","CN92","CN93","CN94","CN95","CN96","CN97","CN98","CN99"]}},{"code":"PART_COUNTRY","selection":{"filter":"all","values":["*"]}},{"code":"ContentsCode","selection":{"filter":"item","values":["TRD_VAL"]}},{"code":"TIME","selection":{"filter":"top","values":["3"]}}]}}';

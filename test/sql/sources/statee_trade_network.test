@@ -1,0 +1,97 @@
+# name: test/sql/sources/statee_trade_network.test
+# description: statee.trade source-specific network facade smoke (PxWeb API v1 POST, no .px suffix)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Statistics Estonia allows 1,000 calls / 10 s and 25M cells; each facade read below is one POST.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.statee.latest.%'
+  AND reader = 'open_data_pxweb_v1_post';
+----
+odd.statee.latest.trade_balance_by_country_monthly,odd.statee.latest.trade_by_cn_chapter_country_monthly,odd.statee.latest.trade_by_country_monthly
+
+# Full VKK12 EXP/IMP cube: 247 partners (incl. TOTAL) x 2 flows x months since 2004M01.
+query IIIIII
+SELECT count(*) = 247 * 2 * count(DISTINCT TIME) AS full_cube,
+       count(DISTINCT PART_COUNTRY) = 247 AS all_partners,
+       count(DISTINCT FLOW) = 2 AS both_flows,
+       min(TIME) = '2004M01' AS starts_2004,
+       max(TIME) >= '2026M10' AS has_recent_month,
+       count(*) FILTER (WHERE PART_COUNTRY = 'TOTAL' AND TRD_VAL IS NULL) = 0 AS totals_never_null
+FROM odd.statee.latest.trade_by_country_monthly;
+----
+true	true	true	true	true	true
+
+# 2025M12 is final: Estonia's trade with Germany and Finland in euros, with change and share.
+query TTTRRRR
+SELECT FLOW, PART_COUNTRY, TIME, TRD_VAL, TRD_VAL_PREV, TRD_VAL_SPREV, COUNTRY_SHARE
+FROM odd.statee.latest.trade_by_country_monthly
+WHERE PART_COUNTRY IN ('DE', 'FI') AND TIME = '2025M12'
+ORDER BY FLOW, PART_COUNTRY;
+----
+EXP	DE	2025M12	118857809.0	-3.08	20.82	7.68
+EXP	FI	2025M12	208045595.0	-8.41	-2.89	13.45
+IMP	DE	2025M12	199578352.0	-0.65	-3.66	11.22
+IMP	FI	2025M12	237438262.0	-5.6	11.44	13.35
+
+# Per-partner values add up to the TOTAL row within rounding.
+query I
+SELECT count(*) = 0
+FROM (
+    SELECT FLOW,
+           sum(TRD_VAL) FILTER (WHERE PART_COUNTRY <> 'TOTAL') AS partners,
+           any_value(TRD_VAL) FILTER (WHERE PART_COUNTRY = 'TOTAL') AS total
+    FROM odd.statee.latest.trade_by_country_monthly
+    WHERE TIME = '2025M12'
+    GROUP BY FLOW
+    HAVING abs(partners - total) > 247
+);
+----
+true
+
+# Balance facade: one BAL row per partner and month; TOTAL balance = exports - imports.
+query IIIR
+SELECT count(*) = 247 * count(DISTINCT TIME) AS one_row_per_partner_month,
+       count(DISTINCT FLOW) = 1 AS only_bal,
+       count(*) FILTER (WHERE PART_COUNTRY <> 'TOTAL' AND BAL_VAL_PREV IS NOT NULL) = 0 AS prev_total_only,
+       any_value(BAL_VAL) FILTER (WHERE PART_COUNTRY = 'TOTAL' AND TIME = '2025M12') AS total_2025m12
+FROM odd.statee.latest.trade_balance_by_country_monthly;
+----
+true	true	true	-231058813.0
+
+# CN chapter facade holds the three newest months for 98 chapters x 260 partners x 4 flows.
+query IIIII
+SELECT count(*) = 4 * 98 * 260 * 3 AS full_window,
+       count(DISTINCT TIME) = 3 AS three_months,
+       count(DISTINCT CN_PRODUCT) = 98 AS all_chapters,
+       count(DISTINCT FLOW) = 4 AS four_flows,
+       count(*) FILTER (WHERE "Commodity value, euros" IS NULL) = 0 AS no_nulls
+FROM odd.statee.latest.trade_by_cn_chapter_country_monthly;
+----
+true	true	true	true	true
+
+# Chapter exports add up to the VKK12 partner total within rounding (98 x 0.5).
+query I
+SELECT count(*) = 0
+FROM (
+    SELECT c.PART_COUNTRY,
+           sum(c."Commodity value, euros") AS by_chapter,
+           any_value(t.TRD_VAL) AS total
+    FROM odd.statee.latest.trade_by_cn_chapter_country_monthly AS c
+    JOIN odd.statee.latest.trade_by_country_monthly AS t
+      ON t.PART_COUNTRY = c.PART_COUNTRY AND t.TIME = c.TIME AND t.FLOW = 'EXP'
+    WHERE c.FLOW = 'EXP'
+      AND c.TIME = (SELECT max(TIME) FROM odd.statee.latest.trade_by_cn_chapter_country_monthly)
+      AND c.PART_COUNTRY IN ('TOTAL', 'FI', 'LV', 'SE', 'DE', 'LT')
+    GROUP BY c.PART_COUNTRY
+    HAVING abs(by_chapter - total) > 98 * 0.5
+);
+----
+true
