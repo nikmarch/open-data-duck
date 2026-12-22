@@ -1,0 +1,150 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: epa.frs.facilities
+name: EPA Facility Registry Service (FRS) state combined CSV download - master facility list and facility-to-program-system crosswalk (RCRAInfo, NPDES, ICIS, AIR, EIS, TRI, SDWA and state program ids) for Rhode Island, monthly ZIP of CSVs via community zipfs, public domain
+status: candidate
+source_type: other
+authority: U.S. Environmental Protection Agency (EPA), Office of Mission Support, Facility Registry Service (FRS), EPA's master registry of facilities and sites subject to environmental regulation
+license_url: https://edg.epa.gov/EPA_Data_License.html
+attribution: "U.S. EPA Facility Registry Service (FRS), state combined CSV download (state_combined_ri.zip), https://www.epa.gov/frs/epa-state-combined-csv-download-files, data as of <month>, accessed <date>. U.S. Government work, public domain (17 U.S.C. 105)."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: facilities
+  ref: odd.epa_frs.latest.facilities
+  rows_estimate: 21894
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "FRS facility file RI_FACILITY_FILE.CSV from state_combined_ri.zip (Rhode Island only). One row is one FRS facility or site (REGISTRY_ID, unique), the EPA master identity that links records across EPA and state program systems, with name, address, county, FIPS, ZIP, federal facility and tribal land fields, congressional district, census block, HUC, EPA region, linked program-system acronyms and NAD83 coordinates (21,894 rows, 34 text columns)."
+  columns_hint:
+    REGISTRY_ID: "12-digit FRS registry id as text (for example '110000312082'); unique per row and the join key to epa.echo.facilities."
+    PRIMARY_NAME: Facility name.
+    LOCATION_ADDRESS: Street address.
+    CITY_NAME: City.
+    COUNTY_NAME: County.
+    FIPS_CODE: "5-digit state+county FIPS code as text, for example '44001' Bristol County, RI."
+    STATE_CODE: "Two-letter state code, always 'RI' here."
+    POSTAL_CODE: "ZIP code as text with leading zeros, for example '02809'."
+    FEDERAL_FACILITY_CODE: Federal facility flag code; blank for non-federal sites.
+    FEDERAL_AGENCY_NAME: Owning federal agency for federal facilities.
+    EPA_REGION_CODE: "EPA region code ('01' for Rhode Island)."
+    SITE_TYPE_NAME: "Site type, for example 'STATIONARY'."
+    PGM_SYS_ACRNMS: "Comma-separated list of ACRONYM:program-id links for the facility, for example 'AIR:RI0000004400100033, NPDES:RIR50Y004, RCRAINFO:RID047982202, TRIS:02809DXNND386ME'."
+    LATITUDE83: "Latitude in NAD83 decimal degrees as text; TRY_CAST before arithmetic. 3,129 RI rows are blank."
+    LONGITUDE83: "Longitude in NAD83 decimal degrees as text; TRY_CAST before arithmetic."
+    FRS_FACILITY_DETAIL_REPORT_URL: Link to the FRS facility detail report.
+  ask_for:
+  - city, county or ZIP code
+  - program system acronym (PGM_SYS_ACRNMS LIKE '%NPDES%' for example)
+  - whether to include only federal facilities
+  - "another state: this facade is Rhode Island only, other states need a direct read of state_combined_<st>.zip"
+  warnings:
+  - "Rhode Island only. FRS publishes one ZIP per state or territory at https://ordsext.epa.gov/FLA/www3/state_files/state_combined_<st>.zip; this facade pins the small RI file (6.2 MB). Large states are slow under zipfs (California, 248 MB, took about 85 s to count) and the 1.37 GB national_combined.zip should never be scanned through zipfs."
+  - "Run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement). ordsext.epa.gov serves the same file from origins with different ETags, so ranged zipfs reads fail intermittently with 'ETag ... changed after it was opened' without it."
+  - "All columns are text (all_varchar) because registry ids, FIPS and ZIP codes carry leading zeros; TRY_CAST LATITUDE83 and LONGITUDE83 before arithmetic, and expect many blank coordinates."
+  - "RI-PLOVER (a Rhode Island state program system) is linked to 10,800 of the 21,894 RI facilities, and many rows have no federal program link at all; filter PGM_SYS_ACRNMS for federal program systems such as NPDES, RCRAINFO, AIR or TRIS when you want EPA-regulated facilities."
+  - "EPA reloads the file monthly in place with no archive, so row counts drift; cite the data-as-of month."
+  - "Overlap: prefer epa.echo.facilities for compliance and enforcement summaries; use FRS for the master facility list and for which program records belong to one site."
+  validations:
+  - id: odd.epa_frs.latest.facilities
+    description: Compare the identity and location of two long-registered Bristol, RI facilities through direct httpfs plus zipfs read_csv with force_download and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SET force_download = true;
+      SELECT REGISTRY_ID, PRIMARY_NAME, CITY_NAME, STATE_CODE, POSTAL_CODE, LATITUDE83, LONGITUDE83
+      FROM read_csv('zip://https://ordsext.epa.gov/FLA/www3/state_files/state_combined_ri.zip/RI_FACILITY_FILE.CSV', header = true, all_varchar = true)
+      WHERE REGISTRY_ID IN ('110000312082', '110000312091')
+      ORDER BY REGISTRY_ID
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT REGISTRY_ID, PRIMARY_NAME, CITY_NAME, STATE_CODE, POSTAL_CODE, LATITUDE83, LONGITUDE83
+      FROM odd.epa_frs.latest.facilities
+      WHERE REGISTRY_ID IN ('110000312082', '110000312091')
+      ORDER BY REGISTRY_ID
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - REGISTRY_ID
+    limit: 5
+- id: facility_programs
+  ref: odd.epa_frs.latest.facility_programs
+  rows_estimate: 28817
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "FRS program file RI_PROGRAM_FILE.CSV from state_combined_ri.zip (Rhode Island only). One row is one link between an FRS facility (REGISTRY_ID) and one EPA or state program-system record (PGM_SYS_ACRNM + PGM_SYS_ID, for example a RCRAInfo handler id, NPDES permit, ICIS id, AIR or EIS id), with the program's own name and address, standardized address, HUC-8/HUC-12 and last-reported date (28,817 rows, 55 text columns)."
+  columns_hint:
+    PGM_SYS_ACRNM: "Program system acronym; most common in RI are 'RI-PLOVER', 'RCRAINFO', 'ICIS', 'NPDES', 'EIS', 'AIR', 'AIRS/AFS', 'SFDW', 'BR', 'TRIS', 'OSHA-OIS', 'ACRES', 'SEMS'."
+    PGM_SYS_ID: "Program-native id as text (RCRA handler id, NPDES permit number, TRI facility id, ...)."
+    REGISTRY_ID: "12-digit FRS registry id as text; joins facilities.REGISTRY_ID."
+    PRIMARY_NAME: Facility name as recorded in the program system (may differ from the FRS name).
+    CITY_NAME: City.
+    POSTAL_CODE: ZIP code as text.
+    HUC_CODE_8: 8-digit hydrologic unit code.
+    HUC_CODE_12: 12-digit hydrologic unit code.
+    LAST_REPORTED_DATE: "Date the program system last reported the record, as text in DD-MON-YY form (for example '06-OCT-26'); NULL for some programs. Parse with strptime(LAST_REPORTED_DATE, '%d-%b-%y')."
+  ask_for:
+  - registry id or program-native id
+  - program system acronym
+  - "another state: this facade is Rhode Island only"
+  warnings:
+  - "Rhode Island only; other states live in state_combined_<st>.zip under https://ordsext.epa.gov/FLA/www3/state_files/."
+  - "Run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement); ordsext.epa.gov flips ETags between origins and zipfs reads fail intermittently without it."
+  - "One facility has many rows, one per program record. This is the crosswalk that joins epa.echo.facilities, epa.ghgrp, TRI and SDWA records on REGISTRY_ID or PGM_SYS_ID."
+  - "All columns are text (all_varchar); ids and codes keep leading zeros."
+  - "EPA reloads the file monthly in place, so program links can be added or retired between reads; cite the data-as-of month."
+  - "The ZIP also holds a CONTACT_FILE with named individuals; ODD intentionally does not expose it."
+  validations:
+  - id: odd.epa_frs.latest.facility_programs
+    description: Compare the RCRAInfo, NPDES and AIRS/AFS program links of one Bristol, RI facility (Saint-Gobain Performance Plastics, REGISTRY_ID 110000312082) through direct httpfs plus zipfs read_csv with force_download and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SET force_download = true;
+      SELECT PGM_SYS_ACRNM, PGM_SYS_ID, REGISTRY_ID, PRIMARY_NAME
+      FROM read_csv('zip://https://ordsext.epa.gov/FLA/www3/state_files/state_combined_ri.zip/RI_PROGRAM_FILE.CSV', header = true, all_varchar = true)
+      WHERE REGISTRY_ID = '110000312082' AND PGM_SYS_ACRNM IN ('AIRS/AFS', 'NPDES', 'RCRAINFO')
+      ORDER BY PGM_SYS_ACRNM, PGM_SYS_ID
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT PGM_SYS_ACRNM, PGM_SYS_ID, REGISTRY_ID, PRIMARY_NAME
+      FROM odd.epa_frs.latest.facility_programs
+      WHERE REGISTRY_ID = '110000312082' AND PGM_SYS_ACRNM IN ('AIRS/AFS', 'NPDES', 'RCRAINFO')
+      ORDER BY PGM_SYS_ACRNM, PGM_SYS_ID
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - PGM_SYS_ACRNM
+    - PGM_SYS_ID
+    limit: 10
+release:
+  latest:
+    method: static-monthly-regenerated-zip
+    url: https://www.epa.gov/frs/epa-state-combined-csv-download-files
+discovery:
+  namespace: odd.epa_frs.latest
+  discover_sql: |
+    SELECT 'facilities' AS name,
+           'read_csv' AS reader,
+           'zip://https://ordsext.epa.gov/FLA/www3/state_files/state_combined_ri.zip/RI_FACILITY_FILE.CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options
+    UNION ALL
+    SELECT 'facility_programs',
+           'read_csv',
+           'zip://https://ordsext.epa.gov/FLA/www3/state_files/state_combined_ri.zip/RI_PROGRAM_FILE.CSV',
+           NULL,
+           '{"header":true,"all_varchar":true}';
