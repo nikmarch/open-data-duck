@@ -1,0 +1,140 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: dst.statbank.housing
+name: Statistics Denmark StatBank property sales — quarterly price index for one-family houses, weekend cottages and owner-occupied flats (2022 = 100, q/q and y/y %) by province 1992-present (EJ56) plus ordinary free-trade sales counts, average prices and purchase-sum ratios by province x 29 property categories 1992-present (EJEN77) (StatBank API v1 BULK CSV)
+status: candidate
+source_type: other
+authority: Statistics Denmark (Danmarks Statistik) — StatBank Denmark API v1, real-property sales statistics (Ejendomssalg) compiled from the land registry (tinglysning) and the property valuation and building registers (ESR/BBR); the national source of Denmark's Eurostat house price index
+license_url: https://www.dst.dk/en/presse/kildeangivelse
+attribution: 'Source: Statistics Denmark – StatBank.dk/EJ56 and StatBank.dk/EJEN77 (free reuse with source reference, equivalent to CC BY 4.0)'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: property_price_index_quarterly
+  ref: odd.dst_statbank.latest.property_price_index_quarterly
+  rows_estimate: 21114
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Price index for sales of real property from StatBank table EJ56, read as one full-table BULK CSV call (21,114 rows, about 1 MB, 1-5 s). One row is one quarter (1992K1 onwards, 2026K2 in the 2026-11-30 release) x one area (000 All Denmark, five regions 081-085, eleven provinces 01-11) x one property category (0111 one-family houses, 0801 weekend cottages, 2103 owner-occupied flats) x one unit (100 index with 2022 = 100, 210 percentage change on the previous quarter, 310 percentage change on the same quarter a year earlier). Upstream Danish column names are renamed, codes are pinned VARCHAR, the value is read as DOUBLE and the '..' not-available placeholder becomes NULL (1,818 of 21,114 cells).
+  columns_hint:
+    area: "Area code as VARCHAR (keep leading zeros, upstream OMRÅDE): 000 = All Denmark; regions 081 Nordjylland, 082 Midtjylland, 083 Syddanmark, 084 Hovedstaden, 085 Sjælland; provinces 01 Byen København, 02 Københavns omegn, 03 Nordsjælland, 04 Bornholm, 05 Østsjælland, 06 Vest- og Sydsjælland, 07 Fyn, 08 Sydjylland, 09 Østjylland, 10 Vestjylland, 11 Nordjylland. Labels at https://api.statbank.dk/v1/tableinfo/EJ56?lang=en&format=JSON."
+    property_category: "Property category code as VARCHAR (upstream EJENDOMSKATE): 0111 = one-family houses, 0801 = weekend cottages, 2103 = owner-occupied flats total."
+    unit: "Unit code as VARCHAR (upstream TAL): '100' = index with the 2022 quarterly average = 100, '210' = percentage change compared to the previous quarter, '310' = percentage change compared to the same quarter the year before."
+    quarter: "Quarter as VARCHAR in YYYYKq form (upstream TID), for example '2026K2'; sorts correctly as text, 138 quarters from 1992K1."
+    value: "Index level or percentage change as DOUBLE (upstream INDHOLD, one decimal). NULL where Statistics Denmark publishes '..' (too few sales, for example weekend cottages in province 01 Byen København)."
+  ask_for:
+  - area (All Denmark 000, a region 081-085 or a province 01-11)
+  - property category (one-family houses, weekend cottages or owner-occupied flats)
+  - unit (index level, quarter-on-quarter change or year-on-year change)
+  - quarter range (1992K1 to the latest published quarter)
+  warnings:
+  - "Always pin unit to one code: '100' index levels, '210' q/q % and '310' y/y % are three measures of the same series and must not be mixed or summed. Never sum or average across areas or property categories; All Denmark and the regions are published rows, not sums of provinces."
+  - "The index base is 2022 = 100 (the four 2022 quarters average 100.0 for each series). The most recent four quarters are preliminary and are revised when the next quarter is published (quarterly, about two months after quarter end); the whole CSV is republished in place, so results for recent quarters can change between runs."
+  - "1,818 of 21,114 cells are NULL ('..' upstream): three series are not published at all (weekend cottages in Byen København 01 and Københavns omegn 02, owner-occupied flats on Bornholm 04), Bornholm houses and cottages start later, and every series lacks the q/q change for 1992K1 and the y/y change for the four 1992 quarters. Filter value IS NOT NULL before computing changes."
+  - "Column names are English aliases: the facade renames OMRÅDE to area, EJENDOMSKATE to property_category, TAL to unit, TID to quarter and INDHOLD to value, with an explicit columns schema (codes VARCHAR, INDHOLD DOUBLE) and nullstr = '..' because the CSV sniffer cannot type a column that mixes '..' with decimals and a TRY_CAST over all_varchar is pushed into the reader and fails."
+  - "The facade reads the whole table (about 1 MB) on every query; for a small slice read the StatBank BULK endpoint directly with explicit codes (OMR%C3%85DE=000%2C01&EJENDOMSKATE=0111&TAL=100&Tid=2026K1%2C2026K2). URL wildcards must stay percent-encoded (%2A) and the Å in OMRÅDE URL-encoded (OMR%C3%85DE): a literal * makes DuckDB treat the HTTP URL as a glob and fail."
+  - "Overlap: no other ODD source has Danish house prices; eurostat.dissemination-api can reach the national Denmark HPI (prc_hpi_q) only as raw JSON-stat. This table is the only source with Danish provinces and the house / flat / weekend-cottage split. Neighbouring national housing sources are ssb.statbank.housing (Norway dwelling_price_index_quarterly), scb.statbank (Sweden sold_one_two_dwelling_buildings) and hmlr.ukhpi (UK)."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0, httpfs, release 2026-11-30): 21,114 rows, 17 areas, 3 categories, 3 units, quarter 1992K1-2026K2, 1,818 NULL values; All Denmark index 2026K2 one-family houses 115.3, weekend cottages 117.0, owner-occupied flats 128.6; Byen København (01) houses 121.7, flats 141.5."
+  validations:
+  - id: odd.dst_statbank.latest.property_price_index_quarterly
+    description: Compare the 2026K1 and 2026K2 price index levels (unit 100) for All Denmark and Byen København through direct httpfs read_csv on the StatBank EJ56 BULK endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT area, property_category, unit, quarter, value
+      FROM (SELECT "OMRÅDE" AS area, EJENDOMSKATE AS property_category, TAL AS unit, TID AS quarter, INDHOLD AS value FROM read_csv('https://api.statbank.dk/v1/data/EJ56/BULK?lang=en&valuePresentation=Code&OMR%C3%85DE=%2A&EJENDOMSKATE=%2A&TAL=%2A&Tid=%2A', delim = ';', header = true, columns = {'OMRÅDE': 'VARCHAR', 'EJENDOMSKATE': 'VARCHAR', 'TAL': 'VARCHAR', 'TID': 'VARCHAR', 'INDHOLD': 'DOUBLE'}, nullstr = '..'))
+      WHERE quarter IN ('2026K1', '2026K2') AND unit = '100' AND area IN ('000', '01')
+      ORDER BY area, property_category, quarter
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area, property_category, unit, quarter, value
+      FROM odd.dst_statbank.latest.property_price_index_quarterly
+      WHERE quarter IN ('2026K1', '2026K2') AND unit = '100' AND area IN ('000', '01')
+      ORDER BY area, property_category, quarter
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - area
+    - property_category
+    - quarter
+    limit: 12
+- id: property_sales_quarterly
+  ref: odd.dst_statbank.latest.property_sales_quarterly
+  rows_estimate: 340170
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Sales of real property in ordinary free trade from StatBank table EJEN77, read as one BULK CSV call pinned to transfer type 1 (340,170 rows, about 9 MB, 7-25 s). One row is one quarter (1992K1 onwards, 2026K2 in the 2026-11-30 release) x one area (000 All Denmark, five regions 081-085, eleven provinces 01-11) x one of 29 property categories (one-family houses, 2-3 and 4+ flat buildings, residential-and-business, business, industrial, agricultural by hectare band, weekend cottages, building sites, owner-occupied flats, other built-up, total sale) x one key figure (1 estimated number of sales, 2 sales in the price calculation, 3 average price per property in DKK thousand, 4 purchase sum per hectare or m2, 5 purchase sum in percent of taxable value) x transfer type (always '1' ordinary free trade in this facade). Upstream Danish column names are renamed, codes are pinned VARCHAR, the value is read as DOUBLE and the '..' placeholder becomes NULL (152,898 of 340,170 cells).
+  columns_hint:
+    area: "Area code as VARCHAR (keep leading zeros, upstream OMRÅDE): 000 = All Denmark; regions 081 Nordjylland, 082 Midtjylland, 083 Syddanmark, 084 Hovedstaden, 085 Sjælland; provinces 01 Byen København ... 11 Nordjylland (same 17 codes as property_price_index_quarterly). Labels at https://api.statbank.dk/v1/tableinfo/EJEN77?lang=en&format=JSON."
+    property_category: "Property category code as VARCHAR (upstream EJENDOMSKATE), hierarchical: 9999 total sale; 0111 one-family houses; 0129 residential 2-3 flats (= 0121 + 0131); 0149 residential 4+ flats (= 0141 + 0191); 0201 residential and business; 0301 business; 0401 industrial and warehouses; 0509 agricultural total (bands 0500-0508); 0801 weekend cottages; 0903 building sites total (= 0901 + 0902); 2103 owner-occupied flats total (= 2101 not free + 2102 free); 9901 other built-up."
+    key_figure: "Key figure code as VARCHAR (upstream BNØGLE): '1' = estimated number of sales, '2' = number of sales entering the price calculation, '3' = average price per property in DKK thousand, '4' = purchase sum per hectare (agricultural) or per m2 (building sites), '5' = purchase sum in percent of the public taxable value."
+    transfer_type: "Type of transfer as VARCHAR (upstream OVERDRAG); the facade is pinned to '1' = ordinary free trade. Intra-family sales ('2') and other sales ('3') are only available by reading the BULK endpoint directly with OVERDRAG=2 or OVERDRAG=3."
+    quarter: "Quarter as VARCHAR in YYYYKq form (upstream TID), for example '2026K2'; sorts correctly as text, 138 quarters from 1992K1."
+    value: "Key-figure value as DOUBLE (upstream INDHOLD, whole numbers): a count for key figures 1 and 2, DKK thousand for 3, DKK per hectare or m2 for 4, percent for 5. NULL where Statistics Denmark publishes '..' (too few sales or not applicable, 45 percent of cells)."
+  ask_for:
+  - area (All Denmark 000, a region 081-085 or a province 01-11)
+  - property category code (0111 houses, 2103 flats, 0801 cottages, 0509 agricultural, 0301 business, 9999 total ...)
+  - key figure (number of sales, average price in DKK thousand, price per hectare or m2, or purchase sum as percent of taxable value)
+  - quarter range (1992K1 to the latest published quarter)
+  - whether intra-family or other sales are needed (not in this facade; read the BULK URL with OVERDRAG=2 or 3)
+  warnings:
+  - "Never sum or average across key_figure: '1' and '2' are counts, '3' is DKK thousand, '4' is DKK per hectare or m2 and '5' is a percent. Always filter to one key figure, and remember average price is in DKK thousand (2026K2 All Denmark one-family houses 3,209 = 3.209 million DKK)."
+  - "property_category is hierarchical (9999 total sale, 0509 agricultural total over the hectare bands 0500-0508, 2103 flats total over 2101 and 2102, 0129 and 0149 over their flat-count bands, 0903 over 0901 and 0902), and area mixes All Denmark, regions and provinces: filter to one level or summing double counts."
+  - "This facade is the ordinary free trade slice (OVERDRAG=1, 340,170 rows). The full EJEN77 cube with intra-family and other sales is 1,020,510 rows and takes about 26 s; read it directly from the BULK endpoint with OVERDRAG=%2A or 2%2C3 if you need those transfer types (2026K2 All Denmark one-family houses: 15,273 ordinary, 1,391 intra-family, 448 other sales)."
+  - "45 percent of cells are NULL ('..' upstream): key figure 4 (price per hectare or m2) is only published for agricultural properties and building sites (56,916 of 68,034 cells NULL), and thin categories such as building sites and flats-not-free are mostly NULL in provinces. Filter value IS NOT NULL before computing changes."
+  - "Data break between 2022K1 and 2022K2 (change of data source) affecting key figure 1 estimated number of sales, especially agricultural properties (All Denmark 0509 sales 952 in 2022K1 versus 654 in 2022K2). The most recent quarters are preliminary and revised in place; the whole CSV is republished quarterly about two months after quarter end."
+  - "Column names are English aliases: the facade renames OMRÅDE to area, EJENDOMSKATE to property_category, BNØGLE to key_figure, OVERDRAG to transfer_type, TID to quarter and INDHOLD to value, with an explicit columns schema (codes VARCHAR, INDHOLD DOUBLE) and nullstr = '..' for the not-available placeholders."
+  - "The facade reads about 9 MB on every query (7-25 s); materialize it with CREATE TABLE AS when running many queries, or read the StatBank BULK endpoint directly with explicit codes for a small slice in about 1 s (OMR%C3%85DE=000%2C01&EJENDOMSKATE=0111%2C2103&BN%C3%98GLE=1%2C3&OVERDRAG=1&Tid=2026K1%2C2026K2). URL wildcards must stay percent-encoded (%2A) and Å/Ø URL-encoded (OMR%C3%85DE, BN%C3%98GLE): a literal * makes DuckDB treat the HTTP URL as a glob and fail."
+  - "Overlap: property_price_index_quarterly in this source is the hedonic price index for the same market; this table gives sales counts and average prices, including business, industrial and agricultural property that the index does not cover. No other ODD source has Danish property transactions."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0, httpfs, release 2026-11-30): 340,170 rows, 17 areas, 29 categories, 5 key figures, quarter 1992K1-2026K2, 152,898 NULL values; All Denmark 2026K2 ordinary free trade one-family houses 15,273 sales at an average 3,209 (DKK thousand), owner-occupied flats 5,030 sales at 4,061, total sale 28,405 at 3,332; purchase sum in percent of taxable value for houses 1,987."
+  validations:
+  - id: odd.dst_statbank.latest.property_sales_quarterly
+    description: Compare the 2026K1 and 2026K2 All Denmark ordinary free trade estimated number of sales and average price for one-family houses and owner-occupied flats through direct httpfs read_csv on the StatBank EJEN77 BULK endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT area, property_category, key_figure, transfer_type, quarter, value
+      FROM (SELECT "OMRÅDE" AS area, EJENDOMSKATE AS property_category, "BNØGLE" AS key_figure, OVERDRAG AS transfer_type, TID AS quarter, INDHOLD AS value FROM read_csv('https://api.statbank.dk/v1/data/EJEN77/BULK?lang=en&valuePresentation=Code&OMR%C3%85DE=%2A&EJENDOMSKATE=%2A&BN%C3%98GLE=%2A&OVERDRAG=1&Tid=%2A', delim = ';', header = true, columns = {'OMRÅDE': 'VARCHAR', 'EJENDOMSKATE': 'VARCHAR', 'BNØGLE': 'VARCHAR', 'OVERDRAG': 'VARCHAR', 'TID': 'VARCHAR', 'INDHOLD': 'DOUBLE'}, nullstr = '..'))
+      WHERE area = '000' AND property_category IN ('0111', '2103') AND key_figure IN ('1', '3') AND quarter IN ('2026K1', '2026K2')
+      ORDER BY property_category, key_figure, quarter
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area, property_category, key_figure, transfer_type, quarter, value
+      FROM odd.dst_statbank.latest.property_sales_quarterly
+      WHERE area = '000' AND property_category IN ('0111', '2103') AND key_figure IN ('1', '3') AND quarter IN ('2026K1', '2026K2')
+      ORDER BY property_category, key_figure, quarter
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - property_category
+    - key_figure
+    - quarter
+    limit: 8
+release:
+  latest:
+    method: static-statbank-api-bulk-csv
+    url: https://api.statbank.dk/v1/data/EJ56/BULK?lang=en&valuePresentation=Code&OMR%C3%85DE=%2A&EJENDOMSKATE=%2A&TAL=%2A&Tid=%2A
+discovery:
+  namespace: odd.dst_statbank.latest
+  # StatBank BULK CSVs are semicolon-delimited with '..' for not-available
+  # cells, so both tables use the source-controlled SQL reader: pin every code
+  # column VARCHAR and INDHOLD DOUBLE with nullstr = '..', and rename the
+  # Danish headers to English (TRY_CAST over all_varchar does not survive
+  # DuckDB's cast pushdown into the CSV reader). EJEN77 is pinned to OVERDRAG=1 (ordinary free trade) to keep
+  # the facade read at ~9 MB instead of the 1 M-row full cube. Native source
+  # SQL validation rejects any semicolon, hence delim = chr(59).
+  discover_sql: |
+    SELECT 'property_price_index_quarterly' AS name,
+           'sql' AS reader,
+           'SELECT "OMRÅDE" AS area, EJENDOMSKATE AS property_category, TAL AS unit, TID AS quarter, INDHOLD AS value FROM read_csv(''https://api.statbank.dk/v1/data/EJ56/BULK?lang=en&valuePresentation=Code&OMR%C3%85DE=%2A&EJENDOMSKATE=%2A&TAL=%2A&Tid=%2A'', delim = chr(59), header = true, columns = {''OMRÅDE'': ''VARCHAR'', ''EJENDOMSKATE'': ''VARCHAR'', ''TAL'': ''VARCHAR'', ''TID'': ''VARCHAR'', ''INDHOLD'': ''DOUBLE''}, nullstr = ''..'')' AS path
+    UNION ALL
+    SELECT 'property_sales_quarterly',
+           'sql',
+           'SELECT "OMRÅDE" AS area, EJENDOMSKATE AS property_category, "BNØGLE" AS key_figure, OVERDRAG AS transfer_type, TID AS quarter, INDHOLD AS value FROM read_csv(''https://api.statbank.dk/v1/data/EJEN77/BULK?lang=en&valuePresentation=Code&OMR%C3%85DE=%2A&EJENDOMSKATE=%2A&BN%C3%98GLE=%2A&OVERDRAG=1&Tid=%2A'', delim = chr(59), header = true, columns = {''OMRÅDE'': ''VARCHAR'', ''EJENDOMSKATE'': ''VARCHAR'', ''BNØGLE'': ''VARCHAR'', ''OVERDRAG'': ''VARCHAR'', ''TID'': ''VARCHAR'', ''INDHOLD'': ''DOUBLE''}, nullstr = ''..'')';
