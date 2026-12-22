@@ -100,8 +100,12 @@ def test_hagstofa_trade_discovery_rows_are_bounded_pxweb_v1_posts() -> None:
         assert layer is None
 
         options = json.loads(reader_options)
+        # The replacement scan passes reader_options["query"] verbatim as the
+        # wrapper's second argument, so it must be the whole PxWeb POST body.
         assert list(options) == ["query"]
-        query = options["query"]
+        body = options["query"]
+        assert list(body) == ["query"]
+        query = body["query"]
         assert [item["code"] for item in query] == dimensions
         # Eliminated dimensions must be listed explicitly or PxWeb returns totals.
         assert "Country" in [item["code"] for item in query]
