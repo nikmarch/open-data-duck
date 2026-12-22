@@ -1,0 +1,173 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: abs.data-api.erp
+name: Australian Bureau of Statistics Data API quarterly Estimated Resident Population (ERP_Q dataflow) by state/territory, sex and single year of age, 1981-Q3 to present
+status: candidate
+source_type: other
+authority: Australian Bureau of Statistics (ABS), Australian Government
+license_url: https://www.abs.gov.au/website-privacy-copyright-and-disclaimer
+attribution: 'Source: Australian Bureau of Statistics, National, state and territory population (ABS Data API, dataflow ERP_Q 1.0.0), used under CC BY 4.0; cite the series key and the access date.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: erp_quarterly_state
+  ref: odd.abs.latest.erp_quarterly_state
+  rows_estimate: 1620
+  rows_as_of: '2026-12-22'
+  rows_basis: sample
+  description: ABS Data API (SDMX-REST) ERP_Q dataflow CSV with code and label columns for the headline population level. One row is the Estimated Resident Population (persons, all ages, measure 1) of one region (AUS plus the 8 states and territories) for one quarter, from 1981-Q3 to the latest published quarter (2026-Q2 on 2026-12-22, 180 quarters x 9 regions = 1,620 rows). Series key 1.3.TOT..Q.
+  columns_hint:
+    STRUCTURE: SDMX structure type; always DATAFLOW.
+    STRUCTURE_ID: SDMX dataflow reference including the pinned structure version, ABS:ERP_Q(1.0.0).
+    STRUCTURE_NAME: Dataflow title, Quarterly Population Estimates (ERP), by State/Territory, Sex and Age.
+    ACTION: SDMX action code; always I (information) for a data query.
+    MEASURE: Measure code typed BIGINT; always 1 = Estimated Resident Population in this facade (2 = change over previous year and 3 = percentage change live in erp_quarterly_by_age_sex).
+    Measure_1: Measure label, Estimated Resident Population (DuckDB renames the duplicate Measure label column).
+    SEX: Sex code typed BIGINT; always 3 = Persons in this facade.
+    Sex_1: Sex label, Persons.
+    AGE: Age code typed VARCHAR; always TOT = all ages in this facade.
+    Age_1: Age label, All ages.
+    REGION: Region code typed VARCHAR; AUS = Australia, 1 = New South Wales, 2 = Victoria, 3 = Queensland, 4 = South Australia, 5 = Western Australia, 6 = Tasmania, 7 = Northern Territory, 8 = Australian Capital Territory. Sorts as text, so 1..8 then AUS.
+    Region_1: Region label such as New South Wales or Australia.
+    FREQ: Frequency code; Q = quarterly.
+    Frequency: Frequency label, Quarterly.
+    TIME_PERIOD: Quarter label YYYY-Qn such as 2025-Q4 (Q4 = quarter ending 31 December); sorts chronologically as text.
+    Time Period: Quarter label repeated; quote it because it contains a space.
+    OBS_VALUE: Estimated Resident Population in persons typed BIGINT (not thousands).
+    Observation Value: Observation value repeated as text; quote it because it contains a space.
+    UNIT_MEASURE: SDMX unit code; PSNS = persons.
+    Unit of Measure: Unit label, Persons; quote it because it contains spaces.
+    OBS_STATUS: Observation status code; NULL for published values, q = not available.
+    Observation Status: Observation status label; quote it because it contains a space.
+    OBS_COMMENT: Observation comment; NULL in the smoke sample.
+    Observation Comment: Observation comment label; quote it because it contains a space.
+  ask_for:
+  - region (Australia or a state/territory code 1-8)
+  - quarter range on TIME_PERIOD (history starts 1981-Q3)
+  - whether the answer needs the level (this facade) or the annual change / percentage change (erp_quarterly_by_age_sex, measures 2 and 3)
+  warnings:
+  - AUS is the national total of the 8 states and territories (plus a small other-territories residual); do not add the AUS row to the state rows.
+  - ERP is revised after each quarter (preliminary, then revised, then final after each five-yearly Census rebase), so exact past values can change between reads; pin TIME_PERIOD and cite the access date.
+  - The facade is the fixed series key 1.3.TOT..Q (measure 1 ERP level, persons, all ages, all regions, all quarters); other sexes, ages or measures need erp_quarterly_by_age_sex or a keyed direct read such as ABS,ERP_Q,1.0.0/<MEASURE>.<SEX>.<AGE>.<REGION>.Q.
+  - OBS_VALUE is in persons (UNIT_MEASURE PSNS), not thousands; the ABS labour-force facade in the same namespace reports thousands.
+  - The dataflow structure version is pinned in the URL (ABS,ERP_Q,1.0.0); an HTTP 404 means ABS republished the structure, so check https://data.api.abs.gov.au/rest/dataflow/ABS/ERP_Q for the current version.
+  - Label columns such as "Time Period", "Observation Value" and "Unit of Measure" contain spaces; quote them in SQL.
+  - The API answers HEAD with HTTP 405; DuckDB httpfs falls back to GET and reads the CSV, as for the other ABS sources.
+  - New quarters append to the sample as ABS publishes them (quarterly, about six months after the reference quarter), so row counts grow by 9 per quarter.
+  - 'Smoke sample: 24 columns, 1,620 rows for 1981-Q3 .. 2026-Q2 over 9 regions; 2025-Q4 Australia 27,788,088 persons, New South Wales 8,632,594, Victoria 7,115,324, Queensland 5,713,836.'
+  - Shares the odd.abs.latest namespace with abs.data-api.cpi, abs.data-api.labour-force, abs.data-api.merch and abs.data-api.agriculture; this is the population dataflow, not prices, labour, trade or agriculture.
+  validations:
+  - id: odd.abs.latest.erp_quarterly_state
+    description: Compare the 2025-Q3 and 2025-Q4 Estimated Resident Population of Australia, New South Wales, Victoria and Queensland through a keyed direct httpfs read_csv_auto request and the ODD facade filtered to the same regions and quarters.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT TIME_PERIOD, REGION, OBS_VALUE
+      FROM read_csv_auto('https://data.api.abs.gov.au/rest/data/ABS,ERP_Q,1.0.0/1.3.TOT.AUS+1+2+3.Q?startPeriod=2025-Q3&endPeriod=2025-Q4&format=csvfilewithlabels', header = true)
+      ORDER BY TIME_PERIOD, REGION
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT TIME_PERIOD, REGION, OBS_VALUE
+      FROM odd.abs.latest.erp_quarterly_state
+      WHERE TIME_PERIOD IN ('2025-Q3', '2025-Q4') AND REGION IN ('AUS', '1', '2', '3')
+      ORDER BY TIME_PERIOD, REGION
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - TIME_PERIOD
+    - REGION
+    limit: 8
+- id: erp_quarterly_by_age_sex
+  ref: odd.abs.latest.erp_quarterly_by_age_sex
+  rows_estimate: 58320
+  rows_as_of: '2026-12-22'
+  rows_basis: sample
+  description: ABS Data API (SDMX-REST) ERP_Q dataflow CSV with code and label columns, full cube bounded to quarters from 2025-Q1. One row is one quarter x region (AUS plus 8 states and territories) x sex (1 Males, 2 Females, 3 Persons) x age (single years 0-99, 100 = 100 and over, 5-year groups A04..A80, 8599 = 85 and over, TOT = all ages; 120 codes) x measure (1 ERP level in persons, 2 change over previous year in persons, 3 percentage change over previous year). One quarter is 3 x 3 x 120 x 9 = 9,720 rows (58,320 rows for 2025-Q1 .. 2026-Q2 on 2026-12-22).
+  columns_hint:
+    STRUCTURE: SDMX structure type; always DATAFLOW.
+    STRUCTURE_ID: SDMX dataflow reference including the pinned structure version, ABS:ERP_Q(1.0.0).
+    STRUCTURE_NAME: Dataflow title, Quarterly Population Estimates (ERP), by State/Territory, Sex and Age.
+    ACTION: SDMX action code; always I (information) for a data query.
+    MEASURE: Measure code typed BIGINT; 1 = Estimated Resident Population (persons), 2 = ERP Change Over Previous Year (persons), 3 = ERP Percentage Change Over Previous Year (percent). Always filter to one measure.
+    Measure_1: Measure label such as Estimated Resident Population.
+    SEX: Sex code typed BIGINT; 1 = Males, 2 = Females, 3 = Persons. Persons is the sum of Males and Females, so filter to one sex before summing.
+    Sex_1: Sex label such as Males.
+    AGE: Age code typed VARCHAR; 0 .. 99 = single year of age, 100 = 100 years and over, A04 = 0-4, A59 = 5-9, A10 = 10-14 .. A80 = 80-84, 8599 = 85 and over, TOT = all ages. Single years, 5-year groups and TOT each sum to the same total, so never sum across all codes.
+    Age_1: Age label such as 0, 100, 0-4, 85 and over or All ages.
+    REGION: Region code typed VARCHAR; AUS = Australia, 1 = New South Wales, 2 = Victoria, 3 = Queensland, 4 = South Australia, 5 = Western Australia, 6 = Tasmania, 7 = Northern Territory, 8 = Australian Capital Territory.
+    Region_1: Region label such as Victoria.
+    FREQ: Frequency code; Q = quarterly.
+    Frequency: Frequency label, Quarterly.
+    TIME_PERIOD: Quarter label YYYY-Qn such as 2025-Q4; the facade starts at 2025-Q1 and sorts chronologically as text.
+    Time Period: Quarter label repeated; quote it because it contains a space.
+    OBS_VALUE: Observation value typed DOUBLE because measure 3 is a percentage; persons for measures 1 and 2 (cast to BIGINT for counts), percent for measure 3.
+    UNIT_MEASURE: SDMX unit code; PSNS = persons (measures 1 and 2), PCT = percent (measure 3).
+    Unit of Measure: Unit label (Persons or Percent); quote it because it contains spaces.
+    Observation Value: Observation value repeated as text; quote it because it contains a space.
+    OBS_STATUS: Observation status code; NULL for published values, q = not available (one row in the smoke sample, a percentage-change cell for Northern Territory males aged 99 in 2026-Q2, whose OBS_VALUE is NULL).
+    Observation Status: Observation status label; quote it because it contains a space.
+    OBS_COMMENT: Observation comment; NULL in the smoke sample.
+    Observation Comment: Observation comment label; quote it because it contains a space.
+  ask_for:
+  - measure (1 level, 2 change over previous year, 3 percentage change over previous year); pick exactly one
+  - sex (1 males, 2 females, 3 persons)
+  - age selection (single years 0-100, 5-year groups A04..A80 plus 8599, or TOT); pick one scheme
+  - region (Australia or a state/territory code 1-8)
+  - quarter(s) on TIME_PERIOD (this facade starts at 2025-Q1; earlier quarters need a keyed direct read with startPeriod / endPeriod)
+  warnings:
+  - Always filter to one MEASURE; mixing the level (1), the annual change (2) and the percentage change (3) yields nonsense.
+  - AGE holds three overlapping schemes (single years 0-100, 5-year groups A04..A80 plus 8599, and TOT); summing every AGE row double counts (smoke 2025-Q4 Australia persons, measure 1, all non-TOT rows = 55,576,176 = 2 x 27,788,088). Sum single years (AGE NOT LIKE 'A%' AND AGE NOT IN ('TOT', '8599')) or the 5-year groups, or just read TOT.
+  - SEX 3 Persons already equals Males plus Females, and AUS already equals the states and territories; filter to one sex and do not add AUS to the state rows.
+  - OBS_VALUE is DOUBLE in this facade (the percentage measure forces it); cast to BIGINT when reporting person counts. Small cells of the percentage-change measure can be OBS_STATUS q (not available) with a NULL OBS_VALUE (one such cell in the smoke sample).
+  - The facade is bounded to quarters from 2025-Q1 (all measures, sexes, ages and regions); earlier history or a narrower slice needs a keyed direct read such as ABS,ERP_Q,1.0.0/<MEASURE>.<SEX>.<AGE>.<REGION>.Q?startPeriod=...&endPeriod=...; unbounded wildcard keys over the full 1981 history return very large CSVs.
+  - ERP is revised after each quarter (preliminary, then revised, then final after each five-yearly Census rebase), so exact past values can change between reads; pin TIME_PERIOD and cite the access date.
+  - The dataflow structure version is pinned in the URL (ABS,ERP_Q,1.0.0); an HTTP 404 means ABS republished the structure, so check https://data.api.abs.gov.au/rest/dataflow/ABS/ERP_Q for the current version.
+  - Label columns such as "Time Period", "Observation Value" and "Unit of Measure" contain spaces; quote them in SQL.
+  - The API answers HEAD with HTTP 405; DuckDB httpfs falls back to GET and reads the CSV, as for the other ABS sources.
+  - New quarters append to the sample as ABS publishes them (quarterly, about six months after the reference quarter), so row counts grow by 9,720 per quarter.
+  - 'Smoke sample: 24 columns, 58,320 rows for 2025-Q1 .. 2026-Q2 (6 quarters); 2025-Q4 Australia persons age 0 = 289,545, age 100 and over = 8,062, all ages = 27,788,088, annual change 396,963 persons (1.45 percent).'
+  validations:
+  - id: odd.abs.latest.erp_quarterly_by_age_sex
+    description: Compare the 2025-Q4 Australian Estimated Resident Population level (measure 1) for age codes 0, 1, 99, 100 and TOT by sex through direct httpfs read_csv_auto of the bounded cube and the ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SELECT SEX, AGE, CAST(OBS_VALUE AS BIGINT) AS persons
+      FROM read_csv_auto('https://data.api.abs.gov.au/rest/data/ABS,ERP_Q,1.0.0/....Q?startPeriod=2025-Q1&format=csvfilewithlabels', header = true)
+      WHERE TIME_PERIOD = '2025-Q4' AND REGION = 'AUS' AND MEASURE = 1 AND AGE IN ('0', '1', '99', '100', 'TOT')
+      ORDER BY SEX, AGE
+      LIMIT 15;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT SEX, AGE, CAST(OBS_VALUE AS BIGINT) AS persons
+      FROM odd.abs.latest.erp_quarterly_by_age_sex
+      WHERE TIME_PERIOD = '2025-Q4' AND REGION = 'AUS' AND MEASURE = 1 AND AGE IN ('0', '1', '99', '100', 'TOT')
+      ORDER BY SEX, AGE
+      LIMIT 15;
+    compare: exact
+    order_by:
+    - SEX
+    - AGE
+    limit: 15
+release:
+  latest:
+    method: static-sdmx-api-csv-sample
+    url: https://data.api.abs.gov.au/rest/data/ABS,ERP_Q,1.0.0/1.3.TOT..Q?format=csvfilewithlabels
+discovery:
+  namespace: odd.abs.latest
+  discover_sql: |
+    SELECT 'erp_quarterly_state' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.api.abs.gov.au/rest/data/ABS,ERP_Q,1.0.0/1.3.TOT..Q?format=csvfilewithlabels' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options
+    UNION ALL
+    SELECT 'erp_quarterly_by_age_sex' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.api.abs.gov.au/rest/data/ABS,ERP_Q,1.0.0/....Q?startPeriod=2025-Q1&format=csvfilewithlabels' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options;
