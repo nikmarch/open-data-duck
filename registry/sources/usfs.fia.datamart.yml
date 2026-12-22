@@ -1,0 +1,231 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: usfs.fia.datamart
+name: USDA Forest Service Forest Inventory and Analysis (FIA) DataMart — per-state FIADB plot visits and tally trees (species, diameter, height, volume, biomass, carbon) plus the national species reference table, the national forest census 1985–2025, keyless HTTPS CSV, CC0
+status: candidate
+source_type: other
+authority: USDA Forest Service, Forest Inventory and Analysis (FIA) program (Research and Development), Forest Inventory and Analysis Database (FIADB) distributed through the FIA DataMart
+license_url: https://creativecommons.org/publicdomain/zero/1.0/
+attribution: "USDA Forest Service. Forest Inventory and Analysis Database. St. Paul, MN: USDA Forest Service, Northern Research Station. https://doi.org/10.2737/RDS-2001-FIADB (FIA DataMart, accessed <date>). U.S. Government work; the data.gov record for the FIA DataMart carries CC0 1.0."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: plots
+  ref: odd.usfs_fia.latest.plots
+  rows_estimate: 1408
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "FIADB PLOT table for one state (<ST>_PLOT.csv; latest = Rhode Island). One row is one visit to one FIA ground plot in one inventory year: CN plot-visit key, previous visit key, state/unit/county/plot ids, sample status, measurement date, remeasurement period, design code, perturbed public LAT/LON, elevation and panel/cycle. A curated 21-column subset of the 63 published columns. Rhode Island has 1,408 plot visits for INVYR 1985–2025."
+  columns_hint:
+    CN: "Plot-visit key, 15-digit id read as VARCHAR (for example '815129901290487'); joins trees.PLT_CN."
+    PREV_PLT_CN: "CN of the previous visit to the same plot (VARCHAR), NULL for the first visit."
+    STATECD: "State FIPS code (44 Rhode Island)."
+    INVYR: "Inventory year of the visit."
+    COUNTYCD: "County FIPS code within the state."
+    PLOT: "Plot number, unique within state, survey unit and county."
+    PLOT_STATUS_CD: "1 sampled with forest land, 2 sampled with no forest land, 3 nonsampled."
+    MEASYEAR: "Calendar year the plot was measured (can differ from INVYR)."
+    LAT: "Public latitude, intentionally perturbed (up to about 1 mile) and sometimes swapped; never a true plot location."
+    LON: "Public longitude, perturbed like LAT."
+    DESIGNCD: "Plot design code (1 is the national 4-subplot design)."
+  ask_for:
+  - "state: latest is Rhode Island; read another state as odd.usfs_fia.<st>.plots (lowercase postal code, for example odd.usfs_fia.de.plots) or SET VARIABLE usfs_fia_state = 'de'"
+  - inventory year (INVYR) or measurement year
+  - county (COUNTYCD) or plot status
+  warnings:
+  - "Public LAT/LON are fuzzed (up to about 1 mile) and some private-land plots are swapped with similar plots in the same county; never present them as true plot locations."
+  - "Raw plot or tree counts are not area, volume or carbon estimates. Population estimates need the FIADB POP_* evaluation tables and expansion factors (EVALIDator or rFIA), which this facade does not expose."
+  - "Each release (state) is one per-state DataMart file. Small states load in about a second, but large states are hundreds of MB (CA_TREE.csv is about 304 MB); filter early and avoid national scans. National ENTIRE_* files are not exposed."
+  - "State releases that are SQL keywords must be double-quoted, for example odd.usfs_fia.\"or\".plots and odd.usfs_fia.\"in\".plots."
+  - "DataMart reloads a state in place when new panels are processed and the FIADB schema adds columns over time; cite the access date and the FIADB version. CN keys are VARCHAR so 15-digit ids never lose precision."
+  validations:
+  - id: odd.usfs_fia.latest.plots
+    description: Compare the first five Rhode Island plot visits of inventory year 2022 by CN through a direct httpfs read_csv of RI_PLOT.csv and the ODD facade.
+    release: latest
+    source_release: RI
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT CN, INVYR, COUNTYCD, PLOT, PLOT_STATUS_CD, MEASYEAR
+      FROM read_csv('https://apps.fs.usda.gov/fia/datamart/CSV/RI_PLOT.csv', header = true, types = {'CN': 'VARCHAR', 'PREV_PLT_CN': 'VARCHAR'})
+      WHERE INVYR = 2022
+      ORDER BY CN
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT CN, INVYR, COUNTYCD, PLOT, PLOT_STATUS_CD, MEASYEAR
+      FROM odd.usfs_fia.latest.plots
+      WHERE INVYR = 2022
+      ORDER BY CN
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - CN
+    limit: 5
+  - id: odd.usfs_fia.de.plots
+    description: Compare Delaware plot visits per inventory year for 2019–2023 through a direct read_csv of DE_PLOT.csv and the state-pinned ODD facade release.
+    release: de
+    source_release: DE
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT INVYR, count(*) AS plot_visits, count(*) FILTER (WHERE PLOT_STATUS_CD = 1) AS forested
+      FROM read_csv('https://apps.fs.usda.gov/fia/datamart/CSV/DE_PLOT.csv', header = true, types = {'CN': 'VARCHAR', 'PREV_PLT_CN': 'VARCHAR'})
+      WHERE INVYR BETWEEN 2019 AND 2023
+      GROUP BY INVYR
+      ORDER BY INVYR
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT INVYR, count(*) AS plot_visits, count(*) FILTER (WHERE PLOT_STATUS_CD = 1) AS forested
+      FROM odd.usfs_fia.de.plots
+      WHERE INVYR BETWEEN 2019 AND 2023
+      GROUP BY INVYR
+      ORDER BY INVYR
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - INVYR
+    limit: 5
+- id: trees
+  ref: odd.usfs_fia.latest.trees
+  rows_estimate: 23307
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "FIADB TREE table for one state (<ST>_TREE.csv; latest = Rhode Island). One row is one tally tree on one plot visit (live, dead or removed): keys, plot location ids, status, species (SPCD), diameter (DIA, inches), height (HT, feet), crown and damage codes, unadjusted trees per acre, net and gross volume, above- and below-ground dry biomass and carbon (pounds). A curated 31-column subset of the 198 published columns. Rhode Island has 23,307 tree records."
+  columns_hint:
+    CN: "Tree-record key, VARCHAR."
+    PLT_CN: "Plot-visit key (VARCHAR); joins plots.CN."
+    INVYR: "Inventory year."
+    STATECD: "State FIPS code."
+    COUNTYCD: "County FIPS code."
+    STATUSCD: "1 live, 2 dead, 3 removed, 0 not in the current sample."
+    SPCD: "FIA species code (INTEGER); joins species.SPCD (316 red maple, 129 eastern white pine, 833 northern red oak)."
+    DIA: "Diameter at breast height (or root collar for woodland species), inches."
+    HT: "Total height, feet (estimated where ACTUALHT is shorter or missing)."
+    TPA_UNADJ: "Unadjusted trees per acre this tree represents; not an adjusted expansion factor."
+    VOLCFNET: "Net cubic-foot stem volume."
+    DRYBIO_AG: "Above-ground dry biomass, pounds."
+    CARBON_AG: "Above-ground carbon, pounds."
+  ask_for:
+  - "state: latest is Rhode Island; other states as odd.usfs_fia.<st>.trees or SET VARIABLE usfs_fia_state = '<st>'"
+  - inventory year (INVYR) and live/dead status (STATUSCD)
+  - species (SPCD, joined to species for names)
+  warnings:
+  - "Tree counts and per-tree sums are sample tallies, not forest-wide estimates; population totals need the FIADB POP_* tables and adjustment factors."
+  - "Most large states have TREE files of hundreds of MB (CA_TREE.csv about 304 MB); always filter by INVYR and status and expect multi-minute scans outside small states."
+  - "Only a curated subset of the 198 TREE columns is exposed, with fixed types (CN keys VARCHAR, SPCD INTEGER) so wide region-specific columns do not drift across states; use the DataMart CSV directly for other columns."
+  - "Biomass and carbon are pounds per tree; multiply by TPA_UNADJ and the plot adjustment factors before aggregating to an area."
+  validations:
+  - id: odd.usfs_fia.latest.trees
+    description: Compare the five most common live tree species in Rhode Island's 2022 inventory with their mean diameter (red maple, eastern white pine, northern red oak, white oak, black oak) through a direct read_csv of RI_TREE.csv and the ODD facade.
+    release: latest
+    source_release: RI
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT SPCD, count(*) AS trees, round(avg(DIA), 2) AS mean_dia_in
+      FROM read_csv('https://apps.fs.usda.gov/fia/datamart/CSV/RI_TREE.csv', header = true, types = {'CN': 'VARCHAR', 'PLT_CN': 'VARCHAR', 'PREV_TRE_CN': 'VARCHAR', 'SPCD': 'INTEGER'})
+      WHERE STATECD = 44 AND INVYR = 2022 AND STATUSCD = 1
+      GROUP BY SPCD
+      ORDER BY trees DESC, SPCD
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT SPCD, count(*) AS trees, round(avg(DIA), 2) AS mean_dia_in
+      FROM odd.usfs_fia.latest.trees
+      WHERE STATECD = 44 AND INVYR = 2022 AND STATUSCD = 1
+      GROUP BY SPCD
+      ORDER BY trees DESC, SPCD
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - trees
+    - SPCD
+    limit: 5
+- id: species
+  ref: odd.usfs_fia.latest.species
+  rows_estimate: 2697
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "FIADB REF_SPECIES national reference table (REF_SPECIES.csv; the same file for every state release). One row is one FIA species code: common and scientific name, genus, species, PLANTS symbol, species-group codes, softwood/hardwood flag and wood/bark specific gravity and moisture attributes. 2,697 rows, 40 columns."
+  columns_hint:
+    SPCD: "FIA species code; joins trees.SPCD."
+    COMMON_NAME: "Common name, for example 'red maple'."
+    GENUS: "Genus, for example 'Acer'."
+    SPECIES: "Specific epithet, for example 'rubrum'."
+    SCIENTIFIC_NAME: "Full scientific name."
+    SPECIES_SYMBOL: "USDA PLANTS symbol, for example 'ACRU'."
+    SFTWD_HRDWD: "'S' softwood or 'H' hardwood."
+  ask_for:
+  - species code, common name or genus to look up
+  warnings:
+  - "National reference table: the same rows for every state release, including species never tallied in a given state."
+  - "Some species codes are genus-level or 'unknown' groupings; check SCIENTIFIC_NAME before treating a code as a single species."
+  validations:
+  - id: odd.usfs_fia.latest.species
+    description: Compare five common New England species codes with their names and PLANTS symbols through a direct read_csv of REF_SPECIES.csv and the ODD facade.
+    release: latest
+    source_release: RI
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT SPCD, COMMON_NAME, GENUS, SPECIES, SPECIES_SYMBOL
+      FROM read_csv('https://apps.fs.usda.gov/fia/datamart/CSV/REF_SPECIES.csv', header = true)
+      WHERE SPCD IN (129, 316, 802, 833, 837)
+      ORDER BY SPCD
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT SPCD, COMMON_NAME, GENUS, SPECIES, SPECIES_SYMBOL
+      FROM odd.usfs_fia.latest.species
+      WHERE SPCD IN (129, 316, 802, 833, 837)
+      ORDER BY SPCD
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - SPCD
+    limit: 5
+release:
+  latest:
+    method: static-per-state-datamart-csv
+    url: https://apps.fs.usda.gov/fia/datamart/datamart.html
+    source_release: RI
+    resolve_sql: |
+      SELECT 'ri' AS release;
+  pinned:
+    duckdb_setting: usfs_fia_state
+    example: de
+discovery:
+  namespace: odd.usfs_fia.latest
+  # The release is a lowercase two-letter state postal code (latest = ri, the smallest
+  # TREE file). Unknown codes return no rows, so the facade reports "no table"
+  # instead of a 404. plots and trees expose a curated, explicitly typed column
+  # subset so wide region-specific columns cannot change types from state to
+  # state; CN keys stay VARCHAR.
+  discover_sql: |
+    WITH picked AS (
+      SELECT upper('{release}') AS st
+      WHERE upper('{release}') IN ('AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'FL', 'GA', 'HI', 'ID', 'IL', 'IN', 'IA', 'KS', 'KY', 'LA', 'ME', 'MD', 'MA', 'MI', 'MN', 'MS', 'MO', 'MT', 'NE', 'NV', 'NH', 'NJ', 'NM', 'NY', 'NC', 'ND', 'OH', 'OK', 'OR', 'PA', 'RI', 'SC', 'SD', 'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY', 'PR', 'VI', 'GU', 'MP', 'PW', 'FM', 'MH')
+    )
+    SELECT 'plots' AS name,
+           'sql' AS reader,
+           'SELECT CN, PREV_PLT_CN, STATECD, INVYR, UNITCD, COUNTYCD, PLOT, PLOT_STATUS_CD, MEASYEAR, MEASMON, MEASDAY, REMPER, KINDCD, DESIGNCD, LAT, LON, ELEV, CYCLE, SUBCYCLE, P2PANEL, INTENSITY FROM read_csv(''https://apps.fs.usda.gov/fia/datamart/CSV/' || st || '_PLOT.csv'', header = true, types = {''CN'': ''VARCHAR'', ''PREV_PLT_CN'': ''VARCHAR''})' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM picked
+    UNION ALL
+    SELECT 'trees',
+           'sql',
+           'SELECT CN, PLT_CN, PREV_TRE_CN, INVYR, STATECD, UNITCD, COUNTYCD, PLOT, SUBP, TREE, CONDID, STATUSCD, SPCD, SPGRPCD, DIA, HT, ACTUALHT, CR, CCLCD, TREECLCD, AGENTCD, DECAYCD, MORTYR, TPA_UNADJ, VOLCFNET, VOLCFGRS, VOLBFNET, DRYBIO_AG, DRYBIO_BG, CARBON_AG, CARBON_BG FROM read_csv(''https://apps.fs.usda.gov/fia/datamart/CSV/' || st || '_TREE.csv'', header = true, types = {''CN'': ''VARCHAR'', ''PLT_CN'': ''VARCHAR'', ''PREV_TRE_CN'': ''VARCHAR'', ''SPCD'': ''INTEGER''})',
+           NULL,
+           NULL
+    FROM picked
+    UNION ALL
+    SELECT 'species',
+           'read_csv',
+           'https://apps.fs.usda.gov/fia/datamart/CSV/REF_SPECIES.csv',
+           NULL,
+           '{"header":true}'
+    FROM picked;
