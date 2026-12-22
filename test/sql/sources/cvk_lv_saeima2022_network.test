@@ -1,0 +1,85 @@
+# name: test/sql/sources/cvk_lv_saeima2022_network.test
+# description: cvk_lv.saeima2022 source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.cvk_lv.latest.%';
+----
+odd.cvk_lv.latest.department_list_votes:sql:saeima2022,odd.cvk_lv.latest.elected_candidates:sql:saeima2022
+
+# Every level of the hierarchy sums to the same 903,639 valid list votes.
+query IIIII
+SELECT department_type, count(*), count(DISTINCT department_code), sum(votes), sum(seats)
+FROM odd.cvk_lv.latest.department_list_votes
+GROUP BY department_type
+ORDER BY department_type;
+----
+0	19	1	903639	100
+1	95	5	903639	100
+2	836	44	903639	NULL
+3	20045	1055	903639	NULL
+
+query ITIIR
+SELECT department_code, department_name, list_number, votes, vote_pct
+FROM odd.cvk_lv.latest.department_list_votes
+WHERE department_type = 3 AND parent_id = 'riga-1'
+ORDER BY department_code, list_number
+LIMIT 3;
+----
+101000001	RĪGAS DAUGAVGRĪVAS PAMATSKOLA	1	127	6.0
+101000001	RĪGAS DAUGAVGRĪVAS PAMATSKOLA	2	201	9.5
+101000001	RĪGAS DAUGAVGRĪVAS PAMATSKOLA	3	125	5.9
+
+query ITIRI
+SELECT list_number, list_name, votes, vote_pct, seats
+FROM odd.cvk_lv.latest.department_list_votes
+WHERE department_type = 0
+ORDER BY votes DESC
+LIMIT 2;
+----
+1	Jaunā VIENOTĪBA	173425	18.97	26
+3	Zaļo un Zemnieku savienība	113676	12.44	16
+
+query TIIR
+SELECT department_id, registered_voters, voters_voted, turnout_pct
+FROM odd.cvk_lv.latest.department_list_votes
+WHERE department_type = 1 AND list_number = 1
+ORDER BY department_code
+LIMIT 2;
+----
+riga	565297	298339	52.78
+vidzeme	396278	262572	66.26
+
+query IIIIII
+SELECT count(*), count(DISTINCT list_number), count(DISTINCT constituency_id), sum(candidate_votes), sum(plus_marks), sum(minus_marks)
+FROM odd.cvk_lv.latest.elected_candidates;
+----
+100	7	5	3172349	449131	123194
+
+query ITTITIII
+SELECT place_number, first_name, surname, list_number, constituency_id, candidate_votes, plus_marks, minus_marks
+FROM odd.cvk_lv.latest.elected_candidates
+WHERE constituency_id = 'riga'
+ORDER BY candidate_votes DESC
+LIMIT 3;
+----
+1	Edgars	Rinkēvičs	1	riga	95119	35072	1090
+2	Andrejs	Judins	1	riga	69339	10689	2487
+3	Inese	Lībiņa-Egnere	1	riga	67168	8640	2609
+
+# Candidate votes = the list's constituency votes + '+' marks - strike-outs.
+query II
+SELECT count(*) FILTER (WHERE e.candidate_votes = d.votes + e.plus_marks - e.minus_marks), count(*)
+FROM odd.cvk_lv.latest.elected_candidates e
+JOIN odd.cvk_lv.latest.department_list_votes d
+  ON d.department_type = 1 AND d.department_id = e.constituency_id AND d.list_number = e.list_number;
+----
+100	100
