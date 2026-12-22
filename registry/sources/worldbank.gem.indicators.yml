@@ -1,0 +1,100 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: worldbank.gem.indicators
+name: World Bank Global Economic Monitor (GEM) via Indicators API v2
+status: candidate
+source_type: other
+authority: World Bank Group, Prospects Group and Development Data Group; Global Economic Monitor (GEM), served by the World Bank Indicators API v2 as source=15
+license_url: https://datacatalog.worldbank.org/search/dataset/0037798/global-economic-monitor
+attribution: World Bank, Global Economic Monitor (GEM), retrieved from the World Bank Indicators API (source 15; see the lastupdated field), CC BY 4.0. Do not imply World Bank endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: cpi_inflation_monthly
+  ref: odd.worldbank_gem.latest.cpi_inflation_monthly
+  description: Global Economic Monitor monthly CPI inflation from the World Bank Indicators API v2 (source=15). One row is one economy or aggregate and one month for GEM indicator CPTOTSAXNZGY (CPI price, percent change year-on-year), in a fixed facade of all economies for 2025M01 through 2025M12 (about 2,640 rows, 220 economies and aggregates).
+  columns_hint:
+    country_code: World Bank economy code from country.id, for example BRA; ISO3 for countries, World Bank codes such as AME (Advanced Economies) or EMU for aggregates. GEM leaves countryiso3code empty, so country.id is the key.
+    country_name: World Bank economy or aggregate name from country.value, for example Brazil.
+    indicator_id: GEM indicator code, CPTOTSAXNZGY in this facade.
+    indicator_name: Indicator label from indicator.value as returned by the data endpoint; GEM labels carry trailing commas and the data endpoint label for CPTOTSAXNZGY differs from the source-15 indicator catalog label.
+    period: GEM period string as published, monthly YYYYMmm such as 2025M06 (quarterly series use YYYYQn and annual series use YYYY).
+    value: CPI inflation in percent year-on-year as DOUBLE, NULL where the economy did not report that month.
+    obs_status: API observation status flag; usually an empty string.
+    decimal_places: API decimal field cast to INTEGER; GEM publishes 0.
+  ask_for:
+  - economy codes (ISO3, or World Bank aggregate codes, or all) before broadening beyond the facade
+  - GEM indicator code; the 36 source-15 indicators include CPTOTSAXN (CPI level, seas. adj.), CORESA (core CPI, seas. adj.), NYGDPMKTPSAKD (GDP, constant 2010 US$, seas. adj.), IPTOTSAKD (industrial production), UNEMPSA_ (unemployment rate), DPANUSLCU (official exchange rate), REER and NEER, TOTRESV (total reserves), DSTKMKTXD (stock markets), RETSALESSA (retail sales), and merchandise trade DXGSRMRCH* and DMGSRMRCH*
+  - period range and frequency (monthly YYYYMmm, quarterly YYYYQn, or annual YYYY)
+  - whether the fixed all-economy 2025 monthly CPI inflation facade is sufficient or a parameterized query is needed
+  warnings:
+  - The facade is a fixed bounded API sample of CPTOTSAXNZGY for all economies in 2025M01 through 2025M12 until ODD supports parameterized API facades; other indicators, economies, and periods need a different API URL built with the real inputs from ask_for.
+  - The country key is country.id, not countryiso3code; GEM returns an empty countryiso3code for every row, unlike WDI.
+  - Periods are strings such as 2025M06; parse monthly periods with strptime(period, '%YM%m'); quarterly periods look like 2025Q2 and annual periods are the bare year.
+  - NULL values are common because not every economy reports every month (1,384 of 2,640 facade rows were NULL on 2026-12-22); aggregates such as AME, EMU, and WLD are mixed in with countries.
+  - "API pagination: per_page defaults to 50; set per_page large enough for one page and check that the envelope reports pages = 1 (the facade uses per_page=20000 for 2,640 rows)."
+  - The API returns a two-element JSON envelope (paging object plus observation array); read_json alone returns only the envelope row, so the facade reads the response with read_text and unnests json_extract(j, '$[1]').
+  - Values are World Bank-harmonized and may be seasonally adjusted or otherwise differ from national statistical office releases; prefer national sources for one country's official figure and GEM for comparable cross-country panels.
+  - GEM indicator labels carry trailing commas (for example "Core CPI,seas.adj,,,") and the data endpoint label for CPTOTSAXNZGY ("CPI Price, % y-o-y, not seas. adj.,,") differs from the source-15 indicator catalog label ("CPI Price, % y-o-y, nominal, seas. adj."); rely on the indicator code, not the label.
+  - The bulk download GemDataEXTR.zip contains only XLSX workbooks last modified in March 2024 and is not reader-compatible; the API is the only current path.
+  - The API is keyless but rate limits are undocumented; keep facades bounded.
+  - "Smoke sample: CPTOTSAXNZGY 2025M06 returned BRA 5.3409, DEU 2.0117, IND 2.3551, KEN 3.8015, USA 2.6805 with API lastupdated 2026-12-09 on 2026-12-22."
+  validations:
+  - id: odd.worldbank_gem.latest.cpi_inflation_monthly
+    description: Compare the GEM facade with a direct World Bank Indicators API v2 read of CPTOTSAXNZGY for Brazil, Germany, India, Kenya, and the United States in June 2025.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - country_code
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT json(content) AS j
+        FROM read_text('https://api.worldbank.org/v2/country/USA;BRA;DEU;IND;KEN/indicator/CPTOTSAXNZGY?source=15&format=json&date=2025M06:2025M06&per_page=100')
+      ), obs AS (
+        SELECT unnest(json_extract(j, '$[1]')::JSON[]) AS o FROM raw
+      )
+      SELECT json_extract_string(o, '$.country.id') AS country_code,
+             json_extract_string(o, '$.country.value') AS country_name,
+             json_extract_string(o, '$.indicator.id') AS indicator_id,
+             json_extract_string(o, '$.date') AS period,
+             round(TRY_CAST(json_extract_string(o, '$.value') AS DOUBLE), 4) AS value
+      FROM obs
+      ORDER BY country_code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT country_code, country_name, indicator_id, period, round(value, 4) AS value
+      FROM odd.worldbank_gem.latest.cpi_inflation_monthly
+      WHERE country_code IN ('BRA', 'DEU', 'IND', 'KEN', 'USA') AND period = '2025M06'
+      ORDER BY country_code
+      LIMIT 5;
+release:
+  latest:
+    method: static-api-sample
+    url: https://api.worldbank.org/v2/sources/15/indicators?format=json
+discovery:
+  namespace: odd.worldbank_gem.latest
+  discover_sql: |
+    SELECT 'cpi_inflation_monthly' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT json(content) AS j
+              FROM read_text(''https://api.worldbank.org/v2/country/all/indicator/CPTOTSAXNZGY?source=15&format=json&date=2025M01:2025M12&per_page=20000'')
+            ), obs AS (
+              SELECT unnest(json_extract(j, ''$[1]'')::JSON[]) AS o FROM raw
+            )
+            SELECT json_extract_string(o, ''$.country.id'') AS country_code,
+                   json_extract_string(o, ''$.country.value'') AS country_name,
+                   json_extract_string(o, ''$.indicator.id'') AS indicator_id,
+                   json_extract_string(o, ''$.indicator.value'') AS indicator_name,
+                   json_extract_string(o, ''$.date'') AS period,
+                   TRY_CAST(json_extract_string(o, ''$.value'') AS DOUBLE) AS value,
+                   json_extract_string(o, ''$.obs_status'') AS obs_status,
+                   TRY_CAST(json_extract_string(o, ''$.decimal'') AS INTEGER) AS decimal_places
+            FROM obs' AS path;
