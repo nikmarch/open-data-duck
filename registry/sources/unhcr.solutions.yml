@@ -1,0 +1,93 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: unhcr.solutions
+name: UNHCR Refugee Data Finder durable solutions API (resettlement, naturalisation, refugee and IDP returns)
+status: candidate
+source_type: other
+authority: UNHCR, the UN Refugee Agency — Refugee Population Statistics Database / Refugee Data Finder
+license_url: https://www.unhcr.org/refugee-statistics/file-download/#subpath=UNHCR_RefugeeDataFinder_Copyright.pdf
+attribution: UNHCR Refugee Data Finder / Refugee Population Statistics Database (https://www.unhcr.org/refugee-statistics/), CC BY 4.0; cite the access date and do not imply UNHCR endorsement.
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: solutions
+  ref: odd.unhcr.latest.solutions
+  description: UNHCR durable solutions for the full 2024 reference year (all origins x all asylum/destination countries, one API page with limit=100000). One row is one (year, country of origin, country of asylum or destination) pair with the four solution flows for that year - refugees returned to their origin country, refugees resettled to a third country, refugees naturalised in the asylum country, and internally displaced persons (IDPs) who returned.
+  columns_hint:
+    year: Reference year of the solution flow (the fixed facade covers 2024 only).
+    coo_iso: ISO3 code of the country of origin; legacy UNHCR codes in the raw API `coo` field are not ISO3 and are not exposed.
+    coo_name: UNHCR display name of the country of origin.
+    coa_iso: ISO3 code of the partner country; its meaning depends on the measure - resettlement destination country for resettlement, the former asylum country for returned_refugees, the asylum country for naturalisation, and equal to coo_iso for returned_idps.
+    coa_name: UNHCR display name of the partner country (see coa_iso).
+    returned_refugees: Refugees who returned from coa_iso to coo_iso during the year (BIGINT; NULL = not reported).
+    resettlement: Refugees from coo_iso resettled to the third country coa_iso during the year (BIGINT; NULL = not reported).
+    naturalisation: Refugees from coo_iso naturalised in asylum country coa_iso during the year (BIGINT; NULL = not reported).
+    returned_idps: Internally displaced persons who returned within coo_iso during the year; coa_iso equals coo_iso on these rows (BIGINT; NULL = not reported).
+  ask_for:
+  - year or year range (yearFrom/yearTo)
+  - country of origin and/or asylum or resettlement country ISO3
+  - which solution flow - returned_refugees, resettlement, naturalisation, or returned_idps
+  warnings:
+  - The facade is a fixed full-year sample for 2024 (yearFrom=2024&yearTo=2024, coo_all=true&coa_all=true, limit=100000, page 1 holds every row); other years need a direct read of the same endpoint with different yearFrom/yearTo. Unlike the asylum endpoints, an all-years request (yearFrom=1951&yearTo=2026) fits one page (21811 rows, 1959-2026) and did not 502 during scouting.
+  - The four measure fields arrive as JSON numbers or the string '"-"' meaning no value, so the facade strips quotes and uses TRY_CAST to BIGINT. NULL means not reported, not zero; in 2024 resettlement was NULL on 539 of 851 rows.
+  - coa_iso changes meaning per measure - resettlement destination, former asylum country for returned_refugees, asylum country for naturalisation, and the same country as coo_iso for returned_idps. Filter on one measure at a time before summing.
+  - Use coo_iso and coa_iso, not the legacy UNHCR coo/coa codes (for example INS for Indonesia), which the facade does not expose.
+  - Small values may be rounded or redacted per UNHCR confidentiality rules, and past years are revised annually (Global Trends in June, mid-year update later in the year).
+  - 'Smoke sample (2024): 851 rows, 153 origins x 91 partner countries; totals returned_refugees 1615821, resettlement 188759, naturalisation 88675, returned_idps 8219597 (match the API total object); top resettlement destinations into USA: COD 18758, AFG 17031, VEN 14463.'
+  - Overlaps unhcr.population-statistics (same API, end-of-year stocks), unhcr.asylum (claims and decisions) and hdx_hapi.returnees (returns by sex x age); prefer this table for resettlement, naturalisation, and origin x asylum-country return pairs.
+  validations:
+  - id: odd.unhcr.latest.solutions
+    description: Compare the 2024 top-5 resettlement origins into the United States through direct httpfs read_json_auto SQL and the ODD flattened facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      WITH raw AS (
+        SELECT unnest(items) AS r
+        FROM read_json_auto('https://api.unhcr.org/population/v1/solutions/?limit=100000&page=1&yearFrom=2024&yearTo=2024&coo_all=true&coa_all=true')
+      )
+      SELECT r.year AS year,
+             r.coo_iso AS coo_iso,
+             r.coa_iso AS coa_iso,
+             TRY_CAST(replace(CAST(r.resettlement AS VARCHAR), '"', '') AS BIGINT) AS resettlement
+      FROM raw
+      WHERE r.coa_iso = 'USA'
+        AND TRY_CAST(replace(CAST(r.resettlement AS VARCHAR), '"', '') AS BIGINT) IS NOT NULL
+      ORDER BY resettlement DESC, coo_iso
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, coo_iso, coa_iso, resettlement
+      FROM odd.unhcr.latest.solutions
+      WHERE year = 2024 AND coa_iso = 'USA' AND resettlement IS NOT NULL
+      ORDER BY resettlement DESC, coo_iso
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - resettlement DESC
+    - coo_iso
+    limit: 5
+release:
+  latest:
+    method: static-unhcr-api-json-sample
+    url: https://api.unhcr.org/population/v1/solutions/?limit=100000&page=1&yearFrom=2024&yearTo=2024&coo_all=true&coa_all=true
+discovery:
+  namespace: odd.unhcr.latest
+  discover_sql: |
+    SELECT 'solutions' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT unnest(items) AS r
+              FROM read_json_auto(''https://api.unhcr.org/population/v1/solutions/?limit=100000&page=1&yearFrom=2024&yearTo=2024&coo_all=true&coa_all=true'')
+            )
+            SELECT r.year AS year,
+                   r.coo_iso AS coo_iso,
+                   r.coo_name AS coo_name,
+                   r.coa_iso AS coa_iso,
+                   r.coa_name AS coa_name,
+                   TRY_CAST(replace(CAST(r.returned_refugees AS VARCHAR), ''"'', '''') AS BIGINT) AS returned_refugees,
+                   TRY_CAST(replace(CAST(r.resettlement AS VARCHAR), ''"'', '''') AS BIGINT) AS resettlement,
+                   TRY_CAST(replace(CAST(r.naturalisation AS VARCHAR), ''"'', '''') AS BIGINT) AS naturalisation,
+                   TRY_CAST(replace(CAST(r.returned_idps AS VARCHAR), ''"'', '''') AS BIGINT) AS returned_idps
+            FROM raw' AS path;
