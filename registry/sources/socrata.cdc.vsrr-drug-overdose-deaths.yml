@@ -1,0 +1,161 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: socrata.cdc.vsrr-drug-overdose-deaths
+name: CDC NCHS VSRR provisional drug overdose death counts — 12-month-ending counts by state/US/NYC x month x 12 drug classes 2015–2026 plus county-level counts for 3,142 counties 2020–2026, keyless Socrata CSV, public domain
+status: candidate
+source_type: socrata
+authority: Centers for Disease Control and Prevention (CDC), National Center for Health Statistics (NCHS), National Vital Statistics System (NVSS) — Vital Statistics Rapid Release (VSRR) provisional drug overdose death counts, published on data.cdc.gov
+license_url: https://www.usa.gov/government-works
+attribution: "Source: CDC/NCHS, National Vital Statistics System, Provisional Drug Overdose Death Counts (VSRR), data.cdc.gov (datasets xkb8-kh2a and gb4e-yj24); public domain U.S. Government work. Counts are provisional and revised monthly; cite the data_as_of / release month and do not imply CDC endorsement."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: vsrr_drug_overdose_deaths_state
+  ref: odd.cdc.latest.vsrr_drug_overdose_deaths_state
+  rows_estimate: 88821
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: VSRR provisional drug overdose death counts by jurisdiction (data.cdc.gov xkb8-kh2a), whole dataset. One row is one jurisdiction (50 states, DC, New York City 'YC' and the 'US' total; 54 codes) x year x month x indicator, giving the provisional count for the 12 months ending in that month (reported data_value and delay-adjusted predicted_value) plus completeness and suppression footnotes. 12 indicators — Number of Deaths (all causes), Number of Drug Overdose Deaths, Percent with drugs specified and nine ICD-10 drug classes (heroin T40.1, natural & semi-synthetic opioids T40.2, methadone T40.3, synthetic opioids excl. methadone T40.4, cocaine T40.5, psychostimulants with abuse potential T43.6 and three opioid combinations). 88,821 rows, January 2015 through July 2026 at the 2026-12-16 release.
+  columns_hint:
+    state: Jurisdiction code as text — two-letter USPS state code, 'DC', 'YC' for New York City (reported separately from New York State 'NY') and 'US' for the national total; filter before summing or you will double count.
+    state_name: Jurisdiction display name, for example 'United States', 'New York City', 'Alaska'.
+    year: Calendar year of the period-ending month as text ('2015' … '2026'); cast to INTEGER for ranges.
+    month: Period-ending month as an English month NAME ('January' … 'December'), not a number; ORDER BY month sorts alphabetically, so derive a number (for example strptime(month, '%B')) for chronological order.
+    period: Always '12 month-ending' — every value is a rolling 12-month sum ending in year/month, never a single-month count.
+    indicator: Measure name, one of 12 — 'Number of Deaths', 'Number of Drug Overdose Deaths', 'Percent with drugs specified', 'Heroin (T40.1)', 'Natural & semi-synthetic opioids (T40.2)', 'Methadone (T40.3)', 'Synthetic opioids, excl. methadone (T40.4)', 'Cocaine (T40.5)', 'Psychostimulants with abuse potential (T43.6)', 'Opioids (T40.0-T40.4,T40.6)', 'Natural & semi-synthetic opioids, incl. methadone (T40.2, T40.3)', 'Natural, semi-synthetic, & synthetic opioids, incl. methadone (T40.2-T40.4)'. Drug-class rows overlap (one death can involve several drugs).
+    data_value: Reported provisional 12-month-ending count (or percent for 'Percent with drugs specified') as text; NULL when suppressed (<10) or not shown for low data quality (see footnote). Use TRY_CAST(data_value AS DOUBLE).
+    predicted_value: Count adjusted for delayed death-certificate reporting, as text; NULL for the percent indicator and for suppressed cells (about 31,000 NULLs overall).
+    percent_complete: Share of expected records received for the period, as text ('100', '99.5', …); values below 100 mark the most recent, still-incomplete months.
+    percent_pending_investigation: Share of records still pending cause-of-death investigation, as decimal text such as '0.102618065'.
+    footnote: Data-quality note, for example 'Numbers may differ from published reports using final data. See Technical Notes.', '... Data suppressed (<10).', '... Data not shown due to low data quality.' or 'Underreported due to incomplete data.'; NULL on about 7,100 rows.
+    footnote_symbol: "Footnote marker '*' or '**' when a footnote applies, otherwise NULL."
+  ask_for:
+  - jurisdiction (state code, 'YC' for New York City or 'US' total)
+  - year/month window of period-ending months
+  - indicator (all drug overdose deaths, a specific ICD-10 drug class, all-cause deaths or percent with drugs specified)
+  - whether to use reported data_value or delay-adjusted predicted_value
+  - how to treat suppressed/NULL cells
+  warnings:
+  - All values are 12-month-ending rolling sums for the 12 months ending in year/month, not single-month counts. Never sum across months; to compare years pick one period-ending month (for example month = 'December') per year.
+  - month is a month name string, so ORDER BY month sorts alphabetically (April, August, …). Order chronologically with strptime(month, '%B') or a CASE expression over the 12 names.
+  - Drug-class indicators are not mutually exclusive (a death involving fentanyl and cocaine counts in both T40.4 and T40.5) and the opioid combination indicators overlap their components; do not add indicators together.
+  - "Jurisdiction codes include 'US' (national total) and 'YC' (New York City, excluded from 'NY'); filter state before aggregating or the total is double counted."
+  - Counts are provisional. The most recent months have percent_complete below 100 and are underreported; every monthly release revises prior months, so validation outputs float and results should cite the release date (Last-Modified 2026-12-16 at scouting).
+  - Cells with fewer than 10 deaths are suppressed (data_value NULL, footnote mentions 'Data suppressed (<10)') and some state x drug-class series are not shown for low data quality (about 16,000 NULL data_value rows overall); small states have sparse drug-class detail.
+  - All columns are read as text with all_varchar = true so suppression and percent values survive; cast with TRY_CAST before arithmetic.
+  - The facade is the whole dataset through a bounded SODA export ($select of all 12 columns, $order=state,year,month,indicator, $limit=500000; 88,821 rows in about 3-4 s). Filter in SQL or add your own $where in a direct read for faster slices.
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0): 88,821 rows, 54 jurisdictions, 12 indicators, years 2015-2026; US 2025 Number of Drug Overdose Deaths December data_value 70646 / predicted_value 70735, January 79332 / 79626."
+  - "Overlap: socrata.cdc.nchs-leading-causes-of-death has final annual age-adjusted death rates by cause through ~2017 with no drug-class or provisional detail — prefer VSRR for overdose trends and the leading-causes table for long-run final rates. Join census.popest-* population tables for rates."
+  validations:
+  - id: odd.cdc.latest.vsrr_drug_overdose_deaths_state
+    description: Compare the twelve US-total 2025 12-month-ending 'Number of Drug Overdose Deaths' rows through direct httpfs read_csv_auto over the bounded SODA export and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT state, year, month, indicator, data_value, predicted_value, percent_complete
+      FROM read_csv_auto(
+        'https://data.cdc.gov/resource/xkb8-kh2a.csv?$select=state,state_name,year,month,period,indicator,data_value,predicted_value,percent_complete,percent_pending_investigation,footnote,footnote_symbol&$order=state,year,month,indicator&$limit=500000',
+        header = true,
+        all_varchar = true
+      )
+      WHERE state = 'US' AND year = '2025' AND indicator = 'Number of Drug Overdose Deaths'
+      ORDER BY month
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT state, year, month, indicator, data_value, predicted_value, percent_complete
+      FROM odd.cdc.latest.vsrr_drug_overdose_deaths_state
+      WHERE state = 'US' AND year = '2025' AND indicator = 'Number of Drug Overdose Deaths'
+      ORDER BY month
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - month
+    limit: 12
+- id: vsrr_drug_overdose_deaths_county
+  ref: odd.cdc.latest.vsrr_drug_overdose_deaths_county
+  rows_estimate: 235800
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: VSRR provisional county-level drug overdose death counts (data.cdc.gov gb4e-yj24), whole dataset. One row is one county or county-equivalent (FIPS) x year x month, giving the provisional number of drug overdose deaths in the 12 months ending in that month (NULL when 1-9 and suppressed), with the NCHS 2013 urban-rural class, share of records pending investigation and period start/end dates. 235,800 rows for 3,142 counties, January 2020 through March 2026 at the 2026-10-04 data_as_of.
+  columns_hint:
+    data_as_of: Release date of the whole file as a Socrata floating timestamp string, for example '2026-10-04T00:00:00.000'; identical on every row.
+    year: Calendar year of the period-ending month as text ('2020' … '2026').
+    month: Period-ending month as a NUMBER string without zero padding ('1' … '12'); cast to INTEGER before ordering or lpad(month, 2, '0').
+    st_abbrev: Two-letter USPS state code.
+    state_name: State name.
+    countyname: County name as published, with '(CA)' suffix for Alaska census areas, for example 'Anchorage', 'Bethel (CA)'.
+    fips: Combined state+county FIPS as text WITHOUT zero padding ('2020' is Anchorage, AK 02020; 4 or 5 characters); use lpad(fips, 5, '0') before joining census or TIGER tables.
+    statefips: State FIPS as text without zero padding ('2' for Alaska).
+    countyfips: County FIPS within the state as text without zero padding ('20' for Anchorage).
+    code2013: NCHS 2013 urban-rural classification code '1' (large central metro) to '6' (noncore).
+    provisional_drug_overdose: Provisional 12-month-ending drug overdose death count as text; NULL when the count is 1-9 and suppressed or when suppressed for data quality (about 111,000 of 235,800 rows). '0' is a real zero. TRY_CAST to INTEGER.
+    footnote: Suppression note — 'One or more data cells have counts between 1-9 and have been suppressed in accordance with NCHS confidentiality standards.' or 'Suppressed due to data quality.'; NULL when the count is shown.
+    percentage_of_records_pending: Share of death records for the period still pending cause-of-death investigation, as text.
+    historicaldatacompletenessnote: Completeness caveat text such as 'Completeness of provisional 2019 data under 90% after 6 months.' or NULL.
+    monthendingdate: Last day of the period-ending month as a floating timestamp string, for example '2025-12-31T00:00:00.000'.
+    start_date: Start of the 12-month period as a floating timestamp string (the first row's start_date is 2019-02-01 for the January 2020 period).
+    end_date: End of the 12-month period as a floating timestamp string; equals monthendingdate on most rows.
+  ask_for:
+  - state (st_abbrev) or county FIPS codes
+  - period-ending year/month window
+  - whether suppressed 1-9 counts should stay NULL, be treated as 0 or be imputed (for example 5)
+  - population denominator table if a rate is wanted
+  warnings:
+  - Every value is a 12-month-ending rolling count for the 12 months ending in year/month, not a monthly count. Never sum across months; compare one period-ending month per year.
+  - Counts of 1-9 are suppressed to NULL (about 47% of rows) and a few cells are suppressed for data quality; state totals built from this table undercount and rural counties are mostly NULL. Use the state table for jurisdiction totals.
+  - fips, statefips and countyfips are not zero-padded ('2020' = Anchorage 02020); lpad(fips, 5, '0') before joining census.popest-county-totals or TIGER county geometries.
+  - month is a number string ('1' … '12') here but a month NAME in the state table; cast to INTEGER for ordering and do not join the two tables on month without converting.
+  - Counts are provisional; each monthly release (data_as_of) revises prior months and the latest months are incomplete (percentage_of_records_pending), so validation outputs float and results should cite data_as_of.
+  - All columns are read as text with all_varchar = true; TRY_CAST provisional_drug_overdose before arithmetic and treat NULL as suppressed, not zero.
+  - The facade is the whole dataset through a bounded SODA export ($select of all 17 columns, $order=year,month,fips, $limit=500000; 235,800 rows in about 14 s). Filter by state and month in SQL, or add your own $where in a direct read for a faster slice.
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0): 235,800 rows, 3,142 FIPS codes, years 2020-2026, data_as_of 2026-10-04; Alaska December 2025 has 29 county rows, Anchorage (fips 2020) 186 deaths, Fairbanks North Star 22, most census areas NULL."
+  validations:
+  - id: odd.cdc.latest.vsrr_drug_overdose_deaths_county
+    description: Compare the first ten Alaska December 2025 county rows (ordered by fips) through direct httpfs read_csv_auto over the bounded SODA export and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT st_abbrev, countyname, fips, year, month, provisional_drug_overdose
+      FROM read_csv_auto(
+        'https://data.cdc.gov/resource/gb4e-yj24.csv?$select=data_as_of,year,month,st_abbrev,state_name,countyname,fips,statefips,countyfips,code2013,provisional_drug_overdose,footnote,percentage_of_records_pending,historicaldatacompletenessnote,monthendingdate,start_date,end_date&$order=year,month,fips&$limit=500000',
+        header = true,
+        all_varchar = true
+      )
+      WHERE st_abbrev = 'AK' AND year = '2025' AND month = '12'
+      ORDER BY fips
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT st_abbrev, countyname, fips, year, month, provisional_drug_overdose
+      FROM odd.cdc.latest.vsrr_drug_overdose_deaths_county
+      WHERE st_abbrev = 'AK' AND year = '2025' AND month = '12'
+      ORDER BY fips
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - fips
+    limit: 10
+release:
+  latest:
+    method: static-soda-export
+    url: https://data.cdc.gov/resource/xkb8-kh2a.csv
+discovery:
+  namespace: odd.cdc.latest
+  discover_sql: |
+    SELECT 'vsrr_drug_overdose_deaths_state' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.cdc.gov/resource/xkb8-kh2a.csv?$select=state,state_name,year,month,period,indicator,data_value,predicted_value,percent_complete,percent_pending_investigation,footnote,footnote_symbol&$order=state,year,month,indicator&$limit=500000' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options
+    UNION ALL
+    SELECT 'vsrr_drug_overdose_deaths_county' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.cdc.gov/resource/gb4e-yj24.csv?$select=data_as_of,year,month,st_abbrev,state_name,countyname,fips,statefips,countyfips,code2013,provisional_drug_overdose,footnote,percentage_of_records_pending,historicaldatacompletenessnote,monthendingdate,start_date,end_date&$order=year,month,fips&$limit=500000' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options;
