@@ -1,0 +1,166 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: bea.regional.gdp
+name: BEA Regional Economic Accounts GDP by state (quarterly SQGDP1, 2005-2026Q2) and GDP by county (annual CAGDP1, 2001-2025) CSV ZIPs
+status: candidate
+source_type: other
+authority: U.S. Bureau of Economic Analysis (BEA), U.S. Department of Commerce, Regional Economic Accounts
+license_url: https://www.bea.gov/help/guidelines-for-citing-bea
+attribution: "Source: U.S. Bureau of Economic Analysis, Regional Economic Accounts (SQGDP/CAGDP tables), accessed <date>. U.S. federal government work in the public domain; do not imply BEA endorsement."
+requirements:
+  duckdb_extensions:
+  - name: zipfs
+    repository: community
+tables:
+- id: state_quarterly_gdp_summary
+  ref: odd.bea_regional.latest.state_quarterly_gdp_summary
+  rows_estimate: 180
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: BEA SQGDP1 state quarterly gross domestic product summary. One row per geography (the U.S., 50 states plus DC, or one of 8 BEA regions; 60 geographies) and line code, where line 1 is real GDP in millions of chained 2017 dollars, line 2 is the chain-type quantity index for real GDP (2017 = 100), and line 3 is current-dollar GDP in millions of dollars; one text column per quarter from "2005:Q1" through "2026:Q2" (86 quarter columns, 180 rows).
+  columns_hint:
+    geo_fips: Five-digit BEA GeoFIPS code kept as text; 00000 is the United States, SS000 a state or DC, and 9X000 a BEA region (91000 New England through 98000 Far West).
+    geo_name: State, region, or United States name; an asterisk points to a BEA footnote.
+    region: BEA region code (1-8); blank on the United States row.
+    table_name: BEA table name (SQGDP1).
+    line_code: BEA line code cast to INTEGER (1 real GDP, 2 chain-type quantity index, 3 current-dollar GDP).
+    industry_classification: Industry classification code; "..." for these all-industry total lines.
+    description: Line description; trailing markers such as 1/ point to BEA footnotes.
+    unit: Unit for the quarter columns, such as Millions of chained 2017 dollars, Quantity index, or Millions of current dollars.
+    "2005:Q1": Seasonally adjusted annual-rate value for 2005 Q1 as text; one column per quarter continues through "2026:Q2". Quote the column name because of the colon.
+    "2026:Q2": Latest quarter in the current release as text; may be (NA) or another BEA footnote code in future releases.
+  ask_for:
+  - state(s) or BEA region (FIPS or name)
+  - measure line code (1 real GDP, 2 quantity index, 3 current-dollar GDP)
+  - quarter range, for example "2024:Q1" through "2026:Q2"
+  warnings:
+  - BEA ships these files as ZIP archives that are overwritten in place at each release; ODD reads only the SQGDP1__ALL_AREAS_2005_2026.csv member of the 3.7 MB multi-table SQGDP.zip archive with DuckDB community zipfs behind the facade. Never glob the archive; listing its members took about 96 seconds in the smoke while a named member read takes about 1 second.
+  - latest is pinned to the September 30, 2026 state release (new statistics for 2026:Q2, revised 2018:Q1-2026:Q1). The member file name embeds the year span and changes each release, so the facade must be updated when BEA publishes 2026:Q3.
+  - Quarter columns are named with a colon ("2025:Q4") and must be double-quoted in SQL; they are text because BEA mixes numbers with codes such as (NA) and (D) suppressed, so use TRY_CAST before arithmetic. Values are seasonally adjusted at annual rates.
+  - Dollar values are in millions (state quarterly), unlike the county CAGDP tables, which use thousands. Real GDP uses chained 2017 dollars and chained-dollar components do not sum exactly to totals.
+  - Prior quarters are revised at every release, so values can change between ODD versions. The U.S. row (00000) matches the national NIPA current-dollar GDP series for the same quarters.
+  - Other SQGDP.zip members (SQGDP2 GDP by industry, SQGDP8, SQGDP9, SQGDP11) are not part of this facade.
+  - The facade trims the space-padded GeoFIPS and text columns and drops the four footer note rows at the end of each BEA CSV.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  - "Smoke sample: 180 rows, 60 distinct geo_fips, 3 line codes, 0 (NA) values in the 2026:Q2 column."
+  validations:
+  - id: odd.bea_regional.latest.state_quarterly_gdp_summary
+    description: Compare the three latest quarters of current-dollar GDP for the U.S., Alaska, California, and Texas through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release: '2026:Q2'
+    direct_sql: |
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT trim(GeoFIPS) AS geo_fips, trim(GeoName) AS geo_name, TRY_CAST(trim(LineCode) AS INTEGER) AS line_code, "2025:Q4", "2026:Q1", "2026:Q2"
+      FROM read_csv(
+        'zip://https://apps.bea.gov/regional/zip/SQGDP.zip/SQGDP1__ALL_AREAS_2005_2026.csv',
+        header = true, delim = ',', quote = '"', all_varchar = true, encoding = 'latin-1', null_padding = true
+      )
+      WHERE trim(GeoFIPS) IN ('00000', '02000', '06000', '48000')
+        AND trim(LineCode) = '3'
+      ORDER BY geo_fips
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo_fips, geo_name, line_code, "2025:Q4", "2026:Q1", "2026:Q2"
+      FROM odd.bea_regional.latest.state_quarterly_gdp_summary
+      WHERE geo_fips IN ('00000', '02000', '06000', '48000')
+        AND line_code = 3
+      ORDER BY geo_fips
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - geo_fips
+    limit: 4
+- id: county_gdp_summary
+  ref: odd.bea_regional.latest.county_gdp_summary
+  rows_estimate: 9561
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: BEA CAGDP1 county gross domestic product summary. One row per geography (county or county-equivalent, state, BEA region, or the U.S.; 3,187 geographies) and line code, where line 1 is real GDP in thousands of chained 2017 dollars, line 2 is the chain-type quantity index for real GDP (2017 = 100), and line 3 is current-dollar GDP in thousands of dollars; one text column per year from 2001 through 2025 (9,561 rows).
+  columns_hint:
+    geo_fips: Five-digit BEA GeoFIPS code kept as text; 00000 is the United States, SS000 a state, 9X000 a BEA region, and SSCCC a county.
+    geo_name: Geography name; county names carry a state suffix such as "Anchorage Municipality, AK" or "Los Angeles, CA".
+    region: BEA region code (1-8); blank on the United States row.
+    table_name: BEA table name (CAGDP1).
+    line_code: BEA line code cast to INTEGER (1 real GDP, 2 chain-type quantity index, 3 current-dollar GDP).
+    industry_classification: Industry classification code; "..." for these all-industry total lines.
+    description: Line description; trailing markers such as 1/ point to BEA footnotes.
+    unit: Unit for the year columns, such as Thousands of chained 2017 dollars, Quantity index, or Thousands of dollars.
+    "2001": Annual value for 2001 as text; one column per year continues through "2025".
+    "2025": Annual value for 2025 as text; may be (NA) or another BEA footnote code.
+  ask_for:
+  - geography (state or county FIPS, or name)
+  - measure line code (1 real GDP, 2 quantity index, 3 current-dollar GDP)
+  - years
+  warnings:
+  - BEA ships these files as ZIP archives that are overwritten in place at each release; ODD reads the CAGDP1__ALL_AREAS_2001_2025.csv member of the 2.0 MB CAGDP1.zip with DuckDB community zipfs behind the facade. Use the named member; globbing the archive is slow.
+  - latest is pinned to the December 2, 2026 county release (new statistics for 2025, revised 2013-2024). The member file name embeds the year span and changes each annual release, so the facade must be updated when BEA publishes 2026 statistics.
+  - Year columns are text because BEA mixes numbers with codes such as (NA), (D) suppressed, and (L); the 2025 column has 36 (NA) values. Use TRY_CAST before arithmetic.
+  - Dollar values are in thousands (county annual), unlike the state SQGDP tables, which use millions. Real GDP uses chained 2017 dollars and chained-dollar components do not sum exactly to totals.
+  - Prior years are revised at every release, so values for older years can change between ODD versions.
+  - Some Virginia independent cities are combined with surrounding counties under BEA-specific FIPS codes (51901 and up), so geo_fips does not match Census county GEOIDs one to one.
+  - This table has all-industry totals only; GDP by industry for counties is in CAGDP2 (15.8 MB), which is not part of this facade. The CAGDP.zip and SAGDP1.zip URLs return an HTML page, not a ZIP.
+  - The facade trims the space-padded GeoFIPS and text columns and drops the four footer note rows at the end of each BEA CSV.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  - "Smoke sample: 9561 rows, 3187 distinct geo_fips, 3 line codes, 36 (NA) values in the 2025 column."
+  validations:
+  - id: odd.bea_regional.latest.county_gdp_summary
+    description: Compare 2001 and 2025 current-dollar GDP for the U.S., Alaska, Anchorage Municipality, and Los Angeles County through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release: '2025'
+    direct_sql: |
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT trim(GeoFIPS) AS geo_fips, trim(GeoName) AS geo_name, TRY_CAST(trim(LineCode) AS INTEGER) AS line_code, "2001", "2025"
+      FROM read_csv(
+        'zip://https://apps.bea.gov/regional/zip/CAGDP1.zip/CAGDP1__ALL_AREAS_2001_2025.csv',
+        header = true, delim = ',', quote = '"', all_varchar = true, encoding = 'latin-1', null_padding = true
+      )
+      WHERE trim(GeoFIPS) IN ('00000', '02000', '02020', '06037')
+        AND trim(LineCode) = '3'
+      ORDER BY geo_fips
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo_fips, geo_name, line_code, "2001", "2025"
+      FROM odd.bea_regional.latest.county_gdp_summary
+      WHERE geo_fips IN ('00000', '02000', '02020', '06037')
+        AND line_code = 3
+      ORDER BY geo_fips
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - geo_fips
+    limit: 4
+release:
+  latest:
+    method: static-zip-member
+    url: https://apps.bea.gov/regional/downloadzip.htm
+discovery:
+  # Shares the odd.bea_regional.latest namespace with bea.regional.personal-income
+  # (same publisher, same ZIP mechanics); table names are disjoint.
+  namespace: odd.bea_regional.latest
+  discover_sql: |
+    WITH members(name, member, period_pattern) AS (
+      VALUES ('state_quarterly_gdp_summary', 'SQGDP.zip/SQGDP1__ALL_AREAS_2005_2026.csv', '^[0-9][0-9][0-9][0-9]:Q[1-4]$'),
+             ('county_gdp_summary', 'CAGDP1.zip/CAGDP1__ALL_AREAS_2001_2025.csv', '^[0-9][0-9][0-9][0-9]$')
+    )
+    SELECT name,
+           'sql' AS reader,
+           'SELECT trim(GeoFIPS) AS geo_fips,
+              trim(GeoName) AS geo_name,
+              trim(Region) AS region,
+              trim(TableName) AS table_name,
+              TRY_CAST(trim(LineCode) AS INTEGER) AS line_code,
+              trim(IndustryClassification) AS industry_classification,
+              trim(Description) AS description,
+              trim(Unit) AS unit,
+              COLUMNS(''' || period_pattern || ''')
+            FROM read_csv(''zip://https://apps.bea.gov/regional/zip/' || member || ''',
+              header = true, delim = '','', quote = ''"'', all_varchar = true, encoding = ''latin-1'', null_padding = true)
+            WHERE LineCode IS NOT NULL' AS path
+    FROM members
+    ORDER BY name;
