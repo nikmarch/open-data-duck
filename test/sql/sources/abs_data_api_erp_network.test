@@ -1,0 +1,71 @@
+# name: test/sql/sources/abs_data_api_erp_network.test
+# description: abs.data-api.erp source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT count(*) = 2
+FROM odd.tables
+WHERE table_reference IN ('odd.abs.latest.erp_quarterly_state', 'odd.abs.latest.erp_quarterly_by_age_sex')
+  AND reader = 'read_csv_auto';
+----
+true
+
+# Headline level: persons, all ages, measure 1, every region, every quarter since 1981-Q3.
+query ITIIII
+SELECT count(*) >= 1620 AS has_sample_rows,
+       min(TIME_PERIOD) AS first_period,
+       count(DISTINCT REGION) AS region_count,
+       count(DISTINCT MEASURE) AS measure_count,
+       count(DISTINCT SEX) AS sex_count,
+       count(DISTINCT AGE) AS age_count
+FROM odd.abs.latest.erp_quarterly_state;
+----
+true	1981-Q3	9	1	1	1
+
+# Recent quarters are revised, so pin a quarter finalised by the 2021 Census rebase.
+query TTI
+SELECT REGION, Region_1, OBS_VALUE
+FROM odd.abs.latest.erp_quarterly_state
+WHERE TIME_PERIOD = '2016-Q2' AND REGION IN ('AUS', '1', '2', '3')
+ORDER BY REGION;
+----
+1	New South Wales	7732858
+2	Victoria	6173172
+3	Queensland	4845152
+AUS	Australia	24190907
+
+# Bounded cube from 2025-Q1: 3 measures x 3 sexes x 120 age codes x 9 regions per quarter.
+query IIIIII
+SELECT count(*) >= 58320 AS has_sample_rows,
+       count(*) % 9720 = 0 AS whole_quarters,
+       count(DISTINCT MEASURE) AS measure_count,
+       count(DISTINCT SEX) AS sex_count,
+       count(DISTINCT AGE) AS age_count,
+       count(DISTINCT REGION) AS region_count
+FROM odd.abs.latest.erp_quarterly_by_age_sex
+WHERE TIME_PERIOD >= '2025-Q1';
+----
+true	true	3	3	120	9
+
+# Persons = males + females, and all single years sum to TOT for one quarter and measure.
+query I
+SELECT bool_and(persons_total = male_total + female_total)
+   AND bool_and(persons_total = persons_single_years)
+FROM (
+  SELECT TIME_PERIOD,
+         sum(OBS_VALUE) FILTER (WHERE SEX = 3 AND AGE = 'TOT') AS persons_total,
+         sum(OBS_VALUE) FILTER (WHERE SEX = 1 AND AGE = 'TOT') AS male_total,
+         sum(OBS_VALUE) FILTER (WHERE SEX = 2 AND AGE = 'TOT') AS female_total,
+         sum(OBS_VALUE) FILTER (WHERE SEX = 3 AND AGE NOT LIKE 'A%' AND AGE NOT IN ('TOT', '8599')) AS persons_single_years
+  FROM odd.abs.latest.erp_quarterly_by_age_sex
+  WHERE REGION = 'AUS' AND MEASURE = 1 AND TIME_PERIOD IN ('2025-Q2', '2025-Q4')
+  GROUP BY TIME_PERIOD
+);
+----
+true
