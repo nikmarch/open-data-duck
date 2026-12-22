@@ -1,0 +1,102 @@
+# name: test/sql/sources/ine_epa_network.test
+# description: ine.epa source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Both INE EPA tables land in the odd.ine.latest namespace next to
+# ine.convictions, ine.housing and ine.ipc, through the source-controlled SQL reader.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference IN ('odd.ine.latest.unemployment_rate_region_age', 'odd.ine.latest.labour_rates_province')
+  AND reader = 'sql';
+----
+odd.ine.latest.labour_rates_province,odd.ine.latest.unemployment_rate_region_age
+
+# INE overwrites table 65334 in place every quarter, so assert invariants that
+# survive the next release: Roman quarters decoded, labels trimmed, grid complete.
+query I
+SELECT count(*) >= 41580
+   AND min(period) = '2002QI'
+   AND max(period) >= '2026QIII'
+   AND count(*) FILTER (WHERE year IS NULL OR quarter NOT BETWEEN 1 AND 4) = 0
+   AND count(DISTINCT sex) = 3
+   AND count(DISTINCT region) = 20
+   AND count(DISTINCT region_code) = 19
+   AND count(*) FILTER (WHERE (region = 'National Total') <> (region_code IS NULL)) = 0
+   AND count(DISTINCT age_group) = 7
+   AND count(*) FILTER (WHERE age_group <> trim(age_group)) = 0
+   AND count(*) = count(DISTINCT (sex, region, age_group, period))
+FROM odd.ine.latest.unemployment_rate_region_age;
+----
+true
+
+# '..' suppressed cells become NULL, and only in the small-sample youth / 55+ bands.
+query I
+SELECT count(*) FILTER (WHERE unemployment_rate_pct IS NULL) BETWEEN 100 AND 400
+   AND count(*) FILTER (WHERE unemployment_rate_pct IS NULL AND age_group = 'Total') = 0
+   AND count(*) FILTER (WHERE unemployment_rate_pct IS NULL AND region = 'National Total') = 0
+FROM odd.ine.latest.unemployment_rate_region_age;
+----
+true
+
+# Closed quarters do not move between releases: the 2013QI peak and 2025QIII.
+query TTTR
+SELECT sex, region_code, period, unemployment_rate_pct
+FROM odd.ine.latest.unemployment_rate_region_age
+WHERE age_group = 'Total' AND region = 'National Total' AND period IN ('2013QI', '2025QIII')
+ORDER BY sex, period;
+----
+Both genders	NULL	2013QI	26.94
+Both genders	NULL	2025QIII	10.45
+Females	NULL	2013QI	27.26
+Females	NULL	2025QIII	12.11
+Males	NULL	2013QI	26.66
+Males	NULL	2025QIII	8.97
+
+# Province table: 52 provinces + national, three rates, one historical '..' cell.
+query I
+SELECT count(*) >= 47223
+   AND min(period) = '2002QI'
+   AND max(period) >= '2026QIII'
+   AND count(DISTINCT province) = 53
+   AND count(DISTINCT province_code) = 52
+   AND count(*) FILTER (WHERE (province = 'National Total') <> (province_code IS NULL)) = 0
+   AND count(*) FILTER (WHERE province IS NOT NULL AND province_code IS NOT NULL AND province_code <> left(province, 2)) = 0
+   AND count(DISTINCT rate) = 3
+   AND count(*) FILTER (WHERE year IS NULL OR quarter NOT BETWEEN 1 AND 4) = 0
+   AND count(*) FILTER (WHERE value_pct IS NULL) <= 1
+   AND count(*) = count(DISTINCT (sex, province, rate, period))
+FROM odd.ine.latest.labour_rates_province;
+----
+true
+
+query TTR
+SELECT province_code, rate, value_pct
+FROM odd.ine.latest.labour_rates_province
+WHERE sex = 'Both genders' AND period = '2013QI' AND province IN ('National Total', '28 Madrid')
+ORDER BY province_code NULLS FIRST, rate;
+----
+NULL	Activity rate	60.18
+NULL	Employment rate	43.97
+NULL	Unemployment rate	26.94
+28	Activity rate	65.38
+28	Employment rate	52.31
+28	Unemployment rate	19.99
+
+# The province file's national unemployment rate equals the regional table's
+# National Total x age_group Total, value for value.
+query I
+SELECT count(*)
+FROM odd.ine.latest.labour_rates_province p
+JOIN odd.ine.latest.unemployment_rate_region_age r USING (sex, period)
+WHERE p.province = 'National Total' AND p.rate = 'Unemployment rate'
+  AND r.region = 'National Total' AND r.age_group = 'Total'
+  AND p.value_pct IS DISTINCT FROM r.unemployment_rate_pct;
+----
+0
