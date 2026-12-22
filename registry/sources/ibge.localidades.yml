@@ -1,0 +1,212 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ibge.localidades
+name: "IBGE Localidades API — Brazil territorial division (Divisão Territorial Brasileira): 5,571 municipalities, 10,751 districts and 646 subdistricts with their state (UF), macro-region, 2017 immediate/intermediate region and legacy 1989 micro/meso-region hierarchy; keyless flat JSON (view=nivelado), Brazilian federal open data"
+status: candidate
+source_type: other
+authority: "Instituto Brasileiro de Geografia e Estatística (IBGE), Brazilian federal statistics institute — API de Localidades v1 (servicodados.ibge.gov.br/api/v1/localidades), the official Divisão Territorial Brasileira (DTB) that IBGE maintains by law"
+license_url: https://biblioteca.ibge.gov.br/biblioteca-servicos.html
+attribution: "Source: IBGE, API de Localidades (Divisão Territorial Brasileira), servicodados.ibge.gov.br, accessed <date>. Brazilian federal open data (Lei 12.527/2011, Decreto 8.777/2016): free reuse including commercial use with IBGE cited as the source. Changes: ODD renames the hyphenated upstream column names to snake_case (for example UF-sigla becomes uf_sigla, regiao-imediata-id becomes regiao_imediata_id); values and types are passed through unchanged."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: municipalities
+  ref: odd.ibge.latest.municipalities
+  rows_estimate: 5571
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "IBGE Localidades /municipios?view=nivelado. One row is one Brazilian municipality (5,571 on 2026-12-22, including Brasília DF 5300108 and the Fernando de Noronha state district 2605459) with its 7-digit IBGE code, name and the full regional hierarchy: state (UF), macro-region, 2017 immediate and intermediate geographic regions, and the legacy 1989 micro- and meso-regions. The official code dimension table for every Brazil-keyed source (ibge.sidra, ANEEL, CVM, DATASUS, TSE); about 2.4 MB in one GET."
+  columns_hint:
+    municipio_id: "BIGINT 7-digit IBGE municipality code (upstream municipio-id), for example 3550308 São Paulo; digits 1-2 are the UF code (uf_id). The join key for ibge.sidra (there it is VARCHAR municipality_code, so cast one side)."
+    municipio_nome: "VARCHAR official municipality name with accents (upstream municipio-nome), for example 'São Paulo'; names repeat across states, so join on the code."
+    microrregiao_id: "BIGINT 5-digit legacy 1989 micro-region code (558 micro-regions); NULL for Boa Esperança do Norte - MT (5101837), created in 2022 after the 1989 divisions were frozen."
+    microrregiao_nome: "VARCHAR legacy micro-region name; NULL where microrregiao_id is NULL."
+    mesorregiao_id: "BIGINT 4-digit legacy 1989 meso-region code (137 meso-regions); NULL for municipality 5101837."
+    mesorregiao_nome: "VARCHAR legacy meso-region name; NULL where mesorregiao_id is NULL."
+    regiao_imediata_id: "BIGINT 6-digit 2017 immediate geographic region code (região geográfica imediata, 510 regions, the current official urban-network division); never NULL."
+    regiao_imediata_nome: "VARCHAR immediate region name, usually its hub city, for example 'Rio Branco'."
+    regiao_intermediaria_id: "BIGINT 4-digit 2017 intermediate geographic region code (região geográfica intermediária, 133 regions); never NULL."
+    regiao_intermediaria_nome: "VARCHAR intermediate region name, for example 'Sinop'."
+    uf_id: "BIGINT 2-digit state (Unidade da Federação) code, 11 Rondônia to 53 Distrito Federal (27 states); upstream UF-id."
+    uf_sigla: "VARCHAR 2-letter state abbreviation such as 'SP', 'AC', 'DF' (upstream UF-sigla); the natural state filter."
+    uf_nome: "VARCHAR state name, for example 'Mato Grosso'."
+    regiao_id: "BIGINT 1-digit macro-region code: 1 Norte, 2 Nordeste, 3 Sudeste, 4 Sul, 5 Centro-Oeste."
+    regiao_sigla: "VARCHAR macro-region abbreviation: 'N', 'NE', 'SE', 'S', 'CO'."
+    regiao_nome: "VARCHAR macro-region name: 'Norte', 'Nordeste', 'Sudeste', 'Sul', 'Centro-Oeste'."
+  ask_for:
+  - state (uf_sigla such as 'SP', or uf_id) or macro-region (regiao_sigla)
+  - municipality name or 7-digit IBGE code (municipio_id)
+  - which hierarchy level is wanted (2017 immediate/intermediate regions or legacy 1989 micro/meso-regions)
+  warnings:
+  - "ODD renames the hyphenated upstream columns (municipio-id, UF-sigla, regiao-imediata-nome) to snake_case (municipio_id, uf_sigla, regiao_imediata_nome). In a direct read_json read the upstream names must be double-quoted, otherwise \"UF-sigla\" parses as a subtraction."
+  - "Codes are BIGINT here but VARCHAR in ibge.sidra (municipality_code) and many other Brazilian datasets; cast one side when joining (municipio_id = CAST(municipality_code AS BIGINT)). Some datasets (older DATASUS, TSE) use the 6-digit code without the check digit: join on municipio_id // 10."
+  - "The 1989 micro/meso-region columns are NULL for one municipality (Boa Esperança do Norte - MT, 5101837, created 2022); the 2017 immediate/intermediate regions are complete. Prefer the 2017 regions for current analysis."
+  - "The ?view=nivelado query parameter is required; the default view returns deeply nested objects (municipio.microrregiao.mesorregiao.UF.regiao) that read_json types as STRUCTs. servicodados.ibge.gov.br answers HEAD with HTTP 405 (allow: GET), but DuckDB 2.0.0 httpfs reads it without force_download."
+  - "The DTB changes rarely (new municipalities, mergers, renamed regions) and the endpoint is republished in place with no version in the URL, so latest floats; quote the access date with any count. Each of the three tables is one small JSON array (2.4 MB for municipalities) fetched in a single GET, 2-5 seconds per read."
+  - "Overlap: ibge.sidra holds municipal population and GDP keyed by the same 7-digit code but without names or hierarchy; this is the only source of the IBGE regional hierarchy in ODD. The API also serves /estados, /regioes, /regioes-imediatas, /regioes-intermediarias, /mesorregioes and /microrregioes, but every attribute of those levels is already repeated on these rows (use SELECT DISTINCT)."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0, httpfs, read_json): 5,571 rows, 27 UFs, 5 macro-regions (NE 1,794, SE 1,668, S 1,191, CO 468, N 450), 510 immediate and 133 intermediate regions, 558 micro- and 137 meso-regions, 1 NULL microrregiao_id/mesorregiao_id; MG 853, SP 645 and RS 497 municipalities; municipio_id ranges 1100015 to 5300108; the first five AC municipalities by code are 1200013 Acrelândia, 1200054 Assis Brasil, 1200104 Brasiléia, 1200138 Bujari, 1200179 Capixaba."
+  validations:
+  - id: odd.ibge.latest.municipalities
+    description: Compare the first five Acre (AC) municipalities by IBGE code, with their 2017 immediate and intermediate regions, through a direct httpfs read_json on the flat (view=nivelado) endpoint and the ODD facade. Acre's municipal list has not changed since 1992.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT municipio_id, municipio_nome, uf_sigla, regiao_imediata_nome, regiao_intermediaria_nome
+      FROM (SELECT "municipio-id" AS municipio_id, "municipio-nome" AS municipio_nome, "microrregiao-id" AS microrregiao_id, "microrregiao-nome" AS microrregiao_nome, "mesorregiao-id" AS mesorregiao_id, "mesorregiao-nome" AS mesorregiao_nome, "regiao-imediata-id" AS regiao_imediata_id, "regiao-imediata-nome" AS regiao_imediata_nome, "regiao-intermediaria-id" AS regiao_intermediaria_id, "regiao-intermediaria-nome" AS regiao_intermediaria_nome, "UF-id" AS uf_id, "UF-sigla" AS uf_sigla, "UF-nome" AS uf_nome, "regiao-id" AS regiao_id, "regiao-sigla" AS regiao_sigla, "regiao-nome" AS regiao_nome FROM read_json('https://servicodados.ibge.gov.br/api/v1/localidades/municipios?view=nivelado'))
+      WHERE uf_sigla = 'AC'
+      ORDER BY municipio_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT municipio_id, municipio_nome, uf_sigla, regiao_imediata_nome, regiao_intermediaria_nome
+      FROM odd.ibge.latest.municipalities
+      WHERE uf_sigla = 'AC'
+      ORDER BY municipio_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - municipio_id
+    limit: 5
+- id: districts
+  ref: odd.ibge.latest.districts
+  rows_estimate: 10751
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "IBGE Localidades /distritos?view=nivelado. One row is one district (distrito, the administrative subdivision of a municipality; 10,751 on 2026-12-22 across all 5,571 municipalities, every municipality having at least its seat district) with its 9-digit IBGE code and name plus the full municipality hierarchy (municipality, UF, macro-region, 2017 immediate/intermediate regions, legacy 1989 micro/meso-regions). About 5 MB in one GET."
+  columns_hint:
+    distrito_id: "BIGINT 9-digit IBGE district code (upstream distrito-id): the 7-digit municipio_id followed by a 2-digit district sequence, for example 355030801 Água Rasa in São Paulo; distrito_id // 100 = municipio_id on every row."
+    distrito_nome: "VARCHAR district name (upstream distrito-nome); the seat district usually carries the municipality's name."
+    municipio_id: "BIGINT 7-digit IBGE municipality code the district belongs to (upstream municipio-id)."
+    municipio_nome: "VARCHAR municipality name."
+    microrregiao_id: "BIGINT legacy 1989 micro-region code; NULL for the district of Boa Esperança do Norte - MT (5101837)."
+    microrregiao_nome: "VARCHAR legacy micro-region name; NULL where microrregiao_id is NULL."
+    mesorregiao_id: "BIGINT legacy 1989 meso-region code; NULL for municipality 5101837."
+    mesorregiao_nome: "VARCHAR legacy meso-region name."
+    regiao_imediata_id: "BIGINT 2017 immediate geographic region code; never NULL."
+    regiao_imediata_nome: "VARCHAR immediate region name."
+    regiao_intermediaria_id: "BIGINT 2017 intermediate geographic region code; never NULL."
+    regiao_intermediaria_nome: "VARCHAR intermediate region name."
+    uf_id: "BIGINT 2-digit state code (upstream UF-id)."
+    uf_sigla: "VARCHAR 2-letter state abbreviation (upstream UF-sigla), for example 'SP'."
+    uf_nome: "VARCHAR state name."
+    regiao_id: "BIGINT 1-digit macro-region code, 1 Norte to 5 Centro-Oeste."
+    regiao_sigla: "VARCHAR macro-region abbreviation: 'N', 'NE', 'SE', 'S', 'CO'."
+    regiao_nome: "VARCHAR macro-region name."
+  ask_for:
+  - municipality (municipio_id or name) or state (uf_sigla)
+  - district name or 9-digit code (distrito_id)
+  warnings:
+  - "ODD renames the hyphenated upstream columns (distrito-id, municipio-id, UF-sigla) to snake_case (distrito_id, municipio_id, uf_sigla); double-quote the upstream names in a direct read_json read."
+  - "Districts are administrative subdivisions, not statistical ones: São Paulo has 96, most small municipalities have exactly one (the seat, usually named after the municipality). Do not count districts to compare municipality sizes. Census enumeration areas (setores censitários) are a different, much finer grid not served by this API."
+  - "The ?view=nivelado query parameter is required (the default view nests municipio inside each district). servicodados.ibge.gov.br answers HEAD with HTTP 405 but DuckDB 2.0.0 httpfs reads it without force_download; the file is republished in place, so latest floats and counts can change when IBGE updates the DTB."
+  - "Overlap: municipalities already carries the full hierarchy for the municipality grain; use this table only when the district code or name is needed. ibge.sidra statistics are keyed by municipality, not district."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0, httpfs, read_json): 10,751 rows, 10,751 distinct distrito_id, 5,571 distinct municipio_id, distrito_id // 100 = municipio_id on every row, 1 NULL microrregiao_id; AC has 26 districts, the first five by code being 120001305 Acrelândia, 120005405 Assis Brasil, 120010405 Brasiléia, 120013805 Bujari, 120017905 Capixaba; São Paulo (3550308) has 96 districts from 355030801 Água Rasa to 355030896 Lajeado."
+  validations:
+  - id: odd.ibge.latest.districts
+    description: Compare the first five Acre (AC) districts by IBGE district code, with their municipality and 2017 immediate region, through a direct httpfs read_json on the flat (view=nivelado) endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT distrito_id, distrito_nome, municipio_id, municipio_nome, uf_sigla, regiao_imediata_nome
+      FROM (SELECT "distrito-id" AS distrito_id, "distrito-nome" AS distrito_nome, "municipio-id" AS municipio_id, "municipio-nome" AS municipio_nome, "microrregiao-id" AS microrregiao_id, "microrregiao-nome" AS microrregiao_nome, "mesorregiao-id" AS mesorregiao_id, "mesorregiao-nome" AS mesorregiao_nome, "regiao-imediata-id" AS regiao_imediata_id, "regiao-imediata-nome" AS regiao_imediata_nome, "regiao-intermediaria-id" AS regiao_intermediaria_id, "regiao-intermediaria-nome" AS regiao_intermediaria_nome, "UF-id" AS uf_id, "UF-sigla" AS uf_sigla, "UF-nome" AS uf_nome, "regiao-id" AS regiao_id, "regiao-sigla" AS regiao_sigla, "regiao-nome" AS regiao_nome FROM read_json('https://servicodados.ibge.gov.br/api/v1/localidades/distritos?view=nivelado'))
+      WHERE uf_sigla = 'AC'
+      ORDER BY distrito_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT distrito_id, distrito_nome, municipio_id, municipio_nome, uf_sigla, regiao_imediata_nome
+      FROM odd.ibge.latest.districts
+      WHERE uf_sigla = 'AC'
+      ORDER BY distrito_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - distrito_id
+    limit: 5
+- id: subdistricts
+  ref: odd.ibge.latest.subdistricts
+  rows_estimate: 646
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "IBGE Localidades /subdistritos?view=nivelado. One row is one subdistrict (subdistrito, a further administrative subdivision that only 54 mostly large municipalities in 17 states define; 646 on 2026-12-22) with its 11-digit IBGE code and name plus the district and the full municipality hierarchy (municipality, UF, macro-region, 2017 immediate/intermediate regions, legacy 1989 micro/meso-regions). Under 0.5 MB in one GET."
+  columns_hint:
+    subdistrito_id: "BIGINT 11-digit IBGE subdistrict code (upstream subdistrito-id): the 9-digit distrito_id followed by a 2-digit sequence, for example 33045570510 Copacabana in Rio de Janeiro; subdistrito_id // 100 = distrito_id on every row."
+    subdistrito_nome: "VARCHAR subdistrict name (upstream subdistrito-nome), often a well-known neighbourhood or administrative region such as 'Copacabana' or 'Centro'."
+    distrito_id: "BIGINT 9-digit IBGE district code the subdistrict belongs to."
+    distrito_nome: "VARCHAR district name."
+    municipio_id: "BIGINT 7-digit IBGE municipality code (upstream municipio-id)."
+    municipio_nome: "VARCHAR municipality name."
+    microrregiao_id: "BIGINT legacy 1989 micro-region code; never NULL in this table."
+    microrregiao_nome: "VARCHAR legacy micro-region name."
+    mesorregiao_id: "BIGINT legacy 1989 meso-region code."
+    mesorregiao_nome: "VARCHAR legacy meso-region name."
+    regiao_imediata_id: "BIGINT 2017 immediate geographic region code."
+    regiao_imediata_nome: "VARCHAR immediate region name."
+    regiao_intermediaria_id: "BIGINT 2017 intermediate geographic region code."
+    regiao_intermediaria_nome: "VARCHAR intermediate region name."
+    uf_id: "BIGINT 2-digit state code (upstream UF-id)."
+    uf_sigla: "VARCHAR 2-letter state abbreviation (upstream UF-sigla); only 17 states appear."
+    uf_nome: "VARCHAR state name."
+    regiao_id: "BIGINT 1-digit macro-region code."
+    regiao_sigla: "VARCHAR macro-region abbreviation."
+    regiao_nome: "VARCHAR macro-region name."
+  ask_for:
+  - municipality (municipio_id or name); only 54 municipalities have subdistricts
+  - subdistrict or district name
+  warnings:
+  - "ODD renames the hyphenated upstream columns (subdistrito-id, distrito-id, UF-sigla) to snake_case (subdistrito_id, distrito_id, uf_sigla); double-quote the upstream names in a direct read_json read."
+  - "Coverage is sparse by design: only 54 municipalities in 17 states define subdistricts (Goiânia 63, Maringá 47, Rio Grande 42, Brasília 35, Rio de Janeiro 33); the other 5,517 municipalities and 10 states (including AC) have no rows, so a LEFT JOIN from municipalities or districts is the right shape. Subdistricts are administrative, not statistical, units."
+  - "The ?view=nivelado query parameter is required (the default view nests distrito and municipio). servicodados.ibge.gov.br answers HEAD with HTTP 405 but DuckDB 2.0.0 httpfs reads it without force_download; the file is republished in place, so latest floats."
+  - "Overlap: municipalities and districts carry the same hierarchy columns at coarser grain; this table adds only subdistrito_id/subdistrito_nome. No other ODD source is keyed by subdistrict."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0, httpfs, read_json): 646 rows, 54 distinct municipio_id, 77 distinct distrito_id, 17 UFs, subdistrito_id // 100 = distrito_id on every row, 0 NULL hierarchy codes; the first five Rio de Janeiro (3304557) subdistricts by code are 33045570506 Portuária, 33045570507 Centro, 33045570508 Rio Comprido, 33045570509 Botafogo, 33045570510 Copacabana, all in district 330455705."
+  validations:
+  - id: odd.ibge.latest.subdistricts
+    description: Compare the first five Rio de Janeiro (municipality 3304557) subdistricts by IBGE subdistrict code, with their district and state, through a direct httpfs read_json on the flat (view=nivelado) endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT subdistrito_id, subdistrito_nome, distrito_id, distrito_nome, municipio_nome, uf_sigla
+      FROM (SELECT "subdistrito-id" AS subdistrito_id, "subdistrito-nome" AS subdistrito_nome, "distrito-id" AS distrito_id, "distrito-nome" AS distrito_nome, "municipio-id" AS municipio_id, "municipio-nome" AS municipio_nome, "microrregiao-id" AS microrregiao_id, "microrregiao-nome" AS microrregiao_nome, "mesorregiao-id" AS mesorregiao_id, "mesorregiao-nome" AS mesorregiao_nome, "regiao-imediata-id" AS regiao_imediata_id, "regiao-imediata-nome" AS regiao_imediata_nome, "regiao-intermediaria-id" AS regiao_intermediaria_id, "regiao-intermediaria-nome" AS regiao_intermediaria_nome, "UF-id" AS uf_id, "UF-sigla" AS uf_sigla, "UF-nome" AS uf_nome, "regiao-id" AS regiao_id, "regiao-sigla" AS regiao_sigla, "regiao-nome" AS regiao_nome FROM read_json('https://servicodados.ibge.gov.br/api/v1/localidades/subdistritos?view=nivelado'))
+      WHERE municipio_id = 3304557
+      ORDER BY subdistrito_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT subdistrito_id, subdistrito_nome, distrito_id, distrito_nome, municipio_nome, uf_sigla
+      FROM odd.ibge.latest.subdistricts
+      WHERE municipio_id = 3304557
+      ORDER BY subdistrito_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - subdistrito_id
+    limit: 5
+release:
+  latest:
+    method: static-rest-json-array
+    url: https://servicodados.ibge.gov.br/api/v1/localidades/municipios?view=nivelado
+discovery:
+  namespace: odd.ibge.latest
+  # Keyless IBGE Localidades v1 API. view=nivelado returns one top-level JSON
+  # array of flat objects whose keys are hyphenated (municipio-id, UF-sigla).
+  # The source-controlled sql reader renames them to snake_case so facade
+  # queries and joins do not need quoted identifiers; values pass through.
+  discover_sql: |
+    SELECT 'municipalities' AS name,
+           'sql' AS reader,
+           'SELECT "municipio-id" AS municipio_id, "municipio-nome" AS municipio_nome, "microrregiao-id" AS microrregiao_id, "microrregiao-nome" AS microrregiao_nome, "mesorregiao-id" AS mesorregiao_id, "mesorregiao-nome" AS mesorregiao_nome, "regiao-imediata-id" AS regiao_imediata_id, "regiao-imediata-nome" AS regiao_imediata_nome, "regiao-intermediaria-id" AS regiao_intermediaria_id, "regiao-intermediaria-nome" AS regiao_intermediaria_nome, "UF-id" AS uf_id, "UF-sigla" AS uf_sigla, "UF-nome" AS uf_nome, "regiao-id" AS regiao_id, "regiao-sigla" AS regiao_sigla, "regiao-nome" AS regiao_nome FROM read_json(''https://servicodados.ibge.gov.br/api/v1/localidades/municipios?view=nivelado'')' AS path
+    UNION ALL
+    SELECT 'districts' AS name,
+           'sql' AS reader,
+           'SELECT "distrito-id" AS distrito_id, "distrito-nome" AS distrito_nome, "municipio-id" AS municipio_id, "municipio-nome" AS municipio_nome, "microrregiao-id" AS microrregiao_id, "microrregiao-nome" AS microrregiao_nome, "mesorregiao-id" AS mesorregiao_id, "mesorregiao-nome" AS mesorregiao_nome, "regiao-imediata-id" AS regiao_imediata_id, "regiao-imediata-nome" AS regiao_imediata_nome, "regiao-intermediaria-id" AS regiao_intermediaria_id, "regiao-intermediaria-nome" AS regiao_intermediaria_nome, "UF-id" AS uf_id, "UF-sigla" AS uf_sigla, "UF-nome" AS uf_nome, "regiao-id" AS regiao_id, "regiao-sigla" AS regiao_sigla, "regiao-nome" AS regiao_nome FROM read_json(''https://servicodados.ibge.gov.br/api/v1/localidades/distritos?view=nivelado'')' AS path
+    UNION ALL
+    SELECT 'subdistricts' AS name,
+           'sql' AS reader,
+           'SELECT "subdistrito-id" AS subdistrito_id, "subdistrito-nome" AS subdistrito_nome, "distrito-id" AS distrito_id, "distrito-nome" AS distrito_nome, "municipio-id" AS municipio_id, "municipio-nome" AS municipio_nome, "microrregiao-id" AS microrregiao_id, "microrregiao-nome" AS microrregiao_nome, "mesorregiao-id" AS mesorregiao_id, "mesorregiao-nome" AS mesorregiao_nome, "regiao-imediata-id" AS regiao_imediata_id, "regiao-imediata-nome" AS regiao_imediata_nome, "regiao-intermediaria-id" AS regiao_intermediaria_id, "regiao-intermediaria-nome" AS regiao_intermediaria_nome, "UF-id" AS uf_id, "UF-sigla" AS uf_sigla, "UF-nome" AS uf_nome, "regiao-id" AS regiao_id, "regiao-sigla" AS regiao_sigla, "regiao-nome" AS regiao_nome FROM read_json(''https://servicodados.ibge.gov.br/api/v1/localidades/subdistritos?view=nivelado'')' AS path;
