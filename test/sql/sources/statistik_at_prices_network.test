@@ -1,0 +1,205 @@
+# name: test/sql/sources/statistik_at_prices_network.test
+# description: statistik_at.prices source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Statistik Austria OGD semicolon CSVs read through the source-controlled SQL reader:
+# column codes renamed to snake_case, 'VPIZR-' / 'VPICOICOP18-' / 'HVPI-' prefixes
+# stripped, decimal-comma values cast, the COICOP and period code lists joined in.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.statistik_at_prices.latest.%';
+----
+odd.statistik_at_prices.latest.cpi_coicop_monthly,odd.statistik_at_prices.latest.hicp_coicop_monthly,odd.statistik_at_prices.latest.retail_price_index_chain
+
+# CPI: text codes, derived integer year / month, boolean provisional flag, DOUBLE measures.
+query TTTTTTTTTTTTTTTT
+SELECT typeof(period), typeof(year), typeof(month), typeof(period_label), typeof(provisional),
+       typeof(coicop), typeof(coicop_name_en), typeof(parent_coicop),
+       typeof(index_value), typeof(index_prev_month), typeof(index_prev_year),
+       typeof(mom_pct), typeof(yoy_pct), typeof(mom_contribution), typeof(yoy_contribution), typeof(weight)
+FROM odd.statistik_at_prices.latest.cpi_coicop_monthly
+LIMIT 1;
+----
+VARCHAR	INTEGER	INTEGER	VARCHAR	BOOLEAN	VARCHAR	VARCHAR	VARCHAR	DOUBLE	DOUBLE	DOUBLE	DOUBLE	DOUBLE	DOUBLE	DOUBLE	DOUBLE
+
+# Rewritten in place every month with one more month (and an annual row once 2026
+# closes), so assert invariants that survive the next vintage: a complete grid of
+# 405 positions per month, 13 divisions whose weights sum to 100, every code labelled,
+# at most one provisional month.
+query I
+SELECT count(*) >= 4455
+   AND count(DISTINCT coicop) = 405
+   AND count(*) = count(DISTINCT period) * 405
+   AND count(DISTINCT period) FILTER (WHERE month IS NOT NULL) >= 11
+   AND min(period) = '202601'
+   AND count(*) FILTER (WHERE period LIKE 'VPIZR-%' OR coicop LIKE 'VPICOICOP18-%') = 0
+   AND count(*) FILTER (WHERE month IS NOT NULL AND length(period) <> 6) = 0
+   AND count(DISTINCT coicop) FILTER (WHERE length(coicop) = 2 AND coicop NOT LIKE 'S%') = 13
+   AND count(DISTINCT coicop) FILTER (WHERE coicop LIKE 'S%') = 20
+   AND count(*) FILTER (WHERE coicop_name_en IS NULL OR period_label IS NULL OR provisional IS NULL) = 0
+   AND count(*) FILTER (WHERE parent_coicop IS NULL) = count(DISTINCT period)
+   AND count(*) FILTER (WHERE index_value IS NULL OR yoy_pct IS NULL OR weight IS NULL) = 0
+   AND count(DISTINCT period) FILTER (WHERE provisional) <= 1
+FROM odd.statistik_at_prices.latest.cpi_coicop_monthly;
+----
+true
+
+# Division weights partition the total and division y/y contributions add up to the
+# total's y/y rate (to the published rounding), checked on every month.
+query I
+SELECT bool_and(round(division_weight, 3) = 100)
+   AND bool_and(abs(division_yoy_contribution - total_yoy_pct) <= 0.1)
+FROM (
+  SELECT period,
+         sum(weight) FILTER (WHERE length(coicop) = 2 AND coicop NOT LIKE 'S%') AS division_weight,
+         sum(yoy_contribution) FILTER (WHERE length(coicop) = 2 AND coicop NOT LIKE 'S%') AS division_yoy_contribution,
+         max(yoy_pct) FILTER (WHERE coicop = '0') AS total_yoy_pct
+  FROM odd.statistik_at_prices.latest.cpi_coicop_monthly
+  WHERE month IS NOT NULL
+  GROUP BY period
+);
+----
+true
+
+# Closed months of the validation pair (October 2026 is final; November is the
+# provisional flash and not pinned). Labels come from the code lists.
+query TTTTRRR
+SELECT period, period_label, coicop, coicop_name_en, index_value, yoy_pct, weight
+FROM odd.statistik_at_prices.latest.cpi_coicop_monthly
+WHERE period = '202610' AND coicop IN ('0', '01', 'SE', 'SKERN')
+ORDER BY coicop;
+----
+202610	October 2026	0	TOTAL INDEX	104.2	3.6	100.0
+202610	October 2026	01	FOOD AND NON-ALCOHOLIC BEVERAGES	100.2	-0.8	11.80385
+202610	October 2026	SE	E – Energy	114.8	16.3	8.18653
+202610	October 2026	SKERN	Core Inflation	103.7	2.9	76.74986
+
+# The 2025 base starts with January 2026 at 100.6 (+2.0 % y/y); parents resolve
+# through the code list FK.
+query TTTR
+SELECT coicop, coicop_name_en, parent_coicop, index_value
+FROM odd.statistik_at_prices.latest.cpi_coicop_monthly
+WHERE period = '202601' AND coicop IN ('0', '011', '01111')
+ORDER BY coicop;
+----
+0	TOTAL INDEX	NULL	100.6
+011	FOOD	01	100.3
+01111	Cereals (ND)	0111	100.0
+
+# HICP: same period and code shape, index and weight only.
+query TTTTTTTTTT
+SELECT typeof(period), typeof(year), typeof(month), typeof(period_label), typeof(provisional),
+       typeof(coicop), typeof(coicop_name_en), typeof(parent_coicop), typeof(index_value), typeof(weight)
+FROM odd.statistik_at_prices.latest.hicp_coicop_monthly
+LIMIT 1;
+----
+VARCHAR	INTEGER	INTEGER	VARCHAR	BOOLEAN	VARCHAR	VARCHAR	VARCHAR	DOUBLE	DOUBLE
+
+# 384 positions per month from December 2025 (381 before: three positions enter the
+# basket then), no special aggregates, division weights sum to 100 in every year,
+# every row labelled.
+query I
+SELECT count(*) >= 8799
+   AND count(DISTINCT coicop) = 384
+   AND count(*) FILTER (WHERE period < '202512') = 11 * 381
+   AND count(*) FILTER (WHERE period >= '202512' AND month IS NOT NULL) = count(DISTINCT period) FILTER (WHERE period >= '202512' AND month IS NOT NULL) * 384
+   AND min(period) = '202501'
+   AND count(DISTINCT period) FILTER (WHERE year = 2025 AND month IS NOT NULL) = 12
+   AND count(*) FILTER (WHERE coicop LIKE 'HVPI-%' OR coicop LIKE 'S%') = 0
+   AND count(DISTINCT coicop) FILTER (WHERE length(coicop) = 2) = 13
+   AND count(*) FILTER (WHERE coicop_name_en IS NULL OR period_label IS NULL OR index_value IS NULL OR weight IS NULL) = 0
+   AND count(DISTINCT period) FILTER (WHERE provisional) <= 1
+FROM odd.statistik_at_prices.latest.hicp_coicop_monthly;
+----
+true
+
+query I
+SELECT bool_and(round(division_weight, 3) = 100) AND count(*) >= 2
+FROM (
+  SELECT year, month, sum(weight) AS division_weight
+  FROM odd.statistik_at_prices.latest.hicp_coicop_monthly
+  WHERE length(coicop) = 2 AND month IS NOT NULL
+  GROUP BY year, month
+);
+----
+true
+
+# The validation pair's closed months plus the 2025 annual base check: the twelve
+# 2025 monthly totals average to 100.
+query TTRR
+SELECT period, coicop_name_en, index_value, weight
+FROM odd.statistik_at_prices.latest.hicp_coicop_monthly
+WHERE period IN ('202511', '202512') AND coicop IN ('0', '01')
+ORDER BY period, coicop;
+----
+202511	TOTAL INDEX	100.98	100.0
+202511	FOOD AND NON-ALCOHOLIC BEVERAGES	100.98	12.1201
+202512	TOTAL INDEX	101.5	100.0
+202512	FOOD AND NON-ALCOHOLIC BEVERAGES	100.89	12.1201
+
+query I
+SELECT round(avg(index_value), 2) = 100
+FROM odd.statistik_at_prices.latest.hicp_coicop_monthly
+WHERE coicop = '0' AND year = 2025 AND month IS NOT NULL;
+----
+true
+
+# Retail price index chain: one series from July 1948, monthly and annual rows.
+query TTTTTT
+SELECT typeof(period), typeof(year), typeof(month), typeof(period_label), typeof(provisional), typeof(index_value)
+FROM odd.statistik_at_prices.latest.retail_price_index_chain
+LIMIT 1;
+----
+VARCHAR	INTEGER	INTEGER	VARCHAR	BOOLEAN	DOUBLE
+
+query I
+SELECT count(*) >= 1019
+   AND count(*) FILTER (WHERE month IS NOT NULL) >= 941
+   AND count(*) FILTER (WHERE month IS NULL) >= 78
+   AND min(period) = '1948'
+   AND min(period) FILTER (WHERE month IS NOT NULL) = '194807'
+   AND max(year) >= 2026
+   AND count(*) FILTER (WHERE period LIKE 'VPIZR-%') = 0
+   AND count(*) FILTER (WHERE month IS NOT NULL AND length(period) <> 6) = 0
+   AND count(*) FILTER (WHERE month IS NULL AND length(period) <> 4) = 0
+   AND min(month) = 1 AND max(month) = 12
+   AND count(*) FILTER (WHERE index_value IS NULL OR period_label IS NULL) = 0
+   AND count(*) = count(DISTINCT period)
+   AND count(*) FILTER (WHERE provisional) <= 1
+FROM odd.statistik_at_prices.latest.retail_price_index_chain;
+----
+true
+
+# Long-closed anchor points: first month, first and later annual averages, and the
+# chained level in November 2025 (divided by the 67.309 chain factor it is the
+# 2025 = 100 CPI of 100.96).
+query TIITR
+SELECT period, year, month, period_label, index_value
+FROM odd.statistik_at_prices.latest.retail_price_index_chain
+WHERE period IN ('194807', '1948', '1949', '2000', '2025', '202511')
+ORDER BY period;
+----
+1948	1948	NULL	annual average 1948	329.0
+194807	1948	7	July 1948	305.0
+1949	1949	NULL	annual average 1949	403.0
+2000	2000	NULL	annual average 2000	3622.0
+2025	2025	NULL	annual average 2025	6730.9
+202511	2025	11	November 2025	6795.7
+
+# The annual average of a closed year equals the mean of its twelve months.
+query I
+SELECT round(a.index_value, 1) = round(m.mean_value, 1)
+FROM odd.statistik_at_prices.latest.retail_price_index_chain a,
+     (SELECT avg(index_value) AS mean_value
+      FROM odd.statistik_at_prices.latest.retail_price_index_chain
+      WHERE year = 2025 AND month IS NOT NULL) m
+WHERE a.period = '2025';
+----
+true
