@@ -114,6 +114,12 @@ def _validate_discovery(source: dict[str, Any], source_path: str) -> list[Valida
         value = discovery.get(field)
         if not isinstance(value, str) or not value.strip():
             errors.append(ValidationError(f"{source_path}.discovery.{field}", "must be present and non-blank"))
+    ttl = discovery.get("cache_ttl_seconds")
+    if ttl is not None and (isinstance(ttl, bool) or not isinstance(ttl, int) or not 1 <= ttl <= 86400):
+        errors.append(ValidationError(f"{source_path}.discovery.cache_ttl_seconds", "must be an integer between 1 and 86400 seconds"))
+    force_download = discovery.get("force_download")
+    if force_download is not None and force_download is not True:
+        errors.append(ValidationError(f"{source_path}.discovery.force_download", "must be true when present; ODD only ever enables it on its own discovery connection"))
     return errors
 
 

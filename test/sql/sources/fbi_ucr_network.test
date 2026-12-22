@@ -1,0 +1,103 @@
+# name: test/sql/sources/fbi_ucr_network.test
+# description: fbi.ucr source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The CDE signer answers HEAD with 404, so discovery only works because the
+# source declares discovery.force_download and ODD applies it on its own
+# connection. The caller's session must keep its default.
+query I
+SELECT current_setting('force_download');
+----
+false
+
+query I
+SELECT count(*) = 1
+FROM odd.tables
+WHERE table_reference = 'odd.fbi_ucr.x2024.estimated_crimes'
+  AND reader = 'sql';
+----
+true
+
+query I
+SELECT current_setting('force_download');
+----
+false
+
+# One file, pinned release: 46 years x 51 states/DC plus 42 national rows.
+query IIIIII
+SELECT count(*),
+       min(year),
+       max(year),
+       count(DISTINCT state_abbr),
+       count(*) FILTER (WHERE state_abbr IS NULL) AS national_rows,
+       count(caveats) AS rows_with_caveats
+FROM odd.fbi_ucr.x2024.estimated_crimes;
+----
+2388	1979	2024	51	42	72
+
+# Every count column is BIGINT after stripping the FBI's thousands separators;
+# state names are trimmed.
+query TTTTTTTTTTTTTTT
+SELECT typeof(year), typeof(state_abbr), typeof(state_name), typeof(population),
+       typeof(violent_crime), typeof(homicide), typeof(rape_legacy), typeof(rape_revised),
+       typeof(robbery), typeof(aggravated_assault), typeof(property_crime), typeof(burglary),
+       typeof(larceny), typeof(motor_vehicle_theft), typeof(caveats)
+FROM odd.fbi_ucr.x2024.estimated_crimes
+LIMIT 1;
+----
+INTEGER	VARCHAR	VARCHAR	BIGINT	BIGINT	BIGINT	BIGINT	BIGINT	BIGINT	BIGINT	BIGINT	BIGINT	BIGINT	BIGINT	VARCHAR
+
+# The 2024 national row (exported upstream as ' 340,110,988 ' etc).
+query TIIIII
+SELECT state_name, population, violent_crime, homicide, property_crime, motor_vehicle_theft
+FROM odd.fbi_ucr.x2024.estimated_crimes
+WHERE year = 2024 AND state_abbr IS NULL;
+----
+United States Total	340110988	1221345	16935	5986400	880327
+
+# The registry validation pair.
+query TIIII
+SELECT state_abbr, year, population, violent_crime, homicide
+FROM odd.fbi_ucr.x2024.estimated_crimes
+WHERE year = 2024 AND state_abbr IN ('CA', 'NY', 'TX')
+ORDER BY state_abbr;
+----
+CA	2024	39431263	191641	1782
+NY	2024	19867248	75528	541
+TX	2024	31290831	121845	1616
+
+# Alaska first and last year, state_name trimmed of upstream padding.
+query ITIII
+SELECT year, state_name, population, violent_crime, property_crime
+FROM odd.fbi_ucr.x2024.estimated_crimes
+WHERE state_abbr = 'AK' AND year IN (1979, 2024)
+ORDER BY year;
+----
+1979	Alaska	406000	1994	23193
+2024	Alaska	740133	5359	12665
+
+# Two rape definitions: legacy through 2016, revised from 2013.
+query IIII
+SELECT min(year) FILTER (WHERE rape_revised IS NOT NULL),
+       max(year) FILTER (WHERE rape_legacy IS NOT NULL),
+       count(*) FILTER (WHERE rape_legacy IS NULL),
+       count(*) FILTER (WHERE rape_revised IS NULL)
+FROM odd.fbi_ucr.x2024.estimated_crimes;
+----
+2013	2016	412	1768
+
+# Rates per 100k are computed by the caller from population.
+query R
+SELECT round(violent_crime * 100000.0 / population, 1)
+FROM odd.fbi_ucr.x2024.estimated_crimes
+WHERE year = 2024 AND state_abbr IS NULL;
+----
+359.1

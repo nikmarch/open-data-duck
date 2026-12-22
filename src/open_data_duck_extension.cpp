@@ -50,6 +50,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -88,6 +89,13 @@ struct OpenDataSource {
 	vector<OpenDataStaticTable> static_tables;
 	//! discovery.discover_sql: SQL returning (name, reader, path) rows, with {release} substituted.
 	string tables_discover_sql;
+	//! discovery.cache_ttl_seconds: re-run discovery after this many seconds (0 = cache for the process lifetime).
+	//! Sources whose discovered paths expire (pre-signed S3 URLs) set this below the signer's lifetime.
+	int64_t discovery_cache_ttl_seconds = 0;
+	//! discovery.force_download: run resolve_sql/discover_sql with `SET force_download = true` on ODD's own
+	//! discovery connection, for GET-only endpoints that answer DuckDB's HTTP HEAD probe with an error.
+	//! The caller's session setting is never touched.
+	bool discovery_force_download = false;
 	//! First table validation's odd_sql, used as the source-level example SQL.
 	string example_query;
 	//! First table validation rendered as direct control + ODD facade SQL.
@@ -136,6 +144,24 @@ static vector<string> JsonStringArray(const JSONValue &object, const string &key
 static bool JsonBoolean(const JSONValue &object, const string &key) {
 	auto member = object.GetMember(key);
 	return member.IsValid() && member.GetType() == JSONValueType::BOOLEAN && member.GetBoolean();
+}
+
+//! Non-negative integer member, or `fallback` when absent or not an integer.
+static int64_t JsonNonNegativeInteger(const JSONValue &object, const string &key, int64_t fallback) {
+	auto member = object.GetMember(key);
+	if (!member.IsValid()) {
+		return fallback;
+	}
+	if (member.GetType() == JSONValueType::SIGNED_INTEGER) {
+		auto value = member.GetSignedInteger();
+		return value < 0 ? fallback : value;
+	}
+	if (member.GetType() == JSONValueType::UNSIGNED_INTEGER) {
+		auto value = member.GetUnsignedInteger();
+		return value > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) ? fallback
+		                                                                            : static_cast<int64_t>(value);
+	}
+	return fallback;
 }
 
 static string Stripped(string value) {
@@ -400,6 +426,17 @@ static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, co
 	}
 	connection.context->RunFunctionInTransaction(
 	    [&]() { EnsureSourceHttpIdentity(*connection.context, source, SecretPersistType::TEMPORARY); });
+	if (source.discovery_force_download) {
+		// Some GET-only signer endpoints (FBI CDE) answer DuckDB's HTTP HEAD probe with
+		// 404. force_download is a LOCAL setting, so applying it on ODD's own discovery
+		// connection leaves the caller's session untouched. The guard above still
+		// rejects SET inside the source-controlled SQL itself.
+		auto setting_result = connection.Query("SET force_download = true");
+		if (setting_result->HasError()) {
+			throw InvalidInputException("open_data_duck: could not enable force_download for %s of '%s': %s", purpose,
+			                            source.id, setting_result->GetError());
+		}
+	}
 	auto result = connection.Query(sql);
 	if (result->HasError() && !extension_error.empty()) {
 		throw InvalidInputException(extension_error);
@@ -419,6 +456,8 @@ static void JsonDiscovery(const JSONValue &source_value, OpenDataSource &source)
 	}
 	source.tables_namespace = std::move(ns);
 	source.tables_discover_sql = std::move(discover_sql);
+	source.discovery_cache_ttl_seconds = JsonNonNegativeInteger(discovery_value, "cache_ttl_seconds", 0);
+	source.discovery_force_download = JsonBoolean(discovery_value, "force_download");
 }
 
 static void JsonStaticTables(const JSONValue &source_value, OpenDataSource &source) {
@@ -889,13 +928,27 @@ static DiscoveredTables DiscoverTables(ClientContext &context, const OpenDataSou
 	}
 	const auto cache_key = source.id + "@" + result.release;
 
+	struct CachedDiscovery {
+		DiscoveredTables tables;
+		std::chrono::steady_clock::time_point discovered_at;
+	};
 	static std::mutex cache_lock;
-	static std::unordered_map<string, DiscoveredTables> cache;
+	static std::unordered_map<string, CachedDiscovery> cache;
 	{
 		std::lock_guard<std::mutex> guard(cache_lock);
 		auto entry = cache.find(cache_key);
 		if (entry != cache.end()) {
-			return entry->second;
+			// discovery.cache_ttl_seconds bounds how long discovered paths are reused.
+			// Sources behind an expiring pre-signed URL set it below the signer's
+			// lifetime so a long session re-signs instead of reading a dead URL.
+			const bool expired =
+			    source.discovery_cache_ttl_seconds > 0 &&
+			    std::chrono::steady_clock::now() - entry->second.discovered_at >=
+			        std::chrono::seconds(source.discovery_cache_ttl_seconds);
+			if (!expired) {
+				return entry->second.tables;
+			}
+			cache.erase(entry);
 		}
 	}
 
@@ -950,7 +1003,7 @@ static DiscoveredTables DiscoverTables(ClientContext &context, const OpenDataSou
 	}
 
 	std::lock_guard<std::mutex> guard(cache_lock);
-	cache[cache_key] = result;
+	cache[cache_key] = CachedDiscovery {result, std::chrono::steady_clock::now()};
 	return result;
 }
 

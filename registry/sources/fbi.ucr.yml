@@ -1,0 +1,121 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: fbi.ucr
+name: "FBI Uniform Crime Reporting (Crime Data Explorer) estimated crimes 1979–2024 — national and 50-state + DC population, violent crime, homicide, rape (legacy/revised), robbery, aggravated assault, property crime, burglary, larceny and motor vehicle theft estimates (2,388 rows); expiring pre-signed S3 CSV behind a GET-only signer, U.S. Government work (public domain)"
+status: candidate
+source_type: other
+authority: "Federal Bureau of Investigation, Criminal Justice Information Services (CJIS) Division, Uniform Crime Reporting (UCR) Program — Crime Data Explorer 'Additional datasets' downloads (cde.ucr.cjis.gov), the FBI's own published national and state crime estimates behind 'Crime in the Nation'"
+license_url: https://www.usa.gov/government-works
+attribution: "Federal Bureau of Investigation, Uniform Crime Reporting Program, Crime Data Explorer, estimated crimes 1979–2024 (cde.ucr.cjis.gov). U.S. Government work, public domain; data.gov lists the UCR program dataset under https://www.usa.gov/publicdomain/label/1.0/ and the FBI data-quality guidelines state that publicly released UCR crime data are public domain. Changes: ODD strips the thousands separators and padding spaces the FBI exports around counts and casts them to BIGINT, trims state names and turns empty strings into NULL."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: estimated_crimes
+  ref: odd.fbi_ucr.x2024.estimated_crimes
+  rows_estimate: 2388
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "FBI UCR estimated offence counts for the United States and each of the 50 states plus DC, one row per geography x data year 1979–2024 (2,388 rows: 46 years x 51 states/DC + 42 national rows). These are the FBI's own estimates with imputation for agencies that did not report, so they are the headline 'Crime in the Nation' series, not raw agency submissions. Columns: population and ten offence counts (violent_crime, homicide, rape_legacy, rape_revised, robbery, aggravated_assault, property_crime, burglary, larceny, motor_vehicle_theft) as BIGINT plus a free-text caveats column. The national row has state_abbr NULL (state_name 'United States Total' from 2021, NULL before). Pinned to the estimated_crimes_1979_2024.csv release; the file is fetched through a 15-minute pre-signed S3 URL that ODD obtains from the CDE signer at discovery time."
+  columns_hint:
+    year: "UCR data year as INTEGER, 1979–2024."
+    state_abbr: "Two-letter USPS state code ('AK' … 'WY', 'DC'); NULL on the United States total row. Trimmed; empty strings are NULL."
+    state_name: "State name trimmed of the FBI's padding spaces ('Alaska'); 'United States Total' on the national row for 2021–2024 and NULL on earlier national rows."
+    population: "Estimated resident population used as the denominator for rates (BIGINT; the FBI exports some values as ' 340,110,988 ', which ODD strips and casts)."
+    violent_crime: "Estimated violent crimes (homicide + rape + robbery + aggravated assault) as BIGINT."
+    homicide: "Estimated murder and nonnegligent manslaughter as BIGINT."
+    rape_legacy: "Estimated rape under the legacy (pre-2013, 'forcible rape') definition as BIGINT; populated 1979–2016, NULL afterwards."
+    rape_revised: "Estimated rape under the revised definition adopted in 2013 as BIGINT; NULL before 2013."
+    robbery: Estimated robberies as BIGINT.
+    aggravated_assault: Estimated aggravated assaults as BIGINT.
+    property_crime: "Estimated property crimes (burglary + larceny + motor vehicle theft) as BIGINT."
+    burglary: Estimated burglaries as BIGINT.
+    larceny: Estimated larceny-thefts as BIGINT.
+    motor_vehicle_theft: Estimated motor vehicle thefts as BIGINT.
+    caveats: "FBI footnote for the row (72 non-NULL rows, mostly rape-methodology notes for Illinois and Minnesota and the DC Zoological Police note); NULL when none. The 2024 national row carries a stray ' 880,327 ' (the motor_vehicle_theft value) in this column upstream."
+  ask_for:
+  - state(s) by USPS code, or the national row (state_abbr IS NULL)
+  - year range within 1979–2024
+  - whether counts or rates per 100,000 are wanted (compute rates from population)
+  - which rape definition to use (rape_legacy through 2016, rape_revised from 2013)
+  warnings:
+  - "The CSV is not at a stable public URL. ODD's discovery step GETs https://cde.ucr.cjis.gov/LATEST/s3/signedurl?key=additional-datasets/srs/estimated_crimes_1979_2024.csv, which returns a pre-signed us-gov-east-1 S3 URL valid for 900 seconds, and caches it for 600 seconds; the signer answers HTTP HEAD with 404, so ODD runs that step with force_download on its own discovery connection. The user's session needs no settings. The signed data URL is readable without force_download."
+  - "The FBI exports most count columns as text with thousands separators and padding spaces (' 191,641 ') from 2022 onwards and as bare integers before; the facade strips separators and casts every count to BIGINT, so read the raw CSV with all_varchar = true and the same replace(trim(x), ',', '') cast if you bypass ODD. On 2026-12-22 zero rows failed the cast."
+  - "The national total row has state_abbr NULL; state_name is 'United States Total' only for 2021–2024 and NULL for 1979–2020. Filter the national row with state_abbr IS NULL, and exclude it (state_abbr IS NOT NULL) before summing states. State names are padded with spaces upstream for 2022–2024; the facade trims them."
+  - "Rape changed definition in 2013: rape_legacy covers 1979–2016 and rape_revised 2013–2024, with both populated 2013–2016. violent_crime uses the revised definition from 2013 onwards. Illinois and Minnesota rape figures were not compliant with national UCR guidelines for parts of the series (see caveats)."
+  - "These are estimates and the FBI revises earlier years with each data-year release; the facade is pinned to estimated_crimes_1979_2024.csv (released with the 2024 data year). The signer also signs a URL for estimated_crimes_1979_2025.csv, but that object was not a parseable CSV on 2026-12-22, so a release must be checked by reading the file, not by getting a URL back."
+  - "Overlap: bjs.ncvs is the victimization survey (includes crimes not reported to police, so not comparable); socrata.chicago.crimes and police_uk.* are incident-level city/national files. Prefer fbi.ucr for official U.S. national and state police-reported crime levels and trends."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0, httpfs): 2,388 rows, years 1979–2024, 51 distinct state_abbr per year, 42 national rows, 72 non-NULL caveats; 2024 national row population 340,110,988, violent_crime 1,221,345, homicide 16,935, property_crime 5,986,400 (violent crime rate 359.1 per 100k); 2024 CA/NY/TX violent_crime 191,641 / 75,528 / 121,845."
+  validations:
+  - id: odd.fbi_ucr.x2024.estimated_crimes
+    description: Compare 2024 population, violent crime and homicide for CA, NY and TX through a direct read of the CDE pre-signed CSV (signer GET with force_download, then read_csv with the same strip-and-cast) and the ODD facade.
+    release: x2024
+    source_release: '2024'
+    compare: exact
+    order_by:
+    - state_abbr
+    limit: 3
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SET VARIABLE fbi_ucr_estimated_crimes_csv_url = (
+        SELECT json_extract_string(content::JSON, '$."additional-datasets/srs/estimated_crimes_1979_2024.csv"')
+        FROM read_text('https://cde.ucr.cjis.gov/LATEST/s3/signedurl?key=additional-datasets/srs/estimated_crimes_1979_2024.csv')
+      );
+      SELECT CAST(year AS INTEGER) AS year,
+             nullif(trim(state_abbr), '') AS state_abbr,
+             CAST(replace(trim(population), ',', '') AS BIGINT) AS population,
+             CAST(replace(trim(violent_crime), ',', '') AS BIGINT) AS violent_crime,
+             CAST(replace(trim(homicide), ',', '') AS BIGINT) AS homicide
+      FROM read_csv(getvariable('fbi_ucr_estimated_crimes_csv_url'), header = true, all_varchar = true)
+      WHERE year = '2024' AND trim(state_abbr) IN ('CA', 'NY', 'TX')
+      ORDER BY state_abbr
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, state_abbr, population, violent_crime, homicide
+      FROM odd.fbi_ucr.x2024.estimated_crimes
+      WHERE year = 2024 AND state_abbr IN ('CA', 'NY', 'TX')
+      ORDER BY state_abbr
+      LIMIT 3;
+release:
+  latest:
+    method: cde-signed-url
+    url: https://cde.ucr.cjis.gov/LATEST/s3/signedurl?key=additional-datasets/srs/estimated_crimes_1979_2024.csv
+    source_release: '2024'
+discovery:
+  namespace: odd.fbi_ucr.x2024
+  # The CDE signer is GET-only (HEAD -> 404) and hands out a 900 s pre-signed URL,
+  # so discovery runs with force_download on ODD's own connection and is re-run
+  # after 600 s instead of being cached for the process lifetime.
+  force_download: true
+  cache_ttl_seconds: 600
+  discover_sql: |
+    WITH signed AS (
+      SELECT json_extract_string(content::JSON, '$."additional-datasets/srs/estimated_crimes_1979_2024.csv"') AS url
+      FROM read_text('https://cde.ucr.cjis.gov/LATEST/s3/signedurl?key=additional-datasets/srs/estimated_crimes_1979_2024.csv')
+    )
+    SELECT 'estimated_crimes' AS name,
+           'sql' AS reader,
+           'SELECT CAST(year AS INTEGER) AS year,
+                   nullif(trim(state_abbr), '''') AS state_abbr,
+                   nullif(trim(state_name), '''') AS state_name,
+                   CAST(nullif(replace(trim(population), '','', ''''), '''') AS BIGINT) AS population,
+                   CAST(nullif(replace(trim(violent_crime), '','', ''''), '''') AS BIGINT) AS violent_crime,
+                   CAST(nullif(replace(trim(homicide), '','', ''''), '''') AS BIGINT) AS homicide,
+                   CAST(nullif(replace(trim(rape_legacy), '','', ''''), '''') AS BIGINT) AS rape_legacy,
+                   CAST(nullif(replace(trim(rape_revised), '','', ''''), '''') AS BIGINT) AS rape_revised,
+                   CAST(nullif(replace(trim(robbery), '','', ''''), '''') AS BIGINT) AS robbery,
+                   CAST(nullif(replace(trim(aggravated_assault), '','', ''''), '''') AS BIGINT) AS aggravated_assault,
+                   CAST(nullif(replace(trim(property_crime), '','', ''''), '''') AS BIGINT) AS property_crime,
+                   CAST(nullif(replace(trim(burglary), '','', ''''), '''') AS BIGINT) AS burglary,
+                   CAST(nullif(replace(trim(larceny), '','', ''''), '''') AS BIGINT) AS larceny,
+                   CAST(nullif(replace(trim(motor_vehicle_theft), '','', ''''), '''') AS BIGINT) AS motor_vehicle_theft,
+                   nullif(trim(caveats), '''') AS caveats
+            FROM read_csv(''' || url || ''', header = true, all_varchar = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM signed
+    WHERE url IS NOT NULL;
