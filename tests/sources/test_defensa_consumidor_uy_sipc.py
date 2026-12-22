@@ -228,7 +228,7 @@ def test_sipc_warnings_cover_scan_size_coordinates_and_year_files() -> None:
     assert "2007-2022" in prices
     stores = "\n".join(tables["stores"]["warnings"])
     assert "swaps the coordinate headers" in stores
-    assert "12 NULL pairs" in stores
+    assert "14 stores without a full coordinate pair" in stores
     assert "id_depto" in stores
     products = "\n".join(tables["products"]["warnings"])
     assert "windows-1252" in products
