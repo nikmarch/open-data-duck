@@ -1,0 +1,139 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ine.housing
+name: "INE Spain housing statistics — Housing Price Index (IPV, base 2025, transaction-based) by autonomous community x new/second-hand dwelling, quarterly 2007-2026, and dwelling purchase-sales registered in Land Registries (ETDP) by province x dwelling type, monthly 2007-2026; keyless CSV, INE free-reuse licence"
+status: candidate
+source_type: other
+authority: "Instituto Nacional de Estadística (INE), Spain — Índice de Precios de Vivienda (IPV, Spain's Eurostat HPI submission, built from notarial sale prices; INEbase operation 1254736152838) and Estadística de Transmisiones de Derechos de la Propiedad (ETDP, compiled from the Colegio de Registradores Land Registry records; INEbase operation 1254736171438)"
+license_url: https://www.ine.es/ss/Satellite?L=1&c=Page&cid=1254735849170&p=1254735849170&pagename=INE%2FINELayout
+attribution: "Source: INE website: www.ine.es — Índice de Precios de Vivienda (table 79563, last updated 2026-12-04) and Estadística de Transmisiones de Derechos de la Propiedad (table 6150, last updated 2026-12-16) (INE Legal Notice: re-use for commercial and non-commercial purposes authorised; cite the source and the date of last update, do not distort the meaning). Changes: ODD renames columns, parses decimal-comma index values to DOUBLE and dot-thousands counts to BIGINT, and derives year/quarter/month integers from the INE period label."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: house_price_index_quarterly
+  ref: odd.ine.latest.house_price_index_quarterly
+  rows_estimate: 18960
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "Spain's official Housing Price Index (Índice de Precios de Vivienda, base 2025 = 100) from INE table 79563. One row is one quarter (2007QI-2026QIII) x one geography (NULL region = Spain national total, or one of 19 autonomous communities and cities) x one index type ('General', 'New dwelling', 'Second-hand dwelling') x one measure ('Index', 'Quarterly variation rate', 'Annual variation', 'Year-to-date variation rate'), with the value. 18,960 rows; 1,264 have a NULL value (all of them the Ceuta and Melilla new/second-hand splits)."
+  columns_hint:
+    region: "Autonomous community or city as VARCHAR with INE 2-digit prefix ('01 Andalucía', '09 Cataluña', '13 Madrid, Comunidad de', '10 Comunitat Valenciana', '16 País Vasco', '18 Ceuta', '19 Melilla'); NULL = Spain national total. Filter with region IS NULL for Spain, region IS NOT NULL for the 19 regions."
+    index_type: "'General' (all dwellings), 'New dwelling' or 'Second-hand dwelling'. General is not the sum of the other two; it is a weighted index."
+    measure: "'Index' (level, 2025 average = 100), 'Quarterly variation rate' (% vs previous quarter), 'Annual variation' (% vs same quarter a year earlier) or 'Year-to-date variation rate' (% vs Q4 of the previous year). Always filter on one measure."
+    period: "INE quarter label as VARCHAR with a Roman-numeral quarter: '2007QI' ... '2026QIII'. Does not sort chronologically as text across quarters; use year and quarter instead."
+    year: "Reference year as INTEGER (2007-2026), derived from period."
+    quarter: "Reference quarter as INTEGER 1-4, derived from the Roman numeral in period (QI=1, QII=2, QIII=3, QIV=4)."
+    value: "Index level or percentage rate as DOUBLE, parsed from INE's decimal comma ('114,039' = 114.039). Meaning depends on measure. NULL on the 1,264 suppressed Ceuta/Melilla new/second-hand cells."
+  ask_for:
+  - region (autonomous community name or 2-digit INE code), or the national total
+  - index type (General, New dwelling or Second-hand dwelling)
+  - measure (Index level, or quarterly / annual / year-to-date variation rate)
+  - quarter range (year and quarter, 2007Q1-2026Q3)
+  warnings:
+  - "Index levels and percentage rates share one value column: always filter measure (for example measure = 'Index' or measure = 'Annual variation') before aggregating or plotting."
+  - "Base 2025 = 100: the 2025 quarterly average of every Index series equals 100.000, and the whole history back to 2007 is rebased, so levels differ from INE's older base-2015 table 25171 for the same quarter (that table stops at 2025QIV). Rates are unaffected by the rebasing."
+  - "period uses Roman numerals ('2026QIII'), so ORDER BY period is wrong across quarters within a year ('QIV' sorts before 'QIII'); order by year, quarter."
+  - "1,264 rows have NULL value: INE suppresses the New dwelling and Second-hand dwelling splits for 18 Ceuta and 19 Melilla (only General is published there). count(*) counts them, avg()/sum() ignore them."
+  - "region IS NULL is the Spain national total; it is a weighted index, not the average of the 19 regional indices, and 'General' is not the sum or average of 'New dwelling' and 'Second-hand dwelling'."
+  - "Transaction-based index from notarial deeds of free-market dwellings (protected housing excluded), quality-adjusted by INE; it is Spain's Eurostat HPI submission. Not a price level in euros; combine with dwelling_sales_by_province_monthly for volumes."
+  - "Static CSV refreshed in place each quarter (2026QIII published 2026-12-04, next about March 2027); the table id 79563 is stable. Cite the last-update date with any number, as the INE licence requires."
+  - "Overlap: first sub-national Spanish house price source in ODD. BIS (issue #602) carries only Spain's national RPPI; hmlr.ukhpi, cbs.housing and ssb.statbank.housing are the UK/NL/NO equivalents. Prefer this table for any Spain regional house-price question."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0, Last-Modified 2026-12-04): 18,960 rows = 80 quarters x 20 geographies x 3 index types x 4 measures, 17,696 non-NULL; General Index 2026QIII national = 114.039, 09 Cataluña = 111.658, 13 Madrid = 114.312; national General annual variation 2026QIII = 11.9%, 2025QIV = 12.9%; national General Index low 2014Q1 = 52.921."
+  validations:
+  - id: odd.ine.latest.house_price_index_quarterly
+    description: Compare the 2026QIII General Index level for Spain, Cataluña and Madrid through direct httpfs read_csv on the INE table 79563 CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT region, index_type, measure, period, value
+      FROM (SELECT "Autonomous Communities and Cities" AS region, "Index type" AS index_type, "Indices and rates" AS measure, Periodo AS period, TRY_CAST(left(Periodo, 4) AS INTEGER) AS year, CASE substr(Periodo, 6) WHEN 'I' THEN 1 WHEN 'II' THEN 2 WHEN 'III' THEN 3 WHEN 'IV' THEN 4 END AS quarter, TRY_CAST(replace(Total, ',', '.') AS DOUBLE) AS value FROM read_csv('https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/79563.csv', delim = ';', header = true, all_varchar = true))
+      WHERE period = '2026QIII' AND measure = 'Index' AND index_type = 'General'
+        AND (region IS NULL OR region IN ('09 Cataluña', '13 Madrid, Comunidad de'))
+      ORDER BY region NULLS FIRST
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region, index_type, measure, period, value
+      FROM odd.ine.latest.house_price_index_quarterly
+      WHERE period = '2026QIII' AND measure = 'Index' AND index_type = 'General'
+        AND (region IS NULL OR region IN ('09 Cataluña', '13 Madrid, Comunidad de'))
+      ORDER BY region NULLS FIRST
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - region
+    limit: 10
+- id: dwelling_sales_by_province_monthly
+  ref: odd.ine.latest.dwelling_sales_by_province_monthly
+  rows_estimate: 85680
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "Dwelling purchase-sales (compraventas de viviendas) registered in Spain's Land Registries from INE table 6150 (Estadística de Transmisiones de Derechos de la Propiedad). One row is one month (2007M01-2026M10) x one geography (NULL region and province = Spain national total; region set and province NULL = one of 19 autonomous communities and cities; both set = one of 52 provinces) x one dwelling category ('Dwellings: Total', 'New dwelling', 'Second-hand dwelling', 'Free dwelling', 'Protected dwelling'), with the number of dwellings sold. 85,680 rows, no NULL counts."
+  columns_hint:
+    region: "Autonomous community or city as VARCHAR with INE 2-digit prefix ('01 Andalucía', '09 Cataluña', '13 Madrid, Comunidad de'); NULL = Spain national total. Set on both regional subtotal rows and province rows."
+    province: "Province as VARCHAR with INE 2-digit prefix ('08 Barcelona', '28 Madrid', '46 Valencia/València', '03 Alicante/Alacant', '29 Málaga', '51 Ceuta', '52 Melilla'); NULL on national and regional subtotal rows. Bilingual names use a slash."
+    dwelling_type: "'Dwellings: Total' (all dwellings), or one of two independent splits: 'New dwelling' + 'Second-hand dwelling' = Total, and 'Free dwelling' (free market) + 'Protected dwelling' (vivienda protegida, price-capped) = Total."
+    period: "INE month label as VARCHAR: '2007M01' ... '2026M10'. Zero-padded, so it sorts chronologically as text."
+    year: "Reference year as INTEGER (2007-2026), derived from period."
+    month: "Reference month as INTEGER 1-12, derived from period."
+    sales: "Number of dwelling purchase-sales registered in the month (BIGINT), parsed from INE's dot thousands separator ('52.172' = 52,172). No NULLs."
+  ask_for:
+  - province (name or 2-digit INE code), autonomous community, or the national total
+  - dwelling type (Total, New, Second-hand, Free or Protected)
+  - month range (2007M01-2026M10)
+  warnings:
+  - "Subtotal rows are mixed in: national rows have NULL region and NULL province, regional rows have NULL province. Filter province IS NOT NULL before summing provinces, or use region IS NULL for the national headline. The 52 provinces sum exactly to the national row for every month (2026M10: 52,172)."
+  - "dwelling_type holds one total and two independent splits: New + Second-hand = Free + Protected = 'Dwellings: Total' in every row group. Never sum across dwelling_type; pick one category."
+  - "Counts are Land Registry registrations in the month, not deed signings, so they lag the notarial date by weeks to months; the latest month is provisional and is revised when the next month is published."
+  - "Only purchase-sales (compraventas) of dwellings: inheritances, donations, swaps and other transfer titles are in INE sister table 6149, and rustic/urban land and non-residential property in table 6146 (same layout, not in ODD)."
+  - "Static CSV refreshed in place each month around the 16th-20th (2026M10 published 2026-12-16); the table id 6150 is stable. Cite the last-update date with any number, as the INE licence requires."
+  - "Overlap: first Spanish dwelling-transaction volume source in ODD; cbs.housing and hmlr.ukhpi carry Dutch and UK sales volumes. Pair with house_price_index_quarterly for prices."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0, Last-Modified 2026-12-16): 85,680 rows = 238 months x 72 geographies x 5 types, no NULLs; national 'Dwellings: Total' 2026M10 = 52,172 (New 11,665, Second-hand 40,507, Free 48,883, Protected 3,289); national annual totals 2007 = 775,300, 2013 = 312,593, 2024 = 640,401, 2025 = 711,543; 2026M10 28 Madrid = 5,681, 08 Barcelona = 5,863."
+  validations:
+  - id: odd.ine.latest.dwelling_sales_by_province_monthly
+    description: Compare the 2026M10 dwelling purchase-sales by dwelling type for Madrid and Barcelona provinces through direct httpfs read_csv on the INE table 6150 CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT province, dwelling_type, period, sales
+      FROM (SELECT "Autonomous Communities and Cities" AS region, Provinces AS province, "Regime and state" AS dwelling_type, Periodo AS period, TRY_CAST(left(Periodo, 4) AS INTEGER) AS year, TRY_CAST(substr(Periodo, 6) AS INTEGER) AS month, TRY_CAST(replace(Total, '.', '') AS BIGINT) AS sales FROM read_csv('https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/6150.csv', delim = ';', header = true, all_varchar = true))
+      WHERE period = '2026M10' AND province IN ('28 Madrid', '08 Barcelona')
+      ORDER BY province, dwelling_type
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT province, dwelling_type, period, sales
+      FROM odd.ine.latest.dwelling_sales_by_province_monthly
+      WHERE period = '2026M10' AND province IN ('28 Madrid', '08 Barcelona')
+      ORDER BY province, dwelling_type
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - province
+    - dwelling_type
+    limit: 10
+release:
+  latest:
+    method: static-ine-jaxit3-csv
+    url: https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/79563.csv
+discovery:
+  namespace: odd.ine.latest
+  # INE jaxiT3 CSVs are semicolon-delimited UTF-8 with BOM. IPV values use a
+  # decimal comma ('114,039') and ETDP counts a dot thousands separator
+  # ('52.172'), so every table uses the source-controlled SQL reader: read all
+  # columns as VARCHAR, rename the spaced headers, cast explicitly and derive
+  # year/quarter/month integers from the Periodo label.
+  # Native validation rejects any semicolon, hence delim = chr(59).
+  discover_sql: |
+    SELECT 'house_price_index_quarterly' AS name,
+           'sql' AS reader,
+           'SELECT "Autonomous Communities and Cities" AS region, "Index type" AS index_type, "Indices and rates" AS measure, Periodo AS period, TRY_CAST(left(Periodo, 4) AS INTEGER) AS year, CASE substr(Periodo, 6) WHEN ''I'' THEN 1 WHEN ''II'' THEN 2 WHEN ''III'' THEN 3 WHEN ''IV'' THEN 4 END AS quarter, TRY_CAST(replace(Total, '','', ''.'') AS DOUBLE) AS value FROM read_csv(''https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/79563.csv'', delim = chr(59), header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'dwelling_sales_by_province_monthly',
+           'sql',
+           'SELECT "Autonomous Communities and Cities" AS region, Provinces AS province, "Regime and state" AS dwelling_type, Periodo AS period, TRY_CAST(left(Periodo, 4) AS INTEGER) AS year, TRY_CAST(substr(Periodo, 6) AS INTEGER) AS month, TRY_CAST(replace(Total, ''.'', '''') AS BIGINT) AS sales FROM read_csv(''https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/6150.csv'', delim = chr(59), header = true, all_varchar = true)';
