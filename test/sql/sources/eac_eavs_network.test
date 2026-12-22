@@ -1,0 +1,91 @@
+# name: test/sql/sources/eac_eavs_network.test
+# description: eac.eavs source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Both facades read the single CSV member of a small eac.gov ZIP through
+# community zipfs (installed by the extension's requirements).
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.eac_eavs.x2024.%'
+  AND reader = 'read_csv';
+----
+odd.eac_eavs.x2024.jurisdictions,odd.eac_eavs.x2024.policy_survey
+
+# Public Release V2 is a fixed publication: 6,461 jurisdictions, 56 states and
+# territories, FIPSCode unique and kept as text.
+query IIII
+SELECT count(*),
+       count(DISTINCT State_Abbr),
+       count(DISTINCT FIPSCode),
+       count(*) FILTER (WHERE FIPSCode LIKE '%00000') AS county_level_rows
+FROM odd.eac_eavs.x2024.jurisdictions;
+----
+6461	56	6461	2983
+
+# Delaware's three counties, matching the issue smoke sample.
+query TTTII
+SELECT FIPSCode, Jurisdiction_Name, State_Abbr, A1a, F1a
+FROM odd.eac_eavs.x2024.jurisdictions
+WHERE State_Abbr = 'DE'
+ORDER BY FIPSCode;
+----
+1000100000	KENT COUNTY	DE	143562	88601
+1000300000	NEW CASTLE COUNTY	DE	437544	278078
+1000500000	SUSSEX COUNTY	DE	207335	147688
+
+# Negative values are reserved missing codes (-77, -88, -99), never counts.
+query I
+SELECT string_agg(DISTINCT F1a::VARCHAR, ',' ORDER BY F1a::VARCHAR)
+FROM odd.eac_eavs.x2024.jurisdictions
+WHERE F1a < 0;
+----
+-88,-99
+
+# The registry validation pair: per-state sums of non-negative A1a and F1a.
+query TIII
+SELECT State_Abbr,
+       count(*) AS jurisdictions,
+       sum(A1a) FILTER (WHERE A1a >= 0) AS total_registered,
+       sum(F1a) FILTER (WHERE F1a >= 0) AS total_voters
+FROM odd.eac_eavs.x2024.jurisdictions
+WHERE State_Abbr IN ('DE', 'NV', 'WY')
+GROUP BY State_Abbr
+ORDER BY State_Abbr;
+----
+DE	3	788441	514367
+NV	17	2256275	1486297
+WY	23	296960	271123
+
+# Policy Survey: one row per state/territory with coded answers.
+query II
+SELECT count(*), count(DISTINCT STATE)
+FROM odd.eac_eavs.x2024.policy_survey;
+----
+56	56
+
+query TTIIIIII
+SELECT STATE, STATE_FULL, Q9, Q11, Q24, Q25, Q27, Q50
+FROM odd.eac_eavs.x2024.policy_survey
+WHERE STATE IN ('AK', 'DE', 'NV', 'WY')
+ORDER BY STATE;
+----
+AK	ALASKA	1	1	2	2	1	1
+DE	DELAWARE	1	2	1	2	2	1
+NV	NEVADA	1	1	2	1	1	2
+WY	WYOMING	3	1	2	2	1	1
+
+# The two tables join on the state postal code.
+query I
+SELECT count(*)
+FROM odd.eac_eavs.x2024.policy_survey p
+JOIN (SELECT DISTINCT State_Abbr FROM odd.eac_eavs.x2024.jurisdictions) j
+  ON j.State_Abbr = p.STATE;
+----
+56
