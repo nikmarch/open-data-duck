@@ -17,6 +17,7 @@ else's problem and is covered by the scheduled canary.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -206,7 +207,11 @@ def compare_validation_pair(
     timeout_seconds: int,
 ) -> ValidationOutcome:
     try:
-        direct = _rows_with_timeout(normalize_direct_sql(source, direct_sql), install_repository=None, timeout_seconds=timeout_seconds)
+        direct = _rows_with_timeout(
+            normalize_direct_sql(source, direct_sql),
+            install_repository=install_repository if direct_sql_needs_odd(direct_sql) else None,
+            timeout_seconds=timeout_seconds,
+        )
     except Exception as exc:  # noqa: BLE001 - reported, not raised
         return ValidationOutcome(source.id, table_id, validation_id, "error", f"direct_sql failed: {exc}")
     try:
@@ -236,6 +241,22 @@ def normalize_direct_sql(source: Source, direct_sql: str) -> str:
     """
     installs = [_install_statement(extension) for extension in _declared_extensions(source)]
     return ";\n".join([*installs, *split_sql_statements(direct_sql)])
+
+
+_LOAD_ODD_RE = re.compile(r"^\s*LOAD\s+open_data_duck\s*$", re.IGNORECASE)
+
+
+def direct_sql_needs_odd(direct_sql: str) -> bool:
+    """True when the control query itself runs ``LOAD open_data_duck``.
+
+    Sources built on a native ODD wrapper (``open_data_pxweb_v1_post``,
+    ``open_data_nasa_power_daily_point_get``, ``open_data_bls_series`` ...) have no
+    plain-DuckDB reader to compare against, so their ``direct_sql`` loads the extension
+    and calls the wrapper directly. On a fresh runner that LOAD fails with
+    ``Extension ... open_data_duck.duckdb_extension not found`` unless the gate installs
+    the PR-built artifact first, exactly as it does for ``odd_sql``.
+    """
+    return any(_LOAD_ODD_RE.match(statement) for statement in split_sql_statements(direct_sql))
 
 
 def _declared_extensions(source: Source) -> list[tuple[str, str | None]]:

@@ -158,6 +158,44 @@ def test_validation_pair_installs_declared_extensions_before_direct_sql(monkeypa
     assert "INSTALL httpfs" not in seen["odd"]
 
 
+def test_validation_pair_installs_odd_for_direct_sql_that_loads_the_extension(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Native-wrapper sources (PxWeb POST, NASA POWER, BLS/FRED series) have no plain-DuckDB
+    control reader: their direct_sql runs ``LOAD open_data_duck`` and calls the wrapper. The
+    gate must install the PR-built artifact for that side too, or it dies with
+    ``Extension ... open_data_duck.duckdb_extension not found`` on a fresh runner."""
+    seen: dict[str, str | None] = {}
+
+    def fake(sql: str, *, install_repository: str | None, timeout_seconds: int) -> list[tuple[Any, ...]]:
+        seen["odd" if "FROM odd." in sql else "direct"] = install_repository
+        return [(1,)]
+
+    monkeypatch.setattr(gate, "_rows_with_timeout", fake)
+    source = _source(requirements={"duckdb_extensions": ["httpfs"]})
+    outcome = compare_validation_pair(
+        source, "rows", "v",
+        "LOAD httpfs;\nLOAD open_data_duck;\nSELECT 1 AS id FROM open_data_pxweb_v1_post('https://x/api/v1/t', '{}')",
+        "SELECT id FROM odd.local.latest.rows",
+        compare="exact", install_repository="/tmp/pr-artifact", timeout_seconds=5,
+    )
+    assert outcome.status == "ok"
+    assert seen == {"direct": "/tmp/pr-artifact", "odd": "/tmp/pr-artifact"}
+
+    # A plain-reader control query still runs on bare DuckDB: no ODD install on the direct side.
+    seen.clear()
+    outcome = compare_validation_pair(
+        source, "rows", "v", "LOAD httpfs;\nSELECT 1 AS id", "SELECT id FROM odd.local.latest.rows",
+        compare="exact", install_repository="/tmp/pr-artifact", timeout_seconds=5,
+    )
+    assert outcome.status == "ok"
+    assert seen == {"direct": None, "odd": "/tmp/pr-artifact"}
+
+
+def test_direct_sql_needs_odd_matches_only_a_load_statement() -> None:
+    assert gate.direct_sql_needs_odd("LOAD httpfs;\n  load OPEN_DATA_DUCK ;\nSELECT 1")
+    assert not gate.direct_sql_needs_odd("LOAD httpfs;\nSELECT 'LOAD open_data_duck' AS note")
+    assert not gate.direct_sql_needs_odd("SELECT * FROM read_csv('https://x/open_data_duck.csv')")
+
+
 def test_normalize_direct_sql_without_requirements_is_a_no_op() -> None:
     sql = "SELECT 1 AS id, 'a' AS name"
     assert gate.normalize_direct_sql(_source(), sql) == sql
