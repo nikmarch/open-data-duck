@@ -1,0 +1,58 @@
+# name: test/sql/sources/bls_cpi_timeseries_network.test
+# description: bls.cpi.timeseries network facade smoke through ODD's http.identify User-Agent
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE source_id = 'bls.cpi.timeseries';
+----
+odd.bls_cpi.latest.cpi_observations,odd.bls_cpi.latest.cpi_series
+
+# cu.series is small and reads without force_download. download.bls.gov 403s the
+# default agent, so a result here proves the http.identify secret was applied.
+query I
+SELECT count(*) > 8000 AND count(*) = count(DISTINCT series_id) AND bool_and(series_id = trim(series_id))
+FROM odd.bls_cpi.latest.cpi_series;
+----
+true
+
+query TTT
+SELECT series_id, seasonal, base_period
+FROM odd.bls_cpi.latest.cpi_series
+WHERE series_id IN ('CUUR0000SA0', 'CUSR0000SA0')
+ORDER BY series_id;
+----
+CUSR0000SA0	S	1982-84=100
+CUUR0000SA0	U	1982-84=100
+
+query I
+SELECT count(*) = 1
+FROM duckdb_secrets()
+WHERE name = 'open_data_duck_http_bls_cpi_timeseries_0'
+  AND list_contains(scope, 'https://download.bls.gov/');
+----
+true
+
+# The 49 MB data file rejects range reads; the facade needs the caller's force_download.
+statement ok
+SET force_download = true;
+
+# BLS rewrites the file monthly, so assert shape and settled 2024 values, not row totals.
+query I
+SELECT count(*) = 12
+   AND bool_and(value IS NOT NULL)
+   AND min(value) > 300 AND max(value) < 320
+FROM odd.bls_cpi.latest.cpi_observations
+WHERE series_id = 'CUUR0000SA0' AND year = 2024 AND period LIKE 'M%' AND period <> 'M13';
+----
+true
+
+statement ok
+RESET force_download;

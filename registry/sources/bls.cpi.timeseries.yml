@@ -1,23 +1,154 @@
 # Open Data Duck source definition.
 # Canonical source files live one-per-file to keep source PRs additive.
 id: bls.cpi.timeseries
-name: BLS Consumer Price Index time series API
-status: metadata-only
+name: BLS Consumer Price Index (CPI-U) bulk time-series flat files
+status: candidate
 source_type: other
-authority: U.S. Bureau of Labor Statistics
-license_url: https://www.bls.gov/developers/termsOfService.htm
-attribution: Cite BLS.gov and the API retrieval date; state that BLS.gov cannot vouch
-  for data or analyses derived after retrieval; do not use the BLS logo or imply BLS
-  sponsorship.
+authority: U.S. Bureau of Labor Statistics (BLS), Consumer Price Index program; the pub/time.series/cu flat files are BLS's official bulk distribution of every published CPI-U series
+license_url: https://www.bls.gov/opub/copyright-information.htm
+attribution: "Source: U.S. Bureau of Labor Statistics, Consumer Price Index (CU flat files, https://download.bls.gov/pub/time.series/cu/), accessed <date>. U.S. federal government work in the public domain. BLS.gov cannot vouch for data or analyses derived from these data after retrieval; do not use the BLS logo or imply BLS sponsorship. Changes: ODD trims the right-padded series_id, casts year to INTEGER and value to DOUBLE (NULL where BLS publishes '-')."
 requirements:
   duckdb_extensions:
   - httpfs
+# download.bls.gov answers 403 to DuckDB's default User-Agent; BLS's bot policy wants
+# a contact in the agent. The engine sends open-data-duck/<version> (<maintainer e-mail>)
+# under this host only.
+http:
+  identify: true
+  scopes:
+  - https://download.bls.gov/
 tables:
 - id: cpi_observations
-  description: BLS CPI time-series observations. One row per BLS series and period.
+  ref: odd.bls_cpi.latest.cpi_observations
+  rows_estimate: 1176581
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "Every current CPI-U observation from cu.data.0.Current (about 49 MB). One row is one CPI series in one period: 7,936 series x monthly (M01-M12), annual average (M13) and semiannual (S01-S03) periods, 1997 to the latest release; 1,176,581 rows as of 2026-12-22. The headline CPI-U all items index is series_id CUUR0000SA0 (not seasonally adjusted) or CUSR0000SA0 (seasonally adjusted), base 1982-84=100; join cpi_series for titles, areas, items and base periods."
+  columns_hint:
+    series_id: "17-character BLS series id, trimmed (upstream right-pads with spaces), for example CUUR0000SA0: CU + seasonal (S/U) + periodicity (R monthly / S semiannual) + 4-char area_code + item_code. Join to cpi_series.series_id."
+    year: "Observation year (INTEGER), 1997 onwards in this file."
+    period: "M01-M12 = calendar month, M13 = annual average, S01/S02 = first/second half-year, S03 = annual average of a semiannual series. Filter period <> 'M13' (and period LIKE 'M%') for a monthly time series."
+    value: "Index value or percent (DOUBLE); NULL where BLS published '-' (not available, about 2,750 rows, for example 2025 M10 for CUUR0000SA0: the October 2025 CPI was not published)."
+    footnote_codes: "NULL on almost every row; R or X on about 2,750 rows marking a revised or unavailable value."
   ask_for:
-  - series id
-  - start year
-  - end year
+  - series id (or area, item and seasonal adjustment to look it up in cpi_series)
+  - year range
+  - monthly values, annual averages (M13) or semiannual periods
   warnings:
-  - Values are returned as strings and should be cast before numeric analysis.
+  - "Each query downloads the whole 49 MB cu.data.0.Current file; the server rejects range reads, so run `SET force_download = true;` before reading this facade (the validation odd_sql shows the exact statement). Filter on series_id and year inside the query; pulling all 1.18M rows into Python is slow."
+  - "Mixed periodicities: exclude period = 'M13' for monthly analysis and S01-S03 unless you want semiannual series; M13 annual averages exist only for series with a full year."
+  - "Values are index levels (base 1982-84=100 for most series, see cpi_series.base_period), not inflation rates; compute year-over-year change yourself. NULL value rows are real gaps, not zeros."
+  - "BLS rewrites the file in place at each monthly CPI release (around the 10th-15th) and may revise seasonally adjusted (CUSR) history; there is no release history, so validations float (source_release_floats)."
+  - "cu.data.0.Current starts in 1997. For the 1913-onwards all-items history use series CUUR0000SA0 through bls.series (API, 25 keyless queries a day) or the smaller cu.data.1.AllItems file, which this facade does not expose yet."
+  - "Overlap: bls.series and fred.series-observations return one CPI series at a time (API or key); this table is the bulk alternative with every area and item. bls.ppi-timeseries is producer prices, not consumer prices."
+  validations:
+  - id: odd.bls_cpi.latest.cpi_observations
+    description: Compare the 2025 monthly CPI-U all items (CUUR0000SA0) index values through a direct read_csv of cu.data.0.Current with an identifying User-Agent and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      CREATE OR REPLACE TEMP SECRET bls_cpi_direct (
+        TYPE http,
+        EXTRA_HTTP_HEADERS MAP {'User-Agent': 'open-data-duck/dev (nik@marchen.co)'},
+        SCOPE 'https://download.bls.gov/'
+      );
+      SELECT trim(series_id) AS series_id,
+             CAST(year AS INTEGER) AS year,
+             period,
+             TRY_CAST(trim(value) AS DOUBLE) AS value
+      FROM read_csv('https://download.bls.gov/pub/time.series/cu/cu.data.0.Current', delim = '\t', header = true, all_varchar = true)
+      WHERE trim(series_id) = 'CUUR0000SA0' AND year = '2025' AND period <> 'M13'
+      ORDER BY period
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT series_id, year, period, value
+      FROM odd.bls_cpi.latest.cpi_observations
+      WHERE series_id = 'CUUR0000SA0' AND year = 2025 AND period <> 'M13'
+      ORDER BY period
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - period
+    limit: 10
+- id: cpi_series
+  ref: odd.bls_cpi.latest.cpi_series
+  rows_estimate: 8104
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "Register of every CPI-U series from cu.series (about 1 MB). One row is one CPI series with its area code, item code, seasonal adjustment flag, periodicity, index base period, title and first/last published period; 8,104 series as of 2026-12-22 (326 seasonally adjusted monthly, 3,877 unadjusted monthly, 3,901 semiannual). Use it to find the series_id for an area and item before querying cpi_observations."
+  columns_hint:
+    series_id: "17-character BLS series id, trimmed; the join key to cpi_observations.series_id."
+    area_code: "4-character CPI area code; 0000 = U.S. city average, others are regions, divisions, population-size classes and metro areas (for example S49G = Anchorage, AK)."
+    item_code: "CPI item code; SA0 = all items, SA0L1E = all items less food and energy, SAF1 = food, SAH1 = shelter, SETB01 = gasoline (all types), SAM = medical care; about 400 items in total."
+    seasonal: "S = seasonally adjusted, U = not seasonally adjusted."
+    periodicity_code: "R = monthly, S = semiannual."
+    base_code: "A = alternate base, S = standard base."
+    base_period: "Index base period text, for example 1982-84=100 or DECEMBER 1997=100."
+    series_title: "Human-readable title, for example 'All items in U.S. city average, all urban consumers, not seasonally adjusted'."
+    footnote_codes: "NULL on every row as of 2026-12-22."
+    begin_year: "First published year of the series (text)."
+    begin_period: "First published period of the series (M01-M13, S01-S03)."
+    end_year: "Latest published year of the series (text)."
+    end_period: "Latest published period of the series."
+  ask_for:
+  - area (area_code or words from series_title), item (item_code or words from series_title)
+  - seasonal adjustment (S or U) and periodicity (R monthly or S semiannual)
+  warnings:
+  - "Titles name the population: 'all urban consumers' is CPI-U (series ids CUUR/CUSR/CUUS). CPI-W (urban wage earners) series start with CW and live in the separate cw flat-file family, which this source does not expose."
+  - "cu.series is rewritten in place with each CPI release; end_year/end_period move forward monthly, so validations float."
+  - "Area and item names are only in series_title here; the cu.area and cu.item lookup files are not exposed as facades yet."
+  validations:
+  - id: odd.bls_cpi.latest.cpi_series
+    description: Compare the national (area 0000) unadjusted monthly series for six headline items through a direct read_csv of cu.series with an identifying User-Agent and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      CREATE OR REPLACE TEMP SECRET bls_cpi_direct (
+        TYPE http,
+        EXTRA_HTTP_HEADERS MAP {'User-Agent': 'open-data-duck/dev (nik@marchen.co)'},
+        SCOPE 'https://download.bls.gov/'
+      );
+      SELECT trim(series_id) AS series_id, item_code, seasonal, periodicity_code, base_period, series_title, begin_year
+      FROM read_csv('https://download.bls.gov/pub/time.series/cu/cu.series', delim = '\t', header = true, all_varchar = true)
+      WHERE area_code = '0000' AND seasonal = 'U' AND periodicity_code = 'R'
+        AND item_code IN ('SA0', 'SA0L1E', 'SAF1', 'SAH1', 'SETB01', 'SAM')
+      ORDER BY series_id
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT series_id, item_code, seasonal, periodicity_code, base_period, series_title, begin_year
+      FROM odd.bls_cpi.latest.cpi_series
+      WHERE area_code = '0000' AND seasonal = 'U' AND periodicity_code = 'R'
+        AND item_code IN ('SA0', 'SA0L1E', 'SAF1', 'SAH1', 'SETB01', 'SAM')
+      ORDER BY series_id
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - series_id
+    limit: 6
+release:
+  latest:
+    method: static-url
+    url: https://download.bls.gov/pub/time.series/cu/
+discovery:
+  namespace: odd.bls_cpi.latest
+  # Both files are tab-delimited with a header and right-padded fixed-width values, so
+  # read every column as VARCHAR and trim/cast explicitly. The data file rejects range
+  # reads (whole-file answers), which is why its facade needs the caller's force_download.
+  discover_sql: |
+    SELECT 'cpi_observations' AS name,
+           'sql' AS reader,
+           'SELECT trim(series_id) AS series_id, CAST(year AS INTEGER) AS year, period, TRY_CAST(trim(value) AS DOUBLE) AS value, footnote_codes FROM read_csv(''https://download.bls.gov/pub/time.series/cu/cu.data.0.Current'', delim = ''\t'', header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'cpi_series' AS name,
+           'sql' AS reader,
+           'SELECT trim(series_id) AS series_id, area_code, item_code, seasonal, periodicity_code, base_code, base_period, series_title, footnote_codes, begin_year, begin_period, end_year, end_period FROM read_csv(''https://download.bls.gov/pub/time.series/cu/cu.series'', delim = ''\t'', header = true, all_varchar = true)' AS path
