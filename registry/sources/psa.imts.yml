@@ -1,0 +1,133 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: psa.imts
+name: PSA Philippines international merchandise trade statistics (OpenSTAT) - monthly total exports, imports, balance of trade and total trade in million USD 1991-2026P, and annual total trade, imports, exports and balance by partner country in USD 1991-2026P, CC BY 4.0 keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+authority: Philippine Statistics Authority (PSA), the national statistical office of the Philippines, International Merchandise Trade Statistics compiled from Bureau of Customs declarations and disseminated through the OpenSTAT PxWeb database (database 2L Trade, folder IMT)
+license_url: https://openstat.psa.gov.ph/Terms
+attribution: "Source: Philippine Statistics Authority (PSA), OpenSTAT, International Merchandise Trade Statistics (tables 0012L4DFTS0 and 0012L4DFTS1), CC BY 4.0, https://openstat.psa.gov.ph/Terms. State if values were changed."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: trade_summary_monthly
+  ref: odd.psa_imts.latest.trade_summary_monthly
+  rows_estimate: 1872
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "PSA OpenSTAT table 0012L4DFTS0 'Philippine Total Trade, Imports, Exports, and Balance of Trade in Goods by Month and Year: 1991-2026P', the whole cube fetched in one POST. One row is one measure (exports FOB, imports CIF, balance of trade or total trade) for the Philippines in one month or the annual total, in million US dollars. 36 years x 13 months (12 months + Total) x 4 measures = 1,872 rows; 8 cells are NULL (months of 2026 not yet published)."
+  columns_hint:
+    Year: "Year as a PxWeb value code VARCHAR, '0' = 1991 ... '33' = 2024, '34' = 2025, '35' = 2026P (preliminary). Decode with CAST(Year AS INTEGER) + 1991."
+    Month: "Month as a PxWeb value code VARCHAR, '0' = January ... '11' = December, '12' = annual Total. Decode months with CAST(Month AS INTEGER) + 1."
+    Variables: "Measure code VARCHAR: '0' Exports, '1' Imports, '2' Balance of Trade (BOT-G), '3' Total Trade."
+    "Philippine Total Trade, Imports, Exports, and Balance of Trade in Goods by Month and Year: 1991-2026P": "Value in million US dollars (DOUBLE, 2 decimals); the measure column is named after the PxWeb table title, so double-quote it and alias it, for example AS value_musd. NULL for months not yet published."
+  ask_for:
+  - year or year range (decode from the Year code, 1991 = '0')
+  - month or the annual Total (Month = '12')
+  - measure (exports, imports, balance or total trade)
+  warnings:
+  - "Year, Month and Variables are PxWeb value codes, not labels: Year '0' is 1991 and '34' is 2025; Month '12' is the annual total, so filter Month <> '12' before summing months or the year doubles."
+  - "Values are million US dollars; trade_by_country_annual is in plain US dollars."
+  - "The measure column is literally named \"Philippine Total Trade, Imports, Exports, and Balance of Trade in Goods by Month and Year: 1991-2026P\"; double-quote and alias it."
+  - "The newest months are preliminary (the 2026 year label is 2026P) and are revised when PSA publishes final figures; use a year at least one release old for reproducible results. Each facade read is one POST for the full 1,872-cell cube."
+  - "Commodity x partner country detail (OpenSTAT folders FOB, CIF, GKE, GKI, QPE, QPI, one PX table per year) is not in this facade: in the PxWeb JSON response the Commodity Code dimension is returned as a positional index ('0'..'5338'), not the 11-digit PSA commodity code, so it needs engine support for value-text decoding before it can be exposed honestly."
+  - "The OpenSTAT Terms page answers HTTP 403 to non-browser clients; the API endpoints do not. Licence CC BY 4.0: attribute PSA OpenSTAT and state if values were changed."
+  - "Overlap: cepii.baci (HS6 bilateral, mirror-reconciled) and unctad.trade_matrix cover the Philippines as a reporter; this is the official PSA national series and the only ODD source with monthly Philippine totals."
+  validations:
+  - id: odd.psa_imts.latest.trade_summary_monthly
+    description: Compare the four 2024 annual total measures (exports, imports, balance of trade, total trade) through the direct PxWeb v1 POST wrapper and the ODD facade. 2024 is final, so the pair does not drift with monthly releases.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT Year, Month, Variables,
+             "Philippine Total Trade, Imports, Exports, and Balance of Trade in Goods by Month and Year: 1991-2026P" AS value_musd
+      FROM open_data_pxweb_v1_post(
+        'https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/2L/IMT/SUM/0012L4DFTS0.px',
+        '{"query":[{"code":"Year","selection":{"filter":"item","values":["33"]}},{"code":"Month","selection":{"filter":"item","values":["12"]}}]}'
+      )
+      ORDER BY Variables
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Year, Month, Variables,
+             "Philippine Total Trade, Imports, Exports, and Balance of Trade in Goods by Month and Year: 1991-2026P" AS value_musd
+      FROM odd.psa_imts.latest.trade_summary_monthly
+      WHERE Year = '33' AND Month = '12'
+      ORDER BY Variables
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - Variables
+    limit: 10
+- id: trade_by_country_annual
+  ref: odd.psa_imts.latest.trade_by_country_annual
+  rows_estimate: 39888
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "PSA OpenSTAT table 0012L4DFTS1 'Philippine Trade by Country 1991-2026', the whole cube fetched in one POST. One row is one item (total trade, imports CIF, exports FOB or balance of trade) between the Philippines and one partner country in one year, in US dollars. 277 partner codes x 36 years x 4 items = 39,888 rows, no NULLs; partners with no trade in a year carry 0."
+  columns_hint:
+    Country: "Partner country as a PSA-internal 3-digit code VARCHAR, not ISO 3166 numeric: '860' United States of America, '412' Japan, '164' People's Republic of China, '364' Hong Kong, '720' Singapore, '440' Republic of Korea, '309' Germany. English names are only in the PxWeb metadata GET of the table."
+    Year: "Year as a PxWeb value code VARCHAR, '0' = 1991 ... '33' = 2024, '35' = 2026P. Decode with CAST(Year AS INTEGER) + 1991."
+    Item: "Item code VARCHAR: '0' Total Trade, '1' Imports, '2' Exports, '3' Balance of Trade."
+    Philippine Trade by Country 1991-2026: "Value in US dollars (DOUBLE); named after the PxWeb table title, so double-quote it and alias it, for example AS value_usd."
+  ask_for:
+  - partner country as a PSA code (decode names from the table metadata at https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/2L/IMT/SUM/0012L4DFTS1.px)
+  - year or year range (Year code, 1991 = '0')
+  - item (total trade, imports, exports or balance)
+  warnings:
+  - "Country codes are PSA-internal and do not match ISO 3166 numeric codes ('860' is the United States, '392' is Ireland, '840' is Oman); decode them from the valueTexts of the PxWeb metadata GET, which plain DuckDB read_json can fetch."
+  - "Year and Item are PxWeb value codes: Year '0' is 1991, '33' is 2024; Item '0' is Total Trade, so filter Item before summing over partners or totals double."
+  - "Values are US dollars; trade_summary_monthly is in million US dollars."
+  - "The newest year (2026P) is preliminary and incomplete; earlier years are revised rarely. Each facade read is one POST for the full 39,888-cell cube, about 2 s."
+  - "Partners with no recorded trade carry 0, not NULL, including legacy entities that no longer exist."
+  - "Licence CC BY 4.0 (OpenSTAT Terms); attribute PSA and state if values were changed."
+  validations:
+  - id: odd.psa_imts.latest.trade_by_country_annual
+    description: Compare the 2024 total trade, imports, exports and balance of the Philippines with the United States, Japan and mainland China through the direct PxWeb v1 POST wrapper and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT Country, Year, Item, "Philippine Trade by Country 1991-2026" AS value_usd
+      FROM open_data_pxweb_v1_post(
+        'https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/2L/IMT/SUM/0012L4DFTS1.px',
+        '{"query":[{"code":"Country","selection":{"filter":"item","values":["164","412","860"]}},{"code":"Year","selection":{"filter":"item","values":["33"]}}]}'
+      )
+      ORDER BY Country, Item
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Country, Year, Item, "Philippine Trade by Country 1991-2026" AS value_usd
+      FROM odd.psa_imts.latest.trade_by_country_annual
+      WHERE Country IN ('164', '412', '860') AND Year = '33'
+      ORDER BY Country, Item
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - Country
+    - Item
+    limit: 20
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/2L/IMT/SUM/
+discovery:
+  namespace: odd.psa_imts.latest
+  discover_sql: |
+    SELECT 'trade_summary_monthly' AS name,
+           'open_data_pxweb_v1_post' AS reader,
+           'https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/2L/IMT/SUM/0012L4DFTS0.px' AS path,
+           NULL AS layer,
+           '{"query":{"query":[]}}' AS reader_options
+    UNION ALL
+    SELECT 'trade_by_country_annual',
+           'open_data_pxweb_v1_post',
+           'https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/2L/IMT/SUM/0012L4DFTS1.px',
+           NULL,
+           '{"query":{"query":[]}}';
