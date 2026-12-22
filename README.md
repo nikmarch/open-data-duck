@@ -138,7 +138,7 @@ Implemented native functions:
 - `open_data_validation_sql(id)`
 - `open_data_release(id)`
 - `open_data_nasa_power_daily_point_get(url)` — bounded GET-only wrapper for the NASA POWER daily point API
-- `open_data_pxweb_v1_post(table_url, query_json)` — PxWeb API v1 POST wrapper (needs `httpfs`). Sends the JSON `query` array to a `https://.../api/v1/....px` table with `response.format = json` forced, and returns long rows: one `VARCHAR` column per dimension, one `DOUBLE` column per measure, `..` as `NULL`.
+- `open_data_pxweb_v1_post(table_url, query_json)` — PxWeb API v1 POST wrapper (needs `httpfs`). Sends the JSON `query` array to a `https://.../api/v1/...` table (with or without a `.px` suffix) with `response.format = json` forced, and returns long rows: one `VARCHAR` column per dimension, one `DOUBLE` column per measure, `..` as `NULL`.
 - `open_data_bls_series(url)` / `open_data_fred_series(url)` — WHERE-parameterized BLS and FRED series scans; see the parameterized facades table below.
 
 Table namespaces today, each discovered from the source at first use. The replacement scan binds discovered tables to DuckDB reader functions internally:
