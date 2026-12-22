@@ -1,0 +1,122 @@
+# name: test/sql/sources/energinet_eds_production_consumption_settlement_network.test
+# description: energinet.eds.production-consumption-settlement source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# api.energidataservice.dk answers DuckDB's HTTP HEAD probe with 404; the reader
+# needs a full GET download.
+statement ok
+SET force_download = true;
+
+# `latest` is the calendar year of the newest settled hour from the dataset metadata.
+query I
+SELECT CAST(open_data_release('energinet.eds.production-consumption-settlement') AS INTEGER) >= 2026;
+----
+true
+
+# Pin a finished year so the expected values below stay exact while the current
+# year keeps filling in (and gets revised for up to two years).
+statement ok
+SET VARIABLE energinet_release = '2024';
+
+query I
+SELECT count(*) = 1
+FROM odd.tables
+WHERE table_reference = 'odd.energinet.latest.production_consumption_settlement'
+  AND reader = 'sql'
+  AND path LIKE '%ProductionConsumptionSettlement/download?format=csv&start=2024-01-01&end=2025-01-01%';
+----
+true
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.energinet.latest.production_consumption_settlement);
+----
+HourUTC	TIMESTAMP
+HourDK	TIMESTAMP
+PriceArea	VARCHAR
+CentralPowerMWh	DOUBLE
+LocalPowerMWh	DOUBLE
+CommercialPowerMWh	DOUBLE
+LocalPowerSelfConMWh	DOUBLE
+OffshoreWindLt100MW_MWh	DOUBLE
+OffshoreWindGe100MW_MWh	DOUBLE
+OnshoreWindLt50kW_MWh	DOUBLE
+OnshoreWindGe50kW_MWh	DOUBLE
+HydroPowerMWh	DOUBLE
+SolarPowerLt10kW_MWh	DOUBLE
+SolarPowerGe10Lt40kW_MWh	DOUBLE
+SolarPowerGe40kW_MWh	DOUBLE
+SolarPowerSelfConMWh	DOUBLE
+UnknownProdMWh	DOUBLE
+ExchangeNO_MWh	DOUBLE
+ExchangeSE_MWh	DOUBLE
+ExchangeGE_MWh	DOUBLE
+ExchangeNL_MWh	DOUBLE
+ExchangeGB_MWh	DOUBLE
+ExchangeGreatBelt_MWh	DOUBLE
+GrossConsumptionMWh	DOUBLE
+GridLossTransmissionMWh	DOUBLE
+GridLossInterconnectorsMWh	DOUBLE
+GridLossDistributionMWh	DOUBLE
+PowerToHeatMWh	DOUBLE
+
+# One leap year of Danish local time: 8,784 hours x DK1 / DK2.
+query IITT
+SELECT count(*), count(DISTINCT PriceArea), min(HourUTC), max(HourUTC)
+FROM odd.energinet.latest.production_consumption_settlement;
+----
+17568	2	2023-12-31 23:00:00	2024-12-31 22:00:00
+
+# The registry validation pair.
+query TTRRRR
+SELECT HourUTC, PriceArea, OffshoreWindGe100MW_MWh, OnshoreWindGe50kW_MWh, SolarPowerGe40kW_MWh, GrossConsumptionMWh
+FROM odd.energinet.latest.production_consumption_settlement
+WHERE HourUTC = TIMESTAMP '2024-01-01 12:00:00'
+ORDER BY PriceArea
+LIMIT 10;
+----
+2024-01-01 12:00:00	DK1	501.544835	1144.608163	44.386942	2850.382854
+2024-01-01 12:00:00	DK2	320.341768	141.440947	28.797942	1694.061039
+
+# 2024 totals in TWh: gross consumption 38.4 (DK1 24.1, DK2 14.3), wind 20.6.
+query TRR
+SELECT PriceArea,
+       round(sum(GrossConsumptionMWh) / 1e6, 3),
+       round(sum(OffshoreWindLt100MW_MWh + OffshoreWindGe100MW_MWh + OnshoreWindLt50kW_MWh + OnshoreWindGe50kW_MWh) / 1e6, 3)
+FROM odd.energinet.latest.production_consumption_settlement
+GROUP BY PriceArea
+ORDER BY PriceArea;
+----
+DK1	24.143	15.275
+DK2	14.275	5.288
+
+# The first year of history reads through the same facade with the same types,
+# even though several columns are entirely empty in 2005.
+statement ok
+SET VARIABLE energinet_release = '2005';
+
+query IITT
+SELECT count(*), count(DISTINCT PriceArea), min(HourUTC), max(HourUTC)
+FROM odd.energinet.latest.production_consumption_settlement;
+----
+17520	2	2004-12-31 23:00:00	2005-12-31 22:00:00
+
+query I
+SELECT count(*) = 0
+FROM (DESCRIBE SELECT * FROM odd.energinet.latest.production_consumption_settlement)
+WHERE column_type NOT IN ('TIMESTAMP', 'DOUBLE', 'VARCHAR')
+   OR (column_type = 'VARCHAR' AND column_name <> 'PriceArea');
+----
+true
+
+statement ok
+RESET VARIABLE energinet_release;
+
+statement ok
+RESET force_download;
