@@ -1,0 +1,75 @@
+# name: test/sql/sources/moi_tw_household_registration_network.test
+# description: moi_tw.household-registration source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Taiwan MOI Department of Household Registration open data API: keyless JSON
+# GET, one URL per ROC year, each dataset-year a single page. The facade
+# unnests the {responseCode, ..., responseData} envelope and casts the VARCHAR
+# values through a source-controlled SELECT.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.moi_tw.latest.%';
+----
+odd.moi_tw.latest.township_fertility_rates:sql,odd.moi_tw.latest.township_population_density:sql
+
+query IITIRR
+SELECT roc_year, year, site_id, people_total, area_km2, population_density
+FROM odd.moi_tw.latest.township_population_density
+WHERE year = 2025
+  AND site_id IN ('臺北市大安區', '新北市永和區', '臺東縣達仁鄉', '高雄市三民區')
+ORDER BY site_id
+LIMIT 10;
+----
+114	2025	新北市永和區	211536	5.7138	37021.94687
+114	2025	臺北市大安區	282328	11.3614	24849.75443
+114	2025	臺東縣達仁鄉	3437	306.4454	11.21570107
+114	2025	高雄市三民區	328827	19.7866	16618.67122
+
+# Nine yearly pages of 370 townships each; the two island groups carry the
+# placeholder … upstream and are NULL after the cast, every year.
+query I
+SELECT count(*) = 3330
+   AND count(DISTINCT year) = 9
+   AND min(year) = 2017 AND max(year) = 2025
+   AND bool_and(year = roc_year + 1911)
+   AND count(*) FILTER (WHERE people_total IS NULL) = 18
+   AND count(*) FILTER (WHERE area_km2 IS NULL) = 0
+FROM odd.moi_tw.latest.township_population_density;
+----
+true
+
+query IITTRRR
+SELECT roc_year, year, area_code, site_id, total_fertility_rate, general_fertility_rate, asfr_30_34
+FROM odd.moi_tw.latest.township_fertility_rates
+WHERE year = 2025
+  AND area_code IN ('10004010', '63000030', '63000070', '65000010')
+ORDER BY area_code
+LIMIT 10;
+----
+114	2025	10004010	新竹縣竹北市	770.0	20.0	68.0
+114	2025	63000030	臺北市大安區	775.0	22.0	66.0
+114	2025	63000070	臺北市萬華區	830.0	24.0	61.0
+114	2025	65000010	新北市板橋區	560.0	16.0	41.0
+
+# The Chinese-named year-113 page and the English-named year-114 page land in
+# the same columns: 367 + 368 rows, one per area_code per year, all numeric.
+query I
+SELECT count(*) = 735
+   AND count(DISTINCT (year, area_code)) = 735
+   AND count(*) FILTER (WHERE year = 2024) = 367
+   AND count(*) FILTER (WHERE year = 2025) = 368
+   AND bool_and(according = '按發生日期分')
+   AND bool_and(length(area_code) = 8)
+   AND bool_and(total_fertility_rate IS NOT NULL AND asfr_45_49 IS NOT NULL)
+FROM odd.moi_tw.latest.township_fertility_rates;
+----
+true
