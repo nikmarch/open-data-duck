@@ -1,0 +1,115 @@
+# name: test/sql/sources/aduana_cl_comex_network.test
+# description: aduana_cl.comex source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Chilean customs declaration-item files on aduana.cl behind community zipfs
+# (or plain httpfs CSV), Latin-1 with decimal commas, read through the
+# source-controlled SQL reader with lower-cased columns.
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.aduana_cl.latest.%';
+----
+odd.aduana_cl.latest.exports:sql:x2023,odd.aduana_cl.latest.imports:sql:x2023
+
+# Default release x2023: exports are a 4 MB ZIP, scanned once into a temp table.
+statement ok
+CREATE TEMP TABLE aduana_exports_2023 AS SELECT * FROM odd.aduana_cl.latest.exports;
+
+query IIIIT
+SELECT count(*), count(DISTINCT item_sa), count(DISTINCT cod_pais_destino),
+       count(DISTINCT cod_region_origen) FILTER (WHERE cod_region_origen BETWEEN 1 AND 16),
+       sum(fob_us_dusleg)::VARCHAR
+FROM aduana_exports_2023;
+----
+302174	5380	205	16	100442507611.21
+
+# Refined copper cathodes in January 2023 by destination (the validation pair).
+query IIT
+SELECT cod_pais_destino, count(*) AS n_items, round(sum(fob_us_dusleg), 2)::VARCHAR AS fob_usd
+FROM aduana_exports_2023
+WHERE item_sa = '74031100' AND mes = 1
+ORDER BY fob_usd DESC, cod_pais_destino
+LIMIT 3;
+----
+336	27	617357267.45
+333	17	205929173.07
+225	10	141615777.84
+
+# Exports by Chilean region of origin: Antofagasta (2) carries the copper.
+query IT
+SELECT cod_region_origen, round(sum(fob_us_dusleg), 2)::VARCHAR
+FROM aduana_exports_2023
+GROUP BY cod_region_origen
+ORDER BY sum(fob_us_dusleg) DESC
+LIMIT 3;
+----
+2	39764826982.82
+13	10124703831.16
+10	6901102284.84
+
+# Imports 2023: 1.79 M rows from the 22 MB ZIP; item_sa is always 8 digits.
+statement ok
+CREATE TEMP TABLE aduana_imports_2023 AS SELECT * FROM odd.aduana_cl.latest.imports;
+
+query IIIITT
+SELECT count(*), count(DISTINCT item_sa), count(DISTINCT cod_pais_origen), count(*) FILTER (WHERE length(item_sa) <> 8),
+       sum(cif_us)::VARCHAR, sum(ad_valorem_us)::VARCHAR
+FROM aduana_imports_2023;
+----
+1791689	6962	206	0	89288662146.59	623777763.90
+
+query IIT
+SELECT cod_pais_origen, count(*) AS n_items, round(sum(cif_us), 2)::VARCHAR AS cif_usd
+FROM aduana_imports_2023
+WHERE item_sa LIKE '8703%' AND mes = 3
+  AND cod_tipo_operacion IN (101, 102, 103, 104, 105, 113, 115, 116, 119, 120, 121, 122, 123, 129, 130, 134, 142, 151, 152, 165, 171, 179, 180)
+GROUP BY cod_pais_origen
+ORDER BY sum(cif_us) DESC, cod_pais_origen
+LIMIT 3;
+----
+336	38	38215034.84
+220	25	26617205.06
+331	22	22426852.03
+
+# Pinned releases: x2024 is exports-only (plain CSV), x2020 exports restore the
+# common column order and the FOB_US_IVV name.
+statement ok
+SET VARIABLE aduana_cl_year = 'x2024';
+
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.aduana_cl.latest.%';
+----
+odd.aduana_cl.latest.exports
+
+query IIT
+SELECT count(*), max(mes), sum(fob_us_dusleg)::VARCHAR
+FROM odd.aduana_cl.x2024.exports;
+----
+317520	12	103524660346.47
+
+query IIT
+SELECT count(*), count(DISTINCT cod_pais_destino), sum(fob_us_dusleg)::VARCHAR
+FROM odd.aduana_cl.x2020.exports;
+----
+289941	209	69964786506.81
+
+query IIT
+SELECT periodo, moneda, fobus_ajustado_ivv::VARCHAR
+FROM odd.aduana_cl.x2020.exports
+WHERE item_sa = '31025000' AND mes = 1 AND cod_puerto_desembarque = 252 AND cod_pais_destino = 219
+ORDER BY fob_us_dusleg DESC
+LIMIT 1;
+----
+2020	13	119626.14
+
+statement ok
+RESET VARIABLE aduana_cl_year;
