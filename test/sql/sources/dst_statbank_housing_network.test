@@ -1,0 +1,99 @@
+# name: test/sql/sources/dst_statbank_housing_network.test
+# description: dst.statbank.housing source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Both StatBank property tables go through the source-controlled SQL reader
+# (Danish headers renamed, codes pinned VARCHAR, '..' read as NULL DOUBLE).
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.dst_statbank.latest.property_%'
+ORDER BY table_reference;
+----
+odd.dst_statbank.latest.property_price_index_quarterly	sql
+odd.dst_statbank.latest.property_sales_quarterly	sql
+
+query TTTTT
+SELECT typeof(area), typeof(property_category), typeof(unit), typeof(quarter), typeof(value)
+FROM odd.dst_statbank.latest.property_price_index_quarterly
+LIMIT 1;
+----
+VARCHAR	VARCHAR	VARCHAR	VARCHAR	DOUBLE
+
+# EJ56 is republished in place each quarter with one more quarter and revised
+# preliminary values, so assert invariants that survive the next release.
+query I
+SELECT min(quarter) = '1992K1'
+   AND max(quarter) >= '2026K2'
+   AND count(DISTINCT area) = 17
+   AND count(DISTINCT property_category) = 3
+   AND count(DISTINCT unit) = 3
+   AND count(*) FILTER (WHERE area = '01') > 0
+   AND count(*) FILTER (WHERE property_category = '0111') > 0
+   AND count(*) FILTER (WHERE value IS NULL) > 1000
+   AND count(*) FILTER (WHERE value IS NULL AND area = '01' AND property_category = '0801') > 100
+FROM odd.dst_statbank.latest.property_price_index_quarterly;
+----
+true
+
+# The index base is 2022 = 100: the four 2022 quarters average 100 for the national series.
+query TI
+SELECT property_category, round(avg(value))::INTEGER
+FROM odd.dst_statbank.latest.property_price_index_quarterly
+WHERE area = '000' AND unit = '100' AND quarter LIKE '2022K%'
+GROUP BY property_category
+ORDER BY property_category;
+----
+0111	100
+0801	100
+2103	100
+
+query TTTTT
+SELECT typeof(area), typeof(property_category), typeof(key_figure), typeof(transfer_type), typeof(value)
+FROM odd.dst_statbank.latest.property_sales_quarterly
+LIMIT 1;
+----
+VARCHAR	VARCHAR	VARCHAR	VARCHAR	DOUBLE
+
+# The sales facade is pinned to ordinary free trade (OVERDRAG=1) and keeps the
+# 29 hierarchical property categories and 5 key figures.
+query I
+SELECT min(quarter) = '1992K1'
+   AND max(quarter) >= '2026K2'
+   AND count(DISTINCT area) = 17
+   AND count(DISTINCT property_category) = 29
+   AND count(DISTINCT key_figure) = 5
+   AND count(DISTINCT transfer_type) = 1
+   AND min(transfer_type) = '1'
+   AND count(*) FILTER (WHERE property_category = '0509') > 0
+   AND count(*) FILTER (WHERE property_category = '9999') > 0
+   AND count(*) FILTER (WHERE value IS NULL) > 100000
+   AND count(*) FILTER (WHERE value <> round(value)) = 0
+FROM odd.dst_statbank.latest.property_sales_quarterly;
+----
+true
+
+# Price per hectare / m2 (key figure 4) is only published for agricultural
+# property and building sites; one-family houses have no such figure.
+query I
+SELECT count(*) FILTER (WHERE value IS NOT NULL) = 0
+FROM odd.dst_statbank.latest.property_sales_quarterly
+WHERE area = '000' AND property_category = '0111' AND key_figure = '4';
+----
+true
+
+# Sales counts and average prices exist for every national one-family-house
+# quarter since the 2022K2 data-source change.
+query I
+SELECT count(*) FILTER (WHERE key_figure = '1' AND value > 0) >= 17
+   AND count(*) FILTER (WHERE key_figure = '3' AND value > 1000) >= 17
+FROM odd.dst_statbank.latest.property_sales_quarterly
+WHERE area = '000' AND property_category = '0111' AND quarter >= '2022K2';
+----
+true
