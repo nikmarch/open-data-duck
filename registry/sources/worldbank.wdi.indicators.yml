@@ -1,23 +1,204 @@
 # Open Data Duck source definition.
 # Canonical source files live one-per-file to keep source PRs additive.
 id: worldbank.wdi.indicators
-name: World Bank World Development Indicators API
-status: metadata-only
+name: World Bank World Development Indicators (WDI) bulk CSV
+status: candidate
 source_type: other
-authority: World Bank Group
-license_url: https://www.worldbank.org/ext/en/legal/terms-conditions/datasets
-attribution: 'World Bank Group, World Development Indicators; attribute as: The World
-  Bank: World Development Indicators: World Bank Group. Do not imply World Bank endorsement.'
+authority: World Bank Group, Development Data Group — World Development Indicators (WDI)
+license_url: https://datacatalog.worldbank.org/public-licenses?fragment=cc
+attribution: 'The World Bank, World Development Indicators, <release date>, CC BY 4.0. Do not imply World Bank endorsement. Dataset terms: https://www.worldbank.org/ext/en/legal/terms-conditions/datasets'
 requirements:
   duckdb_extensions:
   - httpfs
+  - name: zipfs
+    repository: community
 tables:
 - id: indicators
-  description: World Bank indicator observations. One row per country, indicator,
-    and year.
+  ref: odd.worldbank_wdi.latest.indicators
+  description: World Development Indicators observations in long layout. One row is one economy or aggregate (country_code) for one indicator (indicator_code) in one year (year) with a non-null value; the facade unpivots the wide WDICSV.csv year columns 1960-2025 inside the WDI_CSV.zip archive.
+  columns_hint:
+    country_code: ISO3 economy code (USA, KEN) or World Bank aggregate code (WLD, HIC, SSF); join country and filter Region IS NOT NULL to keep only economies.
+    country_name: Economy or aggregate name as published in WDICSV.csv (Country Name).
+    indicator_code: WDI series code, for example NY.GDP.MKTP.CD (GDP, current US$) or SP.POP.TOTL (Population, total); definitions live in the series table (Series Code).
+    indicator_name: Indicator name as published in WDICSV.csv (Indicator Name).
+    year: INTEGER calendar year 1960 through 2025, cast from the wide year column header.
+    value: DOUBLE observation in the indicator's own unit of measure; rows with a null cell in the wide file are dropped by the unpivot.
   ask_for:
-  - country code
-  - indicator id
+  - economy or aggregate code (ISO3 or World Bank aggregate)
+  - indicator code (resolve keywords through the series table first)
   - year range
+  - whether aggregates (regions, income groups) should be excluded
+  - limit
   warnings:
-  - Values may be null; API responses use a JSON envelope.
+  - "The facade is long: 9,128,583 non-null observations for 265 economies/aggregates x 1,497 indicators x 1960-2025 (December 2026 release); always filter indicator_code and country_code, a full unfiltered scan returns millions of rows."
+  - Regions and income groups (WLD, HIC, SSF, ...) are mixed with economies; join country on country_code and filter Region IS NOT NULL for economies only.
+  - Null cells in the wide WDICSV.csv are not emitted as rows, so a missing (economy, indicator, year) means no published value, not zero.
+  - Each cold query downloads part of the roughly 284 MB WDI_CSV.zip archive through DuckDB community zipfs (first bind about 11-16 s, later queries about 1-2 s in the same session).
+  - The World Bank replaces WDI_CSV.zip in place several times a year and revises history, so latest values are not reproducible across releases; record the access date.
+  - "Most series are CC BY 4.0, but WDISeries.csv marks 6 series under SIPRI terms and conditions (military expenditure, MS.MIL.*); check the series table License Type before redistribution."
+  - "Smoke sample: 2023 GDP (current US$) for DEU, IND, JPN, KEN, USA = 4.60e12, 3.51e12, 4.38e12, 1.08e11, 2.78e13 (December 2026 release)."
+  rows_estimate: 9128583
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  validations:
+  - id: odd.worldbank_wdi.latest.indicators
+    description: Compare 2023 GDP (current US$) for five economies through the direct zipfs CSV reader with the same UNPIVOT and the ODD long facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT country_code, indicator_code, CAST(year AS INTEGER) AS year, value
+      FROM (
+        UNPIVOT (
+          SELECT "Country Code" AS country_code, "Indicator Code" AS indicator_code, * EXCLUDE ("Country Name", "Country Code", "Indicator Name", "Indicator Code")
+          FROM read_csv('zip://https://databankfiles.worldbank.org/public/ddpext_download/WDI_CSV.zip/WDICSV.csv', header = true)
+        )
+        ON COLUMNS('^[0-9][0-9][0-9][0-9]$')
+        INTO NAME year VALUE value
+      )
+      WHERE indicator_code = 'NY.GDP.MKTP.CD' AND country_code IN ('USA', 'DEU', 'JPN', 'IND', 'KEN') AND year = '2023'
+      ORDER BY country_code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT country_code, indicator_code, year, value
+      FROM odd.worldbank_wdi.latest.indicators
+      WHERE indicator_code = 'NY.GDP.MKTP.CD' AND country_code IN ('USA', 'DEU', 'JPN', 'IND', 'KEN') AND year = 2023
+      ORDER BY country_code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - country_code
+    limit: 5
+- id: series
+  ref: odd.worldbank_wdi.latest.series
+  description: WDI series metadata from WDISeries.csv. One row is one indicator (Series Code) with its topic, name, definitions, unit, periodicity, aggregation method, source, and License Type.
+  columns_hint:
+    Series Code: WDI indicator code, joins indicators.indicator_code.
+    Topic: "WDI topic path, for example 'Economic Policy & Debt: National accounts: US$ at current prices: Aggregate indicators'."
+    Indicator Name: Indicator name, for example 'GDP (current US$)'.
+    Long definition: Full indicator definition text.
+    Unit of measure: Unit of measure; often null.
+    Aggregation method: How regional and income-group aggregates are computed (Sum, Weighted average, Gap-filled total, ...).
+    Source: Upstream data source cited by the World Bank.
+    License Type: Per-series license; CC BY-4.0 for 1,491 series, SIPRI terms and conditions for 6 military-expenditure series.
+  ask_for:
+  - keyword or topic to search in Indicator Name / Topic
+  - indicator code to look up
+  warnings:
+  - 1,497 rows in the December 2026 release; indicator codes are added and retired between WDI releases.
+  - Column names contain spaces and must be double-quoted in SQL ("Series Code", "Indicator Name").
+  - Each cold query downloads part of the roughly 284 MB WDI_CSV.zip archive through DuckDB community zipfs; the series member itself is small.
+  rows_estimate: 1497
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  validations:
+  - id: odd.worldbank_wdi.latest.series
+    description: Compare series code, topic, name, and license for GDP (current US$) and total population through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT "Series Code", Topic, "Indicator Name", "License Type"
+      FROM read_csv('zip://https://databankfiles.worldbank.org/public/ddpext_download/WDI_CSV.zip/WDISeries.csv', header = true)
+      WHERE "Series Code" IN ('NY.GDP.MKTP.CD', 'SP.POP.TOTL')
+      ORDER BY "Series Code"
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "Series Code", Topic, "Indicator Name", "License Type"
+      FROM odd.worldbank_wdi.latest.series
+      WHERE "Series Code" IN ('NY.GDP.MKTP.CD', 'SP.POP.TOTL')
+      ORDER BY "Series Code"
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - Series Code
+    limit: 2
+- id: country
+  ref: odd.worldbank_wdi.latest.country
+  description: WDI economy and aggregate metadata from WDICountry.csv. One row is one economy or aggregate (Country Code) with names, Region, Income Group, Lending category, currency, and statistical-capacity notes.
+  columns_hint:
+    Country Code: ISO3 economy code or World Bank aggregate code, joins indicators.country_code.
+    Short Name: Short economy name, for example Kenya.
+    Long Name: Official long name, for example Republic of Kenya.
+    2-alpha code: ISO2 code.
+    Region: World Bank region (Sub-Saharan Africa, North America, ...); null for aggregates such as WLD or HIC.
+    Income Group: World Bank income classification (Low income, Lower middle income, Upper middle income, High income); null for aggregates.
+    Lending category: IDA, IBRD, Blend, or null.
+    Currency Unit: National currency name.
+  ask_for:
+  - economy code or name
+  - region or income group filter
+  warnings:
+  - 265 rows in the December 2026 release, of which 48 are aggregates with null Region (WLD, HIC, SSF, ...); filter Region IS NOT NULL for economies only.
+  - Column names contain spaces and must be double-quoted in SQL ("Country Code", "Income Group").
+  - Each cold query downloads part of the roughly 284 MB WDI_CSV.zip archive through DuckDB community zipfs; the country member itself is small.
+  rows_estimate: 265
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  validations:
+  - id: odd.worldbank_wdi.latest.country
+    description: Compare code, short name, region, and income group for two economies and two aggregates through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT "Country Code", "Short Name", Region, "Income Group"
+      FROM read_csv('zip://https://databankfiles.worldbank.org/public/ddpext_download/WDI_CSV.zip/WDICountry.csv', header = true)
+      WHERE "Country Code" IN ('USA', 'KEN', 'WLD', 'HIC')
+      ORDER BY "Country Code"
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "Country Code", "Short Name", Region, "Income Group"
+      FROM odd.worldbank_wdi.latest.country
+      WHERE "Country Code" IN ('USA', 'KEN', 'WLD', 'HIC')
+      ORDER BY "Country Code"
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - Country Code
+    limit: 4
+release:
+  latest:
+    method: static-worldbank-wdi-csv-zip
+    url: https://databankfiles.worldbank.org/public/ddpext_download/WDI_CSV.zip
+discovery:
+  namespace: odd.worldbank_wdi.latest
+  # indicators goes through the sql reader so the wide 1960-2025 year columns
+  # are unpivoted into (country_code, indicator_code, year, value); series and
+  # country are small lookup members read directly.
+  discover_sql: |
+    WITH members(name, reader, path) AS (
+      VALUES ('indicators', 'sql',
+              'SELECT "Country Code" AS country_code,
+                      "Country Name" AS country_name,
+                      "Indicator Code" AS indicator_code,
+                      "Indicator Name" AS indicator_name,
+                      CAST(year AS INTEGER) AS year,
+                      value
+               FROM (
+                 UNPIVOT (SELECT * FROM read_csv(''zip://https://databankfiles.worldbank.org/public/ddpext_download/WDI_CSV.zip/WDICSV.csv'', header = true))
+                 ON COLUMNS(''^[0-9][0-9][0-9][0-9]$'')
+                 INTO NAME year VALUE value
+               )'),
+             ('series', 'read_csv', 'zip://https://databankfiles.worldbank.org/public/ddpext_download/WDI_CSV.zip/WDISeries.csv'),
+             ('country', 'read_csv', 'zip://https://databankfiles.worldbank.org/public/ddpext_download/WDI_CSV.zip/WDICountry.csv')
+    )
+    SELECT name, reader, path, NULL AS layer,
+           CASE WHEN reader = 'read_csv' THEN '{"header":true}' END AS reader_options
+    FROM members
+    ORDER BY name;
