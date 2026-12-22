@@ -1,0 +1,70 @@
+# name: test/sql/sources/ons_mm23_network.test
+# description: ons.mm23 source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# ONS MM23 consumer price inflation CSV on www.ons.gov.uk, unpivoted from one
+# column per series to one row per series x period.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ons_mm23.latest.%';
+----
+odd.ons_mm23.latest.series_observations
+
+query TT
+SELECT column_name, data_type
+FROM (DESCRIBE SELECT * FROM odd.ons_mm23.latest.series_observations);
+----
+cdid	VARCHAR
+title	VARCHAR
+unit	VARCHAR
+release_date	DATE
+period	VARCHAR
+period_type	VARCHAR
+period_start	DATE
+value	DOUBLE
+
+# The headline series exist with their published titles and units; the file is
+# replaced monthly, so values are not pinned here.
+query TTT
+SELECT cdid, title, unit
+FROM odd.ons_mm23.latest.series_observations
+WHERE cdid IN ('D7BT', 'D7G7', 'L522', 'L55O', 'CHAW', 'CZBH')
+GROUP BY ALL
+ORDER BY cdid;
+----
+CHAW	RPI All Items Index: Jan 1987=100	Index, base year = 100
+CZBH	RPI All Items: Percentage change over 12 months: Jan 1987=100	%
+D7BT	CPI INDEX 00: ALL ITEMS 2015=100	Index, base year = 100
+D7G7	CPI ANNUAL RATE 00: ALL ITEMS 2015=100	%
+L522	CPIH INDEX 00: ALL ITEMS 2015=100	Index, base year = 100
+L55O	CPIH ANNUAL RATE 00: ALL ITEMS 2015=100	%
+
+# All three frequencies of the CPI all-items index are present, period labels
+# parse to period_start, and the index is 100 in the 2015 base year.
+query TTTR
+SELECT period, period_type, period_start, value
+FROM odd.ons_mm23.latest.series_observations
+WHERE cdid = 'D7BT' AND period IN ('2015', '2015 Q1', '2015 JAN')
+ORDER BY period_start, period_type;
+----
+2015 JAN	month	2015-01-01	99.3
+2015 Q1	quarter	2015-01-01	99.5
+2015	year	2015-01-01	100.0
+
+# Every observation has a parsed period and a numeric value, no metadata rows
+# leak into the observations, and (cdid, period) is unique.
+query IIII
+SELECT count(*) FILTER (WHERE period_start IS NULL),
+       count(*) FILTER (WHERE value IS NULL),
+       count(*) FILTER (WHERE period NOT SIMILAR TO '[0-9]{4}( Q[1-4]| [A-Z]{3})?'),
+       count(*) - count(DISTINCT (cdid, period))
+FROM odd.ons_mm23.latest.series_observations;
+----
+0	0	0	0
