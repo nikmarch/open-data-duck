@@ -139,6 +139,7 @@ Implemented native functions:
 - `open_data_release(id)`
 - `open_data_nasa_power_daily_point_get(url)` — bounded GET-only wrapper for the NASA POWER daily point API
 - `open_data_pxweb_v1_post(table_url, query_json)` — PxWeb API v1 POST wrapper (needs `httpfs`). Sends the JSON `query` array to a `https://.../api/v1/....px` table with `response.format = json` forced, and returns long rows: one `VARCHAR` column per dimension, one `DOUBLE` column per measure, `..` as `NULL`.
+- `open_data_bls_series(url)` / `open_data_fred_series(url)` — WHERE-parameterized BLS and FRED series scans; see the parameterized facades table below.
 
 Table namespaces today, each discovered from the source at first use. The replacement scan binds discovered tables to DuckDB reader functions internally:
 
@@ -148,6 +149,20 @@ Table namespaces today, each discovered from the source at first use. The replac
 | `odd.census.latest` | `county_20m`, `county_5m`, `county_500k`, `tract_5m`, `tract_500k`, ... | `st_read` (needs `LOAD spatial`) | `census_cartographic_year` |
 | `odd.noaa.latest` | `ghcn_daily`, `storm_events_details`, `storm_events_fatalities`, `storm_events_locations` | `read_csv` | `noaa_ghcn_year`, `noaa_storm_events_year` |
 | `odd.wri.latest` | `global_power_plants` | `read_csv` | `wri_global_power_plants_release` |
+
+Parameterized API facades read the WHERE clause instead of a fixed file. The scan receives DuckDB's pushed-down constant filters on `series_id` (`=`, `IN`) and on the time column (`=`, `<`, `<=`, `>`, `>=`, `BETWEEN`), turns them into one bounded API request, and DuckDB re-applies every filter to the returned rows. A query without a constant `series_id` filter is refused instead of fetching the world:
+
+| table | reader | pushed filters | key |
+| --- | --- | --- | --- |
+| `odd.bls.latest.series` | `open_data_bls_series` | `series_id` (≤25 ids, 50 keyed), `year` (≤10 year span, 20 keyed) | optional `odd_bls_api_key` / `BLS_API_KEY` |
+| `odd.fred.latest.series` | `open_data_fred_series` | `series_id` (≤10 ids, one request each), `date` | required `odd_fred_api_key` / `FRED_API_KEY` |
+
+```sql
+SELECT series_id, year, period, value
+FROM odd.bls.latest.series
+WHERE series_id IN ('CES0000000001', 'LNS14000000') AND year >= 2025
+ORDER BY series_id, year, period;
+```
 
 ### Registry validation pairs
 
