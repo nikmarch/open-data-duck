@@ -1,0 +1,129 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: usda.ers.food-environment-atlas
+name: USDA ERS Food Environment Atlas 2025 - county food-environment indicators (store and restaurant access, low-access population, SNAP/WIC/school meals, food prices and taxes, local foods, diet-related health, socioeconomics) plus variable dictionary
+status: candidate
+source_type: other
+authority: U.S. Department of Agriculture, Economic Research Service (USDA ERS), Food Environment Atlas, July 2025 release
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "USDA Economic Research Service, Food Environment Atlas (2025), food-environment-atlas-csv-files.zip (StateAndCountyData.csv, VariableList.csv). U.S. federal statistical agency work; the data.gov DCAT record declares CC BY 4.0 on every distribution. Cite the variable code and its embedded data year."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: state_county_data
+  ref: odd.usda_ers_fea.x2025.state_county_data
+  rows_estimate: 957753
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Food Environment Atlas 2025 county indicators in long format (StateAndCountyData.csv). One row is one county (five-digit FIPS) x one of 304 variable codes with its numeric value; 957,753 rows for 3,156 counties across 51 states/DC, plus 475 rows where FIPS is the literal text 'N/A' for Alaska Census-of-Agriculture areas on the 95 Local Foods variables. Variables cover food store and restaurant counts and per-capita rates, population with low access to stores, SNAP/WIC/school-meal participation, food prices and taxes, farmers markets and local foods, diabetes/obesity and physical-activity rates, and socioeconomic characteristics.
+  columns_hint:
+    FIPS: Five-digit county FIPS code kept as text with the leading zero (for example '02013'); the literal text 'N/A' on 475 Alaska agricultural-area rows.
+    State: Two-letter state postal abbreviation (51 values including DC).
+    County: County name without the 'County'/'Borough'/'Parish' suffix (for example 'Anchorage', 'Aleutians East'); an area name such as 'Anchorage Area' on the FIPS = 'N/A' rows.
+    Variable_Code: Variable code such as PCT_LACCESS_POP19 or SNAPSPTH17; the trailing digits are the two-digit data year (19 = 2019) and PCH_*_12_17 codes are percent changes between two years. Join variable_list for the name, category, and units.
+    Value: Numeric value (DOUBLE) in the units given by variable_list.Units; -9999 (86,308 rows) and -8888 (3,951 rows) are missing/suppressed sentinels, not data.
+  ask_for:
+  - variable code(s) or a category/keyword to look up in variable_list first (304 codes; each has its own data year suffix)
+  - state postal abbreviation and/or five-digit county FIPS
+  - whether to drop or keep the -9999/-8888 missing-value sentinels (drop them before any aggregate)
+  warnings:
+  - "Always filter Variable_Code; the table is long format with 304 variables per county, so unfiltered joins or sums mix units (counts, percents, dollars, per-1,000-population rates)."
+  - "Filter Value > -8888 before aggregating: -9999 means not available/not applicable and -8888 means suppressed, and together they are about 9.4% of rows (90,259)."
+  - The data year is embedded in each Variable_Code suffix (15, 17, 19, 20, 21, PCH_*_12_17, ...), so different variables describe different years; do not treat the 2025 release year as the data year.
+  - "The file has county rows only despite its name: there are no state-level or national rows. State Food Insecurity (INSECURITY) variables are repeated on every county row of the state."
+  - "475 rows have FIPS = 'N/A' (Alaska Census-of-Agriculture areas such as 'Anchorage Area') on the 95 Local Foods variables; exclude them with FIPS <> 'N/A' before joining on FIPS or casting it."
+  - "County rows per variable vary between 3,142 and 3,161 because some variables keep Connecticut's legacy counties, Alaska boroughs created after 2019, or Puerto Rico out; expect small count differences across variables."
+  - "x2025 is the July 2025 release pinned to media id 5570; the 2020 release lives at a different media URL (/media/5559/...) and is not exposed yet. A future release needs a new release segment."
+  - "Read cost: the facade streams the full 6.5 MB ZIP (957,753-row CSV member) through community zipfs on every query, about 30 seconds per scan. Materialize with CREATE TABLE AS before repeated queries."
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  validations:
+  - id: odd.usda_ers_fea.x2025.state_county_data
+    description: Compare the first ten Alaska counties' share of population with low access to a store (PCT_LACCESS_POP19) in the 2025 Food Environment Atlas through direct zipfs read_csv and the ODD facade.
+    release: x2025
+    source_release: '2025'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT FIPS, State, County, Variable_Code, Value
+      FROM read_csv('zip://https://www.ers.usda.gov/media/5570/food-environment-atlas-csv-files.zip/StateAndCountyData.csv')
+      WHERE State = 'AK' AND Variable_Code = 'PCT_LACCESS_POP19'
+      ORDER BY FIPS
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT FIPS, State, County, Variable_Code, Value
+      FROM odd.usda_ers_fea.x2025.state_county_data
+      WHERE State = 'AK' AND Variable_Code = 'PCT_LACCESS_POP19'
+      ORDER BY FIPS
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - FIPS
+    limit: 10
+- id: variable_list
+  ref: odd.usda_ers_fea.x2025.variable_list
+  rows_estimate: 304
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Food Environment Atlas 2025 variable dictionary (VariableList.csv). One row is one of the 304 variable codes used in state_county_data with its human-readable name, category code and name, subcategory, and units.
+  columns_hint:
+    Variable_Name: Human-readable variable name including the data year, for example 'Population, low access to store (%), 2019'.
+    Category_Name: Category label such as 'Access and Proximity to Foodstore' or 'Food Assistance'; one Restaurant Availability row carries a trailing space, so group by Category_Code instead.
+    Category_Code: "One of nine category codes: ACCESS (65 variables), ASSISTANCE (54), HEALTH (11), INSECURITY (6), LOCAL (95), PRICES_TAXES (5), RESTAURANTS (12), SOCIOECONOMIC (18), STORES (38)."
+    Subcategory_Name: Subcategory label such as 'Demographics' or 'Farmers Markets'.
+    Variable_Code: Variable code that joins to state_county_data.Variable_Code.
+    Units: Unit of the value, for example Count, Percent, Dollars, Percent change, or '# per 1,000 pop'.
+  ask_for:
+  - category code or a keyword in Variable_Name to find the right Variable_Code(s)
+  warnings:
+  - Lookup table of 304 rows; read it once and join on Variable_Code to state_county_data.
+  - One 'Restaurant Availability ' Category_Name has a trailing space; group or filter by Category_Code (RESTAURANTS), or trim() the name.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  validations:
+  - id: odd.usda_ers_fea.x2025.variable_list
+    description: Compare the first five Access and Proximity to Foodstore variable definitions in the 2025 Food Environment Atlas dictionary through direct zipfs read_csv and the ODD facade.
+    release: x2025
+    source_release: '2025'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT Variable_Code, Variable_Name, Category_Code, Subcategory_Name, Units
+      FROM read_csv('zip://https://www.ers.usda.gov/media/5570/food-environment-atlas-csv-files.zip/VariableList.csv')
+      WHERE Category_Code = 'ACCESS'
+      ORDER BY Variable_Code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Variable_Code, Variable_Name, Category_Code, Subcategory_Name, Units
+      FROM odd.usda_ers_fea.x2025.variable_list
+      WHERE Category_Code = 'ACCESS'
+      ORDER BY Variable_Code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - Variable_Code
+    limit: 5
+release:
+  latest:
+    method: static-zip-member
+    url: https://www.ers.usda.gov/media/5570/food-environment-atlas-csv-files.zip
+    source_release: '2025'
+discovery:
+  namespace: odd.usda_ers_fea.x2025
+  discover_sql: |
+    SELECT 'state_county_data' AS name,
+           'read_csv' AS reader,
+           'zip://https://www.ers.usda.gov/media/5570/food-environment-atlas-csv-files.zip/StateAndCountyData.csv' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options
+    UNION ALL
+    SELECT 'variable_list',
+           'read_csv',
+           'zip://https://www.ers.usda.gov/media/5570/food-environment-atlas-csv-files.zip/VariableList.csv',
+           NULL,
+           '{"header":true}';

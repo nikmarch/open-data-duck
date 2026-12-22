@@ -1,0 +1,66 @@
+# name: test/sql/sources/socrata_cdc_nchs_provisional_covid_deaths_network.test
+# description: socrata.cdc.nchs-provisional-covid-deaths source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT count(*) = 1
+FROM odd.tables
+WHERE table_reference = 'odd.cdc.latest.nchs_provisional_covid_deaths_weekly'
+  AND reader = 'read_csv_auto';
+----
+true
+
+# The dataset is provisional and grows by one week per release, so assert
+# structural facts (jurisdictions, period grains, first week) rather than
+# the exact row count.
+query IIIII
+SELECT count(*) >= 24570 AS at_least_scouted_rows,
+       count(DISTINCT state) AS jurisdictions,
+       count(DISTINCT "group") AS period_grains,
+       count(DISTINCT data_as_of) AS release_dates,
+       min(week_ending_date) AS first_week_ending
+FROM odd.cdc.latest.nchs_provisional_covid_deaths_weekly;
+----
+true	54	4	1	2020-01-04T00:00:00.000
+
+# Weekly rows carry week_ending_date and mmwr_week; the coarser grains do not.
+query TII
+SELECT "group", count(week_ending_date) > 0 AS has_week_ending, count(month) > 0 AS has_month
+FROM odd.cdc.latest.nchs_provisional_covid_deaths_weekly
+GROUP BY "group"
+ORDER BY "group";
+----
+By Month	false	true
+By Total	false	false
+By Week	true	false
+By Year	false	false
+
+# Final-ish 2020 national totals: the first pandemic year is stable.
+query I
+SELECT count(*) = 1
+FROM odd.cdc.latest.nchs_provisional_covid_deaths_weekly
+WHERE "group" = 'By Year'
+  AND state = 'United States'
+  AND year = '2020'
+  AND TRY_CAST(covid_19_deaths AS INTEGER) BETWEEN 350000 AND 420000
+  AND TRY_CAST(total_deaths AS INTEGER) > 3000000
+  AND TRY_CAST(percent_of_expected_deaths AS DOUBLE) > 110;
+----
+true
+
+# The 'United States' row equals the sum of the states, DC and New York City
+# (Puerto Rico is published as a jurisdiction but excluded from the total).
+query I
+SELECT sum(total_deaths::BIGINT) FILTER (WHERE state = 'United States')
+     = sum(total_deaths::BIGINT) FILTER (WHERE state NOT IN ('United States', 'Puerto Rico'))
+FROM odd.cdc.latest.nchs_provisional_covid_deaths_weekly
+WHERE "group" = 'By Year'
+  AND year = '2023';
+----
+true
