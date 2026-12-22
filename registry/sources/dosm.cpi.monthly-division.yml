@@ -1,0 +1,125 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: dosm.cpi.monthly-division
+name: Department of Statistics Malaysia (OpenDOSM) monthly Consumer Price Index by COICOP 2-digit division, national from 1980 and by state from 2010 (Parquet)
+status: candidate
+source_type: parquet
+authority: Department of Statistics Malaysia (DOSM), OpenDOSM data catalogue (cpi_headline, cpi_state)
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: 'Source: Department of Statistics Malaysia (OpenDOSM), Consumer Price Index, CC BY 4.0 (https://open.dosm.gov.my/data-catalogue/cpi_headline), plus access date.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: cpi_division
+  ref: odd.dosm.latest.cpi_division
+  rows_estimate: 7882
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Malaysia national monthly Consumer Price Index (2010 = 100) by COICOP 2-digit division from OpenDOSM cpi_headline (file cpi_2d). Long format; one row is one month for one division ('01'..'13') or 'overall' (the headline all-items index). 14 rows per month from January 1980; about 7,882 rows.
+  columns_hint:
+    date: DATE first day of the month (cast from the file's TIMESTAMP_NS in the facade).
+    division: 'VARCHAR COICOP 2-digit division: 01 Food and non-alcoholic beverages; 02 Alcoholic beverages and tobacco; 03 Clothing and footwear; 04 Housing, water, electricity, gas and other fuels; 05 Furnishings, household equipment and routine household maintenance; 06 Health; 07 Transport; 08 Information and communication; 09 Recreation, sport and culture; 10 Education; 11 Restaurants and accommodation services; 12 Insurance and financial services; 13 Personal care, social protection and miscellaneous goods and services; overall = headline all-items CPI.'
+    index: DOUBLE price index, 2010 average = 100; NULL for months before a division was compiled.
+  ask_for:
+  - division code, or overall for the headline index
+  - month range
+  warnings:
+  - Always filter division; overall is the weighted all-items index, so summing or averaging divisions is meaningless.
+  - 1,464 rows have NULL index. Divisions 08, 10, 11 and 13 start in January 2003 (276 NULL months each) and division 12 starts in January 2010 (360 NULL months); add WHERE index IS NOT NULL before computing growth.
+  - Inflation is not published as a column; compute year-on-year inflation as index / lag(index, 12) OVER (PARTITION BY division ORDER BY date) - 1.
+  - The URL is refreshed in place every month and recent months can be revised; pin results by access date.
+  - Tiny table (about 19 KB Parquet); a full scan is safe.
+  validations:
+  - id: odd.dosm.latest.cpi_division
+    description: Compare the national headline and food CPI rows from August 2026 through direct httpfs read_parquet and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT date::DATE AS date, division, index
+      FROM read_parquet('https://storage.dosm.gov.my/cpi/cpi_2d.parquet')
+      WHERE division IN ('overall', '01') AND date >= DATE '2026-08-01'
+      ORDER BY date, division
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT date, division, index
+      FROM odd.dosm.latest.cpi_division
+      WHERE division IN ('overall', '01') AND date >= DATE '2026-08-01'
+      ORDER BY date, division
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - date
+    - division
+    limit: 8
+- id: cpi_state_division
+  ref: odd.dosm.latest.cpi_state_division
+  rows_estimate: 45472
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Malaysia monthly Consumer Price Index (2010 = 100) by state and COICOP 2-digit division from OpenDOSM cpi_state (file cpi_2d_state). Long format; one row is one month for one of 16 states or Federal Territories and one division ('01'..'13') or 'overall'. 224 rows per month from January 2010; about 45,472 rows, no NULL index.
+  columns_hint:
+    state: 'VARCHAR state or Federal Territory name: Johor, Kedah, Kelantan, Melaka, Negeri Sembilan, Pahang, Perak, Perlis, Pulau Pinang, Sabah, Sarawak, Selangor, Terengganu, W.P. Kuala Lumpur, W.P. Labuan, W.P. Putrajaya.'
+    date: DATE first day of the month (cast from the file's TIMESTAMP_NS in the facade).
+    division: 'VARCHAR COICOP 2-digit division 01..13 (same codes as cpi_division) or overall = headline all-items CPI for the state.'
+    index: DOUBLE price index, 2010 average = 100 for each state.
+  ask_for:
+  - state name, or several states to compare
+  - division code, or overall for the headline index
+  - month range
+  warnings:
+  - Always filter state and division; each row is a separate index series.
+  - There is no Malaysia row; use cpi_division for the national series. Do not average state indices to get a national figure because state expenditure weights differ.
+  - Each state is rebased to its own 2010 average = 100, so a higher index means faster cumulative inflation since 2010, not a higher price level than another state.
+  - The URL is refreshed in place every month and recent months can be revised; pin results by access date.
+  - Small table (about 57 KB Parquet); a full scan is safe.
+  validations:
+  - id: odd.dosm.latest.cpi_state_division
+    description: Compare the November 2026 headline CPI for four states through direct httpfs read_parquet and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT state, date::DATE AS date, division, index
+      FROM read_parquet('https://storage.dosm.gov.my/cpi/cpi_2d_state.parquet')
+      WHERE division = 'overall'
+        AND state IN ('Johor', 'Sabah', 'Selangor', 'W.P. Kuala Lumpur')
+        AND date >= DATE '2026-11-01'
+      ORDER BY date, state
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT state, date, division, index
+      FROM odd.dosm.latest.cpi_state_division
+      WHERE division = 'overall'
+        AND state IN ('Johor', 'Sabah', 'Selangor', 'W.P. Kuala Lumpur')
+        AND date >= DATE '2026-11-01'
+      ORDER BY date, state
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - date
+    - state
+    limit: 4
+release:
+  latest:
+    method: static-parquet
+    url: https://storage.dosm.gov.my/cpi/
+discovery:
+  namespace: odd.dosm.latest
+  # Both files store date as TIMESTAMP_NS; the sql reader casts it to DATE so the
+  # facade matches the DATE-typed dosm.gdp and dosm.trade tables.
+  discover_sql: |
+    SELECT 'cpi_division' AS name,
+           'sql' AS reader,
+           'SELECT date::DATE AS date, division, index
+            FROM read_parquet(''https://storage.dosm.gov.my/cpi/cpi_2d.parquet'')' AS path
+    UNION ALL
+    SELECT 'cpi_state_division' AS name,
+           'sql' AS reader,
+           'SELECT state, date::DATE AS date, division, index
+            FROM read_parquet(''https://storage.dosm.gov.my/cpi/cpi_2d_state.parquet'')' AS path;
