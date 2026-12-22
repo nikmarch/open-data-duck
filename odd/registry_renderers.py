@@ -403,8 +403,22 @@ def render_site_index_html(sources: list[Source]) -> str:
 """
 
 
-def render_site_sources_html(sources: list[Source]) -> str:
-    source_cards = "\n".join(_render_site_source_card(source) for source in sources)
+def sort_sources_newest_first(sources: list[Source], added_dates: dict[str, str]) -> list[Source]:
+    """Order sources by registry add date (ISO `YYYY-MM-DD`), newest first, then by id.
+
+    Sources without a known date sort last so a partial history never hides new entries.
+    """
+    by_id = sorted(sources, key=lambda source: source.id)
+    dated = [source for source in by_id if added_dates.get(source.id)]
+    undated = [source for source in by_id if not added_dates.get(source.id)]
+    dated.sort(key=lambda source: added_dates[source.id], reverse=True)
+    return dated + undated
+
+
+def render_site_sources_html(sources: list[Source], added_dates: dict[str, str] | None = None) -> str:
+    added_dates = added_dates or {}
+    ordered_sources = sort_sources_newest_first(sources, added_dates) if added_dates else list(sources)
+    source_cards = "\n".join(_render_site_source_card(source, added_dates.get(source.id)) for source in ordered_sources)
     source_type_counts = ", ".join(f"{_html(source_type)} ({sum(1 for source in sources if source.source_type == source_type)})" for source_type in sorted({source.source_type for source in sources}))
     return f"""<!doctype html>
 <html lang=\"en\">
@@ -426,18 +440,27 @@ def render_site_sources_html(sources: list[Source]) -> str:
       <h1 id=\"source-catalog-title\">Public datasets you can query from DuckDB.</h1>
       <p class=\"catalog-summary\">{len(sources)} sources and {sum(len(source.tables) for source in sources)} tables across {source_type_counts}. Each source page lists its tables, licenses, attribution, column hints, and validation SQL. Source and table metadata rendered from split registry files.</p>
       <p><a class=\"button\" href=\"index.html\">Back to overview</a></p>
-      <div class=\"source-search\" role=\"search\" aria-label=\"Search sources\">
+      <div class=\"source-search\" role=\"search\" aria-label=\"Search and sort sources\">
         <label for=\"source-search-input\">Search sources</label>
         <input id=\"source-search-input\" type=\"search\" placeholder=\"Search by source, table, authority, status, or warning\" autocomplete=\"off\" data-source-search-input>
+        <div class=\"source-sort\">
+          <label for=\"source-sort-select\">Sort by</label>
+          <select id=\"source-sort-select\" data-source-sort-select>
+            <option value=\"newest\" selected>Newest first</option>
+            <option value=\"oldest\">Oldest first</option>
+            <option value=\"name\">Name A–Z</option>
+            <option value=\"tables\">Most tables</option>
+          </select>
+        </div>
         <p class=\"source-search-status\" data-source-search-count aria-live=\"polite\">Showing {len(sources)} of {len(sources)} sources</p>
       </div>
       <p class=\"source-search-empty\" data-source-search-empty hidden>No sources match that search.</p>
-      <div class=\"catalog-grid\">
+      <div class=\"catalog-grid\" data-source-grid>
 {source_cards}
       </div>
     </section>
   </main>
-  <script src=\"source-search.js\"></script>
+  <script src=\"source-search.js?v=sort-1\"></script>
 </body>
 </html>
 """
@@ -448,15 +471,17 @@ def _render_site_table_row(source: Source, table: dict[str, Any]) -> str:
     return f"            <tr>\n              <td>{_html(source.name)}</td>\n              <td>{_html(str(table.get('id', '')))}</td>\n              <td><code>{ref}</code></td>\n            </tr>"
 
 
-def _render_site_source_card(source: Source) -> str:
+def _render_site_source_card(source: Source, added: str | None = None) -> str:
     table_items = "".join(_render_site_source_table(table) for table in source.tables)
     search_text = _site_source_search_text(source)
     queryable_label = "Queryable facade" if source.queryable else "Metadata only"
-    return f"""        <article class=\"source-card\" data-source-card data-source-search-text=\"{_html(search_text)}\">
+    added_attr = f" data-source-added=\"{_html(added)}\"" if added else ""
+    added_item = f"<dt>Added</dt><dd><time datetime=\"{_html(added)}\">{_html(added)}</time></dd>" if added else ""
+    return f"""        <article class=\"source-card\" data-source-card data-source-id=\"{_html(source.id)}\" data-source-tables=\"{len(source.tables)}\"{added_attr} data-source-search-text=\"{_html(search_text)}\">
           <div class=\"source-card-header\"><span class=\"status\">{_html(source.status)}</span><span>{queryable_label}</span><span>{_html(source.source_type)}</span></div>
           <h3><a href=\"{_html(site_source_page_path(source))}\"><code>{_html(source.id)}</code></a></h3>
           <p>{_html(source.name)}</p>
-          <dl><dt>Authority</dt><dd>{_html(source.authority)}</dd><dt>License</dt><dd><a href=\"{_html(source.license_url)}\">Terms</a></dd></dl>
+          <dl><dt>Authority</dt><dd>{_html(source.authority)}</dd><dt>License</dt><dd><a href=\"{_html(source.license_url)}\">Terms</a></dd>{added_item}</dl>
           <ul class=\"table-list\">{table_items}</ul>
         </article>"""
 

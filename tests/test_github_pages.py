@@ -85,7 +85,7 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
 
     sources_parser = LinkAndAssetParser()
     sources_parser.feed((output_dir / "sources.html").read_text(encoding="utf-8"))
-    assert sources_parser.scripts == {"source-search.js"}
+    assert sources_parser.scripts == {"source-search.js?v=sort-1"}
 
     assert "#real-work-demo" in parser.links
     assert "#plugin-api" in parser.links
@@ -312,7 +312,7 @@ def test_pages_sources_catalog_has_client_side_search() -> None:
     script = Path("site/source-search.js").read_text(encoding="utf-8")
     styles = Path("site/styles.css").read_text(encoding="utf-8")
 
-    assert parser.scripts == {"source-search.js"}
+    assert parser.scripts == {"source-search.js?v=sort-1"}
     assert "data-source-search-input" in index
     assert "data-source-search-count" in index
     assert "Showing " in index
@@ -332,6 +332,86 @@ def test_pages_sources_catalog_has_client_side_search() -> None:
     assert "querySelectorAll(\".sql-code\")" not in script
     assert ".source-search" in styles
     assert ".source-search-empty" in styles
+
+
+def test_pages_sources_catalog_sorts_newest_first_with_sort_options() -> None:
+    from odd.registry_renderers import sort_sources_newest_first
+
+    sources = load_sources(Path("registry/sources.yml"))
+    ids = [source.id for source in sources]
+    newest, middle, oldest = ids[5], ids[0], ids[-1]
+    added_dates = {source.id: "2026-01-15" for source in sources}
+    added_dates.update({newest: "2026-12-21", middle: "2026-06-01", oldest: "2025-11-24"})
+    undated = ids[7]
+    del added_dates[undated]
+
+    ordered = sort_sources_newest_first(sources, added_dates)
+    ordered_ids = [source.id for source in ordered]
+    assert ordered_ids[0] == newest
+    assert ordered_ids[1] == middle
+    assert ordered_ids[-1] == undated
+    assert ordered_ids[-2] == oldest
+    assert sorted(ordered_ids) == sorted(ids)
+
+    index = render_site_sources_html(sources, added_dates)
+    first_card = index.index("data-source-card")
+    assert index.index(f'data-source-id="{newest}"') == index.index('data-source-id="', first_card)
+    assert f'data-source-added="2026-12-21"' in index
+    assert '<dt>Added</dt><dd><time datetime="2026-12-21">2026-12-21</time></dd>' in index
+    assert 'data-source-tables="' in index
+    assert "data-source-sort-select" in index
+    assert 'data-source-grid' in index
+    for option in ("newest", "oldest", "name", "tables"):
+        assert f'<option value="{option}"' in index
+    assert '<option value="newest" selected>Newest first</option>' in index
+
+    # Without history (shallow clone, tarball) the page still renders and keeps registry order.
+    plain = render_site_sources_html(sources)
+    assert "data-source-added=" not in plain
+    assert "<dt>Added</dt>" not in plain
+    assert [m for m in re.findall(r'data-source-id="([^"]+)"', plain)] == ids
+
+    script = Path("site/source-search.js").read_text(encoding="utf-8")
+    styles = Path("site/styles.css").read_text(encoding="utf-8")
+    assert "data-source-sort-select" in script
+    assert "data-source-grid" in script
+    assert "data-source-added" in script
+    assert "data-source-tables" in script
+    for option in ("newest:", "oldest:", "name:", "tables:"):
+        assert option in script
+    assert "grid.appendChild(card)" in script
+    assert ".source-sort select" in styles
+
+
+def test_pages_builder_reads_source_added_dates_from_git(tmp_path: Path) -> None:
+    from odd.registry_history import parse_added_dates_log, source_added_dates
+
+    log = (
+        "\x002026-12-21\n\nregistry/sources/new.source.yml\n"
+        "\x002026-11-24\n\nregistry/sources/old.source.yml\nregistry/sources.yml\n"
+        "registry/sources/other.source.yml\n"
+    )
+    assert parse_added_dates_log(log) == {
+        "new.source": "2026-12-21",
+        "old.source": "2026-11-24",
+        "other.source": "2026-11-24",
+    }
+
+    live = source_added_dates(Path("."))
+    sources = load_sources(Path("registry/sources.yml"))
+    assert live, "repo checkout should expose git history for registry/sources"
+    assert set(live) == {source.id for source in sources}
+    assert all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) for value in live.values())
+
+    # A directory without git history degrades to no dates instead of failing the build.
+    assert source_added_dates(tmp_path) == {}
+
+    builder = load_pages_builder()
+    output_dir = builder.build_site(tmp_path / "site")
+    sources_page = (output_dir / "sources.html").read_text(encoding="utf-8")
+    dates = re.findall(r'data-source-added="(\d{4}-\d{2}-\d{2})"', sources_page)
+    assert len(dates) >= 300
+    assert dates == sorted(dates, reverse=True)
 
 
 def test_pages_source_cards_list_every_table() -> None:
@@ -513,6 +593,11 @@ def test_pages_site_has_social_preview_metadata() -> None:
     assert parser.meta[("name", "twitter:image")] == preview_image
     assert parser.meta[("name", "twitter:image:alt")] == "Open Data Duck logo"
     assert Path("docs/assets/brand/odd-wordmark.svg").exists()
+
+
+def test_pages_workflow_fetches_full_history_for_source_dates() -> None:
+    workflow = Path(".github/workflows/pages.yml").read_text(encoding="utf-8")
+    assert "fetch-depth: 0" in workflow
 
 
 def test_pages_workflow_uses_github_actions_pages_deploy() -> None:

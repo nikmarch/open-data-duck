@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from odd.registry_history import source_added_dates
 from odd.registry_model import load_sources
 from odd.registry_renderers import (
     render_site_index_html,
@@ -28,9 +29,10 @@ def build_site(output_dir: Path = ROOT / "_site") -> Path:
 
     shutil.copytree(SITE_SOURCE, output_dir)
     sources = load_sources(REGISTRY)
+    added_dates = source_added_dates(ROOT)
     index_html = render_site_index_html(sources)
     (output_dir / "index.html").write_text(index_html, encoding="utf-8")
-    sources_html = render_site_sources_html(sources)
+    sources_html = render_site_sources_html(sources, added_dates)
     (output_dir / "sources.html").write_text(sources_html, encoding="utf-8")
     for source in sources:
         page = output_dir / site_source_page_path(source)
