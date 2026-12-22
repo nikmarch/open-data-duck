@@ -1,0 +1,199 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: moi_tw.household-registration
+name: Taiwan MOI Department of Household Registration open data API — township population, land area and density (ROC 106–114, 2017–2025) and township total, general and age-specific fertility rates (ROC 113–114, 2024–2025)
+status: candidate
+source_type: other
+authority: Department of Household Registration, Ministry of the Interior (內政部戶政司), Taiwan, household-register statistics open data API (ris.gov.tw/rs-opendata, datasets ODRP048 and ODRP116), catalogued on data.gov.tw
+license_url: https://data.gov.tw/license
+attribution: '內政部戶政司, 戶政司開放資料 ODRP048 (鄉鎮市區人口密度) and ODRP116 (鄉鎮市區育齡婦女生育率), https://www.ris.gov.tw/rs-opendata. This open data is released under the Open Government Data License, version 1.0 (https://data.gov.tw/license), which deems use under CC BY 4.0 compliant. Changes: ODD casts the VARCHAR API values to numbers, adds Gregorian years and renames the age-specific fertility columns.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: township_population_density
+  ref: odd.moi_tw.latest.township_population_density
+  rows_estimate: 3330
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Year-end registered population, land area and population density for every Taiwan township, county-administered city and district (鄉鎮市區) for ROC years 106 to 114 (2017 to 2025), from household-register dataset ODRP048. One row is one ROC year x one of the 370 townships/districts (including the Pratas and Spratly island groups), with registered population, land area in km² and persons per km². Nine yearly API pages of 370 rows each (3,330 rows); the API returns no data for years before 106.
+  columns_hint:
+    roc_year: INTEGER Republic of China (Minguo) calendar year from the API statistic_yyy field, 106 to 114; Gregorian year = roc_year + 1911.
+    year: INTEGER Gregorian year (2017 to 2025) derived as roc_year + 1911.
+    site_id: VARCHAR county/city plus township/district name in Chinese, for example 臺北市大安區 or 臺東縣達仁鄉; the only area key in this table (no numeric code).
+    people_total: BIGINT year-end registered population; NULL for the two uninhabited island groups 東沙群島 (Pratas) and 南沙群島 (Spratly) where the API returns the placeholder character …
+    area_km2: DOUBLE land area in square kilometres (API field area).
+    population_density: DOUBLE registered persons per square kilometre; NULL for the two island groups with placeholder values.
+  ask_for:
+  - year (Gregorian year or ROC roc_year)
+  - county/city or township/district name in Chinese (site_id, for example 臺北市大安區)
+  - metric (population, land area or density)
+  warnings:
+  - "Area names are Chinese only and there is no numeric area code in this dataset; join to township_fertility_rates on site_id (not area_code) and filter with the exact Chinese string, for example site_id = '臺北市大安區'."
+  - "Two rows per year (東沙群島 Pratas and 南沙群島 Spratly) have no population or density: the API returns the placeholder … and ODD casts it to NULL, so aggregate with sum() rather than requiring every row to be numeric."
+  - "The API serves ROC years 106 to 114 (2017 to 2025); earlier years answer responseCode OD-0102-S 查無資料 (no data) and exist only as spreadsheets on the ris.gov.tw portal. Each year is its own GET URL (/ODRP048/<ROC year>) and the facade lists the nine years explicitly, so a new year appears only after a registry update."
+  - "Population here is the year-end registered (household-register) population, Taiwan's official population series; it is not a census count and it includes residents registered but living abroad."
+  - "Each cold query downloads nine small JSON pages (about 370 rows each, a few seconds in total); the API is keyless, answers HEAD with 200 and had no visible rate limit during about 30 smoke calls."
+  - "Smoke sample: on 2026-12-22 year 114 (2025) returned 370 rows, 370 distinct site_id, total registered population 23,299,132 and total land area 36,197.34 km²; the densest district was 新北市永和區 at 37,021.9 persons/km²."
+  validations:
+  - id: odd.moi_tw.latest.township_population_density
+    description: Compare four townships/districts for ROC year 114 (2025) through a direct httpfs read_json of the ODRP048 yearly page plus unnest and casts, and the ODD facade filtered to year 2025.
+    release: latest
+    source_release: '114'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT TRY_CAST(statistic_yyy AS INTEGER) AS roc_year,
+             TRY_CAST(statistic_yyy AS INTEGER) + 1911 AS year,
+             site_id,
+             TRY_CAST(people_total AS BIGINT) AS people_total,
+             TRY_CAST(area AS DOUBLE) AS area_km2,
+             TRY_CAST(population_density AS DOUBLE) AS population_density
+      FROM (SELECT unnest(responseData, recursive := true)
+            FROM read_json('https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP048/114'))
+      WHERE site_id IN ('臺北市大安區', '新北市永和區', '臺東縣達仁鄉', '高雄市三民區')
+      ORDER BY site_id
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT roc_year, year, site_id, people_total, area_km2, population_density
+      FROM odd.moi_tw.latest.township_population_density
+      WHERE year = 2025
+        AND site_id IN ('臺北市大安區', '新北市永和區', '臺東縣達仁鄉', '高雄市三民區')
+      ORDER BY site_id
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - site_id
+    limit: 10
+- id: township_fertility_rates
+  ref: odd.moi_tw.latest.township_fertility_rates
+  rows_estimate: 735
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Total fertility rate, general fertility rate and seven age-specific fertility rates (15-19 to 45-49) of women of childbearing age for every Taiwan township, county-administered city and district (鄉鎮市區), by date of birth occurrence, for ROC years 113 and 114 (2024 and 2025), from household-register dataset ODRP116. One row is one ROC year x one township/district identified by its 8-digit administrative area code and Chinese name (368 rows for 114, 367 for 113; 735 rows in total). All rates are per 1,000 women. The API returns no data for years before 113.
+  columns_hint:
+    roc_year: INTEGER Republic of China (Minguo) calendar year, 113 or 114; Gregorian year = roc_year + 1911.
+    year: INTEGER Gregorian year (2024 or 2025) derived as roc_year + 1911.
+    according: VARCHAR basis of the count, always 按發生日期分 (by date of occurrence of the birth) in the served years.
+    area_code: VARCHAR 8-digit MOI administrative area code of the township/district, for example 63000030 for 臺北市大安區; the first 5 digits identify the county/city (63000 Taipei City, 65000 New Taipei City, 10004 Hsinchu County).
+    site_id: VARCHAR county/city plus township/district name in Chinese, for example 臺北市大安區; the join key to township_population_density.
+    total_fertility_rate: DOUBLE total fertility rate per 1,000 women (sum of the age-specific rates x 5); divide by 1,000 for children per woman, so 770 means 0.77.
+    general_fertility_rate: DOUBLE births per 1,000 women aged 15 to 49.
+    asfr_15_19: DOUBLE age-specific fertility rate, births per 1,000 women aged 15 to 19 (API field agespecificfertilityrate_age15-19).
+    asfr_20_24: DOUBLE age-specific fertility rate, births per 1,000 women aged 20 to 24.
+    asfr_25_29: DOUBLE age-specific fertility rate, births per 1,000 women aged 25 to 29.
+    asfr_30_34: DOUBLE age-specific fertility rate, births per 1,000 women aged 30 to 34.
+    asfr_35_39: DOUBLE age-specific fertility rate, births per 1,000 women aged 35 to 39.
+    asfr_40_44: DOUBLE age-specific fertility rate, births per 1,000 women aged 40 to 44.
+    asfr_45_49: DOUBLE age-specific fertility rate, births per 1,000 women aged 45 to 49 (API field agespecificfertilityrate_age45-49).
+  ask_for:
+  - year (2024 or 2025, or ROC roc_year 113 or 114)
+  - township/district (8-digit area_code or Chinese site_id) or county/city (first 5 digits of area_code)
+  - rate (total, general or an age band)
+  warnings:
+  - "All rates are per 1,000 women (per mille), not per woman: divide total_fertility_rate by 1,000 to get children per woman (Taiwan township TFRs in 2025 are mostly 400 to 1,000, that is 0.4 to 1.0)."
+  - "Rows are townships/districts only; there are no county/city or national subtotal rows, and small townships have volatile rates because they are computed from a few dozen births."
+  - "Only ROC years 113 and 114 (2024 and 2025) are served; earlier years answer OD-0102-S 查無資料. The year-114 page uses English field names while the year-113 page uses Chinese field names (統計年, 總生育率, 15至19歲生育率 ...); the facade maps both onto the same English columns, so an upstream rename of the 113 page would surface as a missing-column error."
+  - "Each year is its own GET URL (/ODRP116/<ROC year>); the facade lists years 113 and 114 explicitly, so a new year appears only after a registry update."
+  - "Upstream age-specific column names contain hyphens (agespecificfertilityrate_age15-19); ODD renames them asfr_15_19 ... asfr_45_49 so no quoting is needed."
+  - "Smoke sample: on 2026-12-22 year 114 (2025) returned 368 rows with 368 distinct area_code and no non-numeric rates; 臺北市大安區 (63000030) had total_fertility_rate 775, general_fertility_rate 22 and asfr_30_34 66."
+  validations:
+  - id: odd.moi_tw.latest.township_fertility_rates
+    description: Compare four townships/districts for ROC year 114 (2025) through a direct httpfs read_json of the ODRP116 yearly page plus unnest and casts, and the ODD facade filtered to year 2025.
+    release: latest
+    source_release: '114'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT TRY_CAST(statistical_year AS INTEGER) AS roc_year,
+             TRY_CAST(statistical_year AS INTEGER) + 1911 AS year,
+             area_code,
+             site_id,
+             TRY_CAST(total_fertility_rate AS DOUBLE) AS total_fertility_rate,
+             TRY_CAST(general_fertility_rate AS DOUBLE) AS general_fertility_rate,
+             TRY_CAST("agespecificfertilityrate_age30-34" AS DOUBLE) AS asfr_30_34
+      FROM (SELECT unnest(responseData, recursive := true)
+            FROM read_json('https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP116/114'))
+      WHERE area_code IN ('10004010', '63000030', '63000070', '65000010')
+      ORDER BY area_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT roc_year, year, area_code, site_id, total_fertility_rate, general_fertility_rate, asfr_30_34
+      FROM odd.moi_tw.latest.township_fertility_rates
+      WHERE year = 2025
+        AND area_code IN ('10004010', '63000030', '63000070', '65000010')
+      ORDER BY area_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - area_code
+    limit: 10
+release:
+  latest:
+    method: static-ris-opendata-api-json
+    url: https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP048/114
+    source_release: '114'
+discovery:
+  namespace: odd.moi_tw.latest
+  # Keyless JSON GET API, one URL per ROC year, each dataset-year fitting in
+  # a single 2,000-row page. The envelope {responseCode, ..., responseData}
+  # is unnested and the VARCHAR values are cast by a source-controlled SELECT.
+  # ODRP116 year 113 uses Chinese field names and year 114 English ones, so
+  # the two years are read separately and mapped onto one column list.
+  discover_sql: |
+    SELECT 'township_population_density' AS name,
+           'sql' AS reader,
+           'SELECT TRY_CAST(statistic_yyy AS INTEGER) AS roc_year,
+                   TRY_CAST(statistic_yyy AS INTEGER) + 1911 AS year,
+                   site_id,
+                   TRY_CAST(people_total AS BIGINT) AS people_total,
+                   TRY_CAST(area AS DOUBLE) AS area_km2,
+                   TRY_CAST(population_density AS DOUBLE) AS population_density
+            FROM (SELECT unnest(responseData, recursive := true)
+                  FROM read_json([''https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP048/106'',
+                                  ''https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP048/107'',
+                                  ''https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP048/108'',
+                                  ''https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP048/109'',
+                                  ''https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP048/110'',
+                                  ''https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP048/111'',
+                                  ''https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP048/112'',
+                                  ''https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP048/113'',
+                                  ''https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP048/114'']))' AS path
+    UNION ALL
+    SELECT 'township_fertility_rates' AS name,
+           'sql' AS reader,
+           'SELECT TRY_CAST(statistical_year AS INTEGER) AS roc_year,
+                   TRY_CAST(statistical_year AS INTEGER) + 1911 AS year,
+                   according,
+                   area_code,
+                   site_id,
+                   TRY_CAST(total_fertility_rate AS DOUBLE) AS total_fertility_rate,
+                   TRY_CAST(general_fertility_rate AS DOUBLE) AS general_fertility_rate,
+                   TRY_CAST("agespecificfertilityrate_age15-19" AS DOUBLE) AS asfr_15_19,
+                   TRY_CAST("agespecificfertilityrate_age20-24" AS DOUBLE) AS asfr_20_24,
+                   TRY_CAST("agespecificfertilityrate_age25-29" AS DOUBLE) AS asfr_25_29,
+                   TRY_CAST("agespecificfertilityrate_age30-34" AS DOUBLE) AS asfr_30_34,
+                   TRY_CAST("agespecificfertilityrate_age35-39" AS DOUBLE) AS asfr_35_39,
+                   TRY_CAST("agespecificfertilityrate_age40-44" AS DOUBLE) AS asfr_40_44,
+                   TRY_CAST("agespecificfertilityrate_age45-49" AS DOUBLE) AS asfr_45_49
+            FROM (SELECT unnest(responseData, recursive := true)
+                  FROM read_json(''https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP116/114''))
+            UNION ALL
+            SELECT TRY_CAST("統計年" AS INTEGER) AS roc_year,
+                   TRY_CAST("統計年" AS INTEGER) + 1911 AS year,
+                   "按照別" AS according,
+                   "行政區域代碼" AS area_code,
+                   "區域別" AS site_id,
+                   TRY_CAST("總生育率" AS DOUBLE) AS total_fertility_rate,
+                   TRY_CAST("一般生育率" AS DOUBLE) AS general_fertility_rate,
+                   TRY_CAST("15至19歲生育率" AS DOUBLE) AS asfr_15_19,
+                   TRY_CAST("20至24歲生育率" AS DOUBLE) AS asfr_20_24,
+                   TRY_CAST("25至29歲生育率" AS DOUBLE) AS asfr_25_29,
+                   TRY_CAST("30至34歲生育率" AS DOUBLE) AS asfr_30_34,
+                   TRY_CAST("35至39歲生育率" AS DOUBLE) AS asfr_35_39,
+                   TRY_CAST("40至44歲生育率" AS DOUBLE) AS asfr_40_44,
+                   TRY_CAST("45至49歲生育率" AS DOUBLE) AS asfr_45_49
+            FROM (SELECT unnest(responseData, recursive := true)
+                  FROM read_json(''https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP116/113''))' AS path;
