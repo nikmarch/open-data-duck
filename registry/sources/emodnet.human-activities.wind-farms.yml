@@ -1,0 +1,86 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: emodnet.human-activities.wind-farms
+name: EMODnet Human Activities offshore wind farms — 511 European wind-farm polygons in 15 countries (operating, under construction, approved, planned, dismantled and test sites) with turbine count, capacity in MW, foundation type, commissioning year, distance to coast and area, keyless WFS GeoJSON
+status: candidate
+source_type: other
+authority: EMODnet Human Activities (European Marine Observation and Data Network, European Commission DG MARE / CINEA; thematic lot operated by Cogea, wind-farm data originator CETMAR) — layer "EMODnet Human Activities, Energy, Wind Farms" (emodnet:windfarmspoly, GeoNetwork record 8201070b-4b0b-4d54-8910-abcea5dce57f)
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: 'Creative Commons CC BY 4.0. This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). The data originator is CETMAR. Source: EMODnet Human Activities, Energy, Wind Farms (polygons).'
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - spatial
+tables:
+- id: offshore_wind_farms
+  ref: odd.emodnet.latest.offshore_wind_farms
+  description: European offshore wind farm polygons from the EMODnet Human Activities WFS (layer emodnet:windfarmspoly, one 1.2 MB GeoJSON GetFeature response, 511 features on 2026-12-22). One row is one offshore wind farm or project phase with country, name, number of turbines, installed capacity in MW, development status, foundation type, commissioning year, distance to coast, area and a WGS84 MultiPolygon geometry.
+  columns_hint:
+    OGC_FID: BIGINT feature sequence number assigned by the GDAL GeoJSON driver; not a stable upstream identifier.
+    id: VARCHAR WFS feature id of the form windfarmspoly.<n>.
+    country: VARCHAR country name as published by EMODnet (United Kingdom, Germany, Netherlands, Denmark, Belgium, France, Sweden, ...), 15 distinct values.
+    name: VARCHAR wind farm or project name, for example 'Kriegers Flak K2-K3' or 'Horns Rev III'.
+    n_turbines: INTEGER number of turbines; NULL for many planned projects.
+    power_mw: DOUBLE installed or planned capacity in megawatts; NULL for 108 of 511 rows, mostly planned sites.
+    status: VARCHAR development status, one of 'Production' (operating), 'Construction', 'Approved', 'Planned', 'Dismantled' or 'Test site'.
+    type_inst: VARCHAR foundation type 'Grounded' (fixed-bottom) or 'Floating'; NULL for 298 rows.
+    updateyear: VARCHAR year EMODnet last updated the record (2020 to 2026).
+    year: VARCHAR commissioning or planned commissioning year as text; NULL for 356 rows, mostly planned sites. Use TRY_CAST(year AS INTEGER) for arithmetic.
+    dist_coast: DOUBLE distance from the polygon to the nearest coast in metres.
+    area_sqkm: DOUBLE polygon area in square kilometres.
+    notes: VARCHAR free-text notes from the data originator.
+    shape_leng: DOUBLE source shapefile perimeter length in the projected units of the originator; prefer ST_Perimeter on geom.
+    shape_area: DOUBLE source shapefile area in the projected units of the originator; prefer area_sqkm.
+    geom: GEOMETRY('EPSG:4326') MultiPolygon of the farm or lease area in WGS84 longitude/latitude; needs the spatial extension and is omitted from the validation sample.
+  ask_for:
+  - country or sea area (bounding box on geom)
+  - development status (Production for operating capacity, or Construction / Approved / Planned for the pipeline)
+  - capacity threshold in MW or turbine count
+  - foundation type (Grounded or Floating)
+  - whether geometry is needed, and limit
+  warnings:
+  - "Filter status = 'Production' for operating capacity; Planned and Approved rows are lease or study areas that are often large, overlap each other and may never be built."
+  - "year is VARCHAR and NULL for 356 of 511 rows; power_mw is NULL for 108 rows and n_turbines is NULL for many planned projects, so use TRY_CAST and COALESCE before sums or comparisons."
+  - "The WFS GetFeature URL returns the whole 1.2 MB GeoJSON layer on every query (no paging, no HTTP range requests); materialize it with CREATE TEMP TABLE for repeated analysis. Reading it needs the spatial extension (ST_Read over the GDAL GeoJSON driver)."
+  - "latest floats: EMODnet republishes the layer in place about once a year (updateyear 2020 to 2026 in the current data) and keeps no versioned history, so record the access date with any derived figures."
+  - "The same WFS also publishes emodnet:windfarms (point centroids); this facade exposes only the polygon layer, which is the right one for area, overlap and distance questions."
+  - "Creative Commons CC BY 4.0 as stated in the layer's ISO metadata; attribute EMODnet Human Activities and the data originator CETMAR as in the attribution field. Other EMODnet layers carry their own licences, check each before reuse."
+  - 'Smoke sample on 2026-12-22: 511 polygons, 15 countries, status counts Planned 272, Production 160, Approved 44, Construction 26, Dismantled 7, Test site 2; operating capacity United Kingdom 70 farms 22,758 MW, Germany 31 farms 8,992 MW, Netherlands 17 farms 8,898 MW, Denmark 16 farms 2,477 MW.'
+  validations:
+  - id: odd.emodnet.latest.offshore_wind_farms
+    description: Compare the five largest operating Danish offshore wind farms (name, country, turbines, MW, year, foundation type) through direct ST_Read over the WFS GeoJSON GetFeature URL and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - power_mw
+    - name
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL spatial;
+      LOAD spatial;
+      SELECT name, country, n_turbines, power_mw, year, type_inst
+      FROM ST_Read('https://ows.emodnet-humanactivities.eu/wfs?service=WFS&version=2.0.0&request=GetFeature&typeNames=emodnet:windfarmspoly&outputFormat=application/json')
+      WHERE country = 'Denmark' AND status = 'Production'
+      ORDER BY power_mw DESC, name
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT name, country, n_turbines, power_mw, year, type_inst
+      FROM odd.emodnet.latest.offshore_wind_farms
+      WHERE country = 'Denmark' AND status = 'Production'
+      ORDER BY power_mw DESC, name
+      LIMIT 5;
+release:
+  latest:
+    method: static-wfs-geojson
+    url: https://ows.emodnet-humanactivities.eu/wfs?service=WFS&version=2.0.0&request=GetFeature&typeNames=emodnet:windfarmspoly&outputFormat=application/json
+discovery:
+  namespace: odd.emodnet.latest
+  discover_sql: |
+    SELECT 'offshore_wind_farms' AS name,
+           'st_read' AS reader,
+           'https://ows.emodnet-humanactivities.eu/wfs?service=WFS&version=2.0.0&request=GetFeature&typeNames=emodnet:windfarmspoly&outputFormat=application/json' AS path;
