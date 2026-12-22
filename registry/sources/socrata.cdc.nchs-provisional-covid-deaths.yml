@@ -1,0 +1,94 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: socrata.cdc.nchs-provisional-covid-deaths
+name: CDC NCHS provisional COVID-19, influenza and pneumonia death counts by week/month/year and jurisdiction with all-cause deaths and percent of expected deaths, 54 jurisdictions, Jan 2020–Dec 2026, keyless Socrata CSV, public domain
+status: candidate
+source_type: socrata
+authority: Centers for Disease Control and Prevention (CDC), National Center for Health Statistics (NCHS), National Vital Statistics System (NVSS) — Provisional COVID-19 Death Counts by Week Ending Date and State (with influenza, pneumonia and all-cause deaths and percent of expected deaths), published on data.cdc.gov
+license_url: https://www.usa.gov/government-works
+attribution: "Source: CDC/NCHS, National Vital Statistics System, Provisional COVID-19 Death Counts by Week Ending Date and State, data.cdc.gov (dataset r8kw-7aab); public domain U.S. Government work. Counts are provisional, incomplete for the most recent weeks and revised weekly; cite the data_as_of date and do not imply CDC endorsement."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: nchs_provisional_covid_deaths_weekly
+  ref: odd.cdc.latest.nchs_provisional_covid_deaths_weekly
+  rows_estimate: 24570
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: NCHS provisional death-certificate counts of COVID-19, pneumonia, influenza and all-cause deaths by jurisdiction and period (data.cdc.gov r8kw-7aab), whole dataset. One row is one jurisdiction (50 states, District of Columbia, New York City, Puerto Rico and the 'United States' total; 54) x one period, where the `group` column says which grain the row is — 'By Week' (MMWR week ending Saturday; 19,602 rows), 'By Month' (4,536), 'By Year' (378) or 'By Total' (one cumulative row per jurisdiction since 2020-01-01; 54). Each row carries COVID-19 deaths, total deaths from all causes, percent of expected deaths (observed all-cause deaths as a percent of the 2017-2019 average for the same period), pneumonia deaths, pneumonia-and-COVID-19 deaths, influenza deaths and the pneumonia/influenza/COVID-19 union, plus a suppression footnote. 24,570 rows, weeks ending 2020-01-04 through 2026-12-12 at the 2026-12-17 data_as_of.
+  columns_hint:
+    data_as_of: Release date of the whole file as a Socrata floating timestamp string, for example '2026-12-17T00:00:00.000'; identical on every row.
+    start_date: First day of the period as a floating timestamp string (Sunday for weekly rows, the 1st for monthly/yearly rows, '2020-01-01' for 'By Total').
+    end_date: Last day of the period as a floating timestamp string (Saturday week ending date for weekly rows; equals week_ending_date there).
+    group: "Period grain — 'By Week', 'By Month', 'By Year' or 'By Total'. It is a reserved word in both SQL dialects: write \"group\" (double quotes) in DuckDB and %60group%60 (backticks) in a SoQL $select/$where/$order or SODA returns HTTP 400. Always filter on it."
+    year: Calendar year as text ('2020' … '2026'); NULL on 'By Total' rows. Weekly rows whose MMWR week straddles a year boundary carry a slash value such as '2024/2025' (the week ending 2025-01-04 is year '2024/2025', mmwr_week '1'), so year = '2025' returns 51 of the 52 weeks ending in 2025; filter on week_ending_date ranges for exact calendar years.
+    month: Calendar month as a NUMBER string without zero padding ('1' … '12'); populated only on 'By Month' rows (NULL on weekly, yearly and total rows). Cast to INTEGER before ordering.
+    mmwr_week: MMWR (CDC epidemiologic) week number as text ('1' … '53'); populated only on 'By Week' rows.
+    week_ending_date: Saturday ending the MMWR week as a floating timestamp string, for example '2025-01-11T00:00:00.000'; populated only on 'By Week' rows (363 distinct weeks). Use start_date/end_date for monthly, yearly and total rows.
+    state: Jurisdiction NAME as text — the 50 state names, 'District of Columbia', 'New York City' (reported separately and excluded from 'New York'), 'Puerto Rico' and 'United States' (national total including DC and NYC, excluding Puerto Rico); 54 values. Filter before summing or the national total is double counted.
+    covid_19_deaths: Deaths with COVID-19 (ICD-10 U07.1) as underlying or contributing cause, as text; NULL when the count is 1-9 and suppressed (about 7,200 of 24,570 rows). TRY_CAST to INTEGER.
+    total_deaths: Deaths from all causes in the period, as text; the denominator for excess-mortality work and effectively never suppressed.
+    percent_of_expected_deaths: Observed all-cause deaths as a percent of the expected deaths for the same period, as text with inconsistent decimals ('108.00', '110.0', '100'); NULL on 'By Total' rows. Values below 100 on the most recent weeks reflect incomplete reporting, not fewer deaths. TRY_CAST AS DOUBLE.
+    pneumonia_deaths: Deaths with pneumonia (ICD-10 J12.0-J18.9) as underlying or contributing cause, as text; includes deaths that also mention COVID-19.
+    pneumonia_and_covid_19_deaths: Deaths mentioning both pneumonia and COVID-19, as text — the overlap between covid_19_deaths and pneumonia_deaths; NULL when suppressed.
+    influenza_deaths: Deaths with influenza (ICD-10 J09-J11) as underlying or contributing cause, as text; frequently suppressed (NULL) for small jurisdictions.
+    pneumonia_influenza_or_covid_19_deaths: Deaths mentioning pneumonia, influenza or COVID-19 (the union, each death counted once), as text.
+    footnote: Suppression note 'One or more data cells have counts between 1-9 and have been suppressed in accordance with NCHS confidentiality standards.' (about 17,100 rows) or NULL when every cell in the row is shown.
+  ask_for:
+  - period grain (weekly, monthly, yearly or cumulative total) — it must be filtered through the "group" column
+  - jurisdiction (state name, 'New York City', 'Puerto Rico' or the 'United States' total)
+  - date window (week_ending_date range for weekly rows, year/month for the coarser grains)
+  - which cause column(s) — COVID-19, pneumonia, influenza, the overlaps, or all-cause total_deaths / percent_of_expected_deaths
+  - how to treat suppressed NULL counts and the incomplete most recent weeks
+  warnings:
+  - The table mixes four period grains in one file; always filter "group" ('By Week', 'By Month', 'By Year' or 'By Total') or every death is counted up to four times. The column name is a reserved word — double-quote it in DuckDB and backtick-quote it (%60group%60) in any SoQL parameter, otherwise SODA answers HTTP 400.
+  - year is text and weekly rows straddling New Year carry slash values such as '2024/2025' (the week ending 2025-01-04); year = '2025' therefore returns 51 weeks, not 52. Filter weekly rows on week_ending_date (or start_date/end_date) ranges for exact calendar windows.
+  - "Jurisdictions are names, not codes: 'United States' is the national total (double counted if summed with the states), 'New York City' is reported separately from 'New York', and 'Puerto Rico' is included as a jurisdiction but not in the national total."
+  - Cause columns overlap — pneumonia_and_covid_19_deaths is contained in both covid_19_deaths and pneumonia_deaths, and pneumonia_influenza_or_covid_19_deaths is the de-duplicated union; do not add cause columns together. Deaths are counted when the condition appears anywhere on the death certificate, not only as underlying cause.
+  - Counts are provisional. Death certificates arrive with a lag, so the most recent 4-8 weeks are incomplete and are revised upward in every weekly release (data_as_of); percent_of_expected_deaths below 100 on recent weeks is a reporting artefact. Validation outputs float; cite data_as_of when reporting numbers.
+  - Cells with 1-9 deaths are suppressed to NULL with the footnote 'One or more data cells have counts between 1-9 and have been suppressed in accordance with NCHS confidentiality standards.' (about 17,100 of 24,570 rows carry it; roughly 7,200 rows have NULL covid_19_deaths and influenza_deaths is NULL far more often). NULL means suppressed, not zero; small jurisdictions have sparse weekly detail.
+  - All columns are read as text with all_varchar = true so suppression and mixed-precision percents survive; TRY_CAST counts to INTEGER and percent_of_expected_deaths to DOUBLE before arithmetic, and cast the floating timestamp strings (for example week_ending_date::DATE) before date arithmetic.
+  - The facade is the whole dataset through a bounded SODA export ($select of all 17 columns with %60group%60 quoted, $order=%60group%60,state,start_date, $limit=100000; 24,570 rows in about 2-3 s). Filter in SQL or add your own $where in a direct read for faster slices.
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0): 24,570 rows, 54 jurisdictions, 363 distinct week_ending_date values 2020-01-04 to 2026-12-12, data_as_of 2026-12-17; By Week 19,602 / By Month 4,536 / By Year 378 / By Total 54 rows; United States By Year 2020 covid_19_deaths 385676, total_deaths 3390079, percent_of_expected_deaths 119.00; United States By Week week ending 2025-01-11 covid_19_deaths 1051, influenza_deaths 980, pneumonia_deaths 4684, total_deaths 67718."
+  - "Overlap: socrata.cdc.nhsn-hospital-respiratory-weekly has weekly hospital admissions and capacity for COVID-19/influenza/RSV (burden on hospitals, not deaths); socrata.cdc.nndss-weekly has notifiable disease case counts without COVID-19 deaths; socrata.cdc.nchs-leading-causes-of-death has final annual age-adjusted rates through ~2017 with no COVID era. Use this table for weekly mortality and excess-death (percent of expected) questions."
+  validations:
+  - id: odd.cdc.latest.nchs_provisional_covid_deaths_weekly
+    description: Compare the first ten United States weekly rows of 2025 (COVID-19, influenza, pneumonia and all-cause deaths with percent of expected deaths) through direct httpfs read_csv_auto over the bounded SODA export and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT week_ending_date, state, covid_19_deaths, influenza_deaths, pneumonia_deaths, total_deaths, percent_of_expected_deaths
+      FROM read_csv_auto(
+        'https://data.cdc.gov/resource/r8kw-7aab.csv?$select=data_as_of,start_date,end_date,%60group%60,year,month,mmwr_week,week_ending_date,state,covid_19_deaths,total_deaths,percent_of_expected_deaths,pneumonia_deaths,pneumonia_and_covid_19_deaths,influenza_deaths,pneumonia_influenza_or_covid_19_deaths,footnote&$order=%60group%60,state,start_date&$limit=100000',
+        header = true,
+        all_varchar = true
+      )
+      WHERE "group" = 'By Week' AND state = 'United States' AND year = '2025'
+      ORDER BY week_ending_date
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT week_ending_date, state, covid_19_deaths, influenza_deaths, pneumonia_deaths, total_deaths, percent_of_expected_deaths
+      FROM odd.cdc.latest.nchs_provisional_covid_deaths_weekly
+      WHERE "group" = 'By Week' AND state = 'United States' AND year = '2025'
+      ORDER BY week_ending_date
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - week_ending_date
+    limit: 10
+release:
+  latest:
+    method: static-soda-export
+    url: https://data.cdc.gov/resource/r8kw-7aab.csv
+discovery:
+  namespace: odd.cdc.latest
+  discover_sql: |
+    SELECT 'nchs_provisional_covid_deaths_weekly' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.cdc.gov/resource/r8kw-7aab.csv?$select=data_as_of,start_date,end_date,%60group%60,year,month,mmwr_week,week_ending_date,state,covid_19_deaths,total_deaths,percent_of_expected_deaths,pneumonia_deaths,pneumonia_and_covid_19_deaths,influenza_deaths,pneumonia_influenza_or_covid_19_deaths,footnote&$order=%60group%60,state,start_date&$limit=100000' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options;
