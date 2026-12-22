@@ -1,0 +1,89 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: fta.ntd.safety-events
+name: FTA National Transit Database Major Safety and Security Events
+status: candidate
+source_type: socrata
+authority: U.S. Department of Transportation, Federal Transit Administration (FTA), National Transit Database (NTD) Safety and Security module, published on data.transportation.gov
+license_url: https://www.usa.gov/government-works
+attribution: "Federal Transit Administration, National Transit Database — Major Safety and Security Events, data.transportation.gov dataset 9ivb-8ae9, accessed <date>. Socrata metadata declares Public Domain U.S. Government; cite the access date because FTA refreshes monthly and updates open events; do not imply agency endorsement."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: major_safety_security_events
+  ref: odd.fta_ntd.latest.major_safety_security_events
+  rows_estimate: 11162
+  rows_as_of: '2026-12-22'
+  rows_basis: sample
+  description: "FTA NTD major safety and security events for a fixed calendar-year 2024 sample. One row is one major event (collision, derailment, fire, assault, robbery, suicide, evacuation and similar) reported to the NTD by one transit agency for one mode and type of service, meeting the NTD major-event thresholds (fatality, injury needing transport, property damage of $25,000 or more, evacuation and so on): five-digit NTD id, agency, mode, type of service, incident number and date, event type and group, safety or security flag, what the vehicle collided with, total injuries and fatalities, property damage in USD and an approximate point. 11,162 rows for 327 agencies."
+  columns_hint:
+    _5_digit_ntd_id: "Five-digit NTD reporter id as text; keep as text because leading zeros matter ('00001' is King County Metro). Joins ntd_id of odd.fta_ntd.latest.monthly_ridership."
+    agency: Transit agency name.
+    mode_name: "NTD mode name, for example 'Bus', 'Heavy Rail', 'Light Rail', 'Demand Response', 'Street Car Rail', 'Bus Rapid Transit', 'Commuter Bus', 'Vanpool', 'Trolleybus', 'Ferryboat'."
+    type_of_service: "Type of service code; DO directly operated, PT purchased transportation, TX taxi, TN transportation network company."
+    year: "Event year as text; the fixed facade sample is '2024' only."
+    incident_number: "NTD incident number as text; unique per row in the 2024 sample."
+    incident_date: "Event date as Socrata floating timestamp text, for example '2024-01-04T00:00:00.000'."
+    event_type: "Detailed event type, for example 'Non-Rail Collision', 'Rail Collision', 'Assault not against Transit Worker', 'Physical Assault on an Operator', 'Main Line Derailment', 'Robbery', 'Suicide', 'Non Rail Fire'."
+    event_type_group: "Event group: 'Collision', 'Assault', 'Derailment', 'Fire', 'Security', 'Other'."
+    safety_security: "'SFT' for safety events or 'SEC' for security events."
+    collision_with: "What the transit vehicle collided with, for example 'Motor Vehicle', 'Person', 'Fixed Object', 'Transit vehicle'; NULL for non-collision events."
+    total_injuries: Total injured people as text; TRY_CAST to INTEGER before arithmetic.
+    total_fatalities: Total fatalities as text; TRY_CAST to INTEGER before arithmetic.
+    property_damage: Estimated property damage in USD as text; TRY_CAST to BIGINT.
+    latitude: Approximate latitude in decimal degrees as text.
+    longitude: Approximate longitude in decimal degrees as text.
+  ask_for:
+  - transit agency by NTD id (_5_digit_ntd_id) or agency name
+  - year or date range (the facade is calendar year 2024 only; 2014-2026 upstream needs a direct read)
+  - mode and type of service
+  - event type or group, and whether safety (SFT) or security (SEC) events are wanted
+  - result limit and ordering
+  warnings:
+  - "The facade is a fixed Socrata SODA CSV sample for year='2024' with 16 selected columns, $order=incident_number and a 50000-row cap until ODD supports parameterized Socrata paging; other years or columns (125 upstream, including weather, lighting, hazmat, evacuation and per-person-type injury and fatality breakdowns) need the matching $select/$where in a direct read."
+  - "The full asset is about 118,161 events from 2014 to 2026; keep direct reads bounded with $where, $order and $limit, and page with $offset beyond 50000 rows."
+  - "All fields are read as text with all_varchar because default sniffing turns _5_digit_ntd_id into BIGINT and drops leading zeros ('00001' becomes 1); TRY_CAST total_injuries, total_fatalities and property_damage before arithmetic."
+  - "NTD major-event reporting thresholds changed in 2023 under the new safety and security rules, so counts before and after 2023 are not strictly comparable."
+  - "FTA refreshes the asset monthly and updates open events as investigations close, so a finished year can still change slightly; cite the access date."
+  - "Locations are approximate addresses or points, not exact incident coordinates."
+  - "An event that involves several modes or agencies can be reported once per agency and mode, so de-duplicate before computing system-wide totals."
+  - "Socrata $select=count(*) cannot be used through DuckDB httpfs because '*' is rejected in URLs; use count(incident_number) for SODA aggregates."
+  - "Overlap: fta.ntd.monthly-ridership (same publisher, same NTD id) gives exposure for event rates; nhtsa FARS covers fatal transit-bus crashes from the police side. Prefer NTD for agency-level transit safety."
+  - "Smoke sample: year 2024 returned row_count=11162, agencies=327, fatalities=345, injuries=11099 on 2026-12-22."
+  validations:
+  - id: odd.fta_ntd.latest.major_safety_security_events
+    description: Compare the FTA NTD major safety and security events Socrata facade with the direct bounded SODA CSV recipe for King County Metro (NTD id 00001) in the fixed 2024 sample.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT _5_digit_ntd_id, incident_number, incident_date, mode_name, event_type, total_injuries, total_fatalities
+      FROM read_csv_auto('https://data.transportation.gov/resource/9ivb-8ae9.csv?$select=_5_digit_ntd_id,agency,mode_name,type_of_service,year,incident_number,incident_date,event_type,event_type_group,safety_security,collision_with,total_injuries,total_fatalities,property_damage,latitude,longitude&$where=year=%272024%27&$order=incident_number&$limit=50000', header = true, all_varchar = true)
+      WHERE _5_digit_ntd_id = '00001'
+      ORDER BY incident_number
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT _5_digit_ntd_id, incident_number, incident_date, mode_name, event_type, total_injuries, total_fatalities
+      FROM odd.fta_ntd.latest.major_safety_security_events
+      WHERE _5_digit_ntd_id = '00001'
+      ORDER BY incident_number
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - incident_number
+    limit: 10
+release:
+  latest:
+    method: static-soda-export
+    url: https://data.transportation.gov/resource/9ivb-8ae9.csv
+discovery:
+  namespace: odd.fta_ntd.latest
+  discover_sql: |
+    SELECT 'major_safety_security_events' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.transportation.gov/resource/9ivb-8ae9.csv?$select=_5_digit_ntd_id,agency,mode_name,type_of_service,year,incident_number,incident_date,event_type,event_type_group,safety_security,collision_with,total_injuries,total_fatalities,property_damage,latitude,longitude&$where=year=%272024%27&$order=incident_number&$limit=50000' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options;
