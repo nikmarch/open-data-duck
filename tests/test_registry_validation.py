@@ -316,6 +316,45 @@ def test_http_identity_fixture_source_is_embedded_for_native_tests() -> None:
     assert source["tables"][0]["ref"] == "odd.http_identity_fixture.latest.identified_numbers"
 
 
+def test_validate_registry_accepts_expiring_discovery_with_force_download(tmp_path: Path) -> None:
+    """Sources behind a GET-only signer that hands out short-lived URLs (FBI CDE) declare a
+    discovery cache TTL and ask ODD to run discovery with force_download on its own connection."""
+    registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))
+    registry["sources"][0]["discovery"]["cache_ttl_seconds"] = 600
+    registry["sources"][0]["discovery"]["force_download"] = True
+    registry_path, schema_path = write_registry(tmp_path, registry)
+
+    assert validate_registry(registry_path, schema_path) == []
+    source_obj = find_source(registry_path, "example.source")
+    assert source_obj is not None
+    assert source_obj.discovery["cache_ttl_seconds"] == 600
+    assert source_obj.discovery["force_download"] is True
+
+
+@pytest.mark.parametrize(
+    "discovery_extra",
+    [
+        {"cache_ttl_seconds": 0},
+        {"cache_ttl_seconds": -1},
+        {"cache_ttl_seconds": 86401},
+        {"cache_ttl_seconds": "600"},
+        {"cache_ttl_seconds": True},
+        {"force_download": False},
+        {"force_download": "true"},
+        {"http_head": False},
+    ],
+)
+def test_validate_registry_rejects_unsafe_discovery_options(tmp_path: Path, discovery_extra: dict) -> None:
+    registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))
+    registry["sources"][0]["discovery"].update(discovery_extra)
+    registry_path, schema_path = write_registry(tmp_path, registry)
+
+    errors = validate_registry(registry_path, schema_path)
+
+    assert errors, discovery_extra
+    assert any(".discovery" in error.path for error in errors), [error.path for error in errors]
+
+
 @pytest.mark.parametrize("legacy_field", ["duckdb", "description", "homepage", "tags", "topics", "coverage", "cadence", "ai"])
 def test_validate_registry_rejects_legacy_source_junk_drawer_fields(tmp_path: Path, legacy_field: str) -> None:
     registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))

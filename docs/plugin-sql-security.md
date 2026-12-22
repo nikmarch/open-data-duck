@@ -25,6 +25,8 @@ When Open Data Duck needs to run source-controlled discovery SQL, it runs that S
 
 The discovery SQL is constrained to a single `SELECT`/`WITH` query. The guard rejects statement chaining and blocks session- or filesystem-mutating tokens such as `ATTACH`, `LOAD`, `INSTALL`, `CREATE`, `COPY`, `SET`, `RESET`, and `PRAGMA`. It also blocks explicit session/secret inspection through `getvariable`, `current_setting`, `duckdb_settings`, and `duckdb_secrets`.
 
+The only session setting Open Data Duck changes on a source's behalf is `force_download`, and only when the source declares `discovery.force_download: true` (for GET-only endpoints that answer DuckDB's HTTP `HEAD` probe with an error). The extension runs `SET force_download = true` itself on the separate discovery connection, after the guard has accepted the source SQL; the source SQL still cannot contain `SET`, and the caller's session keeps its own value because `force_download` is session-local.
+
 That means source-controlled SQL cannot directly attach new databases, mutate caller state, load arbitrary extensions, or call the known DuckDB session/secret inspection APIs.
 
 ## Allowed work
