@@ -1,0 +1,95 @@
+# name: test/sql/sources/defra_farming_agricultural_price_index_network.test
+# description: defra.farming.agricultural-price-index source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# `latest` resolves from the GOV.UK Content API to the newest API_<yyyymmdd>.csv;
+# the December 2026 file or a later one.
+query I
+SELECT regexp_extract(open_data_release('defra.farming.agricultural-price-index'), 'API_([0-9]{8})$', 1) >= '20261217';
+----
+true
+
+# Pin the December 2026 file so the assertions below stay exact after Defra
+# publishes the next monthly CSV.
+statement ok
+SET VARIABLE defra_api_release = '6b1fcf2678006c37f8f0c8df/API_20261217';
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.defra.latest.%'
+ORDER BY table_reference;
+----
+odd.defra.latest.agricultural_price_index	sql
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.defra.latest.agricultural_price_index);
+----
+type	VARCHAR
+category	VARCHAR
+date	DATE
+price_index	DOUBLE
+
+# January 2014 to October 2026, 57 output and 49 input categories, no nulls.
+query IIITTI
+SELECT count(*),
+       count(DISTINCT category) FILTER (WHERE type = 'output'),
+       count(DISTINCT category) FILTER (WHERE type = 'input'),
+       min(date),
+       max(date),
+       count(*) FILTER (WHERE price_index IS NULL)
+FROM odd.defra.latest.agricultural_price_index;
+----
+16132	57	49	2014-01-01	2026-10-01	0
+
+# 2020 = 100 for the two top aggregates.
+query TR
+SELECT category, round(avg(price_index), 2)
+FROM odd.defra.latest.agricultural_price_index
+WHERE category IN ('all_agricultural_inputs', 'all_agricultural_outputs')
+  AND date BETWEEN DATE '2020-01-01' AND DATE '2020-12-01'
+GROUP BY ALL
+ORDER BY category;
+----
+all_agricultural_inputs	100.0
+all_agricultural_outputs	99.99
+
+# The registry validation pair.
+query TTTR
+SELECT type, category, date, round(price_index, 2) AS price_index
+FROM odd.defra.latest.agricultural_price_index
+WHERE category IN ('wheat', 'milk', 'compound_fertilisers')
+  AND date BETWEEN DATE '2026-07-01' AND DATE '2026-09-01'
+ORDER BY category, date
+LIMIT 10;
+----
+input	compound_fertilisers	2026-07-01	230.55
+input	compound_fertilisers	2026-08-01	230.39
+input	compound_fertilisers	2026-09-01	229.11
+output	milk	2026-07-01	123.22
+output	milk	2026-08-01	129.69
+output	milk	2026-09-01	135.84
+output	wheat	2026-07-01	111.86
+output	wheat	2026-08-01	118.63
+output	wheat	2026-09-01	125.43
+
+# The 2022 input-cost spike: all inputs peaked in July 2022, nitrogen fertiliser in September 2022.
+query TRT
+SELECT category, round(max(price_index), 2), arg_max(date, price_index)
+FROM odd.defra.latest.agricultural_price_index
+WHERE category IN ('all_agricultural_inputs', 'straight_fertilisers_nitrogenous')
+GROUP BY ALL
+ORDER BY category;
+----
+all_agricultural_inputs	150.25	2022-07-01
+straight_fertilisers_nitrogenous	353.8	2022-09-01
+
+statement ok
+RESET VARIABLE defra_api_release;
