@@ -1,0 +1,202 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ksh.stadat.trade
+name: Hungarian Central Statistical Office (KSH) STADAT external trade in goods - annual exports and imports in million HUF by about 240 partner countries and regions 2001-2025 with the 2004 and 2025 methodology series side by side (17.1.1.7), plus EUR values, balance and value indices for 54 main partners 2014-2025 (17.1.1.8)
+status: candidate
+source_type: other
+authority: Hungarian Central Statistical Office (Kozponti Statisztikai Hivatal, KSH / HCSO) - Hungary's national statistical office and the official compiler of the country's international trade in goods statistics (Intrastat and Extrastat customs data); STADAT is its system of summary tables published as HTML, XLSX and CSV at stable URLs on ksh.hu
+license_url: https://www.ksh.hu/copyright_hungarian_central_statistical_office
+attribution: "Source: HCSO / ksh.hu, STADAT tables 17.1.1.7 (External trade in goods in HUF by countries) and 17.1.1.8 (EUR value and value indices of external trade in goods by main partner countries). Released under the Creative Commons Attribution 4.0 International licence (https://www.ksh.hu/copyright_hungarian_central_statistical_office). Changes: ODD unpivots the wide year columns into long rows, derives the flow from the Imports/Exports section headers and the methodology series from the repeated header years, and parses the Hungarian-locale numbers (space thousands separator, decimal comma; the dash becomes NULL)."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - encodings
+tables:
+- id: trade_by_country_annual
+  ref: odd.ksh_stadat_trade.latest.trade_by_country_annual
+  rows_estimate: 14007
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "Hungary's annual external trade in goods at current prices in million HUF by partner country or region, from STADAT table 17.1.1.7 (kkr0007.csv). One row is one flow (imports or exports) x one partner label (about 240 countries and territories in English plus the Total row and 'Undefined trade'; exports also carry 'Ship/aircraft supplies (Extrast.)') x one year 2001-2025 x one methodology series. The source prints three overlapping series as parallel columns: 2001-2003 under the methodology used until April 2004, 2003-2024 under the methodology effective from May 2004 (EU accession, Intrastat), and 2022-2025 under the methodology used from January 2025; 2003 and 2022-2024 therefore appear twice with different methodology values. 14,007 rows in the August 2026 vintage; the file is rewritten in place once a year after the annual revision."
+  columns_hint:
+    flow: "'imports' or 'exports', derived from the section header row the partner sits under in the CSV."
+    country: "Partner country, territory or aggregate in English exactly as KSH prints it (trimmed): 'Germany', 'China', 'Austria', 'Korea, Rep.', 'Korea, D.P. Rep.', 'Virgin Islands, British', plus 'Total' (all partners), 'Undefined trade' and, on the exports side, 'Ship/aircraft supplies (Extrast.)'. Historical names stay as rows (Yugoslavia, Serbia and Montenegro, Netherlands Antilles, Czech Republic in imports vs Czechia in exports). Names only, no ISO codes."
+    year: "Reference year as INTEGER, 2001-2025, taken from the header row so new years need no registry change."
+    methodology: "Which parallel series the value belongs to: 'until April 2004' (2001-2003), 'May 2004 to December 2024' (2003-2024) or 'from January 2025' (2022-2025). Filter one series before summing or charting; 2003 and 2022-2024 exist in two series each."
+    value_mn_huf: "Trade value at current prices in million HUF as DOUBLE, parsed from the Hungarian format '12 076 334,0'. NULL where KSH prints the dash for non-occurrence."
+  ask_for:
+  - partner country name in English (Germany, China, Austria, Total)
+  - flow (imports or exports)
+  - methodology series (usually 'May 2004 to December 2024' for history and 'from January 2025' for 2022 onward)
+  - year or year range within 2001-2025
+  - limit
+  warnings:
+  - "Three methodology series overlap: filter methodology = 'May 2004 to December 2024' for a 2003-2024 history or 'from January 2025' for 2022-2025, otherwise 2003 and 2022-2024 are counted twice."
+  - "Partner labels are English names, not ISO codes, and the 'Total' and 'Undefined trade' rows (plus 'Ship/aircraft supplies (Extrast.)' in exports) sit alongside the countries; exclude them before ranking partners and map names to ISO yourself for joins."
+  - "The imports and exports sections do not list exactly the same partners (imports has 'Czech Republic' and 'Bonaire, Sint Eustatius és Saba', exports has 'Czechia', 'Bonaire, Sint Eustatius and Saba' and a few extra territories); match on name within one flow."
+  - "Values are million HUF at current prices; use trade_by_main_partner_eur for EUR values and eurostat.comext.ds-045409 for product (CN8) detail with Hungary as reporter."
+  - "The CSV is Windows-1250 encoded with a semicolon delimiter, a title row and a year header row; the facade reads it with encoding = 'windows-1250' (needs the core DuckDB encodings extension, autoloaded on DuckDB 2.0.x), skips the title and unpivots every year column."
+  - "The whole 91 KB file is downloaded and unpivoted on every query (about 1-2 s cold); results float with the upstream file, which KSH rewrites in place after each annual revision (last updated 7 August 2026)."
+  - "The dash KSH prints for non-occurrence arrives as NULL (about 2,700 cells), so use sum() and count(value_mn_huf) rather than assuming every cell is numeric."
+  validations:
+  - id: odd.ksh_stadat_trade.latest.trade_by_country_annual
+    description: Compare Hungary's 2025 imports and exports with Germany, China and the world total (methodology from January 2025, million HUF) through a direct Windows-1250 read_csv of kkr0007.csv with the section header resolved by a window sum and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      WITH raw AS (
+        SELECT row_number() OVER () AS rn, *
+        FROM read_csv('https://www.ksh.hu/stadat_files/kkr/en/kkr0007.csv', delim = ';', header = false, skip = 2,
+                      all_varchar = true, encoding = 'windows-1250', null_padding = true)
+      ), sec AS (
+        SELECT *, CASE sum(CASE WHEN column00 IN ('Imports', 'Exports') THEN 1 ELSE 0 END) OVER (ORDER BY rn)
+                    WHEN 1 THEN 'imports' ELSE 'exports' END AS flow
+        FROM raw
+      )
+      SELECT flow, trim(column00) AS country,
+             TRY_CAST(replace(replace(column29, ' ', ''), ',', '.') AS DOUBLE) AS value_mn_huf
+      FROM sec
+      WHERE trim(column00) IN ('Germany', 'China', 'Total')
+      ORDER BY flow, country
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT flow, country, value_mn_huf
+      FROM odd.ksh_stadat_trade.latest.trade_by_country_annual
+      WHERE year = 2025 AND methodology = 'from January 2025' AND country IN ('Germany', 'China', 'Total')
+      ORDER BY flow, country
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - flow
+    - country
+    limit: 6
+- id: trade_by_main_partner_eur
+  ref: odd.ksh_stadat_trade.latest.trade_by_main_partner_eur
+  rows_estimate: 2430
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "Hungary's annual external trade in goods in million EUR at current prices with its main partner countries, from STADAT table 17.1.1.8 (kkr0008.csv). One row is one flow (imports, exports or balance) x one partner (54 labels: Total, the continents Europe, Asia, America, Africa, Australia and Oceania, and about 48 main countries such as Germany, Austria, China, United States) x one year 2014-2025 x one methodology series, with the EUR value and the value index against the previous year (previous year = 100). Two series overlap: 2014-2024 under the methodology used until December 2024 and 2022-2025 under the methodology used from January 2025. 2,430 rows in the August 2026 vintage."
+  columns_hint:
+    flow: "'imports', 'exports' or 'balance' (exports minus imports), parsed from the column header '2025 Exports value, million EUR'."
+    country: "Partner label in English exactly as KSH prints it (trimmed): 'Total', continent aggregates 'Europe', 'Asia', 'America', 'Africa', 'Australia and Oceania', and main countries such as 'Germany', 'Austria', 'China', 'United States', 'Korea, Republic of'. Names only, no ISO codes."
+    year: "Reference year as INTEGER, 2014-2025, parsed from the column header."
+    methodology: "'until December 2024' (2014-2024) or 'from January 2025' (2022-2025); 2022-2024 exist in both series."
+    value_mn_eur: "Trade value (or balance) at current prices in million EUR as DOUBLE, parsed from the Hungarian format '148 697,7'; negative for a trade deficit in the balance rows."
+    value_index_prev_year: "Value index, previous year = 100.0 percent, as DOUBLE; NULL for every balance row and for the first year of each methodology series (2014 and the new-method 2022), where KSH prints '..' (datum not available)."
+  ask_for:
+  - partner (Total, a continent or one of the 48 main countries)
+  - flow (imports, exports or balance)
+  - methodology series ('until December 2024' for 2014-2024, 'from January 2025' for 2022-2025)
+  - year or year range within 2014-2025
+  - limit
+  warnings:
+  - "Two methodology series overlap in 2022-2024; filter methodology before summing or charting."
+  - "Only 54 main partners are published here (Total, five continents and about 48 countries); use trade_by_country_annual for the full partner list in HUF."
+  - "flow = 'balance' rows are exports minus imports and have no value index; exclude them when summing flows."
+  - "value_index_prev_year is NULL in 2014 and in the new-method 2022 rows ('..' upstream) and for all balance rows."
+  - "Same Windows-1250 semicolon CSV layout as trade_by_country_annual (title row, header row, 75 value columns); the facade needs the core DuckDB encodings extension and rewrites every query against the live file, which KSH replaces in place (last updated 7 August 2026)."
+  validations:
+  - id: odd.ksh_stadat_trade.latest.trade_by_main_partner_eur
+    description: Compare Hungary's 2025 EUR exports and imports with Germany and the world total, with their value indices, through a direct Windows-1250 read_csv of kkr0008.csv using the 2025 column positions and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      WITH raw AS (
+        SELECT * FROM read_csv('https://www.ksh.hu/stadat_files/kkr/en/kkr0008.csv', delim = ';', header = false, skip = 2,
+                               all_varchar = true, encoding = 'windows-1250', null_padding = true)
+        WHERE trim(column00) IN ('Germany', 'Total')
+      )
+      SELECT 'exports' AS flow, trim(column00) AS country,
+             TRY_CAST(replace(replace(column72, ' ', ''), ',', '.') AS DOUBLE) AS value_mn_eur,
+             TRY_CAST(replace(replace(column75, ' ', ''), ',', '.') AS DOUBLE) AS value_index_prev_year
+      FROM raw
+      UNION ALL
+      SELECT 'imports', trim(column00),
+             TRY_CAST(replace(replace(column71, ' ', ''), ',', '.') AS DOUBLE),
+             TRY_CAST(replace(replace(column74, ' ', ''), ',', '.') AS DOUBLE)
+      FROM raw
+      ORDER BY flow, country
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT flow, country, value_mn_eur, value_index_prev_year
+      FROM odd.ksh_stadat_trade.latest.trade_by_main_partner_eur
+      WHERE year = 2025 AND flow IN ('exports', 'imports') AND country IN ('Germany', 'Total')
+      ORDER BY flow, country
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - flow
+    - country
+    limit: 4
+release:
+  latest:
+    method: static-url
+    url: https://www.ksh.hu/stadat_files/kkr/en/kkr0007.csv
+discovery:
+  namespace: odd.ksh_stadat_trade.latest
+  # KSH STADAT CSVs are Windows-1250, semicolon-delimited, with a title row and a
+  # header row whose year labels repeat once per methodology series. Both tables
+  # use the source-controlled SQL reader: skip the title, number the rows, unpivot
+  # every value column, rebuild (year, series) from the header row by position, and
+  # for 17.1.1.7 derive the flow from the 'Imports' / 'Exports' section rows. Native
+  # validation rejects any semicolon, hence delim = chr(59).
+  discover_sql: |
+    SELECT 'trade_by_country_annual' AS name,
+           'sql' AS reader,
+           'WITH raw AS (
+              SELECT row_number() OVER () AS rn, *
+              FROM read_csv(''https://www.ksh.hu/stadat_files/kkr/en/kkr0007.csv'', delim = chr(59), header = false, skip = 1, all_varchar = true, encoding = ''windows-1250'', null_padding = true)
+            ),
+            u AS (UNPIVOT raw ON COLUMNS(* EXCLUDE (rn, column00)) INTO NAME col VALUE val),
+            hdr AS (
+              SELECT col, year, sum(brk) OVER (ORDER BY pos) AS series
+              FROM (SELECT col, year, pos, CASE WHEN year <= lag(year) OVER (ORDER BY pos) THEN 1 ELSE 0 END AS brk
+                    FROM (SELECT col, TRY_CAST(val AS INTEGER) AS year, TRY_CAST(regexp_extract(col, ''(\d+)$'', 1) AS INTEGER) AS pos
+                          FROM u WHERE rn = 1))
+              WHERE year IS NOT NULL
+            ),
+            sec AS (
+              SELECT rn, trim(column00) AS country,
+                     lower(last_value(CASE WHEN column00 IN (''Imports'', ''Exports'') THEN column00 END IGNORE NULLS)
+                           OVER (ORDER BY rn ROWS UNBOUNDED PRECEDING)) AS flow
+              FROM raw WHERE rn > 1
+            )
+            SELECT sec.flow, sec.country, hdr.year,
+                   CASE hdr.series WHEN 0 THEN ''until April 2004'' WHEN 1 THEN ''May 2004 to December 2024''
+                        WHEN 2 THEN ''from January 2025'' ELSE ''series '' || hdr.series END AS methodology,
+                   TRY_CAST(replace(replace(u.val, '' '', ''''), '','', ''.'') AS DOUBLE) AS value_mn_huf
+            FROM u JOIN hdr USING (col) JOIN sec USING (rn)
+            WHERE sec.country NOT IN (''Imports'', ''Exports'')' AS path
+    UNION ALL
+    SELECT 'trade_by_main_partner_eur',
+           'sql',
+           'WITH raw AS (
+              SELECT row_number() OVER () AS rn, *
+              FROM read_csv(''https://www.ksh.hu/stadat_files/kkr/en/kkr0008.csv'', delim = chr(59), header = false, skip = 1, all_varchar = true, encoding = ''windows-1250'', null_padding = true)
+            ),
+            u AS (UNPIVOT raw ON COLUMNS(* EXCLUDE (rn, column00)) INTO NAME col VALUE val),
+            hdr AS (
+              SELECT col, year, flow, measure, sum(brk) OVER (ORDER BY pos) AS series
+              FROM (SELECT *, CASE WHEN year < lag(year) OVER (ORDER BY pos) THEN 1 ELSE 0 END AS brk
+                    FROM (SELECT col,
+                                 TRY_CAST(regexp_extract(val, ''^(\d{4})'', 1) AS INTEGER) AS year,
+                                 lower(regexp_extract(val, ''^\d{4} (Imports|Exports|Balance)'', 1)) AS flow,
+                                 CASE WHEN val LIKE ''%value index%'' THEN ''value_index_prev_year'' ELSE ''value_mn_eur'' END AS measure,
+                                 TRY_CAST(regexp_extract(col, ''(\d+)$'', 1) AS INTEGER) AS pos
+                          FROM u WHERE rn = 1))
+              WHERE year IS NOT NULL
+            )
+            SELECT hdr.flow, trim(raw.column00) AS country, hdr.year,
+                   CASE hdr.series WHEN 0 THEN ''until December 2024'' WHEN 1 THEN ''from January 2025''
+                        ELSE ''series '' || hdr.series END AS methodology,
+                   max(TRY_CAST(replace(replace(u.val, '' '', ''''), '','', ''.'') AS DOUBLE)) FILTER (WHERE hdr.measure = ''value_mn_eur'') AS value_mn_eur,
+                   max(TRY_CAST(replace(replace(u.val, '' '', ''''), '','', ''.'') AS DOUBLE)) FILTER (WHERE hdr.measure = ''value_index_prev_year'') AS value_index_prev_year
+            FROM u JOIN hdr USING (col) JOIN raw USING (rn)
+            WHERE rn > 1
+            GROUP BY ALL';
