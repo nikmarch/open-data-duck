@@ -1,0 +1,92 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: socrata.fmcsa.crash-file
+name: FMCSA MCMIS Crash File
+status: candidate
+source_type: socrata
+authority: U.S. Department of Transportation, Federal Motor Carrier Safety Administration (FMCSA), Motor Carrier Management Information System (MCMIS) Crash File of state-reported commercial motor vehicle crashes, published on data.transportation.gov
+license_url: https://www.transportation.gov/web-policies
+attribution: "U.S. DOT Federal Motor Carrier Safety Administration, MCMIS Crash File, data.transportation.gov (aayw-vxb3), accessed <date>. The Socrata asset declares Rights public and no explicit license field; public domain as a U.S. Government work. Cite the access date because states upload crashes with lag; do not imply agency endorsement."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: crashes
+  ref: odd.fmcsa.latest.crashes
+  rows_estimate: 17369
+  rows_as_of: '2026-12-22'
+  rows_basis: sample
+  description: "FMCSA MCMIS state-reported commercial motor vehicle crash records for a fixed January 2024 sample (report_date 20240101-20240131). One row is one truck or bus involved in a crash that meets the FMCSA reportable threshold (fatality, injury transported for treatment, or tow-away), as reported by the state: crash_id, report state, report number and the vehicle's sequence within the report, report date, the carrier's USDOT number and name, crash city and state, truck/bus indicator, vehicles involved, crash fatalities and injuries, tow-away, hazmat release and federal-recordable flags. 17,369 vehicle rows for 16,133 crash reports in 52 report states."
+  columns_hint:
+    crash_id: "MCMIS record id as text; unique per row (one row per involved truck or bus)."
+    report_state: Two-letter code of the state that reported the crash.
+    report_number: "State crash report number as text; rows with the same report_state and report_number are the same crash, one row per commercial vehicle."
+    report_seq_no: "Sequence of this commercial vehicle within the crash report as text ('1', '2', ...)."
+    report_date: "Crash date as YYYYMMDD text; parse with strptime(report_date, '%Y%m%d'). The fixed facade sample is 20240101-20240131."
+    dot_number: "USDOT number of the carrier operating the vehicle as text; joins odd.fmcsa.latest.company_census.dot_number. NULL for about a fifth of rows (carrier not identified)."
+    city: Crash city or place description in upper case, for example 'GREENVILLE' or 'RURAL(MONTGOMERY COUNTY)'.
+    state: Two-letter code of the state where the crash happened.
+    truck_bus_ind: "'T' truck or 'B' bus."
+    vehicles_in_accident: Total vehicles involved in the crash (all vehicles, not only commercial ones) as text.
+    fatalities: "Fatalities in the whole crash as text; repeated on every vehicle row of the same report, so take max() per report before summing."
+    injuries: "Injuries in the whole crash as text; repeated on every vehicle row of the same report."
+    tow_away: "'Y' when a vehicle was towed from the scene, otherwise 'N'."
+    hazmat_released: "'Y' when hazardous materials were released, 'N' when not, NULL when not reported."
+    federal_recordable: "'Y' when the crash meets the federal recordable definition used in SMS crash measures."
+    crash_carrier_name: Carrier name as recorded on the crash report, upper case.
+    crash_carrier_state: Two-letter state of the carrier address on the crash report.
+  ask_for:
+  - report state or crash state
+  - date range (the facade is January 2024 only; 1982-2026 upstream needs a direct read)
+  - carrier USDOT number or carrier name
+  - truck versus bus (truck_bus_ind), and fatal or injury crashes only
+  - whether to count vehicle rows or crashes (distinct report_state + report_number)
+  - result limit and ordering
+  warnings:
+  - "The facade is a fixed Socrata SODA CSV sample for report_date between '20240101' and '20240131' with 17 selected columns, $order=crash_id and a 50000-row cap until ODD supports parameterized Socrata paging; other months, states or columns (59 upstream, including coded weather, light, road-surface and trafficway ids) need the matching $select/$where in a direct read."
+  - "The full asset is about 5,047,156 rows with report_date from 19820108 to the present; keep direct reads bounded with $where, $order and $limit, and page with $offset beyond 50000 rows."
+  - "One row per commercial vehicle, not per crash: fatalities and injuries are crash totals repeated on every vehicle row, so summing rows double counts (January 2024 sums to 544 fatalities over rows but 431 over distinct reports). Take max() per report_state + report_number first."
+  - "The facade $select deliberately omits vehicle_identification_number, vehicle_license_number and vehicle_lic_state; they identify individual vehicles and have no analytic need here."
+  - "States upload crashes with lag, so recent months fill in over about 90 days and a finished month can still grow slightly; cite the access date."
+  - "All fields are read as text with all_varchar; report_date is YYYYMMDD text and dot_number sorts lexically, so cast before date arithmetic or numeric ordering. Coded *_id columns need FMCSA lookup tables that are not in this asset."
+  - "The Socrata asset declares Rights public without an explicit license field; the public-domain basis is U.S. Government work under DOT web policies, the same as socrata.fmcsa.company-census."
+  - "Socrata $select=count(*) cannot be used through DuckDB httpfs because '*' is rejected in URLs; use count(crash_id) for SODA aggregates."
+  - "Overlap: nhtsa FARS covers all fatal crashes with a large-truck flag but no USDOT number and no non-fatal crashes. Prefer FMCSA for carrier-level crash questions and FARS for national fatality totals."
+  - "Smoke sample: January 2024 returned row_count=17369, reports=16133, report_states=52, fatalities_row_sum=544 on 2026-12-22."
+  validations:
+  - id: odd.fmcsa.latest.crashes
+    description: Compare the FMCSA MCMIS Crash File Socrata facade with the direct bounded SODA CSV recipe for Alaska-reported crashes in the fixed January 2024 sample.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT crash_id, report_number, report_date, dot_number, fatalities, injuries
+      FROM read_csv_auto('https://data.transportation.gov/resource/aayw-vxb3.csv?$select=crash_id,report_state,report_number,report_seq_no,report_date,dot_number,city,state,truck_bus_ind,vehicles_in_accident,fatalities,injuries,tow_away,hazmat_released,federal_recordable,crash_carrier_name,crash_carrier_state&$where=report_date%20between%20%2720240101%27%20and%20%2720240131%27&$order=crash_id&$limit=50000', header = true, all_varchar = true)
+      WHERE report_state = 'AK'
+      ORDER BY crash_id, report_number
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT crash_id, report_number, report_date, dot_number, fatalities, injuries
+      FROM odd.fmcsa.latest.crashes
+      WHERE report_state = 'AK'
+      ORDER BY crash_id, report_number
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - crash_id
+    - report_number
+    limit: 10
+release:
+  latest:
+    method: static-soda-export
+    url: https://data.transportation.gov/resource/aayw-vxb3.csv
+discovery:
+  namespace: odd.fmcsa.latest
+  discover_sql: |
+    SELECT 'crashes' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.transportation.gov/resource/aayw-vxb3.csv?$select=crash_id,report_state,report_number,report_seq_no,report_date,dot_number,city,state,truck_bus_ind,vehicles_in_accident,fatalities,injuries,tow_away,hazmat_released,federal_recordable,crash_carrier_name,crash_carrier_state&$where=report_date%20between%20%2720240101%27%20and%20%2720240131%27&$order=crash_id&$limit=50000' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options;
