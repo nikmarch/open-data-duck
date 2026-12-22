@@ -1,0 +1,170 @@
+# name: test/sql/sources/ibge_localidades_network.test
+# description: ibge.localidades source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# All three DTB tables go through the source-controlled sql reader, which
+# renames the hyphenated upstream keys (municipio-id, UF-sigla) to snake_case.
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ibge.latest.%'
+ORDER BY table_reference;
+----
+odd.ibge.latest.districts	sql
+odd.ibge.latest.municipalities	sql
+odd.ibge.latest.subdistricts	sql
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.ibge.latest.municipalities);
+----
+municipio_id	BIGINT
+municipio_nome	VARCHAR
+microrregiao_id	BIGINT
+microrregiao_nome	VARCHAR
+mesorregiao_id	BIGINT
+mesorregiao_nome	VARCHAR
+regiao_imediata_id	BIGINT
+regiao_imediata_nome	VARCHAR
+regiao_intermediaria_id	BIGINT
+regiao_intermediaria_nome	VARCHAR
+uf_id	BIGINT
+uf_sigla	VARCHAR
+uf_nome	VARCHAR
+regiao_id	BIGINT
+regiao_sigla	VARCHAR
+regiao_nome	VARCHAR
+
+# The DTB is republished in place, so assert invariants that survive a new
+# municipality: 27 UFs, 5 macro-regions, complete 2017 regions, 7-digit codes
+# whose first two digits are the UF code.
+query I
+SELECT count(*) >= 5571
+   AND count(*) = count(DISTINCT municipio_id)
+   AND count(DISTINCT uf_sigla) = 27
+   AND count(DISTINCT regiao_sigla) = 5
+   AND count(*) FILTER (WHERE regiao_imediata_id IS NULL OR regiao_intermediaria_id IS NULL) = 0
+   AND count(*) FILTER (WHERE municipio_id // 100000 <> uf_id) = 0
+   AND count(*) FILTER (WHERE municipio_id < 1100000 OR municipio_id > 5399999) = 0
+FROM odd.ibge.latest.municipalities;
+----
+true
+
+query ITTTT
+SELECT municipio_id, municipio_nome, uf_sigla, regiao_imediata_nome, regiao_intermediaria_nome
+FROM odd.ibge.latest.municipalities
+WHERE uf_sigla = 'AC'
+ORDER BY municipio_id
+LIMIT 5;
+----
+1200013	Acrelândia	AC	Rio Branco	Rio Branco
+1200054	Assis Brasil	AC	Brasiléia	Rio Branco
+1200104	Brasiléia	AC	Brasiléia	Rio Branco
+1200138	Bujari	AC	Rio Branco	Rio Branco
+1200179	Capixaba	AC	Rio Branco	Rio Branco
+
+query ITTTT
+SELECT municipio_id, municipio_nome, uf_sigla, uf_nome, regiao_nome
+FROM odd.ibge.latest.municipalities
+WHERE municipio_id IN (2605459, 3550308, 5300108)
+ORDER BY municipio_id;
+----
+2605459	Fernando de Noronha	PE	Pernambuco	Nordeste
+3550308	São Paulo	SP	São Paulo	Sudeste
+5300108	Brasília	DF	Distrito Federal	Centro-Oeste
+
+# Boa Esperança do Norte - MT was created in 2022, after the 1989 divisions
+# were frozen, so only its 2017 regions are populated.
+query ITIITT
+SELECT municipio_id, municipio_nome, microrregiao_id, mesorregiao_id, regiao_imediata_nome, regiao_intermediaria_nome
+FROM odd.ibge.latest.municipalities
+WHERE municipio_id = 5101837;
+----
+5101837	Boa Esperança do Norte	NULL	NULL	Sorriso	Sinop
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.ibge.latest.districts)
+WHERE column_name IN ('distrito_id', 'distrito_nome', 'municipio_id', 'uf_sigla')
+ORDER BY column_name;
+----
+distrito_id	BIGINT
+distrito_nome	VARCHAR
+municipio_id	BIGINT
+uf_sigla	VARCHAR
+
+# Every municipality has at least one district and the district code embeds
+# the municipality code.
+query I
+SELECT count(*) >= 10751
+   AND count(*) = count(DISTINCT distrito_id)
+   AND count(DISTINCT municipio_id) = (SELECT count(*) FROM odd.ibge.latest.municipalities)
+   AND count(*) FILTER (WHERE distrito_id // 100 <> municipio_id) = 0
+   AND count(*) FILTER (WHERE regiao_imediata_id IS NULL) = 0
+FROM odd.ibge.latest.districts;
+----
+true
+
+query ITITTT
+SELECT distrito_id, distrito_nome, municipio_id, municipio_nome, uf_sigla, regiao_imediata_nome
+FROM odd.ibge.latest.districts
+WHERE uf_sigla = 'AC'
+ORDER BY distrito_id
+LIMIT 5;
+----
+120001305	Acrelândia	1200013	Acrelândia	AC	Rio Branco
+120005405	Assis Brasil	1200054	Assis Brasil	AC	Brasiléia
+120010405	Brasiléia	1200104	Brasiléia	AC	Brasiléia
+120013805	Bujari	1200138	Bujari	AC	Rio Branco
+120017905	Capixaba	1200179	Capixaba	AC	Rio Branco
+
+query IIT
+SELECT count(*), min(distrito_id), max(distrito_nome)
+FROM odd.ibge.latest.districts
+WHERE municipio_id = 3550308;
+----
+96	355030801	Água Rasa
+
+# Subdistricts exist for only a few dozen large municipalities; the code
+# embeds the district code.
+query I
+SELECT count(*) >= 646
+   AND count(*) = count(DISTINCT subdistrito_id)
+   AND count(DISTINCT municipio_id) BETWEEN 50 AND 100
+   AND count(DISTINCT uf_sigla) BETWEEN 15 AND 27
+   AND count(*) FILTER (WHERE subdistrito_id // 100 <> distrito_id) = 0
+   AND count(*) FILTER (WHERE uf_sigla = 'AC') = 0
+FROM odd.ibge.latest.subdistricts;
+----
+true
+
+query ITITTT
+SELECT subdistrito_id, subdistrito_nome, distrito_id, distrito_nome, municipio_nome, uf_sigla
+FROM odd.ibge.latest.subdistricts
+WHERE municipio_id = 3304557
+ORDER BY subdistrito_id
+LIMIT 5;
+----
+33045570506	Portuária	330455705	Rio de Janeiro	Rio de Janeiro	RJ
+33045570507	Centro	330455705	Rio de Janeiro	Rio de Janeiro	RJ
+33045570508	Rio Comprido	330455705	Rio de Janeiro	Rio de Janeiro	RJ
+33045570509	Botafogo	330455705	Rio de Janeiro	Rio de Janeiro	RJ
+33045570510	Copacabana	330455705	Rio de Janeiro	Rio de Janeiro	RJ
+
+# The dimension table joins to ibge.sidra on the municipality code (VARCHAR there).
+query TTI
+SELECT m.municipio_nome, m.uf_sigla, p.resident_population
+FROM odd.ibge.latest.municipalities AS m
+JOIN odd.ibge_sidra.latest.population_estimates_municipality AS p
+  ON p.municipality_code = CAST(m.municipio_id AS VARCHAR)
+WHERE m.municipio_id = 3550308 AND p.year = '2025';
+----
+São Paulo	SP	11904961
