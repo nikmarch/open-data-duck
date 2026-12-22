@@ -11,7 +11,16 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from odd.source_coverage import DEFAULT_PLAN, DEFAULT_SOURCES_DIR, build_report, format_report, load_plan, registry_source_ids
+from odd.source_coverage import (
+    DEFAULT_PLAN,
+    DEFAULT_SOURCES_DIR,
+    build_report,
+    format_report,
+    load_plan,
+    open_wanted,
+    registry_source_ids,
+    registry_source_statuses,
+)
 
 
 def main() -> int:
@@ -21,7 +30,8 @@ def main() -> int:
     args = parser.parse_args()
 
     plan = load_plan(args.plan)
-    print(format_report(build_report(registry_source_ids(args.sources_dir), plan), plan))
+    report = build_report(registry_source_ids(args.sources_dir), plan)
+    print(format_report(report, plan, open_wanted(plan, registry_source_statuses(args.sources_dir))))
     return 0
 
 

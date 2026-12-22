@@ -8,15 +8,25 @@ The plan data is in [`source-coverage.yml`](source-coverage.yml). To see current
 uv run python scripts/source_coverage.py
 ```
 
-The report counts sources by domain and geography. It also prints the domains the scout should work on next.
+The report counts sources by domain and geography. It prints the wanted topics that are still open, then the domains the scout should work on next.
 
 ## How the scout uses this
 
 1. Run `scripts/source_coverage.py` at the start of every run.
-2. Pick from the first domain in `Scout next`. Start with the named candidates in `source-coverage.yml`.
-3. Skip closed families unless the candidate adds a new grain, geography, or time range.
-4. In every new issue, name the closest existing ODD source and say what the new source adds. If it adds nothing, don't file the issue.
-5. If the source id does not match a prefix in `classify`, add the prefix in the same PR as the source.
+2. If the report has a `Wanted first` section, take its first topic. Do not pick from `Scout next` while a wanted topic is open and not blocked.
+3. Otherwise pick from the first domain in `Scout next`. Start with the named candidates in `source-coverage.yml`.
+4. Skip closed families unless the candidate adds a new grain, geography, or time range. Wanted topics are exempt.
+5. In every new issue, name the closest existing ODD source and say what the new source adds. If it adds nothing, don't file the issue.
+6. If the source id does not match a prefix in `classify`, add the prefix in the same PR as the source.
+
+## Wanted topics
+
+A wanted topic is a question a data user cannot answer from ODD today. The list is `wanted` in `source-coverage.yml`, in priority order. Each item says who wants it, why, which candidates to try, and which source ids would settle it (`satisfied_by`).
+
+- A topic is done when one of its `satisfied_by` sources is in the registry and can be queried. `metadata-only` and `connector-blocked` sources do not count. Done topics leave the report without anyone editing the list.
+- If the source gets a different id, update `satisfied_by` in the same PR.
+- If every candidate is blocked (key required, no stable URL, license), say so in the issue and move to the next topic.
+- To ask for a topic, add an item with `topic`, `wanted_by`, `why`, `satisfied_by` and `candidates`. Put it where it belongs in the order.
 
 ## Geography mix for new sources
 
