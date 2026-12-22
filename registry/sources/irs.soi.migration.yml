@@ -1,0 +1,285 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: irs.soi.migration
+name: IRS SOI U.S. Population Migration Data — county-to-county and state-to-state inflows and outflows of returns (households), exemptions (people) and adjusted gross income, annual filing-year pairs 2011–2012 … 2023–2024, keyless CSV, public domain
+status: candidate
+source_type: other
+authority: Internal Revenue Service, Statistics of Income (SOI) Division (U.S. Department of the Treasury) — U.S. Population Migration Data, built from year-to-year address changes on Form 1040 individual income tax returns
+license_url: https://www.usa.gov/government-works
+attribution: "Source: IRS Statistics of Income, U.S. Population Migration Data, <filing year pair> (for example 2023–2024). U.S. Government work, public domain in the United States (17 U.S.C. §105); do not imply IRS endorsement."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: county_inflow
+  ref: odd.irs_soi.latest.county_inflow
+  rows_estimate: 88525
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "County-to-county inflows from countyinflow<yyyy>.csv. One row is one origin (y1_*) for one destination county (y2_*) between two filing years: n1 returns (about households), n2 exemptions (about people) and agi of the year-2 returns in thousands of dollars. Each destination county also has summary pseudo-origin rows (Non-migrants, total, same-state, different-state, foreign and pooled 'Other flows'). 88,525 rows for 3,144 destination counties in 2023–2024."
+  columns_hint:
+    y2_statefips: "Destination state FIPS, zero-padded 2-character VARCHAR ('48' Texas)."
+    y2_countyfips: "Destination county FIPS, zero-padded 3-character VARCHAR ('453' Travis County); the facade pads older files that published '0' or '13'."
+    y1_statefips: "Origin state FIPS (2-character VARCHAR) or a summary code: '96' total migration US and foreign, '97' total US / same state / different state (see y1_countyfips), '98' foreign, '57' foreign detail, '58' other flows same state, '59' other flows different state or by region."
+    y1_countyfips: "Origin county FIPS (3-character VARCHAR) or summary sub-code: with y1_statefips '97', '000' all US, '001' same state, '003' different state."
+    y1_state: "Origin state postal code ('TX'); summary rows carry the destination state, 'FR' foreign, 'SS'/'DS' pooled other flows."
+    y1_countyname: "Origin county name; summary rows say '<County> Non-migrants', '<County> Total Migration-US', 'Other flows - Different State', and so on."
+    n1: "Number of returns (about households) that moved; -1 means suppressed (fewer than 20 returns)."
+    n2: "Number of exemptions or individuals (about people); -1 when suppressed."
+    agi: "Adjusted gross income of the movers' year-2 returns, thousands of dollars; -1 when suppressed."
+  ask_for:
+  - destination state and county FIPS (y2_statefips, y2_countyfips)
+  - whether to rank real origin counties or report the summary rows (non-migrants, total in-migration)
+  - filing-year pair, latest (2023–2024) or a pinned release such as y2122
+  - "measure: n1 returns (households), n2 exemptions (people) or agi (thousands of dollars)"
+  warnings:
+  - "Summary pseudo-origins are mixed with real county pairs: y1_statefips '96', '97', '98' (totals), '57' (foreign detail), '58' and '59' (pooled other flows) and the row where origin equals destination ('<County> Non-migrants'). Filter y1_statefips <= '56' AND NOT (y1_statefips = y2_statefips AND y1_countyfips = y2_countyfips) to rank real origin counties."
+  - "Cells with fewer than 20 returns are suppressed as -1 (5,880 rows in 2023–2024); treat -1 as NULL, never as zero, and expect suppressed pairs to be pooled in the 'Other flows' rows."
+  - "County and state totals do not reconcile exactly (IRS disclosure processing), and 2022–2023 onward uses a new matching series; do not difference counts across that break without a caveat."
+  - "n1 counts returns and n2 counts exemptions or individuals; they approximate households and people but are not Census population counts. agi is in thousands of dollars."
+  - "latest is the 2023–2024 filing-year pair. Pin another pair as odd.irs_soi.y2122.county_inflow (y1112 … y2324) or SET VARIABLE irs_soi_migration_years = 'y2122'. The facade reads 2011–2013 and 2021–2023 files as Latin-1 and 2023–2024 as UTF-8 with a BOM, so names like 'Doña Ana County' decode correctly; 2014–2021 files spell it 'Dona Ana' or carry '??'."
+  - "Same publisher as irs.soi.zip-code-income (income by ZIP Code, no flows), which shares the odd.irs_soi namespace; use this source for origin-destination moves and Census population estimates for official net migration totals."
+  validations:
+  - id: odd.irs_soi.latest.county_inflow
+    description: Compare the ten largest 2023–2024 inflow rows into Travis County, Texas (summary rows plus Williamson, Hays, Harris and Bexar origins) through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2023-2024'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT y2_statefips, y2_countyfips, y1_statefips, y1_countyfips, y1_state, y1_countyname, n1, n2, agi
+      FROM read_csv('https://www.irs.gov/pub/irs-soi/countyinflow2324.csv')
+      WHERE y2_statefips = '48' AND y2_countyfips = '453'
+      ORDER BY n1 DESC, y1_statefips, y1_countyfips
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT y2_statefips, y2_countyfips, y1_statefips, y1_countyfips, y1_state, y1_countyname, n1, n2, agi
+      FROM odd.irs_soi.latest.county_inflow
+      WHERE y2_statefips = '48' AND y2_countyfips = '453'
+      ORDER BY n1 DESC, y1_statefips, y1_countyfips
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - n1
+    - y1_statefips
+    - y1_countyfips
+    limit: 10
+  - id: odd.irs_soi.y2122.county_inflow
+    description: Compare the five largest 2021–2022 inflow rows into Doña Ana County, New Mexico from the Latin-1 file whose FIPS codes are not zero-padded, through a direct read_csv with lpad and the pinned ODD facade release.
+    release: y2122
+    source_release: '2021-2022'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT lpad(y2_statefips, 2, '0') AS y2_statefips, lpad(y2_countyfips, 3, '0') AS y2_countyfips,
+             lpad(y1_statefips, 2, '0') AS y1_statefips, lpad(y1_countyfips, 3, '0') AS y1_countyfips,
+             y1_state, y1_countyname, CAST(n1 AS BIGINT) AS n1, CAST(n2 AS BIGINT) AS n2, CAST(agi AS BIGINT) AS agi
+      FROM read_csv('https://www.irs.gov/pub/irs-soi/countyinflow2122.csv', header = true, encoding = 'latin-1', all_varchar = true)
+      WHERE lpad(y2_statefips, 2, '0') = '35' AND lpad(y2_countyfips, 3, '0') = '013'
+      ORDER BY n1 DESC, y1_statefips, y1_countyfips
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT y2_statefips, y2_countyfips, y1_statefips, y1_countyfips, y1_state, y1_countyname, n1, n2, agi
+      FROM odd.irs_soi.y2122.county_inflow
+      WHERE y2_statefips = '35' AND y2_countyfips = '013'
+      ORDER BY n1 DESC, y1_statefips, y1_countyfips
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - n1
+    - y1_statefips
+    - y1_countyfips
+    limit: 5
+- id: county_outflow
+  ref: odd.irs_soi.latest.county_outflow
+  rows_estimate: 88876
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "County-to-county outflows from countyoutflow<yyyy>.csv, the same flows seen from the origin side. One row is one destination (y2_*) for one origin county (y1_*) between two filing years, with n1 returns, n2 exemptions and agi in thousands of dollars, plus summary pseudo-destination rows. 88,876 rows in 2023–2024."
+  columns_hint:
+    y1_statefips: "Origin state FIPS, zero-padded 2-character VARCHAR."
+    y1_countyfips: "Origin county FIPS, zero-padded 3-character VARCHAR."
+    y2_statefips: "Destination state FIPS or a summary code ('96', '97', '98', '57', '58', '59') as in county_inflow."
+    y2_countyfips: "Destination county FIPS or summary sub-code ('000', '001', '003')."
+    y2_state: "Destination state postal code; 'FR', 'SS' or 'DS' on pooled rows."
+    y2_countyname: "Destination county name or summary label ('<County> Non-migrants', 'Other flows - Different State')."
+    n1: "Returns (about households); -1 when suppressed."
+    n2: "Exemptions or individuals (about people); -1 when suppressed."
+    agi: "AGI of the movers' year-2 returns, thousands of dollars; -1 when suppressed."
+  ask_for:
+  - origin state and county FIPS (y1_statefips, y1_countyfips)
+  - whether to rank real destination counties or report summary rows
+  - filing-year pair, latest or a pinned release such as y2122
+  warnings:
+  - "Summary pseudo-destinations (y2_statefips '96', '97', '98', '57', '58', '59') and the Non-migrants row are mixed with real pairs; filter y2_statefips <= '56' and drop origin = destination to rank real destinations."
+  - "-1 means suppressed (fewer than 20 returns), not zero (6,204 rows in 2023–2024)."
+  - "Inflow and outflow files are separate disclosure runs, so the same county pair can differ slightly between county_inflow and county_outflow."
+  - "latest is 2023–2024; pin another pair with odd.irs_soi.y2122.county_outflow or SET VARIABLE irs_soi_migration_years. Use irs.soi.zip-code-income for income levels by ZIP Code, not flows."
+  validations:
+  - id: odd.irs_soi.latest.county_outflow
+    description: Compare the five largest real destination counties of 2023–2024 movers out of Travis County, Texas through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2023-2024'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT y1_statefips, y1_countyfips, y2_statefips, y2_countyfips, y2_state, y2_countyname, n1, n2, agi
+      FROM read_csv('https://www.irs.gov/pub/irs-soi/countyoutflow2324.csv')
+      WHERE y1_statefips = '48' AND y1_countyfips = '453'
+        AND y2_statefips <= '56'
+        AND NOT (y2_statefips = '48' AND y2_countyfips = '453')
+      ORDER BY n1 DESC, y2_statefips, y2_countyfips
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT y1_statefips, y1_countyfips, y2_statefips, y2_countyfips, y2_state, y2_countyname, n1, n2, agi
+      FROM odd.irs_soi.latest.county_outflow
+      WHERE y1_statefips = '48' AND y1_countyfips = '453'
+        AND y2_statefips <= '56'
+        AND NOT (y2_statefips = '48' AND y2_countyfips = '453')
+      ORDER BY n1 DESC, y2_statefips, y2_countyfips
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - n1
+    - y2_statefips
+    - y2_countyfips
+    limit: 5
+- id: state_inflow
+  ref: odd.irs_soi.latest.state_inflow
+  rows_estimate: 2852
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "State-to-state inflows from stateinflow<yyyy>.csv. One row is one origin state (y1_*) for one destination state (y2_statefips) between two filing years, with n1 returns, n2 exemptions and agi in thousands of dollars, plus Non-migrant, total, same-state and foreign summary rows. 2,852 rows in 2023–2024."
+  columns_hint:
+    y2_statefips: "Destination state FIPS, zero-padded 2-character VARCHAR."
+    y1_statefips: "Origin state FIPS or summary code: '96' total US and foreign, '97' total US or same state (read y1_state_name), '98' foreign, '57' foreign."
+    y1_state: "Origin state postal code; destination state on summary rows, 'FR' for foreign."
+    y1_state_name: "Origin state name ('California') or summary label ('TX Non-migrants', 'TX Total Migration-Same State')."
+    n1: "Returns (about households); -1 when suppressed."
+    n2: "Exemptions or individuals (about people); -1 when suppressed."
+    agi: "AGI of the movers' year-2 returns, thousands of dollars."
+  ask_for:
+  - destination state FIPS (y2_statefips)
+  - whether to rank origin states or report summary rows
+  - filing-year pair, latest or a pinned release such as y2122
+  warnings:
+  - "State files reuse y1_statefips '97' for both 'Total Migration-US' and 'Total Migration-Same State'; read y1_state_name to tell them apart, and filter y1_statefips <= '56' AND y1_statefips <> y2_statefips to rank real origin states."
+  - "latest is 2023–2024; pin another pair with odd.irs_soi.y2122.state_inflow or SET VARIABLE irs_soi_migration_years. State totals do not reconcile exactly with summed county rows."
+  validations:
+  - id: odd.irs_soi.latest.state_inflow
+    description: Compare the five largest origin states of 2023–2024 movers into Texas (California, Florida, Louisiana, Colorado, New York) through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2023-2024'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT y2_statefips, y1_statefips, y1_state, y1_state_name, n1, n2, agi
+      FROM read_csv('https://www.irs.gov/pub/irs-soi/stateinflow2324.csv')
+      WHERE y2_statefips = '48' AND y1_statefips <= '56' AND y1_statefips <> y2_statefips
+      ORDER BY n1 DESC, y1_statefips
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT y2_statefips, y1_statefips, y1_state, y1_state_name, n1, n2, agi
+      FROM odd.irs_soi.latest.state_inflow
+      WHERE y2_statefips = '48' AND y1_statefips <= '56' AND y1_statefips <> y2_statefips
+      ORDER BY n1 DESC, y1_statefips
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - n1
+    - y1_statefips
+    limit: 5
+- id: state_outflow
+  ref: odd.irs_soi.latest.state_outflow
+  rows_estimate: 2852
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "State-to-state outflows from stateoutflow<yyyy>.csv. One row is one destination state (y2_*) for one origin state (y1_statefips) between two filing years, with n1 returns, n2 exemptions and agi in thousands of dollars, plus summary rows. 2,852 rows in 2023–2024."
+  columns_hint:
+    y1_statefips: "Origin state FIPS, zero-padded 2-character VARCHAR."
+    y2_statefips: "Destination state FIPS or summary code ('96', '97', '98', '57')."
+    y2_state: "Destination state postal code; origin state on summary rows."
+    y2_state_name: "Destination state name ('Texas') or summary label ('CA Non-migrants')."
+    n1: "Returns (about households); -1 when suppressed."
+    n2: "Exemptions or individuals (about people); -1 when suppressed."
+    agi: "AGI of the movers' year-2 returns, thousands of dollars."
+  ask_for:
+  - origin state FIPS (y1_statefips)
+  - whether to rank destination states or report summary rows
+  - filing-year pair, latest or a pinned release such as y2122
+  warnings:
+  - "Summary codes ('96', '97', '98', '57') and the Non-migrants row are mixed with real destination states; filter y2_statefips <= '56' AND y2_statefips <> y1_statefips to rank real destinations."
+  - "latest is 2023–2024; pin another pair with odd.irs_soi.y2122.state_outflow or SET VARIABLE irs_soi_migration_years."
+  validations:
+  - id: odd.irs_soi.latest.state_outflow
+    description: Compare the five largest destination states of 2023–2024 movers out of California (Texas, Arizona, Nevada, Washington, New York) through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2023-2024'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT y1_statefips, y2_statefips, y2_state, y2_state_name, n1, n2, agi
+      FROM read_csv('https://www.irs.gov/pub/irs-soi/stateoutflow2324.csv')
+      WHERE y1_statefips = '06' AND y2_statefips <= '56' AND y2_statefips <> y1_statefips
+      ORDER BY n1 DESC, y2_statefips
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT y1_statefips, y2_statefips, y2_state, y2_state_name, n1, n2, agi
+      FROM odd.irs_soi.latest.state_outflow
+      WHERE y1_statefips = '06' AND y2_statefips <= '56' AND y2_statefips <> y1_statefips
+      ORDER BY n1 DESC, y2_statefips
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - n1
+    - y2_statefips
+    limit: 5
+release:
+  latest:
+    method: static-filing-year-pair-csv
+    url: https://www.irs.gov/statistics/soi-tax-stats-migration-data-2023-2024
+    resolve_sql: |
+      SELECT 'y2324' AS release;
+  pinned:
+    duckdb_setting: irs_soi_migration_years
+    example: y2122
+discovery:
+  namespace: odd.irs_soi.latest
+  # Release ids are y<yy><yy> filing-year pairs (y1112 .. y2324); anything else
+  # returns no rows so the sibling irs.soi.zip-code-income releases in the same
+  # odd.irs_soi namespace do not resolve here. 2011-2023 files are Latin-1 and
+  # 2023-2024 is UTF-8 with a BOM. Older files drop FIPS leading zeros, so every
+  # code column is read as VARCHAR and lpad()ded. The sql reader keeps one
+  # column contract across all pairs.
+  discover_sql: |
+    WITH picked AS (
+      SELECT substr('{release}', 2, 4) AS pair,
+             CASE WHEN substr('{release}', 2, 4) >= '2324' THEN 'utf-8' ELSE 'latin-1' END AS enc
+      WHERE regexp_full_match('{release}', 'y[0-9]{4}')
+        AND substr('{release}', 2, 4) IN ('1112', '1213', '1314', '1415', '1516', '1617', '1718', '1819', '1920', '2021', '2122', '2223', '2324')
+    ),
+    files (name, stem, side_a, side_b, label) AS (
+      VALUES
+        ('county_inflow', 'countyinflow', 'y2', 'y1', 'countyname'),
+        ('county_outflow', 'countyoutflow', 'y1', 'y2', 'countyname'),
+        ('state_inflow', 'stateinflow', 'y2', 'y1', 'state_name'),
+        ('state_outflow', 'stateoutflow', 'y1', 'y2', 'state_name')
+    )
+    SELECT name,
+           'sql' AS reader,
+           'SELECT lpad(' || side_a || '_statefips, 2, ''0'') AS ' || side_a || '_statefips, ' ||
+           CASE WHEN label = 'countyname' THEN 'lpad(' || side_a || '_countyfips, 3, ''0'') AS ' || side_a || '_countyfips, ' ELSE '' END ||
+           'lpad(' || side_b || '_statefips, 2, ''0'') AS ' || side_b || '_statefips, ' ||
+           CASE WHEN label = 'countyname' THEN 'lpad(' || side_b || '_countyfips, 3, ''0'') AS ' || side_b || '_countyfips, ' ELSE '' END ||
+           side_b || '_state, ' || side_b || '_' || label || ', ' ||
+           'CAST(n1 AS BIGINT) AS n1, CAST(n2 AS BIGINT) AS n2, CAST(agi AS BIGINT) AS agi ' ||
+           'FROM read_csv(''https://www.irs.gov/pub/irs-soi/' || stem || pair || '.csv'', header = true, encoding = ''' || enc || ''', all_varchar = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM picked, files
+    ORDER BY CASE name WHEN 'county_inflow' THEN 1 WHEN 'county_outflow' THEN 2 WHEN 'state_inflow' THEN 3 ELSE 4 END;
