@@ -1,0 +1,60 @@
+# name: test/sql/sources/vipunen_api_basic_education_pupils_network.test
+# description: vipunen.api.basic-education-pupils source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Vipunen/Antero REST API: keyless GET returning one top-level JSON array of
+# flat objects; the facade reads it with read_json and an explicit limit.
+query I
+SELECT count(*) = 1
+FROM odd.tables
+WHERE table_reference = 'odd.vipunen.latest.basic_education_pupils_by_school'
+  AND reader = 'read_json';
+----
+true
+
+# The data set is republished in place, so assert the stable shape and the
+# Helsinki 2024/2025 ranking rather than live totals.
+query TTTTI
+SELECT lukuvuosi, kooditOppilaitos, oppilaitos, opetuksenJarjestaja, oppilaatLukuvuosiLkm
+FROM odd.vipunen.latest.basic_education_pupils_by_school
+WHERE opetuksenJarjestaja = 'Helsingin kaupunki' AND lukuvuosi = '2024/2025'
+ORDER BY oppilaatLukuvuosiLkm DESC, kooditOppilaitos
+LIMIT 5;
+----
+2024/2025	03080	Kannelmäen peruskoulu	Helsingin kaupunki	1280
+2024/2025	03035	Porolahden peruskoulu	Helsingin kaupunki	1122
+2024/2025	03094	Pukinmäenkaaren peruskoulu	Helsingin kaupunki	1102
+2024/2025	03100	Vesalan peruskoulu	Helsingin kaupunki	1071
+2024/2025	03101	Vuoniityn peruskoulu	Helsingin kaupunki	1019
+
+# Whole data set in one read: every school year from 2020/2021 onwards, codes
+# kept as VARCHAR with their leading zeros, counts never NULL, one refresh date.
+query I
+SELECT count(*) >= 14000
+   AND count(DISTINCT lukuvuosi) >= 7
+   AND min(lukuvuosi) = '2020/2021'
+   AND count(DISTINCT kooditOppilaitos) >= 2000
+   AND bool_and(length(kooditOppilaitos) = 5 OR kooditOppilaitos = '')
+   AND bool_and(length(kooditOpetuksenJarjestajanMaakunta) = 2)
+   AND count(*) FILTER (WHERE oppilaatLukuvuosiLkm IS NULL OR oppilaatSyyslukukausiLkm IS NULL OR oppilaatKevatlukukausiLkm IS NULL) = 0
+   AND count(DISTINCT tietojoukkoPaivitettyPvm) = 1
+FROM odd.vipunen.latest.basic_education_pupils_by_school;
+----
+true
+
+# The facade must not silently drop rows: its row count equals the API's own
+# /data/count answer (a bare integer) for the same data set.
+query I
+SELECT (SELECT count(*) FROM odd.vipunen.latest.basic_education_pupils_by_school)
+     = (SELECT CAST(trim(content) AS BIGINT)
+        FROM read_text('https://api.vipunen.fi/api/resources/perusopetus_oppilaat_lukuvuosi_oppilaitos/data/count'));
+----
+true
