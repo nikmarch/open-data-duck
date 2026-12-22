@@ -1,0 +1,88 @@
+# name: test/sql/sources/statistik_at_population_network.test
+# description: statistik_at.population source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Statistik Austria OGD semicolon CSV read through the source-controlled SQL reader:
+# column codes renamed to snake_case, 'A10-' / 'GRGEMAKT-' prefixes stripped, sex
+# codes mapped to labels, the ordinal age code converted to years, the municipality
+# code list joined for German names and the federal state derived from the code.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.statistik_at_population.latest.%';
+----
+odd.statistik_at_population.latest.population_municipality_age_sex
+
+query TTTTTTT
+SELECT typeof(year), typeof(sex), typeof(municipality), typeof(municipality_name), typeof(state), typeof(age), typeof(population)
+FROM odd.statistik_at_population.latest.population_municipality_age_sex
+LIMIT 1;
+----
+INTEGER	VARCHAR	VARCHAR	VARCHAR	VARCHAR	INTEGER	BIGINT
+
+# The 2026 file is a stable vintage (a new year is a new file), so the invariants
+# below are exact for this file; the code-list join must leave no NULL names.
+query I
+SELECT count(*) = 393942
+   AND sum(population) = 9215956
+   AND count(DISTINCT municipality) = 2114
+   AND count(DISTINCT state) = 9
+   AND count(DISTINCT age) = 101
+   AND min(age) = 0 AND max(age) = 100
+   AND min(year) = 2026 AND max(year) = 2026
+   AND min(population) >= 1
+   AND count(*) FILTER (WHERE sex NOT IN ('male', 'female')) = 0
+   AND count(*) FILTER (WHERE municipality LIKE 'GRGEMAKT-%' OR length(municipality) <> 5) = 0
+   AND count(*) FILTER (WHERE municipality_name IS NULL OR municipality_name LIKE '%<%') = 0
+   AND count(*) FILTER (WHERE state IS NULL OR age IS NULL) = 0
+FROM odd.statistik_at_population.latest.population_municipality_age_sex;
+----
+true
+
+# Vienna is 23 district rows under state = 'Wien' and has no city total row.
+query I
+SELECT count(DISTINCT municipality) = 23
+   AND sum(population) = 2040914
+   AND sum(population) FILTER (WHERE sex = 'male') = 999706
+   AND sum(population) FILTER (WHERE sex = 'female') = 1041208
+   AND count(*) FILTER (WHERE municipality = '90001') = 0
+FROM odd.statistik_at_population.latest.population_municipality_age_sex
+WHERE state = 'Wien';
+----
+true
+
+# Largest municipalities on 1 January 2026.
+query TTTI
+SELECT municipality, municipality_name, state, sum(population) AS population
+FROM odd.statistik_at_population.latest.population_municipality_age_sex
+GROUP BY municipality, municipality_name, state
+ORDER BY population DESC
+LIMIT 4;
+----
+60101	Graz	Steiermark	306971
+92201	Wien 22.,Donaustadt	Wien	235361
+91001	Wien 10.,Favoriten	Wien	225013
+40101	Linz	Oberösterreich	214272
+
+# The age 0 and 100-and-over rows for Graz and Wien 1., the validation pair.
+query ITTTTII
+SELECT year, sex, municipality, municipality_name, state, age, population
+FROM odd.statistik_at_population.latest.population_municipality_age_sex
+WHERE municipality IN ('60101', '90101') AND age IN (0, 100)
+ORDER BY municipality, sex, age
+LIMIT 8;
+----
+2026	female	60101	Graz	Steiermark	0	1400
+2026	female	60101	Graz	Steiermark	100	62
+2026	male	60101	Graz	Steiermark	0	1466
+2026	male	60101	Graz	Steiermark	100	13
+2026	female	90101	Wien 1.,Innere Stadt	Wien	0	39
+2026	female	90101	Wien 1.,Innere Stadt	Wien	100	3
+2026	male	90101	Wien 1.,Innere Stadt	Wien	0	49
+2026	male	90101	Wien 1.,Innere Stadt	Wien	100	1
