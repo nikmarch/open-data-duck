@@ -1,0 +1,81 @@
+# name: test/sql/sources/hagstofa_trade_network.test
+# description: hagstofa.trade source-specific network facade smoke (PxWeb API v1 POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Statistics Iceland allows 100 calls / 10 s; each facade read below is one POST.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.hagstofa.latest.%'
+  AND reader = 'open_data_pxweb_v1_post';
+----
+odd.hagstofa.latest.exports_by_sitc_country_monthly,odd.hagstofa.latest.imports_by_sitc_country_monthly,odd.hagstofa.latest.trade_by_country_monthly
+
+# Full UTA06003 cube: 253 countries x 2 flows x months since 2015M01, no NULLs.
+query IIIIII
+SELECT count(*) = 253 * 2 * count(DISTINCT Month) AS full_cube,
+       count(DISTINCT Country) = 253 AS all_countries,
+       count(DISTINCT Trade) = 2 AS both_flows,
+       min(Month) = '2015M01' AS starts_2015,
+       max(Month) >= '2026M10' AS has_recent_month,
+       count(*) FILTER (WHERE "Exports and imports by countries 2015-2026" IS NULL) = 0 AS no_nulls
+FROM odd.hagstofa.latest.trade_by_country_monthly;
+----
+true	true	true	true	true	true
+
+# 2025M12 is final: Iceland's trade with five partners in million ISK.
+query TTTR
+SELECT Country, Trade, Month, "Exports and imports by countries 2015-2026" AS value_misk
+FROM odd.hagstofa.latest.trade_by_country_monthly
+WHERE Country IN ('DE', 'NL') AND Month = '2025M12'
+ORDER BY Country, Trade;
+----
+DE	0	2025M12	2881.5
+DE	1	2025M12	12478.1
+NL	0	2025M12	25470.5
+NL	1	2025M12	4673.3
+
+# SITC facades hold the three newest months for every division and country, value and tonnes.
+query IIIII
+SELECT count(*) = 65 * 253 * 3 * 2 AS full_window,
+       count(DISTINCT Month) = 3 AS three_months,
+       count(DISTINCT SITC) = 65 AS all_divisions,
+       count(DISTINCT Unit) = 2 AS value_and_tonnes,
+       count(*) FILTER (WHERE "Exports by SITC1 and 2, Rev.4 and countries 2015-2026" IS NULL) = 0 AS no_nulls
+FROM odd.hagstofa.latest.exports_by_sitc_country_monthly;
+----
+true	true	true	true	true
+
+# Per-division export values add up to the per-country total within rounding (65 x 0.05).
+query I
+SELECT count(*) = 0
+FROM (
+    SELECT s.Country,
+           sum(s."Exports by SITC1 and 2, Rev.4 and countries 2015-2026") AS by_sitc,
+           any_value(t."Exports and imports by countries 2015-2026") AS total
+    FROM odd.hagstofa.latest.exports_by_sitc_country_monthly AS s
+    JOIN odd.hagstofa.latest.trade_by_country_monthly AS t
+      ON t.Country = s.Country AND t.Month = s.Month AND t.Trade = '0'
+    WHERE s.Unit = '0'
+      AND s.Month = (SELECT max(Month) FROM odd.hagstofa.latest.exports_by_sitc_country_monthly)
+      AND s.Country IN ('DE', 'GB', 'NL', 'NO', 'US')
+    GROUP BY s.Country
+    HAVING abs(by_sitc - total) > 65 * 0.05 + 0.1
+);
+----
+true
+
+query IIII
+SELECT count(*) = 65 * 253 * 3 * 2 AS full_window,
+       count(DISTINCT Month) = 3 AS three_months,
+       count(DISTINCT Unit) = 2 AS value_and_tonnes,
+       count(*) FILTER (WHERE "Imports by SITC1 and 2, Rev.4 and countries 2015-2026" IS NULL) = 0 AS no_nulls
+FROM odd.hagstofa.latest.imports_by_sitc_country_monthly;
+----
+true	true	true	true

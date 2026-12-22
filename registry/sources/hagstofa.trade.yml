@@ -1,0 +1,228 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: hagstofa.trade
+name: Statistics Iceland (Hagstofa Islands) external trade in goods - monthly exports fob / imports cif by 253 partner countries 2015M01-2026M10 in million ISK (UTA06003), plus exports (UTA06107) and imports (UTA06201) by SITC Rev.4 section/division x partner x value/tonnes for the three newest months, PxWeb API v1 POST
+status: candidate
+source_type: other
+authority: Statistics Iceland (Hagstofa Islands), the national statistical institute of Iceland (Act on Statistics Iceland no. 163/2007); external trade in goods compiled from Icelandic Customs declarations and disseminated through the PxWeb database px.hagstofa.is
+license_url: https://www.statice.is/publications/open-data-access/
+attribution: 'Source: Statistics Iceland (Hagstofa Islands), external trade in goods, PxWeb tables UTA06003 / UTA06107 / UTA06201, CC BY 4.0. Add "and own calculations" when figures are transformed; altered figures must not be presented as Statistics Iceland figures.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: trade_by_country_monthly
+  ref: odd.hagstofa.latest.trade_by_country_monthly
+  rows_estimate: 71852
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Statistics Iceland PxWeb table UTA06003 "Exports and imports by countries 2015-2026", the whole cube fetched in one POST. One row is the value of Iceland's goods exports (fob) or imports (cif) with one partner country, in one month, in million ISK. 253 partner countries x 2 flows x 142 months (2015M01-2026M10) = 71,852 rows, no NULLs, about 2 s.
+  columns_hint:
+    Country: Partner country as ISO 3166-1 alpha-2 code (VARCHAR, 253 values incl. legacy YU and AX); the English name is only in the PxWeb metadata, not in the data rows.
+    Trade: 'Trade flow as a VARCHAR code: 0 = Export fob, 1 = Import cif.'
+    Month: Month as VARCHAR in YYYYMmm form (2015M01 ... 2026M10); sorts chronologically as text.
+    Exports and imports by countries 2015-2026: Trade value in million ISK (DOUBLE, 1 decimal); the measure column is named after the PxWeb table title, so quote it and alias it, for example AS value_misk.
+  ask_for:
+  - partner country (ISO 3166-1 alpha-2, for example DE, GB, NL, NO, US)
+  - month or month range (YYYYMmm)
+  - exports (Trade = '0') or imports (Trade = '1')
+  warnings:
+  - Values are million ISK, not USD or EUR; convert with a Central Bank of Iceland rate before comparing with other ODD trade sources (unctad.trade_matrix, cepii.baci, ssb.statbank.trade are in other units).
+  - The measure column is literally named "Exports and imports by countries 2015-2026" (the PxWeb table title); double-quote it in SQL and alias it, for example AS value_misk.
+  - The newest one or two months are preliminary and revised at each monthly release (about the last working day of the month for month-2); 2026M10 is the newest month here. Use a month at least three releases old, such as 2025M12, when results must be reproducible.
+  - Country has elimination enabled in PxWeb, so a direct POST that omits the Country dimension returns the all-countries total instead of per-country rows. The facade always requests every country; per-country values sum to the headline total within rounding (2026M10 exports 94,559.7 = headline total).
+  - Partner codes are ISO alpha-2 as published and include legacy or special codes (YU, AX, XK style); the English names live in the PxWeb metadata valueTexts and carry a trailing non-breaking space there.
+  - Each facade read sends one POST for the full 71,852-cell cube (under the API maxCells limit of 100,000); PxWeb answers a cell count above the limit with HTTP 403 Forbidden, and the host allows 100 calls per 10 s.
+  - Trade is a code column ('0' export fob, '1' import cif), not a label; filter with Trade = '0' or map the codes in SQL.
+  - 'Smoke sample on 2026-12-22 (DuckDB 2.0.0 + httpfs): 71,852 rows, 253 countries, 142 months, 0 NULL; 2025M12 totals exports 74,646.8 and imports 114,968.2 million ISK; DE 2025M12 export 2,881.5 / import 12,478.1; NL export 25,470.5.'
+  validations:
+  - id: odd.hagstofa.latest.trade_by_country_monthly
+    description: Compare Iceland's December 2025 exports and imports with Germany, the United Kingdom, the Netherlands, Norway and the United States through the direct PxWeb v1 POST wrapper and the ODD facade. 2025M12 is final, so the pair does not drift with monthly revisions.
+    release: latest
+    source_release: 2026M10
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT Country AS country, Trade AS trade, Month AS month,
+             "Exports and imports by countries 2015-2026" AS value_misk
+      FROM open_data_pxweb_v1_post(
+        'https://px.hagstofa.is/pxen/api/v1/en/Efnahagur/utanrikisverslun/1_voruvidskipti/01_voruskipti/UTA06003.px',
+        '{"query":[{"code":"Country","selection":{"filter":"item","values":["DE","GB","NL","NO","US"]}},{"code":"Month","selection":{"filter":"item","values":["2025M12"]}}]}'
+      )
+      ORDER BY country, trade, month
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Country AS country, Trade AS trade, Month AS month,
+             "Exports and imports by countries 2015-2026" AS value_misk
+      FROM odd.hagstofa.latest.trade_by_country_monthly
+      WHERE Country IN ('DE', 'GB', 'NL', 'NO', 'US') AND Month = '2025M12'
+      ORDER BY country, trade, month
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - country
+    - trade
+    - month
+    limit: 20
+- id: exports_by_sitc_country_monthly
+  ref: odd.hagstofa.latest.exports_by_sitc_country_monthly
+  rows_estimate: 98670
+  rows_as_of: '2026-12-22'
+  rows_basis: sample
+  description: Statistics Iceland PxWeb table UTA06107 "Exports by SITC1 and 2, Rev.4 and countries 2015-2026", fetched for the three newest months. One row is Iceland's goods exports of one SITC Rev.4 division (2-digit; 65 codes 00-97) to one partner country in one month, either as value (Unit = '0', fob, million ISK) or as weight (Unit = '1', tonnes). 65 SITC x 253 countries x 3 months x 2 units = 98,670 rows, about 3 s.
+  columns_hint:
+    SITC: SITC Rev.4 2-digit division code as VARCHAR (00 Live animals, 03 Fish, 33 Petroleum products, 68 Non-ferrous metals, 78 Road vehicles, 97 Gold non-monetary; 65 codes); labels are in the PxWeb metadata only.
+    Country: Partner country as ISO 3166-1 alpha-2 code (VARCHAR, 253 values).
+    Month: Month as VARCHAR in YYYYMmm form; the facade holds the three newest months (2026M08-2026M10 on 2026-12-22).
+    Unit: 'Measure selector as a VARCHAR code: 0 = Export fob in million ISK, 1 = Export tonnes.'
+    Exports by SITC1 and 2, Rev.4 and countries 2015-2026: Value for the row's Unit (DOUBLE, 1 decimal) - million ISK when Unit = '0', tonnes when Unit = '1'. Named after the PxWeb table title; quote and alias it.
+  ask_for:
+  - partner country (ISO 3166-1 alpha-2)
+  - SITC Rev.4 division (2-digit code, for example 03 fish, 68 non-ferrous metals)
+  - value (Unit = '0', million ISK) or weight (Unit = '1', tonnes)
+  - month within the three newest months, or a direct POST with an explicit Month list for older months
+  warnings:
+  - The facade requests Month with the PxWeb filter top(3), so it holds only the three newest months and shifts forward at every monthly release; older months need a direct open_data_pxweb_v1_post call with an explicit Month item list (the full table is 65 x 253 x 142 x 2 = 4.67 million cells, far above the 100,000-cell POST limit).
+  - Unit mixes two measures in one column - '0' is million ISK fob, '1' is tonnes; always filter on Unit before summing, or the result adds money to weight.
+  - Values are million ISK (Unit = '0'), not USD or EUR; the measure column is literally named "Exports by SITC1 and 2, Rev.4 and countries 2015-2026" and must be double-quoted and aliased.
+  - The newest one or two months are preliminary and revised at the next monthly release, and this facade only contains new months, so results change between reads; validations compare shape and consistency, not fixed values.
+  - SITC and Country both have elimination enabled in PxWeb; a direct POST that omits either dimension returns totals instead of detail rows. The facade requests every SITC division and every country, and the per-division sum equals the country total in trade_by_country_monthly within rounding (NL 2025M12 exports 25,470.3 vs 25,470.5).
+  - 'Each facade read is one POST of 98,670 cells, just under the API maxCells limit of 100,000; PxWeb answers a cell count above the limit with HTTP 403 Forbidden. Host rate limit: 100 calls per 10 s.'
+  - The import twin is imports_by_sitc_country_monthly (UTA06201, Unit '0' = Import cif, '1' = Import tonnes); SITC 1-digit sections and HS8 tables (UTA02801/02802, 2024-) are not in the facade and need direct POSTs.
+  - 'Smoke sample on 2026-12-22 (DuckDB 2.0.0 + httpfs): 98,670 rows, 65 SITC, 253 countries, Months 2026M08-2026M10, 0 NULL; NL fish (SITC 03) 2026M10 = 2,951.2 million ISK / 3,127.9 tonnes.'
+  validations:
+  - id: odd.hagstofa.latest.exports_by_sitc_country_monthly
+    description: Compare Iceland's fish exports (SITC 03) by value and tonnes to Germany, the Netherlands and the United States in the newest available month through the direct PxWeb v1 POST wrapper and the ODD facade. The month is picked as max(Month) so the pair never ages out of the top(3) window.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH exports AS (
+        SELECT SITC AS sitc, Country AS country, Month AS month, Unit AS unit,
+               "Exports by SITC1 and 2, Rev.4 and countries 2015-2026" AS value
+        FROM open_data_pxweb_v1_post(
+          'https://px.hagstofa.is/pxen/api/v1/en/Efnahagur/utanrikisverslun/1_voruvidskipti/01_voruskipti/UTA06107.px',
+          '{"query":[{"code":"SITC","selection":{"filter":"item","values":["03"]}},{"code":"Country","selection":{"filter":"item","values":["DE","NL","US"]}},{"code":"Month","selection":{"filter":"top","values":["3"]}}]}'
+        )
+      )
+      SELECT sitc, country, month, unit, value
+      FROM exports
+      WHERE month = (SELECT max(month) FROM exports)
+      ORDER BY sitc, country, month, unit
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      WITH exports AS (
+        SELECT SITC AS sitc, Country AS country, Month AS month, Unit AS unit,
+               "Exports by SITC1 and 2, Rev.4 and countries 2015-2026" AS value
+        FROM odd.hagstofa.latest.exports_by_sitc_country_monthly
+        WHERE SITC = '03' AND Country IN ('DE', 'NL', 'US')
+      )
+      SELECT sitc, country, month, unit, value
+      FROM exports
+      WHERE month = (SELECT max(month) FROM exports)
+      ORDER BY sitc, country, month, unit
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - sitc
+    - country
+    - month
+    - unit
+    limit: 20
+- id: imports_by_sitc_country_monthly
+  ref: odd.hagstofa.latest.imports_by_sitc_country_monthly
+  rows_estimate: 98670
+  rows_as_of: '2026-12-22'
+  rows_basis: sample
+  description: Statistics Iceland PxWeb table UTA06201 "Imports by SITC1 and 2, Rev.4 and countries 2015-2026", fetched for the three newest months. One row is Iceland's goods imports of one SITC Rev.4 division (2-digit; 65 codes 00-97) from one partner country in one month, either as value (Unit = '0', cif, million ISK) or as weight (Unit = '1', tonnes). 65 SITC x 253 countries x 3 months x 2 units = 98,670 rows, about 3-5 s.
+  columns_hint:
+    SITC: SITC Rev.4 2-digit division code as VARCHAR (00 Live animals, 33 Petroleum products, 54 Medicinal products, 78 Road vehicles, 97 Gold non-monetary; 65 codes); labels are in the PxWeb metadata only.
+    Country: Partner country as ISO 3166-1 alpha-2 code (VARCHAR, 253 values).
+    Month: Month as VARCHAR in YYYYMmm form; the facade holds the three newest months (2026M08-2026M10 on 2026-12-22).
+    Unit: 'Measure selector as a VARCHAR code: 0 = Import cif in million ISK, 1 = Import tonnes.'
+    Imports by SITC1 and 2, Rev.4 and countries 2015-2026: Value for the row's Unit (DOUBLE, 1 decimal) - million ISK when Unit = '0', tonnes when Unit = '1'. Named after the PxWeb table title; quote and alias it.
+  ask_for:
+  - partner country (ISO 3166-1 alpha-2)
+  - SITC Rev.4 division (2-digit code, for example 33 petroleum products, 78 road vehicles)
+  - value (Unit = '0', million ISK) or weight (Unit = '1', tonnes)
+  - month within the three newest months, or a direct POST with an explicit Month list for older months
+  warnings:
+  - The facade requests Month with the PxWeb filter top(3), so it holds only the three newest months and shifts forward at every monthly release; older months need a direct open_data_pxweb_v1_post call with an explicit Month item list (the full table is 65 x 253 x 142 x 2 = 4.67 million cells, far above the 100,000-cell POST limit).
+  - Unit mixes two measures in one column - '0' is million ISK cif, '1' is tonnes; always filter on Unit before summing, or the result adds money to weight.
+  - Values are million ISK (Unit = '0'), not USD or EUR; the measure column is literally named "Imports by SITC1 and 2, Rev.4 and countries 2015-2026" and must be double-quoted and aliased.
+  - The newest one or two months are preliminary and revised at the next monthly release, and this facade only contains new months, so results change between reads; validations compare shape and consistency, not fixed values.
+  - SITC and Country both have elimination enabled in PxWeb; a direct POST that omits either dimension returns totals instead of detail rows. The facade requests every SITC division and every country.
+  - 'Each facade read is one POST of 98,670 cells, just under the API maxCells limit of 100,000; PxWeb answers a cell count above the limit with HTTP 403 Forbidden. Host rate limit: 100 calls per 10 s.'
+  - The export twin is exports_by_sitc_country_monthly (UTA06107); SITC 1-digit sections and HS8 import tables (UTA03801-03803, 2024-) are not in the facade and need direct POSTs.
+  - 'Smoke sample on 2026-12-22 (DuckDB 2.0.0 + httpfs): 98,670 rows, 65 SITC, 253 countries, Months 2026M08-2026M10, 0 NULL; DE road vehicles (SITC 78) 2026M10 = 2,596.6 million ISK / 1,069.0 tonnes.'
+  validations:
+  - id: odd.hagstofa.latest.imports_by_sitc_country_monthly
+    description: Compare Iceland's road-vehicle imports (SITC 78) by value and tonnes from Germany, Japan and the United States in the newest available month through the direct PxWeb v1 POST wrapper and the ODD facade. The month is picked as max(Month) so the pair never ages out of the top(3) window.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH imports AS (
+        SELECT SITC AS sitc, Country AS country, Month AS month, Unit AS unit,
+               "Imports by SITC1 and 2, Rev.4 and countries 2015-2026" AS value
+        FROM open_data_pxweb_v1_post(
+          'https://px.hagstofa.is/pxen/api/v1/en/Efnahagur/utanrikisverslun/1_voruvidskipti/01_voruskipti/UTA06201.px',
+          '{"query":[{"code":"SITC","selection":{"filter":"item","values":["78"]}},{"code":"Country","selection":{"filter":"item","values":["DE","JP","US"]}},{"code":"Month","selection":{"filter":"top","values":["3"]}}]}'
+        )
+      )
+      SELECT sitc, country, month, unit, value
+      FROM imports
+      WHERE month = (SELECT max(month) FROM imports)
+      ORDER BY sitc, country, month, unit
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      WITH imports AS (
+        SELECT SITC AS sitc, Country AS country, Month AS month, Unit AS unit,
+               "Imports by SITC1 and 2, Rev.4 and countries 2015-2026" AS value
+        FROM odd.hagstofa.latest.imports_by_sitc_country_monthly
+        WHERE SITC = '78' AND Country IN ('DE', 'JP', 'US')
+      )
+      SELECT sitc, country, month, unit, value
+      FROM imports
+      WHERE month = (SELECT max(month) FROM imports)
+      ORDER BY sitc, country, month, unit
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - sitc
+    - country
+    - month
+    - unit
+    limit: 20
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://px.hagstofa.is/pxen/api/v1/en/Efnahagur/utanrikisverslun/1_voruvidskipti/01_voruskipti/
+discovery:
+  namespace: odd.hagstofa.latest
+  discover_sql: |
+    SELECT 'trade_by_country_monthly' AS name,
+           'open_data_pxweb_v1_post' AS reader,
+           'https://px.hagstofa.is/pxen/api/v1/en/Efnahagur/utanrikisverslun/1_voruvidskipti/01_voruskipti/UTA06003.px' AS path,
+           NULL AS layer,
+           '{"query":[{"code":"Country","selection":{"filter":"all","values":["*"]}},{"code":"Month","selection":{"filter":"all","values":["*"]}}]}' AS reader_options
+    UNION ALL
+    SELECT 'exports_by_sitc_country_monthly',
+           'open_data_pxweb_v1_post',
+           'https://px.hagstofa.is/pxen/api/v1/en/Efnahagur/utanrikisverslun/1_voruvidskipti/01_voruskipti/UTA06107.px',
+           NULL,
+           '{"query":[{"code":"SITC","selection":{"filter":"all","values":["*"]}},{"code":"Country","selection":{"filter":"all","values":["*"]}},{"code":"Month","selection":{"filter":"top","values":["3"]}}]}'
+    UNION ALL
+    SELECT 'imports_by_sitc_country_monthly',
+           'open_data_pxweb_v1_post',
+           'https://px.hagstofa.is/pxen/api/v1/en/Efnahagur/utanrikisverslun/1_voruvidskipti/01_voruskipti/UTA06201.px',
+           NULL,
+           '{"query":[{"code":"SITC","selection":{"filter":"all","values":["*"]}},{"code":"Country","selection":{"filter":"all","values":["*"]}},{"code":"Month","selection":{"filter":"top","values":["3"]}}]}';
