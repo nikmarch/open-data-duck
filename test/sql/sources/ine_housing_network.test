@@ -1,0 +1,128 @@
+# name: test/sql/sources/ine_housing_network.test
+# description: ine.housing source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Both INE housing tables land in the odd.ine.latest namespace next to
+# ine.convictions, through the source-controlled SQL reader.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference IN ('odd.ine.latest.house_price_index_quarterly', 'odd.ine.latest.dwelling_sales_by_province_monthly')
+  AND reader = 'sql';
+----
+odd.ine.latest.dwelling_sales_by_province_monthly,odd.ine.latest.house_price_index_quarterly
+
+# INE overwrites table 79563 in place every quarter, so assert invariants that
+# survive the next release: decimal comma parsed, Roman quarters decoded,
+# Ceuta/Melilla new/second-hand splits suppressed.
+query I
+SELECT count(*) >= 18960
+   AND min(year) = 2007
+   AND max(year) >= 2026
+   AND count(DISTINCT quarter) = 4
+   AND count(*) FILTER (WHERE year IS NULL OR quarter IS NULL) = 0
+   AND count(DISTINCT region) = 19
+   AND count(DISTINCT index_type) = 3
+   AND count(DISTINCT measure) = 4
+   AND count(*) FILTER (WHERE value IS NULL) > 0
+   AND count(*) FILTER (WHERE value IS NULL AND region NOT IN ('18 Ceuta', '19 Melilla')) = 0
+FROM odd.ine.latest.house_price_index_quarterly;
+----
+true
+
+# Base 2025 = 100: the 2025 quarterly average of every national Index series is 100.
+query TR
+SELECT index_type, round(avg(value), 3)
+FROM odd.ine.latest.house_price_index_quarterly
+WHERE region IS NULL AND measure = 'Index' AND year = 2025
+GROUP BY index_type
+ORDER BY index_type;
+----
+General	100.0
+New dwelling	100.0
+Second-hand dwelling	100.0
+
+# Published 2025 quarters do not move once the base year is closed.
+query TTIIR
+SELECT region, index_type, year, quarter, value
+FROM odd.ine.latest.house_price_index_quarterly
+WHERE period = '2025QIV' AND measure = 'Index' AND index_type = 'General'
+  AND (region IS NULL OR region IN ('09 Cataluña', '13 Madrid, Comunidad de'))
+ORDER BY region NULLS FIRST;
+----
+NULL	General	2025	4	103.805
+09 Cataluña	General	2025	4	103.047
+13 Madrid, Comunidad de	General	2025	4	104.115
+
+query TR
+SELECT period, value
+FROM odd.ine.latest.house_price_index_quarterly
+WHERE region IS NULL AND measure = 'Annual variation' AND index_type = 'General' AND year = 2025
+ORDER BY year, quarter;
+----
+2025QI	12.2
+2025QII	12.7
+2025QIII	12.8
+2025QIV	12.9
+
+# INE overwrites table 6150 in place every month; the latest month is provisional.
+query I
+SELECT count(*) >= 85680
+   AND min(period) = '2007M01'
+   AND max(period) >= '2026M10'
+   AND count(*) FILTER (WHERE year IS NULL OR month IS NULL) = 0
+   AND count(DISTINCT region) = 19
+   AND count(DISTINCT province) = 52
+   AND count(DISTINCT dwelling_type) = 5
+   AND count(*) FILTER (WHERE sales IS NULL) = 0
+   AND count(*) FILTER (WHERE region IS NULL AND province IS NOT NULL) = 0
+FROM odd.ine.latest.dwelling_sales_by_province_monthly;
+----
+true
+
+# The 52 provinces sum to the national row, and New + Second-hand = Free + Protected = Total (2024M12).
+query IIIII
+SELECT max(sales) FILTER (WHERE region IS NULL AND dwelling_type = 'Dwellings: Total'),
+       sum(sales) FILTER (WHERE province IS NOT NULL AND dwelling_type = 'Dwellings: Total'),
+       sum(sales) FILTER (WHERE region IS NOT NULL AND province IS NULL AND dwelling_type = 'Dwellings: Total'),
+       sum(sales) FILTER (WHERE region IS NULL AND dwelling_type IN ('New dwelling', 'Second-hand dwelling')),
+       sum(sales) FILTER (WHERE region IS NULL AND dwelling_type IN ('Free dwelling', 'Protected dwelling'))
+FROM odd.ine.latest.dwelling_sales_by_province_monthly
+WHERE period = '2024M12';
+----
+50196	50196	50196	50196	50196
+
+query II
+SELECT year, sum(sales)
+FROM odd.ine.latest.dwelling_sales_by_province_monthly
+WHERE region IS NULL AND dwelling_type = 'Dwellings: Total' AND year IN (2007, 2013, 2024)
+GROUP BY year
+ORDER BY year;
+----
+2007	775300
+2013	312593
+2024	640401
+
+query TTTI
+SELECT province, dwelling_type, period, sales
+FROM odd.ine.latest.dwelling_sales_by_province_monthly
+WHERE period = '2025M10' AND province IN ('28 Madrid', '08 Barcelona')
+ORDER BY province, dwelling_type
+LIMIT 10;
+----
+08 Barcelona	Dwellings: Total	2025M10	6918
+08 Barcelona	Free dwelling	2025M10	6496
+08 Barcelona	New dwelling	2025M10	1185
+08 Barcelona	Protected dwelling	2025M10	422
+08 Barcelona	Second-hand dwelling	2025M10	5733
+28 Madrid	Dwellings: Total	2025M10	7781
+28 Madrid	Free dwelling	2025M10	7367
+28 Madrid	New dwelling	2025M10	1394
+28 Madrid	Protected dwelling	2025M10	414
+28 Madrid	Second-hand dwelling	2025M10	6387
