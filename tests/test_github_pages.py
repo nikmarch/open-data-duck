@@ -381,6 +381,8 @@ def test_pages_sources_catalog_sorts_newest_first_with_sort_options() -> None:
         assert option in script
     assert "grid.appendChild(card)" in script
     assert ".source-sort select" in styles
+    assert 'class="source-search-row"' in index
+    assert ".source-search-row {\n  display: flex;" in styles
 
 
 def test_pages_builder_reads_source_added_dates_from_git(tmp_path: Path) -> None:
@@ -443,7 +445,7 @@ def test_pages_builder_writes_one_detail_page_per_source(tmp_path: Path) -> None
         detail = LinkAndAssetParser()
         detail.feed(page.read_text(encoding="utf-8"))
         assert "../sources.html" in detail.links
-        assert "../styles.css?v=sql-github-dark" in detail.assets
+        assert "../styles.css?v=source-sort-row" in detail.assets
         for asset in {ref for ref in detail.assets | detail.scripts if not ref.startswith("https://")}:
             assert (page.parent / asset.split("?")[0]).resolve().exists(), asset
 

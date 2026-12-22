@@ -321,7 +321,7 @@ def render_site_index_html(sources: list[Source]) -> str:
   <meta name=\"twitter:image\" content=\"https://nikmarch.github.io/open-data-duck/assets/brand/odd-wordmark.svg\">
   <meta name=\"twitter:image:alt\" content=\"Open Data Duck logo\">
   <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"styles.css?v=sql-github-dark\">
+  <link rel=\"stylesheet\" href=\"styles.css?v=source-sort-row\">
   <script src="copy-code.js?v=sql-tabs-2" defer></script>
 </head>
 <body>
@@ -442,15 +442,17 @@ def render_site_sources_html(sources: list[Source], added_dates: dict[str, str] 
       <p><a class=\"button\" href=\"index.html\">Back to overview</a></p>
       <div class=\"source-search\" role=\"search\" aria-label=\"Search and sort sources\">
         <label for=\"source-search-input\">Search sources</label>
-        <input id=\"source-search-input\" type=\"search\" placeholder=\"Search by source, table, authority, status, or warning\" autocomplete=\"off\" data-source-search-input>
-        <div class=\"source-sort\">
-          <label for=\"source-sort-select\">Sort by</label>
-          <select id=\"source-sort-select\" data-source-sort-select>
-            <option value=\"newest\" selected>Newest first</option>
-            <option value=\"oldest\">Oldest first</option>
-            <option value=\"name\">Name A–Z</option>
-            <option value=\"tables\">Most tables</option>
-          </select>
+        <div class=\"source-search-row\">
+          <input id=\"source-search-input\" type=\"search\" placeholder=\"Search by source, table, authority, status, or warning\" autocomplete=\"off\" data-source-search-input>
+          <div class=\"source-sort\">
+            <label for=\"source-sort-select\">Sort by</label>
+            <select id=\"source-sort-select\" data-source-sort-select>
+              <option value=\"newest\" selected>Newest first</option>
+              <option value=\"oldest\">Oldest first</option>
+              <option value=\"name\">Name A–Z</option>
+              <option value=\"tables\">Most tables</option>
+            </select>
+          </div>
         </div>
         <p class=\"source-search-status\" data-source-search-count aria-live=\"polite\">Showing {len(sources)} of {len(sources)} sources</p>
       </div>
@@ -604,7 +606,7 @@ def _render_seo_head(*, title: str, description: str, url: str, asset_prefix: st
   <meta name=\"twitter:description\" content=\"{description_html}\">
   <meta name=\"twitter:image\" content=\"{_html(SITE_IMAGE)}\">
   <link rel=\"icon\" href=\"{asset_prefix}assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"{asset_prefix}styles.css?v=sql-github-dark\">
+  <link rel=\"stylesheet\" href=\"{asset_prefix}styles.css?v=source-sort-row\">
 {json_ld_html}"""
 
 
