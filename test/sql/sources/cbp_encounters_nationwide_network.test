@@ -1,0 +1,183 @@
+# name: test/sql/sources/cbp_encounters_nationwide_network.test
+# description: cbp.encounters.nationwide source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Pin the November 2026 file so the assertions below stay exact when CBP links
+# the next monthly file; `latest` resolution is covered by the first query.
+query I
+SELECT open_data_release('cbp.encounters.nationwide') >= '2026-12/nationwide-encounters-fy24-fy27-nov';
+----
+true
+
+statement ok
+SET VARIABLE cbp_encounters_release = '2026-12/nationwide-encounters-fy24-fy27-nov';
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.cbp_encounters.latest.%'
+ORDER BY table_reference;
+----
+odd.cbp_encounters.latest.encounters_by_aor	sql
+odd.cbp_encounters.latest.encounters_by_state	sql
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.cbp_encounters.latest.encounters_by_aor);
+----
+fiscal_year	INTEGER
+fiscal_year_label	VARCHAR
+month_grouping	VARCHAR
+month_abbv	VARCHAR
+fiscal_month	INTEGER
+month_start	DATE
+component	VARCHAR
+land_border_region	VARCHAR
+area_of_responsibility	VARCHAR
+aor_abbv	VARCHAR
+demographic	VARCHAR
+citizenship	VARCHAR
+title_of_authority	VARCHAR
+encounter_type	VARCHAR
+encounter_count	BIGINT
+
+# cbp.gov answers range requests on the -state.csv with more bytes than asked.
+statement ok
+SET force_download = true;
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.cbp_encounters.latest.encounters_by_state);
+----
+fiscal_year	INTEGER
+fiscal_year_label	VARCHAR
+month_grouping	VARCHAR
+month_abbv	VARCHAR
+fiscal_month	INTEGER
+month_start	DATE
+land_border_region	VARCHAR
+state	VARCHAR
+demographic	VARCHAR
+citizenship	VARCHAR
+title_of_authority	VARCHAR
+encounter_count	BIGINT
+
+# FY2024 through FY2027 YTD (October 2023 to November 2026), one title of authority.
+query IIIITTI
+SELECT count(*),
+       sum(encounter_count),
+       count(DISTINCT area_of_responsibility),
+       count(DISTINCT citizenship),
+       min(month_start),
+       max(month_start),
+       count(DISTINCT title_of_authority)
+FROM odd.cbp_encounters.latest.encounters_by_aor;
+----
+39052	4030488	41	22	2023-10-01	2026-11-01	1
+
+# The state file is the same total without the component / encounter-type split.
+query IIIT
+SELECT count(*), sum(encounter_count), count(DISTINCT state), max(month_start)
+FROM odd.cbp_encounters.latest.encounters_by_state;
+----
+33592	4030488	49	2026-11-01
+
+# Fiscal month arithmetic: OCT of FY2025 is October 2024, SEP of FY2025 is September 2025,
+# and '2027 (FYTD)' parses to 2027.
+query ITIT
+SELECT fiscal_year, month_abbv, fiscal_month, month_start
+FROM odd.cbp_encounters.latest.encounters_by_aor
+WHERE (fiscal_year = 2025 AND month_abbv IN ('OCT', 'SEP'))
+   OR fiscal_year_label = '2027 (FYTD)'
+GROUP BY ALL
+ORDER BY month_start;
+----
+2025	OCT	1	2024-10-01
+2025	SEP	12	2025-09-01
+2027	OCT	1	2026-10-01
+2027	NOV	2	2026-11-01
+
+query I
+SELECT count(*) = 0
+FROM odd.cbp_encounters.latest.encounters_by_aor
+WHERE fiscal_month IS NULL OR month_start IS NULL OR fiscal_year IS NULL OR encounter_count IS NULL;
+----
+true
+
+# Component maps one-to-one onto encounter type in the Title 8-only window.
+query TTI
+SELECT component, encounter_type, sum(encounter_count)
+FROM odd.cbp_encounters.latest.encounters_by_aor
+GROUP BY ALL
+ORDER BY component;
+----
+Office of Field Operations	Inadmissibles	2076326
+U.S. Border Patrol	Apprehensions	1954162
+
+# The registry validation pair for encounters_by_aor.
+query ITTI
+SELECT fiscal_year, month_abbv, component, sum(encounter_count) AS encounters
+FROM odd.cbp_encounters.latest.encounters_by_aor
+WHERE fiscal_year = 2025
+  AND land_border_region = 'Southwest Land Border'
+  AND month_abbv IN ('OCT', 'NOV', 'DEC')
+GROUP BY ALL
+ORDER BY month_abbv, component
+LIMIT 10;
+----
+2025	DEC	Office of Field Operations	48713
+2025	DEC	U.S. Border Patrol	47320
+2025	NOV	Office of Field Operations	47574
+2025	NOV	U.S. Border Patrol	46609
+2025	OCT	Office of Field Operations	49801
+2025	OCT	U.S. Border Patrol	56515
+
+# The registry validation pair for encounters_by_state.
+query TITI
+SELECT state, fiscal_year, month_abbv, sum(encounter_count) AS encounters
+FROM odd.cbp_encounters.latest.encounters_by_state
+WHERE fiscal_year = 2025
+  AND month_abbv = 'DEC'
+  AND land_border_region = 'Southwest Land Border'
+GROUP BY ALL
+ORDER BY state
+LIMIT 10;
+----
+AZ	2025	DEC	12412
+CA	2025	DEC	26818
+NM	2025	DEC	6664
+TX	2025	DEC	50139
+
+# Border Patrol Southwest apprehensions, the headline monthly series: December 2023 peak
+# versus February 2025.
+query TI
+SELECT month_start, sum(encounter_count)
+FROM odd.cbp_encounters.latest.encounters_by_aor
+WHERE component = 'U.S. Border Patrol'
+  AND land_border_region = 'Southwest Land Border'
+  AND month_start IN (DATE '2023-12-01', DATE '2025-02-01')
+GROUP BY ALL
+ORDER BY month_start;
+----
+2023-12-01	249740
+2025-02-01	8349
+
+# An older rolling file pins by release and carries Title 42 expulsions.
+statement ok
+SET VARIABLE cbp_encounters_release = '2025-11/nationwide-encounters-fy22-fy25';
+
+query IITTT
+SELECT count(*), sum(encounter_count), min(month_start), max(month_start),
+       list(DISTINCT title_of_authority ORDER BY title_of_authority)
+FROM odd.cbp_encounters.latest.encounters_by_aor;
+----
+57675	9560774	2021-10-01	2025-09-01	[Title 42, Title 8]
+
+statement ok
+RESET VARIABLE cbp_encounters_release;
