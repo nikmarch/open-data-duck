@@ -1,0 +1,73 @@
+# name: test/sql/sources/ons_lms_network.test
+# description: ons.lms source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# ONS LMS labour market statistics CSV on www.ons.gov.uk, unpivoted from one
+# column per series to one row per series x period.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ons_lms.latest.%';
+----
+odd.ons_lms.latest.labour_market
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.ons_lms.latest.labour_market);
+----
+cdid	VARCHAR
+title	VARCHAR
+unit	VARCHAR
+release_date	DATE
+period	VARCHAR
+period_type	VARCHAR
+period_start	DATE
+value	DOUBLE
+
+# The headline series exist with their published titles and trimmed units; the
+# AWE level series takes its unit from the PreUnit row. The file is replaced
+# monthly, so values are not pinned here.
+query TTT
+SELECT cdid, title, unit
+FROM odd.ons_lms.latest.labour_market
+WHERE cdid IN ('MGSX', 'LF24', 'LF2S', 'MGRZ', 'AP2Y', 'KAB9')
+GROUP BY ALL
+ORDER BY cdid;
+----
+AP2Y	UK Vacancies (thousands) - Total	NULL
+KAB9	AWE: Whole Economy Level (£): Seasonally Adjusted Total Pay Excluding Arrears	£
+LF24	Employment rate (aged 16 to 64, seasonally adjusted): %	%
+LF2S	LFS: Economic inactivity rate: UK: All: Aged 16-64: %: SA	%
+MGRZ	Number of People in Employment (aged 16 and over, seasonally adjusted):000s	000's
+MGSX	Unemployment rate (aged 16 and over, seasonally adjusted): %	%
+
+# All three frequencies of the unemployment rate are present and period labels
+# parse to period_start; 2000 is old enough not to be revised.
+query TTTR
+SELECT period, period_type, period_start, value
+FROM odd.ons_lms.latest.labour_market
+WHERE cdid = 'MGSX' AND period IN ('2000', '2000 Q1', '2000 JAN')
+ORDER BY period_start, period_type;
+----
+2000 JAN	month	2000-01-01	5.8
+2000 Q1	quarter	2000-01-01	5.8
+2000	year	2000-01-01	5.4
+
+# Every observation has a parsed period and a numeric value, no metadata rows
+# leak into the observations, no unit keeps stray whitespace, and
+# (cdid, period) is unique.
+query IIIII
+SELECT count(*) FILTER (WHERE period_start IS NULL),
+       count(*) FILTER (WHERE value IS NULL),
+       count(*) FILTER (WHERE period NOT SIMILAR TO '[0-9]{4}( Q[1-4]| [A-Z]{3})?'),
+       count(*) FILTER (WHERE unit <> trim(unit, ' ' || chr(9) || chr(10) || chr(13)) OR unit = ''),
+       count(*) - count(DISTINCT (cdid, period))
+FROM odd.ons_lms.latest.labour_market;
+----
+0	0	0	0	0
