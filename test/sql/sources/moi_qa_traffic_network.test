@@ -1,0 +1,89 @@
+# name: test/sql/sources/moi_qa_traffic_network.test
+# description: moi_qa.traffic source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# accident is a plain read_parquet of the Opendatasoft export; vehicle goes through
+# the source-controlled sql reader that renames the transliterated Arabic columns.
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.moi_qa.latest.%'
+ORDER BY table_reference;
+----
+odd.moi_qa.latest.registered_vehicles	sql
+odd.moi_qa.latest.traffic_accidents	read_parquet
+
+# Every facade scan downloads the whole on-the-fly export (about 70 s for accident,
+# 25 s for vehicle), so keep the number of queries small.
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.moi_qa.latest.traffic_accidents);
+----
+accident_year	DATE
+accident_time	VARCHAR
+weather	VARCHAR
+road_status	VARCHAR
+road_type	VARCHAR
+accident_classification	VARCHAR
+accident_nature	VARCHAR
+accident_reason	VARCHAR
+city	VARCHAR
+zone	BIGINT
+street	BIGINT
+accident_severity	VARCHAR
+death_count	BIGINT
+birth_year_of_accident_perpetr	VARCHAR
+nationality_group_of_accident	VARCHAR
+total	BIGINT
+
+# Upstream republishes the file in place, so assert invariants that survive a refresh:
+# the cells aggregate to more accidents than rows, years start in 2020 and every
+# recorded death sits on a DEATH INJURY severity.
+query I
+SELECT count(*) > 900000
+   AND sum(total) > count(*)
+   AND min(accident_year) = DATE '2020-01-01'
+   AND max(accident_year) >= DATE '2025-01-01'
+   AND count(*) FILTER (WHERE total IS NULL OR total < 1) = 0
+   AND sum(death_count) FILTER (WHERE accident_severity NOT LIKE '%DEATH INJURY') = 0
+FROM odd.moi_qa.latest.traffic_accidents;
+----
+true
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.moi_qa.latest.registered_vehicles);
+----
+model_year	DATE
+plate_type	VARCHAR
+plate_type_ar	VARCHAR
+vehicle_manufacturer	VARCHAR
+vehicle_status	VARCHAR
+vehicle_status_ar	VARCHAR
+owner_type	VARCHAR
+owner_type_ar	VARCHAR
+handicap_flag	VARCHAR
+handicap_flag_ar	VARCHAR
+gender	VARCHAR
+gender_ar	VARCHAR
+nationality_group	VARCHAR
+nationality_group_ar	VARCHAR
+birth_year	DATE
+number_of_vehicles	BIGINT
+
+query I
+SELECT count(*) > 250000
+   AND sum(number_of_vehicles) > count(*)
+   AND count(DISTINCT vehicle_status) = 3
+   AND count(*) FILTER (WHERE vehicle_status = 'Active') > count(*) FILTER (WHERE vehicle_status <> 'Active')
+   AND count(*) FILTER (WHERE number_of_vehicles IS NULL) = 0
+   AND count(*) FILTER (WHERE plate_type_ar IS NULL AND plate_type IS NOT NULL) = 0
+FROM odd.moi_qa.latest.registered_vehicles;
+----
+true
