@@ -428,11 +428,16 @@ static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, co
 	    [&]() { EnsureSourceHttpIdentity(*connection.context, source, SecretPersistType::TEMPORARY); });
 	if (source.discovery_force_download) {
 		// Some GET-only signer endpoints (FBI CDE) answer DuckDB's HTTP HEAD probe with
-		// 404. force_download is a LOCAL setting, so applying it on ODD's own discovery
-		// connection leaves the caller's session untouched. The guard above still
-		// rejects SET inside the source-controlled SQL itself.
+		// 404. force_download is a LOCAL httpfs setting, so applying it on ODD's own
+		// discovery connection leaves the caller's session untouched. The guard above
+		// still rejects SET inside the source-controlled SQL itself.
 		auto setting_result = connection.Query("SET force_download = true");
 		if (setting_result->HasError()) {
+			if (!extension_error.empty()) {
+				// The setting lives in httpfs; a build that cannot install httpfs
+				// should report that, not the missing setting.
+				throw InvalidInputException(extension_error);
+			}
 			throw InvalidInputException("open_data_duck: could not enable force_download for %s of '%s': %s", purpose,
 			                            source.id, setting_result->GetError());
 		}
