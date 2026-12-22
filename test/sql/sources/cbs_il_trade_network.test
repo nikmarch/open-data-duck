@@ -1,0 +1,89 @@
+# name: test/sql/sources/cbs_il_trade_network.test
+# description: cbs_il.trade source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# apis.cbs.gov.il answers DuckDB's HEAD probe with a JSON stub, not the CSV.
+statement ok
+SET force_download = true;
+
+query I
+SELECT count(*) = 3
+FROM odd.tables
+WHERE table_reference IN (
+  'odd.cbs_il.latest.country_monthly',
+  'odd.cbs_il.latest.commodity_partner_monthly',
+  'odd.cbs_il.latest.trade_balance_monthly'
+)
+  AND reader = 'sql';
+----
+true
+
+# Fixed sample: North America (U.S.A., Canada, Mexico, Total), USD, months from 2024-01.
+# CBS revises recent months, so assert invariants instead of exact values.
+query I
+SELECT count(*) >= 560
+   AND count(DISTINCT series_id) = 16
+   AND count(DISTINCT partner) = 4
+   AND bool_and(region = 'North America')
+   AND bool_and(unit = '$ millions')
+   AND min(period) = '2024-01'
+   AND max(period) >= '2026-11'
+   AND bool_and(updated >= DATE '2026-12-01')
+FROM odd.cbs_il.latest.country_monthly;
+----
+true
+
+query I
+SELECT sum(value) > 10000
+FROM odd.cbs_il.latest.country_monthly
+WHERE partner = 'U.S.A.' AND flow = 'Exports| Total' AND period LIKE '2025-%';
+----
+true
+
+# Fixed sample: exports, HS section XVI, USD, 2025 months; the UAE NIS series is filtered out.
+query I
+SELECT count(*) = 888
+   AND count(DISTINCT series_id) = 74
+   AND count(DISTINCT period) = 12
+   AND bool_and(flow = 'EXPORTS')
+   AND bool_and(hs_section_code = 16)
+   AND bool_and(unit = '$ millions')
+   AND count(*) FILTER (WHERE partner = 'Grand Total') = 12
+FROM odd.cbs_il.latest.commodity_partner_monthly;
+----
+true
+
+query T
+SELECT partner
+FROM odd.cbs_il.latest.commodity_partner_monthly
+WHERE partner <> 'Grand Total'
+GROUP BY partner
+ORDER BY sum(value) DESC, partner
+LIMIT 1;
+----
+USA
+
+# Whole history of the trade-deficit headline block 8,1,1 in USD.
+query I
+SELECT count(DISTINCT series_id) = 7
+   AND count(DISTINCT aggregate) = 3
+   AND count(DISTINCT data_type) = 3
+   AND min(period) = '1988-01'
+   AND max(period) >= '2026-11'
+   AND count(*) FILTER (WHERE value IS NULL AND period < '2004-01' AND data_type <> 'Original Data (In US$)') > 300
+FROM odd.cbs_il.latest.trade_balance_monthly;
+----
+true
+
+query I
+SELECT bool_and(value > 0)
+FROM odd.cbs_il.latest.trade_balance_monthly
+WHERE aggregate = 'Total' AND data_type = 'Original Data (In US$)' AND period >= '2025-01';
+----
+true
