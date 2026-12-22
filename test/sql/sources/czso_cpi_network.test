@@ -1,0 +1,176 @@
+# name: test/sql/sources/czso_cpi_network.test
+# description: czso.cpi source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# One keyless ČSÚ bulk CSV (CEN0101E) read through the source-controlled SQL
+# reader: Czech headers renamed to snake_case, every code pinned as VARCHAR,
+# plus the derived English division name and period family.
+query I
+SELECT count(*) = 1
+FROM odd.tables
+WHERE table_reference = 'odd.czso_cpi.latest.cpi_coicop'
+  AND reader = 'sql';
+----
+true
+
+query TTTTTTTTTTTTTTTTTTT
+SELECT typeof(indicator_label), typeof(indicator_type), typeof(index_type_name), typeof(index_type),
+       typeof(coicop_division_label), typeof(coicop_division), typeof(coicop_division_en),
+       typeof(coicop_group_label), typeof(coicop_group), typeof(household_group_label), typeof(household_group),
+       typeof(territory_label), typeof(territory), typeof(period_label), typeof(period), typeof(period_type),
+       typeof(value), typeof(unit_label), typeof(unit_symbol)
+FROM odd.czso_cpi.latest.cpi_coicop
+LIMIT 1;
+----
+VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	DOUBLE	VARCHAR	VARCHAR
+
+# The file is republished monthly (one more month of rows each time), so assert
+# the cube's fixed dimensions and floors rather than exact totals: 8 index types,
+# 14 divisions (0 + 01..13, coicop_group NULL), 43 groups/classes, 2 household
+# groups, 2 territories, 5 period families, no NULL/zero values, unique keys.
+query I
+SELECT count(*) >= 265207
+   AND count(DISTINCT indicator_type) = 1
+   AND count(DISTINCT index_type) = 8
+   AND count(DISTINCT coicop_division) = 14
+   AND count(DISTINCT coicop_division_en) = 14
+   AND count(*) FILTER (WHERE coicop_division_en IS NULL) = 0
+   AND count(DISTINCT coicop_group) = 43
+   AND count(*) FILTER (WHERE coicop_group IS NULL) >= 65895
+   AND count(*) FILTER (WHERE coicop_group IS NOT NULL AND coicop_group[1:2] <> coicop_division) = 0
+   AND count(DISTINCT household_group) = 2
+   AND count(DISTINCT territory) = 2
+   AND count(DISTINCT period_type) = 5
+   AND count(*) FILTER (WHERE coicop_division = '01') > 0
+   AND count(*) FILTER (WHERE indicator_type = '6134') = count(*)
+   AND count(*) FILTER (WHERE unit_symbol = '%') = count(*)
+   AND count(*) FILTER (WHERE value IS NULL OR value = 0) = 0
+   AND min(period) = '2015'
+   AND max(period) FILTER (WHERE period_type = 'month') >= '2026-11'
+   AND max(period) FILTER (WHERE period_type = 'year') >= '2025'
+FROM odd.czso_cpi.latest.cpi_coicop;
+----
+true
+
+query I
+SELECT count(*) = 0
+FROM (
+  SELECT index_type, coicop_division, coicop_group, household_group, territory, period
+  FROM odd.czso_cpi.latest.cpi_coicop
+  GROUP BY ALL
+  HAVING count(*) > 1
+);
+----
+true
+
+# Period families derived from the code shape; the series start is fixed, the
+# end moves forward with each monthly release.
+query TTI
+SELECT period_type, min(period),
+       max(period) >= CASE period_type WHEN 'cumulative' THEN '2026-11K' WHEN 'month' THEN '2026-11'
+                                       WHEN 'moving_average' THEN '2026-12M11' WHEN 'quarter' THEN '2026-Q3' ELSE '2025' END
+FROM odd.czso_cpi.latest.cpi_coicop
+GROUP BY period_type
+ORDER BY period_type;
+----
+cumulative	2015-01K	true
+month	2015-01	true
+moving_average	2015-12M01	true
+quarter	2015-Q1	true
+year	2015	true
+
+# Every period code lands in exactly one family and matches that family's shape.
+query I
+SELECT count(*) = 0
+FROM odd.czso_cpi.latest.cpi_coicop
+WHERE NOT (
+     (period_type = 'month' AND regexp_matches(period, '^\d{4}-\d{2}$'))
+  OR (period_type = 'cumulative' AND regexp_matches(period, '^\d{4}-\d{2}K$'))
+  OR (period_type = 'quarter' AND regexp_matches(period, '^\d{4}-Q[1-4]$'))
+  OR (period_type = 'year' AND regexp_matches(period, '^\d{4}$'))
+  OR (period_type = 'moving_average' AND regexp_matches(period, '^\d{4}-12M\d{2}$'))
+);
+----
+true
+
+# Czechia, all households, total: the validation pair (October and November 2026,
+# published 2026-12-10, final values).
+query TTTR
+SELECT period, index_type, index_type_name, value
+FROM odd.czso_cpi.latest.cpi_coicop
+WHERE territory = 'CZ' AND coicop_division = '0' AND household_group = '0'
+  AND period IN ('2026-10', '2026-11') AND index_type IN ('IZ2025', 'IR', 'IM', 'PR')
+ORDER BY period, index_type;
+----
+2026-10	IM	Meziměsíční index	100.4
+2026-10	IR	Meziroční index	102.4
+2026-10	IZ2025	Bazický index (2025 = 100)	103.0
+2026-10	PR	Míra inflace	2.0
+2026-11	IM	Meziměsíční index	99.7
+2026-11	IR	Meziroční index	102.4
+2026-11	IZ2025	Bazický index (2025 = 100)	102.7
+2026-11	PR	Míra inflace	2.0
+
+# Annual inflation rate (PR) exists only for Czechia / all households / total;
+# 2015 = 100 base reaches 155.2 in 2025, the 2025 = 100 base is 100.0 by construction.
+query TRR
+SELECT period, max(value) FILTER (WHERE index_type = 'PR'), max(value) FILTER (WHERE index_type = 'IZ2015')
+FROM odd.czso_cpi.latest.cpi_coicop
+WHERE territory = 'CZ' AND coicop_division = '0' AND household_group = '0' AND period_type = 'year'
+  AND period IN ('2015', '2022', '2023', '2025')
+GROUP BY period
+ORDER BY period;
+----
+2015	0.3	100.0
+2022	15.1	133.6
+2023	10.7	147.8
+2025	2.5	155.2
+
+query I
+SELECT count(*) FILTER (WHERE index_type = 'PR' AND (territory <> 'CZ' OR household_group <> '0' OR coicop_division <> '0' OR coicop_group IS NOT NULL)) = 0
+   AND max(value) FILTER (WHERE index_type = 'IZ2025' AND period = '2025' AND territory = 'CZ' AND household_group = '0' AND coicop_division = '0') = 100.0
+FROM odd.czso_cpi.latest.cpi_coicop;
+----
+true
+
+# Pensioner households and Prague carry their own indices (2025, 2015 = 100).
+query TTR
+SELECT territory, household_group, value
+FROM odd.czso_cpi.latest.cpi_coicop
+WHERE index_type = 'IZ2015' AND period = '2025' AND coicop_division = '0'
+ORDER BY territory, household_group;
+----
+554782	0	154.2
+CZ	0	155.2
+CZ	14	158.3
+
+# Division-level year-on-year indices for November 2026 with the English division
+# names: food below 100 (deflation), transport the fastest riser.
+query TTR
+SELECT coicop_division, coicop_division_en, value
+FROM odd.czso_cpi.latest.cpi_coicop
+WHERE index_type = 'IR' AND period = '2026-11' AND territory = 'CZ' AND household_group = '0'
+  AND coicop_group IS NULL AND coicop_division IN ('0', '01', '04', '07')
+ORDER BY coicop_division;
+----
+0	All items	102.4
+01	Food and non-alcoholic beverages	97.0
+04	Housing, water, electricity, gas and other fuels	102.3
+07	Transport	108.0
+
+# Group/class rows nest under their division: fuels and lubricants (0722) under 07.
+query TTTR
+SELECT coicop_division, coicop_group, index_type, value
+FROM odd.czso_cpi.latest.cpi_coicop
+WHERE coicop_group = '0722' AND territory = 'CZ' AND household_group = '0' AND period = '2026-11'
+  AND index_type IN ('IR', 'IZ2025')
+ORDER BY index_type;
+----
+07	0722	IR	122.1
+07	0722	IZ2025	121.9
