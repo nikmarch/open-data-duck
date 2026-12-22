@@ -1,0 +1,119 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ons.mm23
+name: ONS UK consumer price inflation time series (MM23) - all 4,053 CPI, CPIH and RPI series (indices, annual and monthly rates, COICOP weights and contributions, RPI average prices) monthly from 1947/1988, quarterly and annual back to 1800, unpivoted to one row per series x period; one keyless CSV replaced on every monthly release, OGL v3
+status: candidate
+source_type: other
+authority: Office for National Statistics (ONS), United Kingdom - the UK national statistical institute and legal producer of the Consumer Prices Index (CPI), CPI including owner occupiers' housing costs (CPIH) and Retail Prices Index (RPI); MM23 is the dataset behind the monthly Consumer price inflation bulletin (accredited official statistics)
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Office for National Statistics, Consumer price inflation time series (MM23), licensed under the Open Government Licence v3.0 (ONS terms: https://www.ons.gov.uk/help/termsandconditions). Changes: ODD unpivots the wide CSV (one column per series) to one row per series x period and parses the period label into period_type and period_start."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: series_observations
+  ref: odd.ons_mm23.latest.series_observations
+  rows_estimate: 1228609
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "Every published observation of every ONS consumer price inflation time series in the MM23 dataset (mm23.csv). One row is one ONS series (4-character CDID such as D7BT CPI all-items index, D7G7 CPI annual rate, L522 CPIH index, L55O CPIH annual rate, CHAW RPI index, CZBH RPI 12-month rate, plus every COICOP division/class index, monthly and annual rate, weight and contribution and RPI average price) x one period (year, quarter or month), with the series title and unit from the file's metadata rows. 1,228,609 non-empty observations, 4,053 series, 1,494 periods: 952,750 monthly (1947 JUN to 2026 NOV), 192,810 quarterly (1948 Q3 to 2026 Q3) and 83,049 annual (1800 to 2026) in the 16 December 2026 release."
+  columns_hint:
+    cdid: "4-character ONS series identifier (VARCHAR), for example 'D7BT' (CPI INDEX 00: ALL ITEMS 2015=100), 'D7G7' (CPI ANNUAL RATE 00: ALL ITEMS), 'L522' (CPIH INDEX 00), 'L55O' (CPIH ANNUAL RATE 00), 'CHAW' (RPI All Items Index: Jan 1987=100), 'CZBH' (RPI All Items: Percentage change over 12 months)."
+    title: "ONS series title as published, the only human-readable label: 'CPI INDEX 00: ALL ITEMS 2015=100', 'CPIH ANNUAL RATE 04.1 : Actual rentals for housing 2015=100', 'CPI wts: Durables GOODS', 'RPI: Ave price - Salmon fillets, per Kg'. Filter with LIKE/ILIKE on the measure family (CPI, CPIH, RPI) and COICOP code."
+    unit: "Unit from the file's Unit row: 'Index, base year = 100' (481 series), '%' (930 rate and contribution series), 'Parts per 1000' (655 weight series), 'Pence' (97 RPI average price series) or NULL (1,890 series without a published unit, mostly contributions and special aggregates)."
+    release_date: "Release date of the file as DATE (16-12-2026 in the Release Date row is parsed to 2026-12-16); the same for every row of one download."
+    period: "Period label as published (VARCHAR): a year '2026', a quarter '2026 Q3' or a month '2026 NOV' (upper-case 3-letter month)."
+    period_type: "'year', 'quarter' or 'month', derived from the period label shape; always filter on it because annual, quarterly and monthly values of one series share the same column."
+    period_start: "First day of the period as DATE: 2026-01-01 for '2026', 2026-07-01 for '2026 Q3', 2026-11-01 for '2026 NOV'."
+    value: "Observation as DOUBLE (index points, per cent, parts per 1000 or pence depending on unit). Empty cells are dropped, so a missing period is absent, not NULL."
+  ask_for:
+  - measure family (CPI, CPIH or RPI) and metric (index level, monthly rate, annual rate, weight, contribution or average price), or the exact ONS CDID
+  - COICOP division or class (00 all items, 01 food, 04 housing, 07 transport ...) when not the headline series
+  - frequency (month, quarter or year) so one period_type is selected
+  - period range
+  warnings:
+  - "Every query downloads the whole 23 MB CSV (1,501 rows x 4,054 columns) and unpivots it to 1.2 million rows; about 3-13 s. Filter on cdid (or a title pattern) and period_type first."
+  - "Annual, quarterly and monthly observations of one series share one column in the file and therefore one cdid here; an unfiltered avg(value) mixes frequencies. Always filter period_type."
+  - "Titles are the only human labels. 'CPI wts:' and 'CPIH wts:' series are COICOP weights in parts per 1000, not prices; 'RPI: Ave price' series are pence. Index bases differ: CPI and CPIH 2015=100, RPI Jan 1987=100."
+  - "ONS rewrites mm23.csv in place on every monthly CPI release (next: 20 January 2027) and recent months can be revised, so the latest release is not reproducible across months; record release_date with any result."
+  - "The CDID is stable across releases; the title can be reworded. Do not key on title."
+  - "The legacy ONS CMD API dataset cpih01 (api.beta.ons.gov.uk) stopped updating in January 2026; this facade reads the live www.ons.gov.uk download instead."
+  - "Prefer this source for any UK inflation question; use fred.series-observations, worldbank.wdi.indicators or OECD/World Bank CPI tables only for cross-country comparisons."
+  validations:
+  - id: odd.ons_mm23.latest.series_observations
+    description: Compare the October and November 2026 CPI index, CPI annual rate, CPIH annual rate and RPI 12-month rate (CDIDs D7BT, D7G7, L55O, CZBH) through a direct httpfs read_csv + UNPIVOT of mm23.csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      WITH raw AS (
+        SELECT row_number() OVER () AS rn, *
+        FROM read_csv('https://www.ons.gov.uk/file?uri=/economy/inflationandpriceindices/datasets/consumerpriceindices/current/mm23.csv',
+                      header = false, all_varchar = true, sample_size = -1, names = ['label'])),
+      u AS (UNPIVOT raw ON COLUMNS(* EXCLUDE (rn, label)) INTO NAME col VALUE val),
+      meta AS (SELECT col, max(val) FILTER (WHERE rn = 2) AS cdid, max(val) FILTER (WHERE rn = 1) AS title FROM u WHERE rn <= 7 GROUP BY col),
+      per AS (SELECT rn, label AS period FROM raw WHERE rn > 7)
+      SELECT meta.cdid, meta.title, per.period, TRY_CAST(u.val AS DOUBLE) AS value
+      FROM u JOIN meta USING (col) JOIN per USING (rn)
+      WHERE meta.cdid IN ('D7BT', 'D7G7', 'L55O', 'CZBH') AND per.period IN ('2026 OCT', '2026 NOV') AND u.val <> ''
+      ORDER BY cdid, period
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT cdid, title, period, value
+      FROM odd.ons_mm23.latest.series_observations
+      WHERE cdid IN ('D7BT', 'D7G7', 'L55O', 'CZBH') AND period IN ('2026 OCT', '2026 NOV')
+      ORDER BY cdid, period
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - cdid
+    - period
+    limit: 10
+release:
+  latest:
+    method: static-monthly-regenerated-csv
+    url: https://www.ons.gov.uk/economy/inflationandpriceindices/datasets/consumerpriceindices
+discovery:
+  namespace: odd.ons_mm23.latest
+  # Keyless CSV on www.ons.gov.uk, replaced in place on every CPI release.
+  # The file is wide: column 0 holds row labels, rows 1-7 are metadata
+  # (Title, CDID, PreUnit, Unit, Release Date, Next release, Important Notes)
+  # and rows 8+ are periods (years, quarters and months in one list), with
+  # one column per series. The source-controlled SQL reader names column 0
+  # 'label', unpivots every other column, joins the metadata rows back onto
+  # the observation rows by generated column name and parses the period
+  # label; new series or periods need no registry change.
+  discover_sql: |
+    SELECT 'series_observations' AS name,
+           'sql' AS reader,
+           'WITH u AS (
+              UNPIVOT (SELECT * FROM read_csv(''https://www.ons.gov.uk/file?uri=/economy/inflationandpriceindices/datasets/consumerpriceindices/current/mm23.csv'', header = false, all_varchar = true, sample_size = -1, names = [''label'']))
+              ON COLUMNS(* EXCLUDE (label)) INTO NAME col VALUE val),
+            meta AS (
+              SELECT col,
+                     max(val) FILTER (WHERE label = ''CDID'') AS cdid,
+                     max(val) FILTER (WHERE label = ''Title'') AS title,
+                     max(val) FILTER (WHERE label = ''Unit'') AS unit,
+                     max(val) FILTER (WHERE label = ''Release Date'') AS release_date
+              FROM u
+              WHERE label IN (''CDID'', ''Title'', ''Unit'', ''Release Date'')
+              GROUP BY col),
+            obs AS (
+              SELECT col, label AS period, val,
+                     CASE WHEN label ~ ''^[0-9]{4}$'' THEN ''year''
+                          WHEN label ~ ''^[0-9]{4} Q[1-4]$'' THEN ''quarter''
+                          ELSE ''month'' END AS period_type,
+                     CAST(label[1:4] AS INTEGER) AS period_year
+              FROM u
+              WHERE label ~ ''^[0-9]{4}( Q[1-4]| [A-Z]{3})?$'' AND val IS NOT NULL AND val <> '''')
+            SELECT meta.cdid, meta.title, meta.unit,
+                   CAST(try_strptime(meta.release_date, ''%d-%m-%Y'') AS DATE) AS release_date,
+                   obs.period, obs.period_type,
+                   CASE obs.period_type
+                        WHEN ''year'' THEN make_date(obs.period_year, 1, 1)
+                        WHEN ''quarter'' THEN make_date(obs.period_year, 3 * CAST(obs.period[7:7] AS INTEGER) - 2, 1)
+                        ELSE CAST(try_strptime(obs.period, ''%Y %b'') AS DATE) END AS period_start,
+                   TRY_CAST(obs.val AS DOUBLE) AS value
+            FROM obs JOIN meta USING (col)' AS path;
