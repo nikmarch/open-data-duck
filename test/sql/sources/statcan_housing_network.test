@@ -1,0 +1,168 @@
+# name: test/sql/sources/statcan_housing_network.test
+# description: statcan.housing source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# All three housing tables land in the shared odd.statcan.latest namespace next
+# to cpi_monthly and incident_based_crime, each reading one CSV member out of
+# its official full-table ZIP through community zipfs.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference IN (
+    'odd.statcan.latest.new_housing_price_index_monthly',
+    'odd.statcan.latest.housing_starts_completions_monthly',
+    'odd.statcan.latest.housing_starts_saar_monthly')
+  AND reader = 'read_csv';
+----
+odd.statcan.latest.housing_starts_completions_monthly,odd.statcan.latest.housing_starts_saar_monthly,odd.statcan.latest.new_housing_price_index_monthly
+
+# The pinned StatCan layout keeps COORDINATE and TERMINATED as VARCHAR and
+# types VALUE per table (index DOUBLE, unit counts BIGINT, SAAR thousands DOUBLE).
+query TT
+SELECT column_name, data_type
+FROM (DESCRIBE SELECT REF_DATE, "New housing price indexes", COORDINATE, TERMINATED, VALUE
+      FROM odd.statcan.latest.new_housing_price_index_monthly);
+----
+REF_DATE	VARCHAR
+New housing price indexes	VARCHAR
+COORDINATE	VARCHAR
+TERMINATED	VARCHAR
+VALUE	DOUBLE
+
+query TT
+SELECT column_name, data_type
+FROM (DESCRIBE SELECT "Housing estimates", "Type of unit", COORDINATE, TERMINATED, VALUE
+      FROM odd.statcan.latest.housing_starts_completions_monthly);
+----
+Housing estimates	VARCHAR
+Type of unit	VARCHAR
+COORDINATE	VARCHAR
+TERMINATED	VARCHAR
+VALUE	BIGINT
+
+query TT
+SELECT column_name, data_type
+FROM (DESCRIBE SELECT COORDINATE, TERMINATED, VALUE
+      FROM odd.statcan.latest.housing_starts_saar_monthly);
+----
+COORDINATE	VARCHAR
+TERMINATED	VARCHAR
+VALUE	DOUBLE
+
+# NHPI: the base month is December 2016 = 100 for every geography and
+# component; historical rows do not move between monthly releases.
+query I
+SELECT count(*) >= 66000
+   AND min(REF_DATE) = '1981-01'
+   AND max(REF_DATE) >= '2026-10'
+   AND count(DISTINCT GEO) = 40
+   AND count(DISTINCT "New housing price indexes") = 3
+   AND count(DISTINCT UOM) = 1
+   AND count(*) FILTER (WHERE VALUE IS NULL) > 10000
+   AND count(*) FILTER (WHERE VALUE IS NULL AND STATUS NOT IN ('..', 'x')) = 0
+FROM odd.statcan.latest.new_housing_price_index_monthly;
+----
+true
+
+query IR
+SELECT count(*), round(avg(VALUE), 1)
+FROM odd.statcan.latest.new_housing_price_index_monthly
+WHERE REF_DATE = '2016-12' AND VALUE IS NOT NULL;
+----
+120	100.0
+
+query TTTR
+SELECT REF_DATE, GEO, VECTOR, VALUE
+FROM odd.statcan.latest.new_housing_price_index_monthly
+WHERE "New housing price indexes" = 'Total (house and land)'
+  AND GEO IN ('Canada', 'Toronto, Ontario', 'Vancouver, British Columbia')
+  AND REF_DATE IN ('1981-01', '2010-06')
+ORDER BY REF_DATE, GEO;
+----
+1981-01	Canada	v111955442	38.2
+1981-01	Toronto, Ontario	v111955499	28.0
+1981-01	Vancouver, British Columbia	v111955556	90.5
+2010-06	Canada	v111955442	88.0
+2010-06	Toronto, Ontario	v111955499	76.5
+2010-06	Vancouver, British Columbia	v111955556	97.4
+
+# CMHC starts, centres 10,000+: Total units = Single-detached + Multiples and
+# Multiples = Semi-detached + Row + Apartment; the pre-1991-census Montréal
+# geographies are the only terminated series.
+query I
+SELECT count(*) >= 150000
+   AND min(REF_DATE) = '1948-01'
+   AND max(REF_DATE) >= '2026-11'
+   AND count(DISTINCT GEO) = 22
+   AND count(DISTINCT "Housing estimates") = 3
+   AND count(DISTINCT "Type of unit") = 6
+   AND count(DISTINCT GEO) FILTER (WHERE TERMINATED = 't') = 2
+   AND count(*) FILTER (WHERE VALUE IS NULL AND STATUS NOT IN ('..', 'x')) = 0
+FROM odd.statcan.latest.housing_starts_completions_monthly;
+----
+true
+
+query TI
+SELECT "Type of unit", VALUE
+FROM odd.statcan.latest.housing_starts_completions_monthly
+WHERE GEO = 'Canada' AND "Housing estimates" = 'Housing starts' AND REF_DATE = '2010-06'
+ORDER BY "Type of unit";
+----
+Apartment and other unit types	4945
+Multiples	7510
+Row units	1459
+Semi-detached units	1106
+Single-detached units	7837
+Total units	15347
+
+query TTI
+SELECT REF_DATE, GEO, VALUE
+FROM odd.statcan.latest.housing_starts_completions_monthly
+WHERE "Housing estimates" = 'Housing starts' AND "Type of unit" = 'Total units'
+  AND GEO IN ('Canada', 'Toronto, Ontario')
+  AND REF_DATE IN ('1948-01', '2000-01')
+ORDER BY REF_DATE, GEO;
+----
+1948-01	Canada	1456
+1948-01	Toronto, Ontario	114
+2000-01	Canada	6722
+2000-01	Toronto, Ontario	1816
+
+query I
+SELECT sum(VALUE)
+FROM odd.statcan.latest.housing_starts_completions_monthly
+WHERE GEO = 'Canada' AND "Housing estimates" = 'Housing starts' AND "Type of unit" = 'Total units'
+  AND REF_DATE LIKE '2010-%';
+----
+166175
+
+# SAAR, all areas: thousands of units at a seasonally adjusted annual rate for
+# Canada, two aggregates and ten provinces; no suppressed rows.
+query I
+SELECT count(*) >= 5700
+   AND min(REF_DATE) = '1990-01'
+   AND max(REF_DATE) >= '2026-11'
+   AND count(DISTINCT GEO) = 13
+   AND count(DISTINCT SCALAR_FACTOR) = 1
+   AND min(SCALAR_FACTOR) = 'thousands'
+   AND count(*) FILTER (WHERE VALUE IS NULL) = 0
+FROM odd.statcan.latest.housing_starts_saar_monthly;
+----
+true
+
+query TTTR
+SELECT REF_DATE, GEO, VECTOR, VALUE
+FROM odd.statcan.latest.housing_starts_saar_monthly
+WHERE GEO IN ('Canada', 'Ontario') AND REF_DATE IN ('1990-01', '2010-06')
+ORDER BY REF_DATE, GEO;
+----
+1990-01	Canada	v52300157	276.428
+1990-01	Ontario	v52300164	118.51
+2010-06	Canada	v52300157	191.104
+2010-06	Ontario	v52300164	56.243
