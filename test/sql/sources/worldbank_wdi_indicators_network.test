@@ -1,0 +1,69 @@
+# name: test/sql/sources/worldbank_wdi_indicators_network.test
+# description: worldbank.wdi.indicators source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.worldbank_wdi.latest.%'
+ORDER BY table_reference;
+----
+odd.worldbank_wdi.latest.country	read_csv
+odd.worldbank_wdi.latest.indicators	sql
+odd.worldbank_wdi.latest.series	read_csv
+
+# The facade unpivots the wide 1960-2025 year columns into long rows.
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.worldbank_wdi.latest.indicators);
+----
+country_code	VARCHAR
+country_name	VARCHAR
+indicator_code	VARCHAR
+indicator_name	VARCHAR
+year	INTEGER
+value	DOUBLE
+
+# The World Bank replaces WDI_CSV.zip in place and revises history, so assert
+# shape and invariants rather than literal GDP figures.
+query I
+SELECT count(*) = 5
+   AND count(DISTINCT country_code) = 5
+   AND count(*) FILTER (WHERE indicator_code = 'NY.GDP.MKTP.CD') = 5
+   AND count(*) FILTER (WHERE year = 2023) = 5
+   AND count(*) FILTER (WHERE value > 1e10) = 5
+   AND max(value) FILTER (WHERE country_code = 'USA') = max(value)
+FROM (
+  SELECT country_code, indicator_code, year, value
+  FROM odd.worldbank_wdi.latest.indicators
+  WHERE indicator_code = 'NY.GDP.MKTP.CD' AND country_code IN ('USA', 'DEU', 'JPN', 'IND', 'KEN') AND year = 2023
+  ORDER BY country_code
+  LIMIT 5
+);
+----
+true
+
+query TTT
+SELECT "Series Code", "Indicator Name", "License Type"
+FROM odd.worldbank_wdi.latest.series
+WHERE "Series Code" IN ('NY.GDP.MKTP.CD', 'SP.POP.TOTL')
+ORDER BY "Series Code";
+----
+NY.GDP.MKTP.CD	GDP (current US$)	CC BY-4.0
+SP.POP.TOTL	Population, total	CC BY-4.0
+
+# Aggregates carry a null Region; economies carry a region and income group.
+query TTTT
+SELECT "Country Code", "Short Name", Region, "Income Group"
+FROM odd.worldbank_wdi.latest.country
+WHERE "Country Code" IN ('KEN', 'WLD')
+ORDER BY "Country Code";
+----
+KEN	Kenya	Sub-Saharan Africa	Lower middle income
+WLD	World	NULL	NULL
