@@ -312,10 +312,15 @@ static string OpenDataDuckVersionString() {
 #endif
 }
 
-//! ODD's own identifying User-Agent. Some public hosts (data.cms.gov) reject
-//! DuckDB's default agent but accept any agent that names a contact URL.
+//! Maintainer contact carried in ODD's User-Agent. Public hosts that police bots
+//! want a return address: download.bls.gov answers 403 unless the agent carries an
+//! e-mail and also 403s any agent that mentions github.com, so this is an e-mail
+//! only, no project URL. data.cms.gov accepts the same string.
+static constexpr const char *OPEN_DATA_DUCK_CONTACT_EMAIL = "nik@marchen.co";
+
+//! ODD's own identifying User-Agent: `open-data-duck/<version> (<maintainer e-mail>)`.
 static string OpenDataDuckUserAgent() {
-	return "open-data-duck/" + OpenDataDuckVersionString() + " (+https://github.com/nikmarch/open-data-duck)";
+	return "open-data-duck/" + OpenDataDuckVersionString() + " (" + OPEN_DATA_DUCK_CONTACT_EMAIL + ")";
 }
 
 static string HttpIdentitySecretName(const string &source_id, idx_t index) {
@@ -1043,6 +1048,14 @@ static void OpenDataDuckVersionFunction(DataChunk &args, ExpressionState &state,
 	result.SetVectorType(VectorType::CONSTANT_VECTOR);
 	auto data = ConstantVector::GetData<string_t>(result);
 	data[0] = StringVector::AddString(result, OpenDataDuckVersionString());
+}
+
+//! open_data_duck_user_agent(): the exact User-Agent ODD sends to http.identify hosts
+//! and API wrappers, so users and tests can see what the extension says about itself.
+static void OpenDataDuckUserAgentFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	auto data = ConstantVector::GetData<string_t>(result);
+	data[0] = StringVector::AddString(result, OpenDataDuckUserAgent());
 }
 
 // Embedded registry contract (issue #31). The JSON is generated at development
@@ -2975,6 +2988,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(ScalarFunction("open_data_duck_ping", {}, LogicalType::VARCHAR, OpenDataDuckPingFunction));
 	loader.RegisterFunction(
 	    ScalarFunction("open_data_duck_version", {}, LogicalType::VARCHAR, OpenDataDuckVersionFunction));
+	loader.RegisterFunction(
+	    ScalarFunction("open_data_duck_user_agent", {}, LogicalType::VARCHAR, OpenDataDuckUserAgentFunction));
 	loader.RegisterFunction(ScalarFunction("open_data_duck_registry_json", {}, LogicalType::VARCHAR,
 	                                       OpenDataDuckRegistryJsonFunction));
 	loader.RegisterFunction(ScalarFunction("open_data_duck_registry_source_count", {}, LogicalType::INTEGER,

@@ -34,7 +34,7 @@ If a source is valuable but the license or terms are unclear, mark it for licens
 
 ## HTTP identification
 
-Open Data Duck identifies itself honestly. When a public host rejects DuckDB's default HTTP agent but accepts an identifying one, a source may declare `http.identify: true` with the `https://<host>/` scopes it needs; the extension then sends `open-data-duck/<version> (+https://github.com/nikmarch/open-data-duck)` for that host only. Sources cannot set an arbitrary `User-Agent` or other headers, and pretending to be a browser or `curl` is not allowed.
+Open Data Duck identifies itself honestly. When a public host rejects DuckDB's default HTTP agent but accepts an identifying one, a source may declare `http.identify: true` with the `https://<host>/` scopes it needs; the extension then sends `open-data-duck/<version> (nik@marchen.co)` for that host only. Sources cannot set an arbitrary `User-Agent` or other headers, and pretending to be a browser or `curl` is not allowed.
 
 ## Upstream terms control
 

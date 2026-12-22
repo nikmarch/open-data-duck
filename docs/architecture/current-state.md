@@ -159,7 +159,7 @@ Major regions:
 - Embedded registry parsing: `OpenDataSource`, `ParseEmbeddedRegistry()`, `GetEmbeddedRegistry()`, `FindSource()`, `FindSourceOrThrow()`.
 - Source-controlled SQL guardrails: `TokenizeSourceSql()`, `ValidateSourceControlledSql()`, `ValidateSourceExtensionName()`, `RunSourceControlledSql()`.
 - SQL recipe and release helpers: `RenderSourceSql()`, `ResolveRelease()`, `DiscoverTables()`.
-- Scalar functions: `open_data_duck_ping()`, `open_data_duck_version()`, `open_data_duck_registry_json()`, `open_data_duck_registry_source_count()`, `open_data_sql()`, `open_data_validation_sql()`, `open_data_release()`.
+- Scalar functions: `open_data_duck_ping()`, `open_data_duck_version()`, `open_data_duck_user_agent()`, `open_data_duck_registry_json()`, `open_data_duck_registry_source_count()`, `open_data_sql()`, `open_data_validation_sql()`, `open_data_release()`.
 - Table functions: `open_data_sources()`, `open_data_search(query)`, `open_data_tables()`.
 - Attached catalog and replacement scans: `OpenDataDuckReplacementScan()`, `OpenDataDuckCatalogViewGenerator`, `OpenDataDuckStorageAttach()`, `OpenDataDuckStorageExtension`.
 - Registration: `LoadInternal()`, `OpenDataDuckExtension::Load()`, and `DUCKDB_CPP_EXTENSION_ENTRY(open_data_duck, loader)`.

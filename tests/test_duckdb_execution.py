@@ -187,7 +187,7 @@ def test_discover_sql_lists_tables_for_latest_release(source_id: str, expected_n
 )
 def test_cms_host_accepts_odd_identifying_user_agent_only() -> None:
     """The upstream behaviour http.identify relies on: data.cms.gov rejects DuckDB's
-    default agent and accepts an identifying agent that names a contact URL."""
+    default agent and accepts an identifying agent that names a maintainer e-mail."""
     metastore = "https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/xubh-q36u"
     connection = duckdb.connect(":memory:")
     try:
@@ -196,7 +196,7 @@ def test_cms_host_accepts_odd_identifying_user_agent_only() -> None:
             connection.execute(f"SELECT count(*) FROM read_json('{metastore}')").fetchone()
         connection.execute(
             "CREATE TEMP SECRET odd_test_cms (TYPE http, "
-            "EXTRA_HTTP_HEADERS MAP {'User-Agent': 'open-data-duck/dev (+https://github.com/nikmarch/open-data-duck)'}, "
+            "EXTRA_HTTP_HEADERS MAP {'User-Agent': 'open-data-duck/dev (nik@marchen.co)'}, "
             "SCOPE 'https://data.cms.gov/')"
         )
         row = connection.execute(f"SELECT identifier FROM read_json('{metastore}')").fetchone()
