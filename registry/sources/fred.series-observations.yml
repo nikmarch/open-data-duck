@@ -28,7 +28,11 @@ discovery:
   discover_sql: |
     SELECT 'series_observations' AS name,
            'read_json' AS reader,
-           'https://api.stlouisfed.org/fred/series/observations?series_id=GDP&file_type=json&api_key={api_key}' AS path;
+           'https://api.stlouisfed.org/fred/series/observations?series_id=GDP&file_type=json&api_key={api_key}' AS path
+    UNION ALL
+    SELECT 'series' AS name,
+           'open_data_fred_series' AS reader,
+           'https://api.stlouisfed.org/fred/series/observations?file_type=json&api_key={api_key}' AS path;
 tables:
 - id: series_observations
   ref: odd.fred.latest.series_observations
@@ -41,7 +45,7 @@ tables:
   - realtime vintage dates if revision history matters
   warnings:
   - Requires a user FRED API key via SET odd_fred_api_key or FRED_API_KEY.
-  - The current facade is a GDP smoke sample until ODD supports parameterized table arguments.
+  - This facade is a fixed GDP smoke sample kept for the validation pair; use odd.fred.latest.series for any other series.
   - FRED aggregates many original sources; preserve series-level source attribution in downstream use.
   validations:
   - id: odd.fred.latest.series_observations
@@ -66,6 +70,51 @@ tables:
         FROM odd.fred.latest.series_observations
       )
       WHERE value <> '.'
+      ORDER BY date
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - date
+    limit: 5
+- id: series
+  ref: odd.fred.latest.series
+  description: Any FRED series (UNRATE, PAYEMS, CPIAUCSL, GDP, FEDFUNDS, ...) selected by the WHERE clause. One row is one observation of one series. The scan turns the constant `series_id` and `date` filters into one FRED observations request per series at query time; without a series_id filter it refuses to run.
+  columns_hint:
+    series_id: FRED series identifier such as UNRATE, PAYEMS, CPIAUCSL, GDP, FEDFUNDS, DGS10.
+    date: Observation date (DATE).
+    value: Observation value cast to DOUBLE; FRED's '.' missing marker becomes NULL.
+    realtime_start: Start of the real-time period for this vintage of the observation.
+    realtime_end: End of the real-time period for this vintage of the observation.
+  ask_for:
+  - FRED series id(s); the facade needs `WHERE series_id = '...'` or `series_id IN (...)` with at most 10 ids
+  - observation date range; without one FRED returns the full history of the series
+  - whether vintage (realtime) dates matter; this facade returns the current vintage only
+  warnings:
+  - Requires a user FRED API key via SET odd_fred_api_key or FRED_API_KEY; odd.tables lists the table with auth_status = 'missing_key' until one is set.
+  - Parameterized facade. Only AND-combined constant filters on series_id (=, IN) and date (=, <, <=, >, >=, BETWEEN) are pushed into the request as observation_start/observation_end; other predicates are applied by DuckDB after the fetch. OR conditions or joins on series_id are not pushed down and the query fails with a message asking for a series_id IN (...) list.
+  - One HTTPS GET per series id (at most 10 per query); FRED allows 120 requests per minute per key.
+  - FRED aggregates many original sources; preserve series-level source attribution in downstream use.
+  validations:
+  - id: odd.fred.latest.series
+    description: Compare the 2024 civilian unemployment rate (UNRATE) through the direct FRED JSON reader and the parameterized ODD facade.
+    release: latest
+    direct_sql: |
+      LOAD httpfs;
+      SET odd_fred_api_key = '<your FRED API key>';
+      SELECT 'UNRATE' AS series_id,
+             CAST(date AS DATE) AS date,
+             TRY_CAST(value AS DOUBLE) AS value
+      FROM (
+        SELECT unnest(observations, recursive := true)
+        FROM read_json('https://api.stlouisfed.org/fred/series/observations?series_id=UNRATE&file_type=json&observation_start=2024-01-01&observation_end=2024-12-31&api_key=' || current_setting('odd_fred_api_key'))
+      )
+      ORDER BY date
+      LIMIT 5;
+    odd_sql: |
+      SET odd_fred_api_key = '<your FRED API key>';
+      SELECT series_id, date, value
+      FROM odd.fred.latest.series
+      WHERE series_id = 'UNRATE' AND date BETWEEN DATE '2024-01-01' AND DATE '2024-12-31'
       ORDER BY date
       LIMIT 5;
     compare: exact

@@ -34,7 +34,15 @@
 #include "duckdb/parser/tableref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/expression/bound_between_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
@@ -1575,6 +1583,10 @@ struct PxWebV1PostGlobalState : public GlobalTableFunctionState {
 	}
 };
 
+//! Accept any https PxWeb API v1 table URL. The table id is not required to
+//! carry a `.px` suffix: PSA OpenSTAT uses `0022L4DXVD4.px`, Statistics
+//! Estonia's `stat` database uses `RV021.PX`, and its `statsql` database
+//! exposes bare ids (`statsql/VKK12`) and answers 400 to the `.px` form.
 static void ValidatePxWebV1PostUrl(const string &url) {
 	auto lower = StringUtil::Lower(Stripped(url));
 	if (!StringUtil::StartsWith(lower, "https://")) {
@@ -1583,9 +1595,6 @@ static void ValidatePxWebV1PostUrl(const string &url) {
 	if (!StringUtil::Contains(lower, "/api/v1/")) {
 		throw InvalidInputException(
 		    "open_data_duck: open_data_pxweb_v1_post() table URL must contain /api/v1/ (PxWeb API v1)");
-	}
-	if (!StringUtil::EndsWith(lower, ".px")) {
-		throw InvalidInputException("open_data_duck: open_data_pxweb_v1_post() table URL must end with .px");
 	}
 }
 
@@ -1770,6 +1779,679 @@ static void PxWebV1PostScan(ClientContext &context, TableFunctionInput &data_p, 
 		}
 		count++;
 	}
+}
+
+//===--------------------------------------------------------------------===//
+// Parameterized series facades: BLS Public Data API v2 and FRED
+//===--------------------------------------------------------------------===//
+// Smoke-sample facades pin one series and one year, so they cannot answer live
+// economic news. These scans take their parameters from the WHERE clause
+// instead: the optimizer hands the filters over `series_id` and the time
+// column to the scan (pushdown_complex_filter), the scan turns them into one
+// bounded API request at init time, and the filters stay in the plan so DuckDB
+// still applies them to the rows that come back. Without a series_id filter
+// the scan refuses to run: nothing here fetches "everything".
+
+struct SeriesScanRequest {
+	//! Distinct series ids from `series_id = '...'` / `series_id IN (...)`, in query order.
+	vector<string> series_ids;
+	bool has_series_filter = false;
+	//! Inclusive bounds on the time column (INTEGER year for BLS, DATE for FRED). NULL = unbounded.
+	Value lower;
+	Value upper;
+};
+
+struct SeriesScanBindData : public TableFunctionData {
+	string url;
+	SeriesScanRequest request;
+
+	unique_ptr<FunctionData> Copy() const override {
+		return make_uniq<SeriesScanBindData>(*this);
+	}
+	bool Equals(const FunctionData &other) const override {
+		return false;
+	}
+};
+
+struct SeriesScanGlobalState : public GlobalTableFunctionState {
+	vector<vector<Value>> rows;
+	idx_t offset = 0;
+
+	idx_t MaxThreads() const override {
+		return 1;
+	}
+};
+
+static void SeriesScanRows(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &state = data_p.global_state->Cast<SeriesScanGlobalState>();
+	idx_t count = 0;
+	while (state.offset < state.rows.size() && count < STANDARD_VECTOR_SIZE) {
+		auto &row = state.rows[state.offset++];
+		for (idx_t col = 0; col < row.size(); col++) {
+			output.data[col].Append(row[col]);
+		}
+		count++;
+	}
+}
+
+//! Scan-local column position a filter column reference points at, if it is one of ours.
+static optional_idx SeriesScanFilterColumn(const LogicalGet &get, const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return optional_idx();
+	}
+	auto &colref = expr.Cast<BoundColumnRefExpression>();
+	auto &binding = colref.Binding();
+	if (colref.Depth() != 0 || binding.table_index != get.table_index || !binding.column_index.IsValid()) {
+		return optional_idx();
+	}
+	auto &column_ids = get.GetColumnIds();
+	auto index = binding.column_index.GetIndex();
+	if (index >= column_ids.size() || column_ids[index].IsVirtualColumn()) {
+		return optional_idx();
+	}
+	return optional_idx(column_ids[index].GetPrimaryIndex());
+}
+
+static bool SeriesScanFoldConstant(ClientContext &context, const Expression &expr, Value &result) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		result = expr.Cast<BoundConstantExpression>().GetValue();
+		return !result.IsNull();
+	}
+	if (!expr.IsFoldable() || expr.HasParameter()) {
+		return false;
+	}
+	return ExpressionExecutor::TryEvaluateScalar(context, expr, result) && !result.IsNull();
+}
+
+static void SeriesScanAddSeries(SeriesScanRequest &request, const Value &constant) {
+	request.has_series_filter = true;
+	auto series_id = Stripped(constant.ToString());
+	if (series_id.empty()) {
+		return;
+	}
+	for (auto &existing : request.series_ids) {
+		if (existing == series_id) {
+			return;
+		}
+	}
+	request.series_ids.push_back(series_id);
+}
+
+//! Shift an exclusive bound to the inclusive one the APIs take: years by one, dates by one day.
+static bool SeriesScanInclusiveBound(const Value &bound, const LogicalType &time_type, bool is_lower, Value &result) {
+	auto cast = bound.DefaultTryCastAs(time_type);
+	if (!cast || cast->IsNull()) {
+		return false;
+	}
+	if (time_type.id() == LogicalTypeId::INTEGER) {
+		auto year = cast->GetValue<int32_t>();
+		result = Value::INTEGER(is_lower ? year + 1 : year - 1);
+		return true;
+	}
+	auto date = cast->GetValue<date_t>();
+	result = Value::DATE(date_t(date.days + (is_lower ? 1 : -1)));
+	return true;
+}
+
+static void SeriesScanAddBound(SeriesScanRequest &request, const LogicalType &time_type, ExpressionType comparison,
+                               const Value &constant) {
+	Value bound;
+	switch (comparison) {
+	case ExpressionType::COMPARE_EQUAL: {
+		auto cast = constant.DefaultTryCastAs(time_type);
+		if (!cast || cast->IsNull()) {
+			return;
+		}
+		SeriesScanAddBound(request, time_type, ExpressionType::COMPARE_GREATERTHANOREQUALTO, *cast);
+		SeriesScanAddBound(request, time_type, ExpressionType::COMPARE_LESSTHANOREQUALTO, *cast);
+		return;
+	}
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO: {
+		auto cast = constant.DefaultTryCastAs(time_type);
+		if (!cast || cast->IsNull()) {
+			return;
+		}
+		bound = *cast;
+		break;
+	}
+	case ExpressionType::COMPARE_GREATERTHAN:
+	case ExpressionType::COMPARE_LESSTHAN:
+		if (!SeriesScanInclusiveBound(constant, time_type, comparison == ExpressionType::COMPARE_GREATERTHAN, bound)) {
+			return;
+		}
+		break;
+	default:
+		return;
+	}
+	const bool is_lower = comparison == ExpressionType::COMPARE_GREATERTHANOREQUALTO ||
+	                      comparison == ExpressionType::COMPARE_GREATERTHAN;
+	auto &target = is_lower ? request.lower : request.upper;
+	if (target.IsNull() || (is_lower ? bound > target : bound < target)) {
+		target = bound;
+	}
+}
+
+//! Walk one pushed-down filter. Recognizes AND trees of `series_id = c`, `series_id IN (c, ...)`,
+//! and constant comparisons / BETWEEN on the time column. Anything else is left for DuckDB.
+static void SeriesScanCollectFilter(ClientContext &context, const LogicalGet &get, const Expression &expr,
+                                    const LogicalType &time_type, SeriesScanRequest &request) {
+	constexpr idx_t SERIES_COLUMN = 0;
+	constexpr idx_t TIME_COLUMN = 1;
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
+	    expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+			SeriesScanCollectFilter(context, get, *child, time_type, request);
+		}
+		return;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
+	    expr.GetExpressionType() == ExpressionType::COMPARE_IN) {
+		auto &children = expr.Cast<BoundOperatorExpression>().GetChildren();
+		if (children.empty()) {
+			return;
+		}
+		auto column = SeriesScanFilterColumn(get, *children[0]);
+		if (!column.IsValid() || column.GetIndex() != SERIES_COLUMN) {
+			return;
+		}
+		vector<Value> constants;
+		for (idx_t i = 1; i < children.size(); i++) {
+			Value constant;
+			if (!SeriesScanFoldConstant(context, *children[i], constant)) {
+				return;
+			}
+			constants.push_back(std::move(constant));
+		}
+		for (auto &constant : constants) {
+			SeriesScanAddSeries(request, constant);
+		}
+		return;
+	}
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	if (expr.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
+		if (!BoundBetweenExpression::HasValidBindData(function)) {
+			return;
+		}
+		auto column = SeriesScanFilterColumn(get, BoundBetweenExpression::Input(function));
+		if (!column.IsValid() || column.GetIndex() != TIME_COLUMN) {
+			return;
+		}
+		Value lower;
+		Value upper;
+		if (SeriesScanFoldConstant(context, BoundBetweenExpression::LowerBound(function), lower)) {
+			SeriesScanAddBound(request, time_type, BoundBetweenExpression::LowerComparisonType(function), lower);
+		}
+		if (SeriesScanFoldConstant(context, BoundBetweenExpression::UpperBound(function), upper)) {
+			SeriesScanAddBound(request, time_type, BoundBetweenExpression::UpperComparisonType(function), upper);
+		}
+		return;
+	}
+	if (!BoundComparisonExpression::IsComparison(expr)) {
+		return;
+	}
+	auto comparison = expr.GetExpressionType();
+	auto &left = BoundComparisonExpression::Left(function);
+	auto &right = BoundComparisonExpression::Right(function);
+	auto column = SeriesScanFilterColumn(get, left);
+	Value constant;
+	if (column.IsValid()) {
+		if (!SeriesScanFoldConstant(context, right, constant)) {
+			return;
+		}
+	} else {
+		column = SeriesScanFilterColumn(get, right);
+		if (!column.IsValid() || !SeriesScanFoldConstant(context, left, constant)) {
+			return;
+		}
+		comparison = FlipComparisonExpression(comparison);
+	}
+	if (column.GetIndex() == SERIES_COLUMN) {
+		if (comparison == ExpressionType::COMPARE_EQUAL) {
+			SeriesScanAddSeries(request, constant);
+		}
+		return;
+	}
+	if (column.GetIndex() == TIME_COLUMN) {
+		SeriesScanAddBound(request, time_type, comparison, constant);
+	}
+}
+
+template <LogicalTypeId TIME_TYPE>
+static void SeriesScanPushdownComplexFilter(ClientContext &context, LogicalGet &get, FunctionData *bind_data_p,
+                                            vector<unique_ptr<Expression>> &filters) {
+	if (!bind_data_p) {
+		return;
+	}
+	auto &bind_data = bind_data_p->Cast<SeriesScanBindData>();
+	const LogicalType time_type(TIME_TYPE);
+	for (auto &filter : filters) {
+		SeriesScanCollectFilter(context, get, *filter, time_type, bind_data.request);
+	}
+}
+
+static bool IsSafeSeriesId(const string &series_id) {
+	if (series_id.empty() || series_id.size() > 64) {
+		return false;
+	}
+	for (auto c : series_id) {
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+		      c == '.')) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void RequireSeriesFilter(const SeriesScanBindData &bind_data, const string &facade, const string &example) {
+	if (!bind_data.request.has_series_filter) {
+		throw InvalidInputException("open_data_duck: %s is parameterized by the WHERE clause and needs a constant "
+		                            "series_id filter, e.g. %s. Joins and OR conditions on series_id are not pushed "
+		                            "down; use series_id IN (...) instead.",
+		                            facade, example);
+	}
+	if (bind_data.request.series_ids.empty()) {
+		throw InvalidInputException("open_data_duck: %s series_id filter resolved to no series ids", facade);
+	}
+	for (auto &series_id : bind_data.request.series_ids) {
+		if (!IsSafeSeriesId(series_id)) {
+			throw InvalidInputException("open_data_duck: %s rejected series id '%s'; expected letters, digits, '_', "
+			                            "'-' or '.' only",
+			                            facade, series_id);
+		}
+	}
+}
+
+//! Strip `name=value` from a URL query string; returns the removed value ("" when absent).
+static string TakeQueryParameter(string &url, const string &name) {
+	auto question = url.find('?');
+	if (question == string::npos) {
+		return string();
+	}
+	auto query = url.substr(question + 1);
+	auto parts = StringUtil::Split(query, '&');
+	string value;
+	vector<string> kept;
+	for (auto &part : parts) {
+		if (part.empty()) {
+			continue;
+		}
+		if (StringUtil::StartsWith(part, name + "=")) {
+			value = part.substr(name.size() + 1);
+			continue;
+		}
+		if (part == name) {
+			continue;
+		}
+		kept.push_back(part);
+	}
+	url = url.substr(0, question);
+	if (!kept.empty()) {
+		url += "?" + StringUtil::Join(kept, "&");
+	}
+	return value;
+}
+
+//! An unresolved auth placeholder such as `{api_key}` means no key is configured.
+static bool IsUnresolvedAuthValue(const string &value) {
+	auto stripped = Stripped(value);
+	return stripped.empty() || (StringUtil::StartsWith(stripped, "{") && StringUtil::EndsWith(stripped, "}")) ||
+	       stripped == "<secret>";
+}
+
+static string HttpGetJsonBody(ClientContext &context, const string &url, const string &label) {
+	auto &transport_manager = DBConfig::GetConfig(context).GetHTTPTransportManager();
+	auto session = transport_manager.CreateSession(context, url);
+	HTTPHeaders headers;
+	headers.Insert("Accept", "application/json");
+	headers.Insert("User-Agent", OpenDataDuckUserAgent());
+	GetRequestInfo request(url, headers, session.Parameters(), nullptr, nullptr);
+	auto response = session.Request(request);
+	if (!response || !response->Success()) {
+		string error = response ? response->GetError() : string("no response");
+		if (response && !response->body.empty()) {
+			JSONParseError parse_error;
+			auto document = JSONDocument::TryParse(response->body.c_str(), response->body.size(), parse_error);
+			if (document) {
+				auto message = JsonString(document->GetRoot(), "error_message");
+				if (!message.empty()) {
+					error += ": " + message;
+				}
+			}
+		}
+		throw IOException("open_data_duck: %s request failed: %s", label, error);
+	}
+	return response->body;
+}
+
+//! POST a JSON document. DuckDB core ships a GET-only HTTP client; httpfs installs
+//! the transport that implements POST, so try the autoloader before giving up.
+static string SeriesHttpPostJson(ClientContext &context, const string &url, const string &body, const string &label) {
+	auto &db = DatabaseInstance::GetDatabase(context);
+	if (!db.ExtensionIsLoaded("httpfs")) {
+		ExtensionHelper::TryAutoLoadExtension(context, "httpfs");
+	}
+	const string needs_httpfs = "open_data_duck: " + label +
+	                            " needs the httpfs extension to send POST requests. Run INSTALL httpfs; LOAD httpfs; "
+	                            "and retry.";
+	if (!db.ExtensionIsLoaded("httpfs")) {
+		throw InvalidInputException(needs_httpfs);
+	}
+	auto &transport_manager = DBConfig::GetConfig(context).GetHTTPTransportManager();
+	auto session = transport_manager.CreateSession(context, url);
+	HTTPHeaders headers;
+	headers.Insert("Content-Type", "application/json");
+	headers.Insert("Accept", "application/json");
+	headers.Insert("User-Agent", OpenDataDuckUserAgent());
+	PostRequestInfo request(url, headers, session.Parameters(), const_data_ptr_cast(body.data()), body.size());
+	unique_ptr<HTTPResponse> response;
+	try {
+		response = session.Request(request);
+	} catch (NotImplementedException &) {
+		throw InvalidInputException(needs_httpfs);
+	}
+	if (!response || !response->Success()) {
+		const auto error = response ? response->GetError() : string("no response");
+		throw IOException("open_data_duck: %s request failed: %s", label, error);
+	}
+	if (!request.buffer_out.empty()) {
+		return request.buffer_out;
+	}
+	return response->body;
+}
+
+static int32_t CurrentYear() {
+	return Date::ExtractYear(Timestamp::GetDate(Timestamp::GetCurrentTimestamp()));
+}
+
+//===--------------------------------------------------------------------===//
+// BLS: open_data_bls_series(url) — POST https://api.bls.gov/publicAPI/v2/timeseries/data/
+//===--------------------------------------------------------------------===//
+
+static constexpr const char *BLS_SERIES_FACADE = "odd.bls.latest.series";
+static constexpr const char *BLS_API_PREFIX = "https://api.bls.gov/publicAPI/v2/timeseries/data/";
+
+static unique_ptr<FunctionData> BlsSeriesBind(ClientContext &context, TableFunctionBindInput &input,
+                                              vector<LogicalType> &return_types, vector<Identifier> &names) {
+	if (input.inputs.empty() || input.inputs[0].IsNull()) {
+		throw BinderException("open_data_bls_series(url) requires a non-NULL URL");
+	}
+	auto result = make_uniq<SeriesScanBindData>();
+	result->url = Stripped(StringValue::Get(input.inputs[0]));
+	if (!StringUtil::StartsWith(StringUtil::Lower(result->url), StringUtil::Lower(BLS_API_PREFIX))) {
+		throw InvalidInputException("open_data_duck: open_data_bls_series() only accepts the BLS Public Data API v2 "
+		                            "timeseries URL %s",
+		                            BLS_API_PREFIX);
+	}
+	names.emplace_back("series_id");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("year");
+	return_types.emplace_back(LogicalType::INTEGER);
+	names.emplace_back("period");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("period_name");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("value");
+	return_types.emplace_back(LogicalType::DOUBLE);
+	names.emplace_back("footnotes");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("latest");
+	return_types.emplace_back(LogicalType::BOOLEAN);
+	return std::move(result);
+}
+
+static Value SeriesNumericValue(const string &raw) {
+	auto text = Stripped(raw);
+	if (text.empty() || text == "." || text == "-") {
+		return Value(LogicalType::DOUBLE);
+	}
+	char *end = nullptr;
+	errno = 0;
+	double parsed = std::strtod(text.c_str(), &end);
+	if (errno != 0 || end == text.c_str() || *end != '\0' || !std::isfinite(parsed)) {
+		return Value(LogicalType::DOUBLE);
+	}
+	return Value::DOUBLE(parsed);
+}
+
+static string BlsRequestBody(const SeriesScanRequest &request, const string &registration_key) {
+	// Unregistered: 25 series x 10 years per query, 25 queries/day. Registered: 50 x 20, 500/day.
+	const bool keyed = !registration_key.empty();
+	const idx_t max_series = keyed ? 50 : 25;
+	const int32_t max_years = keyed ? 20 : 10;
+	if (request.series_ids.size() > max_series) {
+		throw InvalidInputException("open_data_duck: %s accepts at most %d series ids per query (%s); split the "
+		                            "series_id IN (...) list",
+		                            BLS_SERIES_FACADE, max_series,
+		                            keyed ? "registered BLS API key" : "no BLS API key; SET odd_bls_api_key raises it to 50");
+	}
+	int32_t end_year = request.upper.IsNull() ? CurrentYear() : request.upper.GetValue<int32_t>();
+	int32_t start_year = request.lower.IsNull() ? end_year - (max_years - 1) : request.lower.GetValue<int32_t>();
+	if (start_year > end_year) {
+		throw InvalidInputException("open_data_duck: %s year filter is empty (start %d > end %d)", BLS_SERIES_FACADE,
+		                            start_year, end_year);
+	}
+	if (end_year - start_year + 1 > max_years) {
+		throw InvalidInputException("open_data_duck: %s spans %d years but the BLS API returns at most %d per query "
+		                            "(%s); narrow the year filter",
+		                            BLS_SERIES_FACADE, end_year - start_year + 1, max_years,
+		                            keyed ? "registered BLS API key" : "no BLS API key; SET odd_bls_api_key raises it to 20");
+	}
+	JSONWriter writer;
+	auto root = writer.CreateObject();
+	auto series = writer.CreateArray();
+	for (auto &series_id : request.series_ids) {
+		series.AppendString(series_id);
+	}
+	root.Add("seriesid", series);
+	root.AddString("startyear", std::to_string(start_year));
+	root.AddString("endyear", std::to_string(end_year));
+	if (keyed) {
+		root.AddString("registrationkey", registration_key);
+	}
+	writer.SetRoot(root);
+	return writer.ToString();
+}
+
+static vector<vector<Value>> ParseBlsSeriesResponse(const string &body, const string &registration_key) {
+	JSONParseError error;
+	auto document = JSONDocument::TryParse(body.c_str(), body.size(), error);
+	if (!document) {
+		throw InvalidInputException("open_data_duck: BLS API response is not valid JSON (%s). The BLS website answers "
+		                            "'busy' HTML when it throttles; retry later.",
+		                            error.message);
+	}
+	auto root = document->GetRoot();
+	auto status = JsonString(root, "status");
+	auto messages = JsonStringArray(root, "message");
+	if (status != "REQUEST_SUCCEEDED") {
+		// BLS echoes an invalid registration key back in its message text.
+		auto joined = StringUtil::Join(messages, "; ");
+		if (!registration_key.empty()) {
+			joined = StringUtil::Replace(joined, registration_key, "<odd_bls_api_key>");
+		}
+		throw InvalidInputException("open_data_duck: BLS API returned status '%s': %s", status, joined);
+	}
+	for (auto &message : messages) {
+		if (StringUtil::Contains(message, "Invalid Series")) {
+			throw InvalidInputException("open_data_duck: BLS API: %s", message);
+		}
+	}
+	auto series_list = root.GetMember("Results").GetMember("series");
+	if (!series_list.IsValid() || !series_list.IsArray()) {
+		throw InvalidInputException("open_data_duck: BLS API response has no Results.series array");
+	}
+	vector<vector<Value>> rows;
+	series_list.IterateArray([&](JSONValue series) {
+		if (!series.IsObject()) {
+			return;
+		}
+		auto series_id = JsonString(series, "seriesID");
+		auto data = series.GetMember("data");
+		if (!data.IsValid() || !data.IsArray()) {
+			return;
+		}
+		data.IterateArray([&](JSONValue observation) {
+			if (!observation.IsObject()) {
+				return;
+			}
+			vector<Value> row;
+			row.push_back(Value(series_id));
+			auto year = Value(JsonString(observation, "year")).DefaultTryCastAs(LogicalType::INTEGER);
+			row.push_back(year ? *year : Value(LogicalType::INTEGER));
+			row.push_back(Value(JsonString(observation, "period")));
+			row.push_back(Value(JsonString(observation, "periodName")));
+			row.push_back(SeriesNumericValue(JsonString(observation, "value")));
+			vector<string> footnotes;
+			auto footnote_list = observation.GetMember("footnotes");
+			if (footnote_list.IsValid() && footnote_list.IsArray()) {
+				footnote_list.IterateArray([&](JSONValue footnote) {
+					if (!footnote.IsObject()) {
+						return;
+					}
+					auto text = JsonString(footnote, "text");
+					if (!text.empty()) {
+						footnotes.push_back(text);
+					}
+				});
+			}
+			row.push_back(footnotes.empty() ? Value(LogicalType::VARCHAR) : Value(StringUtil::Join(footnotes, "; ")));
+			row.push_back(Value::BOOLEAN(JsonString(observation, "latest") == "true"));
+			rows.push_back(std::move(row));
+		});
+	});
+	// Newest-first from the API; emit oldest-first per series.
+	std::sort(rows.begin(), rows.end(), [](const vector<Value> &left, const vector<Value> &right) {
+		if (left[0] != right[0]) {
+			return left[0] < right[0];
+		}
+		if (left[1] != right[1]) {
+			return left[1] < right[1];
+		}
+		return left[2] < right[2];
+	});
+	return rows;
+}
+
+static unique_ptr<GlobalTableFunctionState> BlsSeriesInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto &bind_data = input.bind_data->Cast<SeriesScanBindData>();
+	RequireSeriesFilter(bind_data, BLS_SERIES_FACADE,
+	                    "WHERE series_id IN ('CES0000000001', 'LNS14000000') AND year >= 2025");
+	auto url = bind_data.url;
+	auto registration_key = TakeQueryParameter(url, "registrationkey");
+	if (IsUnresolvedAuthValue(registration_key)) {
+		registration_key.clear();
+	}
+	auto body = BlsRequestBody(bind_data.request, registration_key);
+	auto state = make_uniq<SeriesScanGlobalState>();
+	state->rows =
+	    ParseBlsSeriesResponse(SeriesHttpPostJson(context, url, body, "BLS Public Data API"), registration_key);
+	return std::move(state);
+}
+
+//===--------------------------------------------------------------------===//
+// FRED: open_data_fred_series(url) — GET https://api.stlouisfed.org/fred/series/observations
+//===--------------------------------------------------------------------===//
+
+static constexpr const char *FRED_SERIES_FACADE = "odd.fred.latest.series";
+static constexpr const char *FRED_API_PREFIX = "https://api.stlouisfed.org/fred/series/observations";
+static constexpr idx_t FRED_MAX_SERIES_PER_QUERY = 10;
+
+static unique_ptr<FunctionData> FredSeriesBind(ClientContext &context, TableFunctionBindInput &input,
+                                               vector<LogicalType> &return_types, vector<Identifier> &names) {
+	if (input.inputs.empty() || input.inputs[0].IsNull()) {
+		throw BinderException("open_data_fred_series(url) requires a non-NULL URL");
+	}
+	auto result = make_uniq<SeriesScanBindData>();
+	result->url = Stripped(StringValue::Get(input.inputs[0]));
+	if (!StringUtil::StartsWith(StringUtil::Lower(result->url), StringUtil::Lower(FRED_API_PREFIX))) {
+		throw InvalidInputException("open_data_duck: open_data_fred_series() only accepts the FRED series observations "
+		                            "URL %s",
+		                            FRED_API_PREFIX);
+	}
+	names.emplace_back("series_id");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("date");
+	return_types.emplace_back(LogicalType::DATE);
+	names.emplace_back("value");
+	return_types.emplace_back(LogicalType::DOUBLE);
+	names.emplace_back("realtime_start");
+	return_types.emplace_back(LogicalType::DATE);
+	names.emplace_back("realtime_end");
+	return_types.emplace_back(LogicalType::DATE);
+	return std::move(result);
+}
+
+static Value FredDateValue(const string &raw) {
+	auto cast = Value(raw).DefaultTryCastAs(LogicalType::DATE);
+	return cast ? *cast : Value(LogicalType::DATE);
+}
+
+static void ParseFredObservations(const string &body, const string &series_id, vector<vector<Value>> &rows) {
+	JSONParseError error;
+	auto document = JSONDocument::TryParse(body.c_str(), body.size(), error);
+	if (!document) {
+		throw InvalidInputException("open_data_duck: FRED API response for '%s' is not valid JSON: %s", series_id,
+		                            error.message);
+	}
+	auto root = document->GetRoot();
+	auto error_message = JsonString(root, "error_message");
+	if (!error_message.empty()) {
+		throw InvalidInputException("open_data_duck: FRED API error for series '%s': %s", series_id, error_message);
+	}
+	auto observations = root.GetMember("observations");
+	if (!observations.IsValid() || !observations.IsArray()) {
+		throw InvalidInputException("open_data_duck: FRED API response for '%s' has no observations array", series_id);
+	}
+	observations.IterateArray([&](JSONValue observation) {
+		if (!observation.IsObject()) {
+			return;
+		}
+		vector<Value> row;
+		row.push_back(Value(series_id));
+		row.push_back(FredDateValue(JsonString(observation, "date")));
+		row.push_back(SeriesNumericValue(JsonString(observation, "value")));
+		row.push_back(FredDateValue(JsonString(observation, "realtime_start")));
+		row.push_back(FredDateValue(JsonString(observation, "realtime_end")));
+		rows.push_back(std::move(row));
+	});
+}
+
+static unique_ptr<GlobalTableFunctionState> FredSeriesInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto &bind_data = input.bind_data->Cast<SeriesScanBindData>();
+	RequireSeriesFilter(bind_data, FRED_SERIES_FACADE, "WHERE series_id = 'UNRATE' AND date >= '2025-01-01'");
+	if (bind_data.request.series_ids.size() > FRED_MAX_SERIES_PER_QUERY) {
+		throw InvalidInputException("open_data_duck: %s fetches one FRED request per series and accepts at most %d "
+		                            "series ids per query",
+		                            FRED_SERIES_FACADE, FRED_MAX_SERIES_PER_QUERY);
+	}
+	auto url_template = bind_data.url;
+	if (IsUnresolvedAuthValue(TakeQueryParameter(url_template, "api_key"))) {
+		throw InvalidInputException("open_data_duck: %s requires a FRED API key. Run SET odd_fred_api_key = "
+		                            "'<secret>'; or set environment variable FRED_API_KEY.",
+		                            FRED_SERIES_FACADE);
+	}
+	// Keep the key in the URL; only the parameters this scan owns are replaced.
+	url_template = bind_data.url;
+	TakeQueryParameter(url_template, "series_id");
+	TakeQueryParameter(url_template, "observation_start");
+	TakeQueryParameter(url_template, "observation_end");
+	auto state = make_uniq<SeriesScanGlobalState>();
+	for (auto &series_id : bind_data.request.series_ids) {
+		string url = url_template + (url_template.find('?') == string::npos ? "?" : "&") + "series_id=" + series_id;
+		if (!bind_data.request.lower.IsNull()) {
+			url += "&observation_start=" + Date::ToString(bind_data.request.lower.GetValue<date_t>());
+		}
+		if (!bind_data.request.upper.IsNull()) {
+			url += "&observation_end=" + Date::ToString(bind_data.request.upper.GetValue<date_t>());
+		}
+		ParseFredObservations(HttpGetJsonBody(context, url, "FRED API series '" + series_id + "'"), series_id,
+		                      state->rows);
+	}
+	return std::move(state);
 }
 
 static unique_ptr<TableFunctionRef> TableFunctionReplacement(const string &function_name, const string &alias) {
@@ -2271,6 +2953,20 @@ static void LoadInternal(ExtensionLoader &loader) {
 	TableFunction pxweb_v1_post("open_data_pxweb_v1_post", {LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                            PxWebV1PostScan, PxWebV1PostBind, PxWebV1PostInit);
 	loader.RegisterFunction(pxweb_v1_post);
+
+	// WHERE-clause parameterized series scans (issue #1044). The optimizer hands
+	// series_id / time filters to pushdown_complex_filter; init turns them into
+	// one bounded API request. filter_pushdown stays false so DuckDB re-applies
+	// every filter to the returned rows.
+	TableFunction bls_series("open_data_bls_series", {LogicalType::VARCHAR}, SeriesScanRows, BlsSeriesBind,
+	                         BlsSeriesInit);
+	bls_series.pushdown_complex_filter = SeriesScanPushdownComplexFilter<LogicalTypeId::INTEGER>;
+	loader.RegisterFunction(bls_series);
+
+	TableFunction fred_series("open_data_fred_series", {LogicalType::VARCHAR}, SeriesScanRows, FredSeriesBind,
+	                          FredSeriesInit);
+	fred_series.pushdown_complex_filter = SeriesScanPushdownComplexFilter<LogicalTypeId::DATE>;
+	loader.RegisterFunction(fred_series);
 
 	StorageExtension::Register(DBConfig::GetConfig(loader.GetDatabaseInstance()), "open_data_duck",
 	                           make_shared_ptr<OpenDataDuckStorageExtension>());

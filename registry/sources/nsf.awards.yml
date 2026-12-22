@@ -1,0 +1,119 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: nsf.awards
+name: "U.S. National Science Foundation Award Search API — NSF grants and cooperative agreements with awardee, state, PI, directorate/division/program, obligated and estimated amounts, award/start/expiry dates and abstracts; keyless JSON GET API (25 awards per page, 3,000 results per query), U.S. Government work (public domain)"
+status: candidate
+source_type: other
+authority: "U.S. National Science Foundation (NSF) — Award Search Web API (api.nsf.gov, documented at resources.research.gov), the agency's official public system of record for NSF award information"
+license_url: https://www.nsf.gov/policies/digital
+attribution: "Courtesy: U.S. National Science Foundation, Award Search Web API (api.nsf.gov). NSF award records are U.S. Government works not subject to copyright; cite the query date because amendments change obligated amounts. Changes: ODD renames camelCase fields to snake_case, casts amounts to BIGINT and MM/DD/YYYY dates to DATE."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: awards
+  ref: odd.nsf.latest.awards
+  rows_estimate: 23
+  rows_as_of: '2026-12-22'
+  rows_basis: sample
+  description: "NSF awards (grants, cooperative agreements, fellowships) from the Award Search Web API, flattened from the response.award[] envelope. One row is one NSF award at its latest amendment: award id, title, awardee institution and state, performance state, PI name, directorate / division / funding program, obligated and estimated total amounts, award / start / expiry dates and the public abstract. The facade is a fixed bounded sample: awards to Alaska (AK) awardees with an award date in calendar 2025 (23 awards, one 25-row page on 2026-12-22). The full corpus is 8,571 awards dated 2025 and about 3,000 AK awards all-time; other slices need a direct read with your own filters."
+  columns_hint:
+    id: "NSF award number as 7-digit VARCHAR ('2421881'); the key for https://www.nsf.gov/awardsearch/show-award?AWD_ID=<id>."
+    title: Award title as published by NSF.
+    agency: "Awarding agency, 'NSF' for every row (the API also carries a few agency-partner awards)."
+    trans_type: "Award instrument: 'Standard Grant', 'Continuing Grant', 'Cooperative Agreement', 'Fellowship Award', 'Contract', 'Interagency Agreement'."
+    awardee_name: "Awardee institution legal name as registered with NSF ('University of Alaska Fairbanks Campus', 'SITKANA INC')."
+    awardee_city: Awardee institution city.
+    awardee_state_code: "Awardee institution state as 2-letter USPS code ('AK'); the API filter awardeeStateCode."
+    perf_state_code: "Primary place-of-performance state as 2-letter code; may differ from awardee_state_code and may be NULL."
+    uei_number: "Awardee SAM.gov Unique Entity Identifier (12-character VARCHAR) for joins with USAspending and SAM."
+    pi_first_name: Principal investigator first name.
+    pi_last_name: Principal investigator last name.
+    directorate: "NSF directorate abbreviation (dirAbbr): 'BIO', 'CSE', 'EDU', 'ENG', 'GEO', 'MPS', 'SBE', 'TIP', 'OD' (Office of the Director, includes OPP polar programs), 'RICC'."
+    division: "NSF division abbreviation (divAbbr): 'OPP', 'EAR', 'PHY', 'IUSE'-style codes vary by directorate; see the funding program name for meaning."
+    fund_program_name: "Funding program name(s); several programs are comma-joined in one string ('CHIRRP: Hzrds & Resilient Plnt, EAR-Earth Sciences Research')."
+    cfda_number: "Assistance Listing (formerly CFDA) number, '47.050'-style; comma-joined when an award is funded under several listings."
+    funds_obligated_amt: "Total funds obligated to date in USD (BIGINT), TRY_CAST from the API's text amount; changes with every amendment."
+    estimated_total_amt: "Estimated total award amount in USD (BIGINT), TRY_CAST from text; equals funds_obligated_amt for fully obligated standard grants, higher for continuing grants and cooperative agreements."
+    award_date: "Award date (latest amendment date) as DATE, parsed from the API's MM/DD/YYYY 'date' field; the API filters dateStart/dateEnd apply to this field."
+    start_date: Award period start as DATE (parsed from MM/DD/YYYY startDate).
+    exp_date: Award period expiry as DATE (parsed from MM/DD/YYYY expDate).
+    abstract_text: Public project abstract (typically 1,000-4,000 characters); NULL for some fellowships and older awards.
+  ask_for:
+  - awardee state (2-letter code) or awardee institution name
+  - award date range (MM/DD/YYYY dateStart / dateEnd), or start / expiry date range
+  - keyword, PI name, directorate / division or funding program to narrow a direct read
+  - which fields to request with printFields, and whether abstracts are needed
+  warnings:
+  - "The facade is a fixed bounded sample (Alaska awardees, award date in calendar 2025; 23 rows) until ODD supports parameterized API table arguments. Other states, years, keywords or PIs need a direct read_json read of https://api.nsf.gov/services/v1/awards.json with your own filters."
+  - "The API returns at most 25 awards per request (rpp max 25) and at most 3,000 results per query; an unfiltered totalCount is capped at 10,000. Always pass a narrow filter and never page the whole corpus (8,571 awards dated 2025; 500,000+ awards all-time) through DuckDB. The old year-by-year bulk XML ZIPs on nsf.gov now redirect to the search page, so there is no bulk download."
+  - "Pass printFields on direct reads: the documented behaviour is to return only the listed fields, but on 2026-12-22 the API ignored printFields and returned the full 66-field record (multi-KB abstracts included, ~5 KB per award), so expect either shape and address fields explicitly (unnest(response.award) AS a, then a.<field>). Fields that are empty on every returned award are omitted from the JSON, so DESCRIBE can differ between queries."
+  - "Amounts and dates are text in the API ('3364870', '04/02/2025'); the facade casts them with TRY_CAST and try_strptime('%m/%d/%Y'). funds_obligated_amt moves with every amendment and award_date is the latest amendment date, so re-run both validation queries in the same session and cite the query date."
+  - "Records contain PI and program-officer contact fields (piEmail, poEmail, poPhone, awardeePhone) that are public but are not exposed by this facade; coPDPI, pi, fundsObligated (per fiscal year) and primaryProgram are VARCHAR[] arrays, also not exposed."
+  - "Overlap: nih.exporter.projects covers NIH extramural grants (different agency, same 'who got federal research money' question); usaspending.* has agency-level totals only. openalex.works / crossref.works link NSF award ids to publications through funder metadata."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0, httpfs): metadata totalCount 23 for the facade query (0.4 s), 3,037 AK awards all-time, 8,571 awards dated 2025; 23 rows, 23 distinct ids, all awardee_state_code = 'AK', award_date from 2025-02-18 to 2025-09-08, directorates GEO (10), EDU (4), OD (3), RICC (3), BIO, MPS, TIP; largest obligation 3,364,870 (R/V Sikuliaq operations, University of Alaska Fairbanks)."
+  validations:
+  - id: odd.nsf.latest.awards
+    description: Compare the fixed Alaska-2025 award sample (id, title, awardee, state, obligated amount, award date) through direct httpfs read_json plus unnest(response.award) and the ODD flattened facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT a.id, a.title, a.awardeeName AS awardee_name, a.awardeeStateCode AS awardee_state_code,
+             TRY_CAST(a.fundsObligatedAmt AS BIGINT) AS funds_obligated_amt,
+             CAST(try_strptime(a.date, '%m/%d/%Y') AS DATE) AS award_date
+      FROM (
+        SELECT unnest(response.award) AS a
+        FROM read_json('https://api.nsf.gov/services/v1/awards.json?awardeeStateCode=AK&dateStart=01/01/2025&dateEnd=12/31/2025&rpp=25&printFields=id,title,agency,transType,awardeeName,awardeeCity,awardeeStateCode,perfStateCode,ueiNumber,piFirstName,piLastName,dirAbbr,divAbbr,fundProgramName,cfdaNumber,fundsObligatedAmt,estimatedTotalAmt,date,startDate,expDate,abstractText')
+      )
+      ORDER BY a.id
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id, title, awardee_name, awardee_state_code, funds_obligated_amt, award_date
+      FROM odd.nsf.latest.awards
+      ORDER BY id
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - id
+    limit: 10
+release:
+  latest:
+    method: static-nsf-award-search-api-sample
+    url: https://api.nsf.gov/services/v1/awards.json
+discovery:
+  namespace: odd.nsf.latest
+  # The API wraps awards in {"response": {"award": [...], "metadata": {...}}}
+  # with every value as text, so the facade uses the source-controlled SQL
+  # reader: unnest the award array, rename camelCase to snake_case, TRY_CAST
+  # amounts to BIGINT and parse MM/DD/YYYY dates with try_strptime.
+  discover_sql: |
+    SELECT 'awards' AS name,
+           'sql' AS reader,
+           'SELECT a.id AS id,
+                   a.title AS title,
+                   a.agency AS agency,
+                   a.transType AS trans_type,
+                   a.awardeeName AS awardee_name,
+                   a.awardeeCity AS awardee_city,
+                   a.awardeeStateCode AS awardee_state_code,
+                   a.perfStateCode AS perf_state_code,
+                   a.ueiNumber AS uei_number,
+                   a.piFirstName AS pi_first_name,
+                   a.piLastName AS pi_last_name,
+                   a.dirAbbr AS directorate,
+                   a.divAbbr AS division,
+                   a.fundProgramName AS fund_program_name,
+                   a.cfdaNumber AS cfda_number,
+                   TRY_CAST(a.fundsObligatedAmt AS BIGINT) AS funds_obligated_amt,
+                   TRY_CAST(a.estimatedTotalAmt AS BIGINT) AS estimated_total_amt,
+                   CAST(try_strptime(a.date, ''%m/%d/%Y'') AS DATE) AS award_date,
+                   CAST(try_strptime(a.startDate, ''%m/%d/%Y'') AS DATE) AS start_date,
+                   CAST(try_strptime(a.expDate, ''%m/%d/%Y'') AS DATE) AS exp_date,
+                   a.abstractText AS abstract_text
+            FROM (
+              SELECT unnest(response.award) AS a
+              FROM read_json(''https://api.nsf.gov/services/v1/awards.json?awardeeStateCode=AK&dateStart=01/01/2025&dateEnd=12/31/2025&rpp=25&printFields=id,title,agency,transType,awardeeName,awardeeCity,awardeeStateCode,perfStateCode,ueiNumber,piFirstName,piLastName,dirAbbr,divAbbr,fundProgramName,cfdaNumber,fundsObligatedAmt,estimatedTotalAmt,date,startDate,expDate,abstractText'')
+            )' AS path;
