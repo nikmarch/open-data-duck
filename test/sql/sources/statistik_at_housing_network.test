@@ -1,0 +1,165 @@
+# name: test/sql/sources/statistik_at_housing_network.test
+# description: statistik_at.housing source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Statistik Austria OGD semicolon CSVs read through the source-controlled SQL reader:
+# column codes renamed to snake_case, 'HPIZ-' / 'JAHR-' prefixes stripped, the
+# permits geography code list joined in.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.statistik_at_housing.latest.%';
+----
+odd.statistik_at_housing.latest.dwelling_permits_by_district,odd.statistik_at_housing.latest.house_price_index_quarterly
+
+# HPI: decimal-comma values become DOUBLE, year / quarter are derived integers.
+query TTTTTTTT
+SELECT typeof(period), typeof(year), typeof(quarter), typeof(hpi_total), typeof(new_dwellings),
+       typeof(existing_dwellings), typeof(existing_houses), typeof(existing_flats)
+FROM odd.statistik_at_housing.latest.house_price_index_quarterly
+LIMIT 1;
+----
+VARCHAR	INTEGER	INTEGER	DOUBLE	DOUBLE	DOUBLE	DOUBLE	DOUBLE
+
+# Refreshed in place each quarter with one more quarter and, each spring, one more
+# annual row, so assert invariants that survive the next vintage.
+query I
+SELECT count(*) >= 83
+   AND count(*) FILTER (WHERE quarter IS NOT NULL) >= 67
+   AND count(*) FILTER (WHERE quarter IS NULL) >= 16
+   AND min(year) = 2010
+   AND max(year) >= 2026
+   AND count(*) FILTER (WHERE period LIKE 'HPIZ-%') = 0
+   AND count(*) FILTER (WHERE quarter IS NOT NULL AND length(period) <> 5) = 0
+   AND count(*) FILTER (WHERE quarter IS NULL AND length(period) <> 4) = 0
+   AND min(quarter) = 1 AND max(quarter) = 4
+   AND count(*) FILTER (WHERE hpi_total IS NULL OR new_dwellings IS NULL OR existing_dwellings IS NULL
+                           OR existing_houses IS NULL OR existing_flats IS NULL) = 0
+FROM odd.statistik_at_housing.latest.house_price_index_quarterly;
+----
+true
+
+# Base 2025 = 100: the 2025 annual row is exactly 100 on every component and
+# equals the mean of its four quarters.
+query I
+SELECT bool_and(a.hpi_total = 100 AND a.new_dwellings = 100 AND a.existing_dwellings = 100
+                AND a.existing_houses = 100 AND a.existing_flats = 100)
+   AND bool_and(round(q.mean_total, 2) = 100)
+FROM odd.statistik_at_housing.latest.house_price_index_quarterly a,
+     (SELECT avg(hpi_total) AS mean_total
+      FROM odd.statistik_at_housing.latest.house_price_index_quarterly
+      WHERE year = 2025 AND quarter IS NOT NULL) q
+WHERE a.year = 2025 AND a.quarter IS NULL;
+----
+true
+
+# Closed quarters of the validation pair (2025Q4 and 2026Q1; the latest quarter is
+# revised in place, so it is not pinned here).
+query TIIRRRRR
+SELECT period, year, quarter, hpi_total, new_dwellings, existing_dwellings, existing_houses, existing_flats
+FROM odd.statistik_at_housing.latest.house_price_index_quarterly
+WHERE period IN ('20254', '20261')
+ORDER BY period;
+----
+20254	2025	4	100.71	101.13	100.59	100.67	100.51
+20261	2026	1	101.64	101.61	101.66	101.62	101.68
+
+# Series low and pre-correction peak, both long closed.
+query TR
+SELECT period, hpi_total
+FROM odd.statistik_at_housing.latest.house_price_index_quarterly
+WHERE period IN ('20101', '20223')
+ORDER BY period;
+----
+20101	44.93
+20223	103.91
+
+# Permits: integer year, text codes and names, BIGINT dwellings.
+query TTTTTTTT
+SELECT typeof(year), typeof(level), typeof(area_code), typeof(area_name), typeof(area_name_en),
+       typeof(state_code), typeof(building_type), typeof(dwellings)
+FROM odd.statistik_at_housing.latest.dwelling_permits_by_district
+LIMIT 1;
+----
+INTEGER	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	BIGINT
+
+# Two levels, 94 districts + 9 states, four building types, the duplicate
+# construction-type rows dropped (so no row is repeated), every row joined to a label.
+query I
+SELECT count(*) >= 4818
+   AND count(DISTINCT level) = 2
+   AND count(DISTINCT area_code) FILTER (WHERE level = 'district') = 94
+   AND count(DISTINCT area_code) FILTER (WHERE level = 'state') = 9
+   AND count(DISTINCT building_type) = 4
+   AND min(year) = 2010
+   AND max(year) >= 2025
+   AND count(*) FILTER (WHERE area_code IS NULL OR area_name IS NULL OR state_code IS NULL OR dwellings IS NULL) = 0
+   AND count(*) FILTER (WHERE area_name LIKE '%<%') = 0
+   AND count(*) FILTER (WHERE level = 'state' AND state_code <> area_code) = 0
+   AND count(*) FILTER (WHERE level = 'district' AND state_code NOT LIKE 'AT__') = 0
+   AND count(*) = count(DISTINCT (year, level, area_code, building_type))
+FROM odd.statistik_at_housing.latest.dwelling_permits_by_district;
+----
+true
+
+# Districts and states each cover the whole country for 2010-2022; the district
+# series stops after 2022 while the states continue with estimates.
+query I
+SELECT sum(dwellings) FILTER (WHERE level = 'district' AND year = 2022)
+     = sum(dwellings) FILTER (WHERE level = 'state' AND year = 2022)
+   AND sum(dwellings) FILTER (WHERE level = 'state' AND year = 2022) = 53995
+   AND sum(dwellings) FILTER (WHERE level = 'state' AND year = 2017) = 72766
+   AND max(year) FILTER (WHERE level = 'district') = 2022
+   AND max(year) FILTER (WHERE level = 'state') >= 2025
+FROM odd.statistik_at_housing.latest.dwelling_permits_by_district;
+----
+true
+
+# Districts roll up to their state through state_code (every state, 2022).
+query I
+WITH districts AS (
+  SELECT state_code, sum(dwellings) AS total
+  FROM odd.statistik_at_housing.latest.dwelling_permits_by_district
+  WHERE level = 'district' AND year = 2022
+  GROUP BY state_code
+), states AS (
+  SELECT area_code AS state_code, sum(dwellings) AS total
+  FROM odd.statistik_at_housing.latest.dwelling_permits_by_district
+  WHERE level = 'state' AND year = 2022
+  GROUP BY area_code
+)
+SELECT count(*) = 9 AND bool_and(districts.total = states.total)
+FROM districts JOIN states USING (state_code);
+----
+true
+
+# Vienna is one district ('900') and one state ('AT13') with identical figures.
+query TTI
+SELECT area_code, area_name_en, sum(dwellings)
+FROM odd.statistik_at_housing.latest.dwelling_permits_by_district
+WHERE year = 2022 AND area_code IN ('900', 'AT13')
+GROUP BY area_code, area_name_en
+ORDER BY area_code;
+----
+900	Vienna	13314
+AT13	Vienna	13314
+
+# The validation pair: Lower Austria and Vienna 2025 by building type. 2025 is an
+# estimate at state level, so only the row shape and the Vienna large-building
+# dominance are pinned beyond the pair itself.
+query ITTTTTTI
+SELECT year, level, area_code, area_name, area_name_en, state_code, building_type, dwellings
+FROM odd.statistik_at_housing.latest.dwelling_permits_by_district
+WHERE year = 2025 AND level = 'state' AND area_code = 'AT13'
+ORDER BY building_type;
+----
+2025	state	AT13	Wien	Vienna	AT13	1-2 dwellings	561
+2025	state	AT13	Wien	Vienna	AT13	11+ dwellings	7876
+2025	state	AT13	Wien	Vienna	AT13	3-10 dwellings	423
+2025	state	AT13	Wien	Vienna	AT13	non-residential	45
