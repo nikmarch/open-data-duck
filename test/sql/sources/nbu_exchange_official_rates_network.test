@@ -1,0 +1,82 @@
+# name: test/sql/sources/nbu_exchange_official_rates_network.test
+# description: nbu.exchange.official-rates source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Keyless NBU JSON API read through the source-controlled SQL reader: dd.mm.yyyy
+# strings parsed to DATE, txt/enname/group renamed, the always-NULL special
+# column dropped.
+query I
+SELECT count(*) = 1
+FROM odd.tables
+WHERE table_reference = 'odd.nbu.latest.official_rates'
+  AND reader = 'sql';
+----
+true
+
+query TTTTTTTTTT
+SELECT typeof(exchange_date), typeof(calc_date), typeof(r030), typeof(cc), typeof(name_uk),
+       typeof(name_en), typeof(rate), typeof(units), typeof(rate_per_unit), typeof(rate_group)
+FROM odd.nbu.latest.official_rates
+LIMIT 1;
+----
+DATE	DATE	BIGINT	VARCHAR	VARCHAR	VARCHAR	DOUBLE	BIGINT	DOUBLE	VARCHAR
+
+# The window 2025-01-01..2027-12-31 grows by one day (45 rows) per day, so assert
+# invariants that survive the next read: 61 codes in Q1 2025, 46 from April 2025.
+query I
+SELECT count(*) >= 34206
+   AND count(DISTINCT cc) >= 61
+   AND min(exchange_date) = DATE '2025-01-01'
+   AND max(exchange_date) >= DATE '2026-12-23'
+   AND count(DISTINCT exchange_date) >= 722
+   AND count(*) FILTER (WHERE calc_date IS NULL) = 0
+   AND count(*) FILTER (WHERE name_en IS NULL) = 0
+   AND count(*) FILTER (WHERE rate_group = '3') >= 2888
+   AND count(*) FILTER (WHERE rate_group = '2') = 2160
+   AND count(*) FILTER (WHERE rate_group = '2' AND exchange_date >= DATE '2025-04-01') = 0
+   AND bool_and(rate > 0 AND units >= 1 AND abs(rate / units - rate_per_unit) < 1e-9)
+   AND bool_and(calc_date < exchange_date)
+FROM odd.nbu.latest.official_rates;
+----
+true
+
+# Closed January 2025: 31 calendar days x 61 codes.
+query III
+SELECT count(*), count(DISTINCT cc), count(DISTINCT exchange_date)
+FROM odd.nbu.latest.official_rates
+WHERE exchange_date BETWEEN DATE '2025-01-01' AND DATE '2025-01-31';
+----
+1891	61	31
+
+# The validation pair rows: final historic fixings, never revised.
+query TTTTRIR
+SELECT exchange_date, calc_date, cc, name_en, rate, units, rate_per_unit
+FROM odd.nbu.latest.official_rates
+WHERE cc IN ('USD', 'EUR') AND exchange_date BETWEEN DATE '2025-01-29' AND DATE '2025-01-31'
+ORDER BY exchange_date DESC, cc;
+----
+2025-01-31	2025-01-30	EUR	Euro	43.5097	1	43.5097
+2025-01-31	2025-01-30	USD	US Dollar	41.8242	1	41.8242
+2025-01-30	2025-01-29	EUR	Euro	43.6192	1	43.6192
+2025-01-30	2025-01-29	USD	US Dollar	41.9294	1	41.9294
+2025-01-29	2025-01-28	EUR	Euro	43.7843	1	43.7843
+2025-01-29	2025-01-28	USD	US Dollar	42.0195	1	42.0195
+
+# Multi-unit quote and a banking metal on the same day.
+query TTRIRT
+SELECT cc, name_en, rate, units, rate_per_unit, rate_group
+FROM odd.nbu.latest.official_rates
+WHERE exchange_date = DATE '2025-01-31' AND cc IN ('JPY', 'IRR', 'XAU')
+ORDER BY cc;
+----
+IRR	Iranian Rial	0.7364	10000	7.364e-05	2
+JPY	Yen	2.7131	10	0.27131	1
+XAU	Gold	116269.18	1	116269.18	3

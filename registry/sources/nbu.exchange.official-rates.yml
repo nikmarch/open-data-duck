@@ -1,0 +1,89 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: nbu.exchange.official-rates
+name: National Bank of Ukraine official hryvnia exchange rates and banking-metal accounting prices — daily UAH rate per currency (ISO 4217 code, units, rate per unit) for every quoted currency plus gold, silver, platinum and palladium, 2025-01-01 onward, keyless JSON API (NBU_Exchange/exchange_site)
+status: candidate
+source_type: other
+authority: National Bank of Ukraine (NBU), the central bank, which sets the official hryvnia exchange rate by law (Law of Ukraine "On the National Bank of Ukraine", art. 36) and publishes it through its open-data API at bank.gov.ua; the same dataset is registered by the NBU on the national open-data portal data.gov.ua (dataset c0e4da17-2e98-4cfd-90c0-03f32a17189b, "Official exchange rate of hryvnia against foreign currencies and accounting price of banking metals")
+license_url: https://data.gov.ua/dataset/c0e4da17-2e98-4cfd-90c0-03f32a17189b
+attribution: "Source: National Bank of Ukraine, official hryvnia exchange rates and banking-metal accounting prices (bank.gov.ua open-data API, NBU_Exchange/exchange_site), via data.gov.ua, CC BY (Creative Commons Attribution). Changes: ODD parses dd.mm.yyyy date strings to DATE, renames txt/enname/group to name_uk/name_en/rate_group and drops the always-NULL special column."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: official_rates
+  ref: odd.nbu.latest.official_rates
+  rows_estimate: 34206
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Official hryvnia exchange rates set by the National Bank of Ukraine, one row per currency or banking metal per calendar day, from the keyless NBU_Exchange/exchange_site JSON API for the fixed window 2025-01-01 to 2027-12-31 (34,206 rows and 61 codes on 2026-12-22, growing by 45 rows per day). One row is the official rate of one currency (ISO 4217 code, for example USD or EUR) or one banking metal (XAU gold, XAG silver, XPT platinum, XPD palladium, accounting price per troy ounce) for one value date (exchange_date), with the date the rate was set (calc_date, the previous business day), the quoted units (1, 10, 100, 1000 or 10000), the rate in UAH per that many units and the derived rate per one unit.
+  columns_hint:
+    exchange_date: "Value date the official rate applies to (DATE, parsed from the API's dd.mm.yyyy exchangedate string). Every calendar day has a row, including weekends and holidays, which repeat the last business day's rate."
+    calc_date: "Date the NBU set the rate (DATE, parsed from calcdate); the business day before exchange_date, so Monday and holiday rows carry the preceding Friday or pre-holiday calc_date. NULL only in pre-2020 history read directly, where the API returns a blank."
+    r030: "ISO 4217 numeric currency code (BIGINT): 840 USD, 978 EUR, 826 GBP, 985 PLN, 959 XAU, 960 XDR."
+    cc: "ISO 4217 alphabetic code (VARCHAR): USD, EUR, ... and XAU, XAG, XPT, XPD for banking metals, XDR for the IMF SDR."
+    name_uk: "Currency or metal name in Ukrainian (VARCHAR, API field txt), for example 'Долар США'."
+    name_en: "Currency or metal name in English (VARCHAR, API field enname), for example 'US Dollar', 'Euro', 'Gold'."
+    rate: "Official rate in UAH per `units` of the currency (DOUBLE): 41.8242 UAH per 1 USD, 2.7131 UAH per 10 JPY, 116269.18 UAH per 1 troy ounce of gold on 2025-01-31."
+    units: "Number of currency units the rate is quoted for (BIGINT): 1 for USD, EUR, GBP and metals, 10 for JPY, INR, THB, 100 for HUF, KRW, KZT, 1000 for IDR, VND, UZS, 10000 for IRR."
+    rate_per_unit: "Official rate in UAH per one unit (DOUBLE), rate / units. Use this for cross-currency arithmetic and for converting UAH amounts."
+    rate_group: "NBU publication group as text (API field group): '1' currencies whose rate is set every business day; '2' currencies that were set once a month until 2025-03-31 (none after that date); '3' the four banking metals."
+  ask_for:
+  - currency code(s) (cc, for example 'USD', 'EUR') or banking metal ('XAU', 'XAG', 'XPT', 'XPD')
+  - value date or date range (exchange_date), within 2025-01-01 onward for the facade
+  - rate per quoted units (rate) or per one unit (rate_per_unit); UAH per unit of foreign currency in both cases
+  warnings:
+  - "Rates are UAH per `units` of the foreign currency, and units is 10, 100, 1000 or 10000 for some currencies (JPY 10, HUF 100, IDR 1000, IRR 10000). Use rate_per_unit (rate / units) for cross-rates and conversions; comparing raw rate across currencies mixes quotation sizes."
+  - "The facade is one fixed API window, start=20250101&end=20271231 (34,206 rows on 2026-12-22, about 7 MB per read, 3-6 s). Every query re-downloads the whole window: filter cc and exchange_date, and do not join it to itself repeatedly in one query. The API rejects windows longer than three years ('Wrong date format/period'), so history since 1996 is read directly with a valcode filter, for example read_json('https://bank.gov.ua/NBU_Exchange/exchange_site?start=19960101&end=20261231&valcode=usd&json') (11,298 rows, 1996-01-06 onward), or with consecutive three-year windows for all currencies."
+  - "Direct reads return exchangedate and calcdate as dd.mm.yyyy strings: sort and filter on strptime(exchangedate, '%d.%m.%Y'), never on the string. The facade already exposes them as exchange_date and calc_date (DATE)."
+  - "Pre-2020 history read directly has quirks the facade window never sees: units is 100 for USD and most currencies until 2019-12-27 (rate 2768.8264 per 100 USD on 2018-12-31, rate_per_unit 27.688264), rows before 1996-09-02 are in karbovanets (176,100 per USD, r030 1), enname is NULL before 2019 and calcdate is blank before 2020-04 (the facade's try_strptime turns it into NULL)."
+  - "Every calendar day has a row, including weekends and holidays, which repeat the preceding business day's rate (calc_date shows which one). Counting rows counts days, not fixings; use count(DISTINCT calc_date) for the number of fixings, or filter exchange_date = calc_date + 1 for business-day rows."
+  - "The currency list changed on 2025-04-01: 15 codes stopped being quoted (RUB, BYN, AMD, BRL, DOP, IQD, IRR, KGS, LYD, MAD, PKR, TJS, TMT, TWD, UZS; last row 2025-03-31) and the remaining monthly rate_group '2' currencies (AED, BDT, DZD, GEL, LBP, MYR, RSD, SAR, THB, TND, VND) moved to daily group '1'; BGN ends 2026-01-01 with Bulgaria's euro adoption. 61 codes per day in Q1 2025, 46 from April 2025, 45 from 2026-01-02. Do not treat a missing code as a missing day."
+  - "rate_group '2' rates were fixed once a month and repeated daily (for example AED 11.4425 for every January 2025 day), so day-to-day changes within a month are zero for those rows before April 2025."
+  - "XAU, XAG, XPT and XPD are accounting prices of banking metals in UAH per troy ounce, not exchange rates (XAU 116,269.18 on 2025-01-31, 164,837.18 on 2026-12-22); XDR is the IMF Special Drawing Right. Exclude rate_group = '3' when you want currencies only."
+  - "The official rate is set the business day before it takes effect (calc_date), so the row for today was fixed yesterday and tomorrow's row usually appears in the afternoon (Kyiv time); the newest exchange_date can be one day ahead of today."
+  - "Historic official rates are final and not revised, so pinned values are stable; the JSON body is CRLF-padded and served behind Cloudflare with no Content-Length, and the undocumented query parameters (start, end, valcode, sort, order, json) could change without notice."
+  - "Overlap: ecb.exr.exchange-rates (EUR reference rates, no UAH), treasury.fiscaldata.exchange-rates (US Treasury quarterly rates) and bis.* policy rates do not carry the official hryvnia fixing; customs_ua.bi_trade reports Ukrainian trade in both USD and UAH converted at this NBU rate on the declaration date."
+  - "Smoke sample on 2026-12-22 (facade window): 34,206 rows, 61 distinct cc, exchange_date 2025-01-01 to 2026-12-23, 722 days, 0 NULL calc_date, 0 NULL name_en; rate_group 1 = 44 codes / 29,158 rows, 2 = 24 codes / 2,160 rows (all before 2025-04-01), 3 = 4 metals / 2,888 rows. Validation rows: 2025-01-31 EUR 43.5097 / USD 41.8242, 2025-01-30 EUR 43.6192 / USD 41.9294, 2025-01-29 EUR 43.7843 / USD 42.0195 (units 1)."
+  validations:
+  - id: odd.nbu.latest.official_rates
+    description: Compare the USD and EUR official rates for 2025-01-29 to 2025-01-31 (six rows, final historic fixings) through a direct read_json of the January 2025 API window with the same column mapping and the ODD facade.
+    release: latest
+    source_release: "2025-01"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT exchange_date, calc_date, cc, name_en, rate, units, rate_per_unit
+      FROM (SELECT strptime(exchangedate, '%d.%m.%Y')::DATE AS exchange_date, try_strptime(calcdate, '%d.%m.%Y')::DATE AS calc_date, r030, cc, txt AS name_uk, enname AS name_en, rate, units, rate_per_unit, "group" AS rate_group FROM read_json('https://bank.gov.ua/NBU_Exchange/exchange_site?start=20250101&end=20250131&json'))
+      WHERE cc IN ('USD', 'EUR') AND exchange_date BETWEEN DATE '2025-01-29' AND DATE '2025-01-31'
+      ORDER BY exchange_date DESC, cc
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT exchange_date, calc_date, cc, name_en, rate, units, rate_per_unit
+      FROM odd.nbu.latest.official_rates
+      WHERE cc IN ('USD', 'EUR') AND exchange_date BETWEEN DATE '2025-01-29' AND DATE '2025-01-31'
+      ORDER BY exchange_date DESC, cc
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - exchange_date DESC
+    - cc
+    limit: 6
+release:
+  latest:
+    method: static-json-api-sample
+    url: https://bank.gov.ua/NBU_Exchange/exchange_site?start=20250101&end=20271231&json
+    source_release: "2025-01"
+discovery:
+  namespace: odd.nbu.latest
+  # Keyless GET JSON API returning a flat array of objects. The source-controlled
+  # SQL reader parses the dd.mm.yyyy date strings to DATE (try_strptime because
+  # calcdate is blank in pre-2020 history), renames the Ukrainian/English name
+  # and group fields and drops the always-NULL `special` column. The window is
+  # pinned to 2025-01-01..2027-12-31 because the API rejects spans over three
+  # years; longer or older pulls are direct reads with valcode=<code>.
+  discover_sql: |
+    SELECT 'official_rates' AS name,
+           'sql' AS reader,
+           'SELECT strptime(exchangedate, ''%d.%m.%Y'')::DATE AS exchange_date, try_strptime(calcdate, ''%d.%m.%Y'')::DATE AS calc_date, r030, cc, txt AS name_uk, enname AS name_en, rate, units, rate_per_unit, "group" AS rate_group FROM read_json(''https://bank.gov.ua/NBU_Exchange/exchange_site?start=20250101&end=20271231&json'')' AS path;
