@@ -1,0 +1,140 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ine.ipc
+name: "INE Spain consumer price index (IPC, base 2025, ECOICOP ver.2) — national index and monthly / annual / year-to-date rates for the overall index and 13 ECOICOP groups, plus the same by 17 autonomous communities + Ceuta and Melilla, monthly 2002M01-2026M11; keyless CSV, INE free-reuse licence"
+status: candidate
+source_type: other
+authority: "Instituto Nacional de Estadística (INE), Spain — Índice de Precios de Consumo (IPC, base 2025, ECOICOP ver.2), the official Spanish consumer price index used for rent and contract indexation"
+license_url: https://www.ine.es/ss/Satellite?L=1&c=Page&cid=1254735849170&p=1254735849170&pagename=INE%2FINELayout
+attribution: "Source: INE website: www.ine.es — Índice de Precios de Consumo base 2025 (tables 76125 and 76136, last updated 2026-12-18) (INE Legal Notice: re-use for commercial and non-commercial purposes authorised; cite the source and the date of last update, do not distort the meaning). Changes: ODD renames columns, parses decimal-comma values to DOUBLE, derives year/month integers from the INE period label and splits the INE 2-digit region code."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: cpi_national_by_group_monthly
+  ref: odd.ine.latest.cpi_national_by_group_monthly
+  rows_estimate: 16744
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "Spain's national consumer price index (IPC, base 2025 = 100, ECOICOP ver.2) from INE table 76125. One row is one month (2002M01-2026M11) x one ECOICOP group ('Overall index' or one of 13 divisions, '01 Food and non-alcoholic beverages' ... '13 Personal care, social protection, and miscellaneous goods and services') x one measure ('Index', 'Monthly change', 'Annual change', 'Year-to-date change'), with the value. 16,744 rows = 299 months x 14 groups x 4 measures, no NULLs."
+  columns_hint:
+    ecoicop_group: "'Overall index' (all items, the headline IPC) or an ECOICOP ver.2 division with 2-digit prefix: '01 Food and non-alcoholic beverages', '02 Alcoholic beverages and tobacco', '03 Clothing and footwear', '04 Housing, water, electricity, gas and other fuels', '07 Transport', '11 Restaurants and accommodation services', '13 Personal care, social protection, and miscellaneous goods and services'."
+    measure: "'Index' (level, 2025 average = 100), 'Monthly change' (% vs previous month), 'Annual change' (% vs same month a year earlier, the headline inflation rate) or 'Year-to-date change' (% vs December of the previous year). Always filter on one measure."
+    period: "INE month label as VARCHAR: '2002M01' ... '2026M11'. Zero-padded, so it sorts chronologically as text."
+    year: "Reference year as INTEGER (2002-2026), derived from period."
+    month: "Reference month as INTEGER 1-12, derived from period."
+    value: "Index level or percentage rate as DOUBLE, parsed from INE's decimal comma ('105,023' = 105.023, '-0,6' = -0.6). Meaning depends on measure. No NULLs."
+  ask_for:
+  - ECOICOP group (Overall index or a 2-digit division such as 01 Food or 07 Transport)
+  - measure (Index level, or monthly / annual / year-to-date change)
+  - month range (2002M01-2026M11)
+  warnings:
+  - "Index levels and percentage rates share one value column: always filter measure (for example measure = 'Annual change' for inflation) before aggregating or plotting."
+  - "Base 2025 = 100 and ECOICOP ver.2: INE rebased the IPC in January 2026 and rebuilt the whole series back to 2002M01, so every group's 2025 average Index is 100.000 and levels differ from the old base-2021 tables 50902/50913 (which stop at 2025M12, ECOICOP ver.1 groups). Rates are published, not recomputed, so use them as given."
+  - "ECOICOP ver.2 has 13 divisions, not the 12 of ver.1: '08 Information and communication' replaces 08 Communications, '09 Recreational activities, sport, and culture', '12 Insurance and financial services' and '13 Personal care, social protection, and miscellaneous goods and services' are new splits. Do not match groups by number against base-2021 IPC or Eurostat HICP COICOP 1999 tables."
+  - "This is the national IPC (the index used for Spanish rent and contract indexation), not the EU-harmonised HICP (IPCA); use eurostat HICP data only for cross-country comparisons."
+  - "Static CSV refreshed in place on every IPC release (flash estimate at month end, final mid-month; 2026M11 final published 2026-12-18); the table id 76125 is stable until the next rebase, when INE issues new table ids. Cite the last-update date with any number, as the INE licence requires."
+  - "Overlap: first Spanish CPI by ECOICOP group in ODD; OECD CPI (#493) and World Bank GEM (#1121) issues only carry Spain's headline CPI. Prefer this table for any Spanish inflation question; cpi_region_by_group_monthly adds the autonomous-community split."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0, Last-Modified 2026-12-18): 16,744 rows = 299 months x 14 groups x 4 measures, no NULLs; Overall index Index 2026M11 = 105.023, 2025M11 = 100.943, 2002M01 = 58.717; Overall annual change 2026M11 = 4.0, 2025M11 = 3.0, peak 2022M07 = 10.8, low 2009M07 = -1.4; 01 Food annual change 2026M11 = 2.1."
+  validations:
+  - id: odd.ine.latest.cpi_national_by_group_monthly
+    description: Compare the Index level and annual change for the overall IPC and the food group in 2025M11 and 2026M11 through direct httpfs read_csv on the INE table 76125 CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT ecoicop_group, measure, period, value
+      FROM (SELECT "ECOICOP ver.2 Groups" AS ecoicop_group, "Type of data" AS measure, Periodo AS period, TRY_CAST(left(Periodo, 4) AS INTEGER) AS year, TRY_CAST(substr(Periodo, 6) AS INTEGER) AS month, TRY_CAST(replace(Total, ',', '.') AS DOUBLE) AS value FROM read_csv('https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/76125.csv', delim = ';', header = true, all_varchar = true))
+      WHERE measure IN ('Index', 'Annual change') AND period IN ('2025M11', '2026M11')
+        AND ecoicop_group IN ('Overall index', '01 Food and non-alcoholic beverages')
+      ORDER BY ecoicop_group, measure, period
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ecoicop_group, measure, period, value
+      FROM odd.ine.latest.cpi_national_by_group_monthly
+      WHERE measure IN ('Index', 'Annual change') AND period IN ('2025M11', '2026M11')
+        AND ecoicop_group IN ('Overall index', '01 Food and non-alcoholic beverages')
+      ORDER BY ecoicop_group, measure, period
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - ecoicop_group
+    - measure
+    - period
+    limit: 10
+- id: cpi_region_by_group_monthly
+  ref: odd.ine.latest.cpi_region_by_group_monthly
+  rows_estimate: 334880
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "Spain's consumer price index (IPC, base 2025 = 100, ECOICOP ver.2) by autonomous community from INE table 76136. One row is one month (2002M01-2026M11) x one territory (NULL region = Spain national total, or one of 17 autonomous communities plus Ceuta and Melilla) x one ECOICOP group ('Overall index' or one of 13 divisions) x one measure ('Index', 'Monthly change', 'Annual change', 'Year-to-date change'), with the value. 334,880 rows = 299 months x 20 territories x 14 groups x 4 measures, no NULLs."
+  columns_hint:
+    region: "Autonomous community or city as VARCHAR with INE 2-digit prefix ('01 Andalucía', '09 Cataluña', '10 Comunitat Valenciana', '13 Madrid, Comunidad de', '16 País Vasco', '18 Ceuta', '19 Melilla'); NULL = Spain national total (INE label 'National'). Filter with region IS NULL for Spain, region IS NOT NULL for the 19 regions."
+    region_code: "INE 2-digit autonomous community code as VARCHAR ('01' Andalucía ... '17' La Rioja, '18' Ceuta, '19' Melilla), split from region; NULL for the national total. Same codes as region in ine.convictions and ine.housing."
+    ecoicop_group: "'Overall index' or an ECOICOP ver.2 division with 2-digit prefix ('01 Food and non-alcoholic beverages' ... '13 Personal care, social protection, and miscellaneous goods and services'); same labels as cpi_national_by_group_monthly."
+    measure: "'Index' (level, 2025 average = 100), 'Monthly change', 'Annual change' or 'Year-to-date change' (all in %). Always filter on one measure."
+    period: "INE month label as VARCHAR: '2002M01' ... '2026M11'. Zero-padded, so it sorts chronologically as text."
+    year: "Reference year as INTEGER (2002-2026), derived from period."
+    month: "Reference month as INTEGER 1-12, derived from period."
+    value: "Index level or percentage rate as DOUBLE, parsed from INE's decimal comma ('104,686' = 104.686). Meaning depends on measure. No NULLs."
+  ask_for:
+  - autonomous community (name or 2-digit INE code), or the national total
+  - ECOICOP group (Overall index or a 2-digit division)
+  - measure (Index level, or monthly / annual / year-to-date change)
+  - month range (2002M01-2026M11)
+  warnings:
+  - "Large slow file: about 27 MB of CSV from a slow INE host (about 35-40 s per full read on 2026-12-22), and every query re-downloads it. Filter on region, ecoicop_group, measure and period early, and materialize (CREATE TABLE ... AS) before repeated queries."
+  - "Index levels and percentage rates share one value column: always filter measure before aggregating or plotting."
+  - "region IS NULL rows are the Spain national total and are identical to cpi_national_by_group_monthly; the national index is a weighted aggregate, not the average of the 19 regional indices. Use the national table when no regional split is needed, it is 20x smaller."
+  - "Regional indices are each based 2025 = 100 on their own prices, so Index levels compare price change since 2025 across regions, not price levels: Madrid 105.6 vs Andalucía 104.7 means faster inflation in Madrid since 2025, not that Madrid is more expensive."
+  - "Base 2025 and ECOICOP ver.2: INE rebased the IPC in January 2026 and rebuilt the series back to 2002M01; the old base-2021 regional table 50913 stops at 2025M12 and uses ECOICOP ver.1 groups."
+  - "Static CSV refreshed in place on every IPC release (2026M11 final published 2026-12-18); the table id 76136 is stable until the next rebase. Cite the last-update date with any number, as the INE licence requires."
+  - "Overlap: first sub-national Spanish CPI in ODD; no other source in ODD splits Spanish inflation by autonomous community."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0, Last-Modified 2026-12-18): 334,880 rows = 299 months x 20 territories x 14 groups x 4 measures, no NULLs; Overall index annual change 2026M11: national 4.0, 01 Andalucía 3.8, 09 Cataluña 3.9, 13 Madrid 4.3, 08 Castilla - La Mancha 4.4; Overall Index 2026M11: national 105.023, 13 Madrid 105.63, 01 Andalucía 104.686."
+  validations:
+  - id: odd.ine.latest.cpi_region_by_group_monthly
+    description: Compare the 2026M11 overall-index annual change for Spain, Andalucía, Cataluña and Madrid through direct httpfs read_csv on the INE table 76136 CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT region, region_code, ecoicop_group, measure, period, value
+      FROM (SELECT CASE WHEN "Autonomous Communities and Cities" <> 'National' THEN "Autonomous Communities and Cities" END AS region, CASE WHEN "Autonomous Communities and Cities" <> 'National' THEN left("Autonomous Communities and Cities", 2) END AS region_code, "ECOICOP ver.2 Groups" AS ecoicop_group, "Type of data" AS measure, Periodo AS period, TRY_CAST(left(Periodo, 4) AS INTEGER) AS year, TRY_CAST(substr(Periodo, 6) AS INTEGER) AS month, TRY_CAST(replace(Total, ',', '.') AS DOUBLE) AS value FROM read_csv('https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/76136.csv', delim = ';', header = true, all_varchar = true))
+      WHERE period = '2026M11' AND measure = 'Annual change' AND ecoicop_group = 'Overall index'
+        AND (region IS NULL OR region_code IN ('01', '09', '13'))
+      ORDER BY region_code NULLS FIRST
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region, region_code, ecoicop_group, measure, period, value
+      FROM odd.ine.latest.cpi_region_by_group_monthly
+      WHERE period = '2026M11' AND measure = 'Annual change' AND ecoicop_group = 'Overall index'
+        AND (region IS NULL OR region_code IN ('01', '09', '13'))
+      ORDER BY region_code NULLS FIRST
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - region_code
+    limit: 10
+release:
+  latest:
+    method: static-ine-jaxit3-csv
+    url: https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/76125.csv
+discovery:
+  namespace: odd.ine.latest
+  # INE jaxiT3 CSVs are semicolon-delimited UTF-8 with BOM and IPC values use a
+  # decimal comma ('105,023'), so every table uses the source-controlled SQL
+  # reader: read all columns as VARCHAR, rename the spaced headers, cast the
+  # value explicitly and derive year/month integers from the Periodo label.
+  # Native validation rejects any semicolon, hence delim = chr(59).
+  discover_sql: |
+    SELECT 'cpi_national_by_group_monthly' AS name,
+           'sql' AS reader,
+           'SELECT "ECOICOP ver.2 Groups" AS ecoicop_group, "Type of data" AS measure, Periodo AS period, TRY_CAST(left(Periodo, 4) AS INTEGER) AS year, TRY_CAST(substr(Periodo, 6) AS INTEGER) AS month, TRY_CAST(replace(Total, '','', ''.'') AS DOUBLE) AS value FROM read_csv(''https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/76125.csv'', delim = chr(59), header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'cpi_region_by_group_monthly',
+           'sql',
+           'SELECT CASE WHEN "Autonomous Communities and Cities" <> ''National'' THEN "Autonomous Communities and Cities" END AS region, CASE WHEN "Autonomous Communities and Cities" <> ''National'' THEN left("Autonomous Communities and Cities", 2) END AS region_code, "ECOICOP ver.2 Groups" AS ecoicop_group, "Type of data" AS measure, Periodo AS period, TRY_CAST(left(Periodo, 4) AS INTEGER) AS year, TRY_CAST(substr(Periodo, 6) AS INTEGER) AS month, TRY_CAST(replace(Total, '','', ''.'') AS DOUBLE) AS value FROM read_csv(''https://www.ine.es/jaxiT3/files/t/en/csv_bdsc/76136.csv'', delim = chr(59), header = true, all_varchar = true)';

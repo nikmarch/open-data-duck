@@ -1,0 +1,92 @@
+# name: test/sql/sources/ine_ipc_network.test
+# description: ine.ipc source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Both INE IPC tables land in the odd.ine.latest namespace next to
+# ine.convictions and ine.housing, through the source-controlled SQL reader.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference IN ('odd.ine.latest.cpi_national_by_group_monthly', 'odd.ine.latest.cpi_region_by_group_monthly')
+  AND reader = 'sql';
+----
+odd.ine.latest.cpi_national_by_group_monthly,odd.ine.latest.cpi_region_by_group_monthly
+
+# INE overwrites table 76125 in place every month, so assert invariants that
+# survive the next release: decimal comma parsed, months decoded, no gaps.
+query I
+SELECT count(*) >= 16744
+   AND min(period) = '2002M01'
+   AND max(period) >= '2026M11'
+   AND count(*) FILTER (WHERE year IS NULL OR month IS NULL OR value IS NULL) = 0
+   AND count(DISTINCT ecoicop_group) = 14
+   AND count(DISTINCT measure) = 4
+   AND count(*) = count(DISTINCT (ecoicop_group, measure, period))
+FROM odd.ine.latest.cpi_national_by_group_monthly;
+----
+true
+
+# Base 2025 = 100: the 2025 monthly average of every Index series is 100.
+query I
+SELECT count(*) FILTER (WHERE round(avg_index, 2) = 100.0)
+FROM (
+  SELECT ecoicop_group, avg(value) AS avg_index
+  FROM odd.ine.latest.cpi_national_by_group_monthly
+  WHERE measure = 'Index' AND year = 2025
+  GROUP BY ecoicop_group
+);
+----
+14
+
+# Closed months do not move between releases (until the next rebase).
+query TTTR
+SELECT ecoicop_group, measure, period, value
+FROM odd.ine.latest.cpi_national_by_group_monthly
+WHERE measure IN ('Index', 'Annual change') AND period IN ('2022M07', '2025M11')
+  AND ecoicop_group = 'Overall index'
+ORDER BY measure, period;
+----
+Overall index	Annual change	2022M07	10.8
+Overall index	Annual change	2025M11	3.0
+Overall index	Index	2022M07	92.881
+Overall index	Index	2025M11	100.943
+
+# Regional table: 19 regions + national, national rows match the national table.
+query I
+SELECT count(*) >= 334880
+   AND count(DISTINCT region) = 19
+   AND count(*) FILTER (WHERE region IS NULL) >= 16744
+   AND count(*) FILTER (WHERE (region IS NULL) <> (region_code IS NULL)) = 0
+   AND count(*) FILTER (WHERE region IS NOT NULL AND region_code <> left(region, 2)) = 0
+   AND count(*) FILTER (WHERE value IS NULL OR year IS NULL OR month IS NULL) = 0
+   AND count(DISTINCT ecoicop_group) = 14
+FROM odd.ine.latest.cpi_region_by_group_monthly;
+----
+true
+
+query TTR
+SELECT region_code, measure, value
+FROM odd.ine.latest.cpi_region_by_group_monthly
+WHERE period = '2025M11' AND ecoicop_group = 'Overall index' AND measure = 'Index'
+  AND (region IS NULL OR region_code IN ('01', '09', '13'))
+ORDER BY region_code NULLS FIRST;
+----
+NULL	Index	100.943
+01	Index	100.852
+09	Index	100.706
+13	Index	101.321
+
+# The regional file's national rows equal the national table, value for value.
+query I
+SELECT count(*)
+FROM odd.ine.latest.cpi_region_by_group_monthly r
+JOIN odd.ine.latest.cpi_national_by_group_monthly n USING (ecoicop_group, measure, period)
+WHERE r.region IS NULL AND r.value <> n.value;
+----
+0
