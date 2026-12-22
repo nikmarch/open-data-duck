@@ -1,0 +1,166 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: fra.safety.accidents
+name: FRA railroad safety — Rail Equipment Accident/Incident (Form 54) and Highway-Rail Grade Crossing Incident (Form 57) data
+status: candidate
+source_type: socrata
+authority: U.S. Department of Transportation, Federal Railroad Administration (FRA), Office of Railroad Safety — railroad accident/incident reports filed under 49 CFR Part 225 on Forms FRA F 6180.54 and 6180.57, published on data.transportation.gov
+license_url: https://www.usa.gov/government-works
+attribution: "Federal Railroad Administration, Office of Railroad Safety — Rail Equipment Accident/Incident Data (Form 6180.54) and Highway-Rail Grade Crossing Incident Data (Form 6180.57), data.transportation.gov 85tf-25kj / 7wn6-i5b9, accessed <date>. Socrata metadata declares Public Domain U.S. Government; cite the access date because FRA reloads the data daily and revises recent months; do not imply agency endorsement."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: rail_equipment_accidents
+  ref: odd.fra_safety.latest.rail_equipment_accidents
+  rows_estimate: 2580
+  rows_as_of: '2026-12-22'
+  rows_basis: sample
+  description: "FRA rail equipment accident/incident reports (Form 6180.54) for a fixed calendar-year 2024 sample. One row is one report line of one railroad about one accident (collision, derailment, obstruction, fire, highway-rail crossing impact above the FRA monetary threshold): reporting railroad, accident number, joint-report code, date, accident type, state and county, train speed, primary cause code and text, hazmat cars releasing, persons killed and injured, total damage cost in USD and the location point. 2,580 rows for 2,002 distinct accidents (incidentkey) in 50 states and DC."
+  columns_hint:
+    reportingrailroadcode: "Reporting railroad alphabetic code as text, for example 'UP', 'BNSF', 'ARR' (Alaska Railroad)."
+    reportingrailroadname: Reporting railroad name.
+    accidentnumber: "Railroad-assigned accident number as text; unique only within a reporting railroad and often contains letters or leading zeros ('080220241', 'ACEX00004F')."
+    incidentkey: "FRA key of the underlying accident (railroad code + accident number + year-month); several report lines of a joint accident share it. Count DISTINCT incidentkey for accidents."
+    jointcd: "Joint-report code as text: '1' is the primary report line of an accident, '2' and '3' are additional lines filed for other railroads involved or the track-maintaining railroad. Filter jointcd = '1' before summing casualties or damage per accident."
+    year: "Four-digit accident year as text; the fixed facade sample is '2024' only. Upstream also has a two-digit accidentyear column; do not use it."
+    date: "Accident date as Socrata floating timestamp text, for example '2024-01-13T00:00:00.000'."
+    accidenttype: "Accident type text: 'Derailment', 'Other impacts', 'Hwy-rail crossing', 'Obstruction', 'Side collision', 'Raking collision', 'Fire/violent rupture', 'Rear end collision', 'Head on collision', 'Broken train collision', 'Explosive-detonation', 'Other (describe in narrative)'."
+    stateabbr: Two-letter postal code of the state where the accident happened.
+    countyname: County name in upper case.
+    trainspeed: Train speed in mph as text; TRY_CAST before arithmetic.
+    primaryaccidentcausecode: "FRA primary cause code as text, for example 'T110' (track geometry), 'H702' (switch improperly lined), 'M308' (crossing user); the first letter is the cause group (T track, S signal, H human factors, E equipment, M miscellaneous)."
+    primaryaccidentcause: Text label of the primary cause code.
+    hazmatreleasedcars: Number of hazmat cars that released product, as text.
+    totalpersonskilled: Persons killed in the accident as text; TRY_CAST to INTEGER and filter jointcd = '1' to avoid double counting.
+    totalpersonsinjured: Persons injured as text; TRY_CAST to INTEGER.
+    totaldamagecost: Total equipment and track damage cost in USD as text; TRY_CAST to BIGINT.
+    latitude: Latitude in decimal degrees as text; NULL for some older or unlocated reports.
+    longitude: Longitude in decimal degrees as text.
+  ask_for:
+  - year or date range (the facade is calendar year 2024 only; other years need a direct read)
+  - state (stateabbr) or county
+  - reporting railroad code
+  - accident type or FRA primary cause code group (track, human factors, equipment, signal, miscellaneous)
+  - whether to count report lines or distinct accidents (incidentkey or jointcd = '1')
+  - result limit and ordering
+  warnings:
+  - "The facade is a fixed Socrata SODA CSV sample for year='2024' with 19 selected columns, $order=reportingrailroadcode,accidentnumber,jointcd and a 50000-row cap until ODD supports parameterized Socrata paging; other years or columns (155 upstream, including narrative and per-crew counts) need the matching $select/$where in a direct read."
+  - "The full asset is about 225,826 report lines from 1975 to 2026; keep direct reads bounded with $where, $order and $limit, and page with $offset beyond 50000 rows."
+  - "One accident involving several railroads has one report line per railroad (jointcd 1, 2, 3 share incidentkey and the same casualty and damage values); filter jointcd = '1' or count DISTINCT incidentkey before summing killed, injured or damage."
+  - "Use year (four digits), not accidentyear, which is a two-digit year upstream."
+  - "Only accidents above the FRA monetary reporting threshold (adjusted yearly) are reportable on Form 54, so small incidents are absent and counts across decades are affected by the moving threshold."
+  - "FRA reloads the asset about daily and revises recent months as late reports arrive; the current year is preliminary. Cite the access date."
+  - "All fields are read as text with all_varchar because accident numbers and railroad codes carry letters and leading zeros; TRY_CAST counts, speeds and costs before arithmetic."
+  - "Socrata $select=count(*) cannot be used through DuckDB httpfs because '*' is rejected in URLs; use count(accidentnumber) for SODA aggregates."
+  - "Overlap: arcgis.bts.ntad.railroad-grade-crossings is the crossing inventory, not accidents; nhtsa FARS covers fatal motor-vehicle crashes from the police side. Prefer FRA for railroad-reported accidents."
+  - "Smoke sample: year 2024 returned row_count=2580, accidents=2002, states=50, killed_on_primary_lines=35 on 2026-12-22."
+  validations:
+  - id: odd.fra_safety.latest.rail_equipment_accidents
+    description: Compare the FRA Form 54 Socrata facade with the direct bounded SODA CSV recipe for the 2024 Alaska accidents.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT reportingrailroadcode, accidentnumber, jointcd, date, accidenttype, totalpersonskilled, totaldamagecost
+      FROM read_csv_auto('https://data.transportation.gov/resource/85tf-25kj.csv?$select=reportingrailroadcode,reportingrailroadname,accidentnumber,incidentkey,jointcd,year,date,accidenttype,stateabbr,countyname,trainspeed,primaryaccidentcausecode,primaryaccidentcause,hazmatreleasedcars,totalpersonskilled,totalpersonsinjured,totaldamagecost,latitude,longitude&$where=year=%272024%27&$order=reportingrailroadcode,accidentnumber,jointcd&$limit=50000', header = true, all_varchar = true)
+      WHERE stateabbr = 'AK'
+      ORDER BY reportingrailroadcode, accidentnumber, jointcd
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT reportingrailroadcode, accidentnumber, jointcd, date, accidenttype, totalpersonskilled, totaldamagecost
+      FROM odd.fra_safety.latest.rail_equipment_accidents
+      WHERE stateabbr = 'AK'
+      ORDER BY reportingrailroadcode, accidentnumber, jointcd
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - reportingrailroadcode
+    - accidentnumber
+    - jointcd
+    limit: 10
+- id: grade_crossing_incidents
+  ref: odd.fra_safety.latest.grade_crossing_incidents
+  rows_estimate: 2268
+  rows_as_of: '2026-12-22'
+  rows_basis: sample
+  description: "FRA highway-rail grade crossing incident reports (Form 6180.57) for a fixed calendar-year 2024 sample. One row is one incident at a public or private crossing between a train and a highway user (vehicle, pedestrian, cyclist): reporting railroad, incident number, date, FRA crossing id, state, county, city and highway name, public/private, highway user type, estimated vehicle and train speeds, crossing warning time category, whether a Form 54 was also filed, and persons killed and injured. 2,268 rows in 47 states."
+  columns_hint:
+    railroadcode: Reporting railroad alphabetic code as text.
+    railroadname: Reporting railroad name.
+    incidentnumber: Railroad-assigned incident number as text; unique within a railroad and year.
+    year: "Four-digit incident year as text; the fixed facade sample is '2024' only."
+    date: "Incident date as Socrata floating timestamp text, for example '2024-05-14T00:00:00.000'."
+    gradecrossingid: "FRA/AAR crossing inventory id as text (six digits plus a check letter, for example '868332U'); joins the crossing_id of the BTS NTAD railroad grade crossings inventory."
+    statename: "Full state name in upper case, for example 'ALASKA', not a postal code."
+    countyname: County name in upper case.
+    cityname: City or nearest town name in upper case.
+    highwayname: Highway or street name at the crossing in upper case.
+    publicprivate: "'Public' or 'Private' crossing."
+    highwayuser: "Highway user type: 'Auto', 'Truck-trailer', 'Pick-up truck', 'Pedestrian', 'Other motor vehicle', 'Truck', 'Van', 'Motorcycle', 'Bus', 'Other'."
+    estimatedvehiclespeed: Estimated highway user speed in mph as text.
+    trainspeed: Train speed in mph as text.
+    crossingwarning: "Warning-time category text such as 'Provided minimum 20-second warning' or 'Confirmed no warning'; NULL for about a third of 2024 rows (crossings without active warning devices)."
+    form54filed: "'Yes' when the incident also met the Form 54 threshold and appears in rail_equipment_accidents, 'No' otherwise."
+    totalkilledform57: Persons killed in the incident as text; TRY_CAST to INTEGER.
+    totalinjuredform57: Persons injured in the incident as text; TRY_CAST to INTEGER.
+  ask_for:
+  - year or date range (the facade is calendar year 2024 only; other years need a direct read)
+  - state (full upper-case name), county or city
+  - railroad code or FRA crossing id
+  - highway user type, and whether to keep fatal incidents only
+  - result limit and ordering
+  warnings:
+  - "The facade is a fixed Socrata SODA CSV sample for year='2024' with 18 selected columns, $order=railroadcode,incidentnumber and a 50000-row cap until ODD supports parameterized Socrata paging; other years or columns (154 upstream, including driver age and gender, warning devices and narrative) need the matching $select/$where in a direct read."
+  - "The full asset is about 251,926 incidents from 1975 to 2026; keep direct reads bounded with $where, $order and $limit."
+  - "statename is a full upper-case state name ('ALASKA'), not the two-letter code used by rail_equipment_accidents.stateabbr."
+  - "Incidents that also exceeded the Form 54 threshold (form54filed = 'Yes', 192 in 2024) appear in both tables; do not add the two tables' casualties together."
+  - "FRA reloads the asset about daily and revises recent months as late reports arrive; the current year is preliminary. Cite the access date."
+  - "All fields are read as text with all_varchar because incident numbers and crossing ids carry letters and leading zeros; TRY_CAST counts and speeds before arithmetic."
+  - "Overlap: arcgis.bts.ntad.railroad-grade-crossings is the Form 71 crossing inventory (where crossings are); join it on gradecrossingid. nhtsa FARS covers only fatal crashes from the police side."
+  - "Smoke sample: year 2024 returned row_count=2268, states=47, killed=300, form54_filed=192 on 2026-12-22."
+  validations:
+  - id: odd.fra_safety.latest.grade_crossing_incidents
+    description: Compare the FRA Form 57 Socrata facade with the direct bounded SODA CSV recipe for the 2024 Vermont crossing incidents.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT railroadcode, incidentnumber, date, gradecrossingid, cityname, highwayuser, totalkilledform57, totalinjuredform57
+      FROM read_csv_auto('https://data.transportation.gov/resource/7wn6-i5b9.csv?$select=railroadcode,railroadname,incidentnumber,year,date,gradecrossingid,statename,countyname,cityname,highwayname,publicprivate,highwayuser,estimatedvehiclespeed,trainspeed,crossingwarning,form54filed,totalkilledform57,totalinjuredform57&$where=year=%272024%27&$order=railroadcode,incidentnumber&$limit=50000', header = true, all_varchar = true)
+      WHERE statename = 'VERMONT'
+      ORDER BY railroadcode, incidentnumber
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT railroadcode, incidentnumber, date, gradecrossingid, cityname, highwayuser, totalkilledform57, totalinjuredform57
+      FROM odd.fra_safety.latest.grade_crossing_incidents
+      WHERE statename = 'VERMONT'
+      ORDER BY railroadcode, incidentnumber
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - railroadcode
+    - incidentnumber
+    limit: 10
+release:
+  latest:
+    method: static-soda-export
+    url: https://data.transportation.gov/resource/85tf-25kj.csv
+discovery:
+  namespace: odd.fra_safety.latest
+  discover_sql: |
+    SELECT 'rail_equipment_accidents' AS name,
+           'read_csv_auto' AS reader,
+           'https://data.transportation.gov/resource/85tf-25kj.csv?$select=reportingrailroadcode,reportingrailroadname,accidentnumber,incidentkey,jointcd,year,date,accidenttype,stateabbr,countyname,trainspeed,primaryaccidentcausecode,primaryaccidentcause,hazmatreleasedcars,totalpersonskilled,totalpersonsinjured,totaldamagecost,latitude,longitude&$where=year=%272024%27&$order=reportingrailroadcode,accidentnumber,jointcd&$limit=50000' AS path,
+           NULL AS layer,
+           '{"header":true,"all_varchar":true}' AS reader_options
+    UNION ALL
+    SELECT 'grade_crossing_incidents',
+           'read_csv_auto',
+           'https://data.transportation.gov/resource/7wn6-i5b9.csv?$select=railroadcode,railroadname,incidentnumber,year,date,gradecrossingid,statename,countyname,cityname,highwayname,publicprivate,highwayuser,estimatedvehiclespeed,trainspeed,crossingwarning,form54filed,totalkilledform57,totalinjuredform57&$where=year=%272024%27&$order=railroadcode,incidentnumber&$limit=50000',
+           NULL,
+           '{"header":true,"all_varchar":true}';
