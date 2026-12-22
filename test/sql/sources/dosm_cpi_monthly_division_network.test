@@ -1,0 +1,85 @@
+# name: test/sql/sources/dosm_cpi_monthly_division_network.test
+# description: dosm.cpi.monthly-division source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.dosm.latest.cpi_%'
+ORDER BY table_reference;
+----
+odd.dosm.latest.cpi_division	sql
+odd.dosm.latest.cpi_state_division	sql
+
+# The facade casts the TIMESTAMP_NS date column to DATE.
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.dosm.latest.cpi_division);
+----
+date	DATE
+division	VARCHAR
+index	DOUBLE
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.dosm.latest.cpi_state_division);
+----
+state	VARCHAR
+date	DATE
+division	VARCHAR
+index	DOUBLE
+
+# DOSM refreshes the files in place every month, so assert stable invariants instead of latest values.
+query I
+SELECT count(*) > 7800
+   AND count(DISTINCT division) = 14
+   AND min(date) = DATE '1980-01-01'
+   AND count(*) FILTER (WHERE division = 'overall' AND index IS NULL) = 0
+FROM odd.dosm.latest.cpi_division;
+----
+true
+
+# Divisions 08, 10, 11 and 13 start in 2003 and 12 in 2010; the earlier months are NULL.
+query TT
+SELECT division, min(date)
+FROM odd.dosm.latest.cpi_division
+WHERE index IS NOT NULL AND division IN ('08', '12')
+GROUP BY division
+ORDER BY division;
+----
+08	2003-01-01
+12	2010-01-01
+
+# The base period is 2010 = 100 for the national headline index.
+query R
+SELECT round(avg(index), 1)
+FROM odd.dosm.latest.cpi_division
+WHERE division = 'overall' AND date BETWEEN DATE '2010-01-01' AND DATE '2010-12-01';
+----
+100.0
+
+query I
+SELECT count(*) > 45000
+   AND count(DISTINCT state) = 16
+   AND count(DISTINCT division) = 14
+   AND min(date) = DATE '2010-01-01'
+   AND count(*) FILTER (WHERE index IS NULL) = 0
+   AND count(*) FILTER (WHERE state = 'Malaysia') = 0
+FROM odd.dosm.latest.cpi_state_division;
+----
+true
+
+query TTR
+SELECT state, division, round(avg(index), 1)
+FROM odd.dosm.latest.cpi_state_division
+WHERE state = 'Johor' AND division = 'overall'
+  AND date BETWEEN DATE '2010-01-01' AND DATE '2010-12-01'
+GROUP BY state, division;
+----
+Johor	overall	100.0
