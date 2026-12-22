@@ -1,0 +1,98 @@
+# name: test/sql/sources/dosm_hies_income_poverty_network.test
+# description: dosm.hies.income-poverty source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.dosm.latest.hies_%'
+ORDER BY table_reference;
+----
+odd.dosm.latest.hies_district	read_parquet
+odd.dosm.latest.hies_state	sql
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.dosm.latest.hies_district);
+----
+date	DATE
+state	VARCHAR
+district	VARCHAR
+income_mean	BIGINT
+income_median	BIGINT
+expenditure_mean	BIGINT
+gini	DOUBLE
+poverty	DOUBLE
+
+# The state file stores date as VARCHAR; the facade casts it to DATE.
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.dosm.latest.hies_state);
+----
+date	DATE
+state	VARCHAR
+income_mean	BIGINT
+income_median	BIGINT
+expenditure_mean	BIGINT
+gini	DOUBLE
+poverty	DOUBLE
+
+# DOSM refreshes the files in place when a new HIES round is published, so assert
+# invariants that hold for the current two rounds rather than exact values.
+query I
+SELECT count(*) >= 322
+   AND count(DISTINCT state) = 16
+   AND count(DISTINCT date) >= 2
+   AND min(date) = DATE '2022-01-01'
+   AND count(*) FILTER (WHERE income_median IS NULL OR gini IS NULL OR poverty IS NULL) = 0
+   AND count(*) FILTER (WHERE gini < 0 OR gini > 1 OR poverty < 0 OR poverty > 100) = 0
+FROM odd.dosm.latest.hies_district;
+----
+true
+
+# One row per state x district x survey year.
+query I
+SELECT count(*) = 0
+FROM (
+  SELECT state, district, date, count(*) AS n
+  FROM odd.dosm.latest.hies_district
+  GROUP BY ALL
+  HAVING n > 1
+);
+----
+true
+
+query I
+SELECT count(*) >= 32
+   AND count(DISTINCT state) = 16
+   AND count(*) FILTER (WHERE state = 'Malaysia') = 0
+   AND count(*) = count(DISTINCT state) * count(DISTINCT date)
+   AND min(date) = DATE '2022-01-01'
+   AND count(*) FILTER (WHERE income_median IS NULL OR gini IS NULL OR poverty IS NULL) = 0
+FROM odd.dosm.latest.hies_state;
+----
+true
+
+# The two facades join on (state, date) because both expose date as DATE.
+query I
+SELECT count(*) = 322
+FROM odd.dosm.latest.hies_district AS d
+JOIN odd.dosm.latest.hies_state AS s USING (state, date)
+WHERE d.date IN (DATE '2022-01-01', DATE '2024-01-01');
+----
+true
+
+# Richer states have lower absolute poverty: W.P. Kuala Lumpur vs Sabah in 2024.
+query I
+SELECT (SELECT income_median FROM odd.dosm.latest.hies_state WHERE state = 'W.P. Kuala Lumpur' AND date = DATE '2024-01-01')
+     > (SELECT income_median FROM odd.dosm.latest.hies_state WHERE state = 'Sabah' AND date = DATE '2024-01-01')
+   AND (SELECT poverty FROM odd.dosm.latest.hies_state WHERE state = 'W.P. Kuala Lumpur' AND date = DATE '2024-01-01')
+     < (SELECT poverty FROM odd.dosm.latest.hies_state WHERE state = 'Sabah' AND date = DATE '2024-01-01');
+----
+true
