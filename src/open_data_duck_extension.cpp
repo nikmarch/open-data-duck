@@ -1583,6 +1583,10 @@ struct PxWebV1PostGlobalState : public GlobalTableFunctionState {
 	}
 };
 
+//! Accept any https PxWeb API v1 table URL. The table id is not required to
+//! carry a `.px` suffix: PSA OpenSTAT uses `0022L4DXVD4.px`, Statistics
+//! Estonia's `stat` database uses `RV021.PX`, and its `statsql` database
+//! exposes bare ids (`statsql/VKK12`) and answers 400 to the `.px` form.
 static void ValidatePxWebV1PostUrl(const string &url) {
 	auto lower = StringUtil::Lower(Stripped(url));
 	if (!StringUtil::StartsWith(lower, "https://")) {
@@ -1591,9 +1595,6 @@ static void ValidatePxWebV1PostUrl(const string &url) {
 	if (!StringUtil::Contains(lower, "/api/v1/")) {
 		throw InvalidInputException(
 		    "open_data_duck: open_data_pxweb_v1_post() table URL must contain /api/v1/ (PxWeb API v1)");
-	}
-	if (!StringUtil::EndsWith(lower, ".px")) {
-		throw InvalidInputException("open_data_duck: open_data_pxweb_v1_post() table URL must end with .px");
 	}
 }
 
