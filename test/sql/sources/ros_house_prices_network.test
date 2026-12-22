@@ -1,0 +1,153 @@
+# name: test/sql/sources/ros_house_prices_network.test
+# description: ros.house-prices source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The monthly file goes through the source-controlled sql reader (Value has
+# '[c]'/'[z]' markers); the clean annual file is a plain read_csv.
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ros.latest.%'
+ORDER BY table_reference;
+----
+odd.ros.latest.house_prices_monthly	sql
+odd.ros.latest.house_prices_small_area_annual	read_csv
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.ros.latest.house_prices_monthly);
+----
+GeographyCode	VARCHAR
+GeographyName	VARCHAR
+GeographyType	VARCHAR
+DateCode	VARCHAR
+Breakdown	VARCHAR
+Breakdown value	VARCHAR
+Measurement	VARCHAR
+Units	VARCHAR
+Value	DOUBLE
+ValueMarker	VARCHAR
+Sales	BIGINT
+
+# RoS replaces the monthly file in place, so assert invariants that survive the
+# next release: 33 geographies, 5 measurements, markers only where Value is NULL,
+# Sales equal to the Volume value.
+query I
+SELECT count(*) >= 46695
+   AND count(DISTINCT GeographyCode) = 33
+   AND count(DISTINCT GeographyType) = 2
+   AND min(DateCode) = '2003-04'
+   AND max(DateCode) >= '2026-10'
+   AND count(DISTINCT Measurement) = 5
+   AND count(*) FILTER (WHERE Value IS NULL) = count(*) FILTER (WHERE ValueMarker IN ('[c]', '[z]'))
+   AND count(*) FILTER (WHERE Value IS NOT NULL AND ValueMarker IS NOT NULL) = 0
+   AND count(*) FILTER (WHERE Sales IS NULL) = 0
+   AND count(*) FILTER (WHERE Measurement = 'Volume' AND Value <> Sales) = 0
+FROM odd.ros.latest.house_prices_monthly;
+----
+true
+
+# Published months well behind the live register do not move.
+query TTTRI
+SELECT GeographyCode, GeographyName, Measurement, Value, Sales
+FROM odd.ros.latest.house_prices_monthly
+WHERE GeographyName IN ('City of Edinburgh', 'Glasgow City') AND DateCode = '2024-10'
+  AND Measurement IN ('Median', 'Volume')
+ORDER BY GeographyName, Measurement;
+----
+S12000036	City of Edinburgh	Median	260000.0	1139
+S12000036	City of Edinburgh	Volume	1139.0	1139
+S12000049	Glasgow City	Median	181536.0	999
+S12000049	Glasgow City	Volume	999.0	999
+
+query TRI
+SELECT DateCode, Value, Sales
+FROM odd.ros.latest.house_prices_monthly
+WHERE GeographyCode = 'S92000003' AND Measurement = 'Median' AND DateCode IN ('2003-04', '2008-07', '2024-12')
+ORDER BY DateCode;
+----
+2003-04	60000.0	9663
+2008-07	140000.0	9997
+2024-12	199995.0	9489
+
+# April 2020 lockdown: the suppression markers survive the cast.
+query TTT
+SELECT GeographyName, Measurement, ValueMarker
+FROM odd.ros.latest.house_prices_monthly
+WHERE DateCode = '2020-04' AND GeographyName IN ('Dundee City', 'East Ayrshire') AND Measurement = 'Median'
+ORDER BY GeographyName;
+----
+Dundee City	Median	[z]
+East Ayrshire	Median	[c]
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.ros.latest.house_prices_small_area_annual);
+----
+GeographyCode	VARCHAR
+GeographyName	VARCHAR
+GeographyType	VARCHAR
+DateCode	BIGINT
+Measurement	VARCHAR
+Units	VARCHAR
+Value	DOUBLE
+Sales	VARCHAR
+
+# The annual file last changed 2026-09-09 and ends at 2023; an annual refresh
+# may extend it, so assert lower bounds and structure.
+query I
+SELECT count(*) >= 818898
+   AND count(DISTINCT GeographyType) = 8
+   AND count(DISTINCT GeographyCode) FILTER (WHERE GeographyType = '2011 Data Zones') = 6970
+   AND count(DISTINCT GeographyCode) FILTER (WHERE GeographyType = 'Council Areas') = 32
+   AND min(DateCode) = 2004
+   AND max(DateCode) >= 2023
+   AND count(DISTINCT Measurement) = 5
+   AND count(*) FILTER (WHERE Value IS NULL) = 0
+FROM odd.ros.latest.house_prices_small_area_annual;
+----
+true
+
+# Council areas add up to Scotland within one level and one measurement.
+query IRR
+SELECT DateCode,
+       max(Value) FILTER (WHERE GeographyType = 'Country'),
+       sum(Value) FILTER (WHERE GeographyType = 'Council Areas')
+FROM odd.ros.latest.house_prices_small_area_annual
+WHERE Measurement = 'Count' AND DateCode IN (2004, 2023)
+GROUP BY DateCode
+ORDER BY DateCode;
+----
+2004	137275.0	137275.0
+2023	93818.0	93818.0
+
+query TTITR
+SELECT GeographyCode, GeographyName, DateCode, Measurement, Value
+FROM odd.ros.latest.house_prices_small_area_annual
+WHERE GeographyType = 'Council Areas' AND GeographyName IN ('City of Edinburgh', 'Glasgow City') AND DateCode = 2023
+  AND Measurement IN ('Count', 'Median', 'Mean')
+ORDER BY GeographyName, Measurement
+LIMIT 10;
+----
+S12000036	City of Edinburgh	2023	Count	10052.0
+S12000036	City of Edinburgh	2023	Mean	333578.8069
+S12000036	City of Edinburgh	2023	Median	268961.0
+S12000049	Glasgow City	2023	Count	10464.0
+S12000049	Glasgow City	2023	Mean	203754.6562
+S12000049	Glasgow City	2023	Median	173000.0
+
+query TTR
+SELECT GeographyCode, Measurement, Value
+FROM odd.ros.latest.house_prices_small_area_annual
+WHERE GeographyType = '2011 Data Zones' AND GeographyCode = 'S01008677' AND DateCode = 2023
+  AND Measurement IN ('Count', 'Median')
+ORDER BY Measurement;
+----
+S01008677	Count	37.0
+S01008677	Median	470000.0
