@@ -1,0 +1,89 @@
+# name: test/sql/sources/dst_statbank_population_network.test
+# description: dst.statbank.population source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT count(*) = 2
+FROM odd.tables
+WHERE table_reference IN (
+    'odd.dst_statbank.latest.population_quarterly',
+    'odd.dst_statbank.latest.population_by_age_latest'
+  )
+  AND reader = 'read_csv';
+----
+true
+
+# New quarters get appended each release, so assert stable invariants.
+# Area codes must keep leading zeros (000 All Denmark, 081-085 regions);
+# ALDER and CIVILSTAND are pinned to their totals in this facade.
+query I
+SELECT min(TID) = '2008K1'
+   AND max(TID) >= '2026K4'
+   AND count(DISTINCT "OMRÅDE") >= 105
+   AND count(DISTINCT "KØN") = 3
+   AND count(DISTINCT ALDER) = 1
+   AND count(DISTINCT CIVILSTAND) = 1
+   AND count(*) FILTER (WHERE "OMRÅDE" = '000') > 0
+   AND count(*) FILTER (WHERE "OMRÅDE" = '084') > 0
+   AND min(INDHOLD) >= 1
+FROM odd.dst_statbank.latest.population_quarterly;
+----
+true
+
+# Published 2026Q4 figures (first day of the quarter, 1 October 2026).
+query TTTI
+SELECT "OMRÅDE", "KØN", TID, INDHOLD
+FROM odd.dst_statbank.latest.population_quarterly
+WHERE "OMRÅDE" IN ('000', '101') AND "KØN" = 'TOT' AND TID = '2026K4'
+ORDER BY "OMRÅDE";
+----
+000	TOT	2026K4	6044001
+101	TOT	2026K4	674381
+
+# Municipalities (3-digit codes >= 101, incl. Christiansø 411) sum to All Denmark.
+query I
+SELECT sum(INDHOLD) FILTER (WHERE "OMRÅDE" >= '101')
+     = sum(INDHOLD) FILTER (WHERE "OMRÅDE" = '000')
+FROM odd.dst_statbank.latest.population_quarterly
+WHERE "KØN" = 'TOT' AND TID = '2026K4';
+----
+true
+
+# The by-age facade carries exactly one quarter (StatBank period rule (1)),
+# single years of age as text plus the IALT total, and the single-year rows
+# sum to the IALT row.
+query I
+SELECT count(DISTINCT TID) = 1
+   AND max(TID) >= '2026K4'
+   AND count(DISTINCT "OMRÅDE") >= 105
+   AND count(DISTINCT ALDER) >= 100
+   AND count(*) FILTER (WHERE ALDER = 'IALT') > 0
+   AND count(*) FILTER (WHERE ALDER = '0') > 0
+   AND min(INDHOLD) >= 1
+FROM odd.dst_statbank.latest.population_by_age_latest;
+----
+true
+
+query I
+SELECT sum(INDHOLD) FILTER (WHERE ALDER <> 'IALT')
+     = sum(INDHOLD) FILTER (WHERE ALDER = 'IALT')
+FROM odd.dst_statbank.latest.population_by_age_latest
+WHERE "OMRÅDE" = '000' AND "KØN" = 'TOT';
+----
+true
+
+# The by-age newest quarter matches the quarterly total for the same quarter.
+query I
+SELECT a.INDHOLD = q.INDHOLD
+FROM odd.dst_statbank.latest.population_by_age_latest AS a
+JOIN odd.dst_statbank.latest.population_quarterly AS q
+  ON q."OMRÅDE" = a."OMRÅDE" AND q."KØN" = a."KØN" AND q.TID = a.TID
+WHERE a."OMRÅDE" = '101' AND a."KØN" = 'TOT' AND a.ALDER = 'IALT';
+----
+true
