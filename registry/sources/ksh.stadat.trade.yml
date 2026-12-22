@@ -85,7 +85,7 @@ tables:
     year: "Reference year as INTEGER, 2014-2025, parsed from the column header."
     methodology: "'until December 2024' (2014-2024) or 'from January 2025' (2022-2025); 2022-2024 exist in both series."
     value_mn_eur: "Trade value (or balance) at current prices in million EUR as DOUBLE, parsed from the Hungarian format '148 697,7'; negative for a trade deficit in the balance rows."
-    value_index_prev_year: "Value index, previous year = 100.0 percent, as DOUBLE; NULL for every balance row and for the first year of each methodology series (2014 and the new-method 2022), where KSH prints '..' (datum not available)."
+    value_index_prev_year: "Value index, previous year = 100.0 percent, as DOUBLE; NULL for every balance row and for the first year of the new-methodology series (2022, 'from January 2025'), where KSH prints '..' (datum not available). The 2014 rows carry an index against 2013."
   ask_for:
   - partner (Total, a continent or one of the 48 main countries)
   - flow (imports, exports or balance)
@@ -96,7 +96,8 @@ tables:
   - "Two methodology series overlap in 2022-2024; filter methodology before summing or charting."
   - "Only 54 main partners are published here (Total, five continents and about 48 countries); use trade_by_country_annual for the full partner list in HUF."
   - "flow = 'balance' rows are exports minus imports and have no value index; exclude them when summing flows."
-  - "value_index_prev_year is NULL in 2014 and in the new-method 2022 rows ('..' upstream) and for all balance rows."
+  - "value_index_prev_year is NULL for all balance rows and for the new-method 2022 rows ('..' upstream, no 2021 figure on the same basis)."
+  - "Upstream quirk in the August 2026 vintage: for 12 of the 54 partners (China, Hong Kong, Korea, Canada, Taiwan, Turkey, United Kingdom, United States and others) the 2024 'from January 2025' balance cell does not equal exports minus imports (and Hong Kong repeats Korea's values); recompute the balance from the two flows instead of trusting the published balance column for that year."
   - "Same Windows-1250 semicolon CSV layout as trade_by_country_annual (title row, header row, 75 value columns); the facade needs the core DuckDB encodings extension and rewrites every query against the live file, which KSH replaces in place (last updated 7 August 2026)."
   validations:
   - id: odd.ksh_stadat_trade.latest.trade_by_main_partner_eur
@@ -142,8 +143,10 @@ discovery:
   namespace: odd.ksh_stadat_trade.latest
   # KSH STADAT CSVs are Windows-1250, semicolon-delimited, with a title row and a
   # header row whose year labels repeat once per methodology series. Both tables
-  # use the source-controlled SQL reader: skip the title, number the rows, unpivot
-  # every value column, rebuild (year, series) from the header row by position, and
+  # use the source-controlled SQL reader: skip the title, name the label column
+  # (DuckDB's generated names change width with the column count), number the
+  # rows, unpivot every value column, rebuild (year, series) from the header row
+  # by position (a year that does not increase starts a new series), and
   # for 17.1.1.7 derive the flow from the 'Imports' / 'Exports' section rows. Native
   # validation rejects any semicolon, hence delim = chr(59).
   discover_sql: |
@@ -151,9 +154,9 @@ discovery:
            'sql' AS reader,
            'WITH raw AS (
               SELECT row_number() OVER () AS rn, *
-              FROM read_csv(''https://www.ksh.hu/stadat_files/kkr/en/kkr0007.csv'', delim = chr(59), header = false, skip = 1, all_varchar = true, encoding = ''windows-1250'', null_padding = true)
+              FROM read_csv(''https://www.ksh.hu/stadat_files/kkr/en/kkr0007.csv'', delim = chr(59), header = false, skip = 1, names = [''country''], all_varchar = true, encoding = ''windows-1250'', null_padding = true)
             ),
-            u AS (UNPIVOT raw ON COLUMNS(* EXCLUDE (rn, column00)) INTO NAME col VALUE val),
+            u AS (UNPIVOT raw ON COLUMNS(* EXCLUDE (rn, country)) INTO NAME col VALUE val),
             hdr AS (
               SELECT col, year, sum(brk) OVER (ORDER BY pos) AS series
               FROM (SELECT col, year, pos, CASE WHEN year <= lag(year) OVER (ORDER BY pos) THEN 1 ELSE 0 END AS brk
@@ -162,8 +165,8 @@ discovery:
               WHERE year IS NOT NULL
             ),
             sec AS (
-              SELECT rn, trim(column00) AS country,
-                     lower(last_value(CASE WHEN column00 IN (''Imports'', ''Exports'') THEN column00 END IGNORE NULLS)
+              SELECT rn, trim(country) AS country,
+                     lower(last_value(CASE WHEN country IN (''Imports'', ''Exports'') THEN country END IGNORE NULLS)
                            OVER (ORDER BY rn ROWS UNBOUNDED PRECEDING)) AS flow
               FROM raw WHERE rn > 1
             )
@@ -178,9 +181,9 @@ discovery:
            'sql',
            'WITH raw AS (
               SELECT row_number() OVER () AS rn, *
-              FROM read_csv(''https://www.ksh.hu/stadat_files/kkr/en/kkr0008.csv'', delim = chr(59), header = false, skip = 1, all_varchar = true, encoding = ''windows-1250'', null_padding = true)
+              FROM read_csv(''https://www.ksh.hu/stadat_files/kkr/en/kkr0008.csv'', delim = chr(59), header = false, skip = 1, names = [''country''], all_varchar = true, encoding = ''windows-1250'', null_padding = true)
             ),
-            u AS (UNPIVOT raw ON COLUMNS(* EXCLUDE (rn, column00)) INTO NAME col VALUE val),
+            u AS (UNPIVOT raw ON COLUMNS(* EXCLUDE (rn, country)) INTO NAME col VALUE val),
             hdr AS (
               SELECT col, year, flow, measure, sum(brk) OVER (ORDER BY pos) AS series
               FROM (SELECT *, CASE WHEN year < lag(year) OVER (ORDER BY pos) THEN 1 ELSE 0 END AS brk
@@ -192,7 +195,7 @@ discovery:
                           FROM u WHERE rn = 1))
               WHERE year IS NOT NULL
             )
-            SELECT hdr.flow, trim(raw.column00) AS country, hdr.year,
+            SELECT hdr.flow, trim(raw.country) AS country, hdr.year,
                    CASE hdr.series WHEN 0 THEN ''until December 2024'' WHEN 1 THEN ''from January 2025''
                         ELSE ''series '' || hdr.series END AS methodology,
                    max(TRY_CAST(replace(replace(u.val, '' '', ''''), '','', ''.'') AS DOUBLE)) FILTER (WHERE hdr.measure = ''value_mn_eur'') AS value_mn_eur,

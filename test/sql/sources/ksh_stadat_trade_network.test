@@ -1,0 +1,139 @@
+# name: test/sql/sources/ksh_stadat_trade_network.test
+# description: ksh.stadat.trade source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# KSH STADAT Windows-1250 semicolon CSVs read through the source-controlled SQL
+# reader: title row skipped, year columns unpivoted, flow derived from the
+# Imports / Exports section rows, methodology series from the repeated header years.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ksh_stadat_trade.latest.%';
+----
+odd.ksh_stadat_trade.latest.trade_by_country_annual,odd.ksh_stadat_trade.latest.trade_by_main_partner_eur
+
+query TTTTT
+SELECT typeof(flow), typeof(country), typeof(year), typeof(methodology), typeof(value_mn_huf)
+FROM odd.ksh_stadat_trade.latest.trade_by_country_annual
+LIMIT 1;
+----
+VARCHAR	VARCHAR	INTEGER	VARCHAR	DOUBLE
+
+# Rewritten in place after each annual revision, so assert invariants that survive
+# the next vintage: two flows, three methodology series with the documented year
+# spans, no section rows or raw column names leaking through, the Total row present
+# in every flow x year x series, and the dash arriving as NULL.
+query I
+SELECT count(*) >= 14007
+   AND count(DISTINCT flow) = 2
+   AND count(DISTINCT country) >= 240
+   AND min(year) = 2001 AND max(year) >= 2025
+   AND count(*) FILTER (WHERE country IN ('Imports', 'Exports', 'Country, region') OR country LIKE 'column%') = 0
+   AND count(*) FILTER (WHERE country <> trim(country)) = 0
+   AND min(year) FILTER (WHERE methodology = 'until April 2004') = 2001
+   AND max(year) FILTER (WHERE methodology = 'until April 2004') = 2003
+   AND min(year) FILTER (WHERE methodology = 'May 2004 to December 2024') = 2003
+   AND max(year) FILTER (WHERE methodology = 'May 2004 to December 2024') = 2024
+   AND min(year) FILTER (WHERE methodology = 'from January 2025') = 2022
+   AND max(year) FILTER (WHERE methodology = 'from January 2025') >= 2025
+   AND count(*) FILTER (WHERE methodology LIKE 'series %') = 0
+   AND count(DISTINCT (flow, year, methodology)) = count(*) FILTER (WHERE country = 'Total')
+   AND count(*) FILTER (WHERE value_mn_huf IS NULL) > 1000
+FROM odd.ksh_stadat_trade.latest.trade_by_country_annual;
+----
+true
+
+# The 2003 break year is printed in both the old and the new series with the same
+# total; the Total row is the world total (above every single partner).
+query I
+SELECT count(*) = 4
+   AND count(DISTINCT (flow, value_mn_huf)) = 2
+FROM odd.ksh_stadat_trade.latest.trade_by_country_annual
+WHERE country = 'Total' AND year = 2003;
+----
+true
+
+query I
+SELECT bool_and(total >= partner_max)
+FROM (
+  SELECT flow, year, methodology,
+         max(value_mn_huf) FILTER (WHERE country = 'Total') AS total,
+         max(value_mn_huf) FILTER (WHERE country <> 'Total') AS partner_max
+  FROM odd.ksh_stadat_trade.latest.trade_by_country_annual
+  GROUP BY ALL
+);
+----
+true
+
+# Closed year under the methodology used until December 2024 (final, published
+# August 2026): Germany is Hungary's largest partner in both directions.
+query TTR
+SELECT flow, country, value_mn_huf
+FROM odd.ksh_stadat_trade.latest.trade_by_country_annual
+WHERE year = 2024 AND methodology = 'May 2004 to December 2024' AND country IN ('Germany', 'Total')
+ORDER BY flow, country;
+----
+exports	Germany	14273323.1
+exports	Total	56923328.6
+imports	Germany	12102837.3
+imports	Total	53187847.1
+
+# EUR table: three flows including the balance, 54 main partners, two series.
+query TTTTTT
+SELECT typeof(flow), typeof(country), typeof(year), typeof(methodology), typeof(value_mn_eur), typeof(value_index_prev_year)
+FROM odd.ksh_stadat_trade.latest.trade_by_main_partner_eur
+LIMIT 1;
+----
+VARCHAR	VARCHAR	INTEGER	VARCHAR	DOUBLE	DOUBLE
+
+query I
+SELECT count(*) >= 2430
+   AND count(DISTINCT flow) = 3
+   AND count(DISTINCT country) = 54
+   AND min(year) = 2014 AND max(year) >= 2025
+   AND count(*) FILTER (WHERE country <> trim(country)) = 0
+   AND count(*) FILTER (WHERE methodology LIKE 'series %') = 0
+   AND max(year) FILTER (WHERE methodology = 'until December 2024') = 2024
+   AND min(year) FILTER (WHERE methodology = 'from January 2025') = 2022
+   AND count(*) FILTER (WHERE value_mn_eur IS NULL) = 0
+   AND count(value_index_prev_year) FILTER (WHERE flow = 'balance') = 0
+   AND count(*) FILTER (WHERE flow <> 'balance' AND value_index_prev_year IS NULL)
+       = count(*) FILTER (WHERE flow <> 'balance' AND year = 2022 AND methodology = 'from January 2025')
+   AND count(*) = count(DISTINCT (flow, country, year, methodology))
+FROM odd.ksh_stadat_trade.latest.trade_by_main_partner_eur;
+----
+true
+
+# Balance equals exports minus imports (to published rounding) in every cell
+# except the 2024 new-methodology block, where KSH's August 2026 file publishes
+# inconsistent balances for 12 partners (documented in the table warnings).
+query I
+SELECT bool_and(abs(balance - (exports - imports)) <= 0.15)
+   FILTER (WHERE NOT (year = 2024 AND methodology = 'from January 2025'))
+FROM (
+  SELECT country, year, methodology,
+         max(value_mn_eur) FILTER (WHERE flow = 'balance') AS balance,
+         max(value_mn_eur) FILTER (WHERE flow = 'exports') AS exports,
+         max(value_mn_eur) FILTER (WHERE flow = 'imports') AS imports
+  FROM odd.ksh_stadat_trade.latest.trade_by_main_partner_eur
+  GROUP BY ALL
+);
+----
+true
+
+# Closed 2024 totals under the old methodology.
+query TRR
+SELECT flow, value_mn_eur, value_index_prev_year
+FROM odd.ksh_stadat_trade.latest.trade_by_main_partner_eur
+WHERE country = 'Total' AND year = 2024 AND methodology = 'until December 2024'
+ORDER BY flow;
+----
+balance	9453.2	NULL
+exports	143964.0	96.2
+imports	134510.8	95.7
