@@ -354,3 +354,12 @@ def test_changed_paths_skip_sources_whose_only_change_is_descriptive(monkeypatch
     monkeypatch.setattr(gate, "_git_show", lambda base_ref, path, repo_root: base.get(path))
     monkeypatch.setattr(gate, "_read_head", lambda path, repo_root: head.get(path))
     assert gate.changed_paths_from_git("origin/main") == ["registry/sources/b.yml", "odd/cli.py"]
+
+
+def test_canary_and_gate_pass_keyed_source_secrets_into_their_step_env() -> None:
+    canary_workflow = Path(".github/workflows/source-contract-canary.yml").read_text(encoding="utf-8")
+    gate_workflow = WORKFLOW.read_text(encoding="utf-8")
+    for env_var in ("FRED_API_KEY", "CENSUS_API_KEY", "BLS_API_KEY"):
+        line = f"{env_var}: ${{{{ secrets.{env_var} }}}}"
+        assert line in canary_workflow, f"canary workflow must pass {env_var}"
+        assert line in gate_workflow, f"source PR gate must pass {env_var}"
