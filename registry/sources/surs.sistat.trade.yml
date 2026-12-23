@@ -1,0 +1,199 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: surs.sistat.trade
+name: Statistical Office of the Republic of Slovenia (SURS, SiStat) exports and imports by country - monthly imports and exports of goods for 253 partner countries plus the all-countries total, 2000M01-2026M10, as EUR, USD and net mass in kg (SiStat table 2490003S), royalty-free with attribution, keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+authority: Statistical Office of the Republic of Slovenia (SURS, Statisticni urad Republike Slovenije), the national statistical office under the National Statistics Act; external trade in goods statistics compiled from customs declarations and Intrastat and disseminated through the SiStat database (pxweb.stat.si), theme Foreign Economic Relations, table 2490003S
+license_url: https://www.stat.si/StatWeb/en/StaticPages/Index/Copyright
+attribution: "Source: SURS (Statistical Office of the Republic of Slovenia), SiStat table 2490003S Exports and imports by countries, Slovenia, monthly, https://pxweb.stat.si/SiStatData/pxweb/en/Data/-/2490003S.px. Royalty-free reuse for any purpose on condition that SURS is acknowledged as the source; clearly indicate any changes or own calculations (for example 'Source: SURS, calculated by ...')."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: trade_by_country_monthly_eur
+  ref: odd.surs_sistat_trade.latest.trade_by_country_monthly_eur
+  rows_estimate: 163576
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "SiStat table 2490003S 'Exports and imports by countries, Slovenia, monthly', the EUR slice of the cube fetched in one POST (ENOTA = 'EUR'). One row is the value of Slovenia's goods imports or exports with one partner country (or the all-countries total, DRŽAVA = '00') in one month, in euros. 2 flows x 254 partner codes x 322 months (2000M01-2026M10) = 163,576 rows, no NULLs; partner-months with no trade carry 0."
+  columns_hint:
+    UVOZ/IZVOZ: "Trade flow as a PxWeb value code VARCHAR: '1' = Imports, '2' = Exports. The column name contains a slash, so double-quote it: \"UVOZ/IZVOZ\"."
+    ENOTA: "Unit code VARCHAR, always 'EUR' in this facade (the USD and kg slices are the sibling tables)."
+    DRŽAVA: "Partner country as ISO 3166-1 alpha-2 code VARCHAR (DE, IT, AT, HR, ...), plus '00' = Countries - TOTAL and special codes QQ/QR/QS (stores and provisions), QV/QW (not specified intra/extra-Union) and dated legacy codes (YU until 2003M12, CS 2004M01-2005M05, AN until 2012M12; XK Kosovo and XS Serbia since 2005M06). The name contains Ž, so double-quote it exactly as \"DRŽAVA\"; English names are only in the PxWeb metadata GET."
+    MESEC: "Month as VARCHAR in YYYYMmm form ('2000M01' ... '2026M10'); sorts chronologically as text. The newest months are provisional."
+    Exports and imports: "Trade value in euros (DOUBLE, whole euros). The measure column is named after the PxWeb table heading, so double-quote it and alias it, for example AS value_eur."
+  ask_for:
+  - imports ("UVOZ/IZVOZ" = '1') or exports ('2')
+  - partner country as ISO alpha-2, or '00' for the all-countries total
+  - month or month range (YYYYMmm)
+  warnings:
+  - "\"DRŽAVA\" = '00' is the Countries - TOTAL row; exclude it before summing partners or the total doubles. Special codes QQ/QR/QS/QV/QW are also part of the total but are not countries."
+  - "Two column names need double quotes in SQL: \"UVOZ/IZVOZ\" (contains a slash) and \"DRŽAVA\" (contains Ž, UTF-8). The measure column is literally named \"Exports and imports\"."
+  - "Values are whole euros (not millions). The same cube is available in US dollars (trade_by_country_monthly_usd) and net mass in kg (trade_by_country_monthly_kg); never add values across those tables."
+  - "The months of the current year are published as provisional data and revised in place at the monthly release (table updated 2026-12-04, newest month 2026M10). Use a month at least one year old, such as 2024M12, when results must be reproducible."
+  - "Partner-months with no recorded trade carry 0, not NULL (about 48% of EUR cells), including legacy entities outside their validity window."
+  - "Each facade read is one POST for the full 163,576-cell EUR slice (about 8.6 MB of PxWeb JSON, 20-40 s through the wrapper). Filter on the facade columns after the read; the API itself has no SQL pushdown. SiStat allows 500 calls per 10 s and up to 50,000,000 cells per query."
+  - "Licence: SURS copyright notice - royalty-free reuse for any purpose including commercial, on condition that SURS is acknowledged as the source and that any changes or own calculations are clearly indicated."
+  - "Overlap: eurostat.comext.ds-045409 covers Slovenia as reporter at CN8 detail on the EU community concept; cepii.baci has HS6 bilateral mirrors. This is the official SURS national monthly series by partner from 2000 in EUR, USD and kg."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0 + httpfs + open_data_pxweb_v1_post): 163,576 rows, 254 partner codes, 322 months, 0 NULL; 2024M12 EUR imports total 5,625,731,743 / DE 503,493,796, exports total 4,735,776,722 / DE 454,035,339."
+  validations:
+  - id: odd.surs_sistat_trade.latest.trade_by_country_monthly_eur
+    description: Compare Slovenia's December 2024 imports and exports in euros with the all-countries total, Germany and Italy through the direct PxWeb v1 POST wrapper and the ODD facade. 2024 is final, so the pair does not drift with monthly revisions.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT "UVOZ/IZVOZ" AS flow, "DRŽAVA" AS partner, MESEC AS month,
+             "Exports and imports" AS value_eur
+      FROM open_data_pxweb_v1_post(
+        'https://pxweb.stat.si/SiStatData/api/v1/en/Data/2490003S.px',
+        '{"query":[{"code":"ENOTA","selection":{"filter":"item","values":["EUR"]}},{"code":"DRŽAVA","selection":{"filter":"item","values":["00","DE","IT"]}},{"code":"MESEC","selection":{"filter":"item","values":["2024M12"]}}]}'
+      )
+      ORDER BY flow, partner
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "UVOZ/IZVOZ" AS flow, "DRŽAVA" AS partner, MESEC AS month,
+             "Exports and imports" AS value_eur
+      FROM odd.surs_sistat_trade.latest.trade_by_country_monthly_eur
+      WHERE "DRŽAVA" IN ('00', 'DE', 'IT') AND MESEC = '2024M12'
+      ORDER BY flow, partner
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - flow
+    - partner
+    limit: 10
+- id: trade_by_country_monthly_usd
+  ref: odd.surs_sistat_trade.latest.trade_by_country_monthly_usd
+  rows_estimate: 163576
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "SiStat table 2490003S 'Exports and imports by countries, Slovenia, monthly', the USD slice of the cube fetched in one POST (ENOTA = 'USD'). One row is the value of Slovenia's goods imports or exports with one partner country (or the all-countries total, DRŽAVA = '00') in one month, in US dollars converted by SURS. 2 flows x 254 partner codes x 322 months (2000M01-2026M10) = 163,576 rows, no NULLs; partner-months with no trade carry 0."
+  columns_hint:
+    UVOZ/IZVOZ: "Trade flow as a PxWeb value code VARCHAR: '1' = Imports, '2' = Exports. Double-quote the column name: \"UVOZ/IZVOZ\"."
+    ENOTA: "Unit code VARCHAR, always 'USD' in this facade."
+    DRŽAVA: "Partner country as ISO 3166-1 alpha-2 code VARCHAR plus '00' = Countries - TOTAL and special/legacy codes (QQ, QR, QS, QV, QW, YU, CS, AN, XK, XS). Double-quote it exactly as \"DRŽAVA\"."
+    MESEC: "Month as VARCHAR in YYYYMmm form ('2000M01' ... '2026M10'). The newest months are provisional."
+    Exports and imports: "Trade value in US dollars (DOUBLE, whole dollars); double-quote and alias it, for example AS value_usd."
+  ask_for:
+  - imports ("UVOZ/IZVOZ" = '1') or exports ('2')
+  - partner country as ISO alpha-2, or '00' for the all-countries total
+  - month or month range (YYYYMmm)
+  warnings:
+  - "\"DRŽAVA\" = '00' is the Countries - TOTAL row; exclude it before summing partners."
+  - "Values are whole US dollars as converted by SURS; the euro series is trade_by_country_monthly_eur and net mass is trade_by_country_monthly_kg - do not mix them."
+  - "Double-quote \"UVOZ/IZVOZ\", \"DRŽAVA\" and \"Exports and imports\" in SQL."
+  - "Current-year months are provisional and revised in place; use a month at least one year old for reproducible results. Each facade read is one POST for the full 163,576-cell USD slice (about 8.6 MB of JSON, 20-40 s)."
+  - "Licence: SURS copyright notice - royalty-free reuse with SURS acknowledged as the source; indicate changes."
+  - "Smoke sample on 2026-12-22: 2024M12 USD imports total 5,920,904,991 / DE 527,611,149, exports total 4,980,018,604 / DE 475,784,026."
+  validations:
+  - id: odd.surs_sistat_trade.latest.trade_by_country_monthly_usd
+    description: Compare Slovenia's December 2024 imports and exports in US dollars with the all-countries total, Germany and Italy through the direct PxWeb v1 POST wrapper and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT "UVOZ/IZVOZ" AS flow, "DRŽAVA" AS partner, MESEC AS month,
+             "Exports and imports" AS value_usd
+      FROM open_data_pxweb_v1_post(
+        'https://pxweb.stat.si/SiStatData/api/v1/en/Data/2490003S.px',
+        '{"query":[{"code":"ENOTA","selection":{"filter":"item","values":["USD"]}},{"code":"DRŽAVA","selection":{"filter":"item","values":["00","DE","IT"]}},{"code":"MESEC","selection":{"filter":"item","values":["2024M12"]}}]}'
+      )
+      ORDER BY flow, partner
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "UVOZ/IZVOZ" AS flow, "DRŽAVA" AS partner, MESEC AS month,
+             "Exports and imports" AS value_usd
+      FROM odd.surs_sistat_trade.latest.trade_by_country_monthly_usd
+      WHERE "DRŽAVA" IN ('00', 'DE', 'IT') AND MESEC = '2024M12'
+      ORDER BY flow, partner
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - flow
+    - partner
+    limit: 10
+- id: trade_by_country_monthly_kg
+  ref: odd.surs_sistat_trade.latest.trade_by_country_monthly_kg
+  rows_estimate: 163576
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "SiStat table 2490003S 'Exports and imports by countries, Slovenia, monthly', the net-mass slice of the cube fetched in one POST (ENOTA = 'MASA'). One row is the net mass of Slovenia's goods imports or exports with one partner country (or the all-countries total, DRŽAVA = '00') in one month, in kilograms. 2 flows x 254 partner codes x 322 months (2000M01-2026M10) = 163,576 rows, no NULLs; partner-months with no trade carry 0."
+  columns_hint:
+    UVOZ/IZVOZ: "Trade flow as a PxWeb value code VARCHAR: '1' = Imports, '2' = Exports. Double-quote the column name: \"UVOZ/IZVOZ\"."
+    ENOTA: "Unit code VARCHAR, always 'MASA' (net mass) in this facade."
+    DRŽAVA: "Partner country as ISO 3166-1 alpha-2 code VARCHAR plus '00' = Countries - TOTAL and special/legacy codes (QQ, QR, QS, QV, QW, YU, CS, AN, XK, XS). Double-quote it exactly as \"DRŽAVA\"."
+    MESEC: "Month as VARCHAR in YYYYMmm form ('2000M01' ... '2026M10'). The newest months are provisional."
+    Exports and imports: "Net mass in kilograms (DOUBLE, whole kg); double-quote and alias it, for example AS net_mass_kg."
+  ask_for:
+  - imports ("UVOZ/IZVOZ" = '1') or exports ('2')
+  - partner country as ISO alpha-2, or '00' for the all-countries total
+  - month or month range (YYYYMmm)
+  warnings:
+  - "\"DRŽAVA\" = '00' is the Countries - TOTAL row; exclude it before summing partners."
+  - "Values are kilograms of net mass, not money; the value series are trade_by_country_monthly_eur and trade_by_country_monthly_usd. Divide kg into EUR from the sibling table for a unit value, never add them."
+  - "Double-quote \"UVOZ/IZVOZ\", \"DRŽAVA\" and \"Exports and imports\" in SQL."
+  - "Current-year months are provisional and revised in place; use a month at least one year old for reproducible results. Each facade read is one POST for the full 163,576-cell net-mass slice (about 8.6 MB of JSON, 20-40 s)."
+  - "Licence: SURS copyright notice - royalty-free reuse with SURS acknowledged as the source; indicate changes."
+  - "Smoke sample on 2026-12-22: 2024M12 net mass imports total 1,670,378,282 kg / DE 89,610,887 kg, exports total 1,274,577,061 kg / DE 94,345,898 kg."
+  validations:
+  - id: odd.surs_sistat_trade.latest.trade_by_country_monthly_kg
+    description: Compare the December 2024 net mass of Slovenia's imports and exports with the all-countries total, Germany and Italy through the direct PxWeb v1 POST wrapper and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT "UVOZ/IZVOZ" AS flow, "DRŽAVA" AS partner, MESEC AS month,
+             "Exports and imports" AS net_mass_kg
+      FROM open_data_pxweb_v1_post(
+        'https://pxweb.stat.si/SiStatData/api/v1/en/Data/2490003S.px',
+        '{"query":[{"code":"ENOTA","selection":{"filter":"item","values":["MASA"]}},{"code":"DRŽAVA","selection":{"filter":"item","values":["00","DE","IT"]}},{"code":"MESEC","selection":{"filter":"item","values":["2024M12"]}}]}'
+      )
+      ORDER BY flow, partner
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "UVOZ/IZVOZ" AS flow, "DRŽAVA" AS partner, MESEC AS month,
+             "Exports and imports" AS net_mass_kg
+      FROM odd.surs_sistat_trade.latest.trade_by_country_monthly_kg
+      WHERE "DRŽAVA" IN ('00', 'DE', 'IT') AND MESEC = '2024M12'
+      ORDER BY flow, partner
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - flow
+    - partner
+    limit: 10
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://pxweb.stat.si/SiStatData/api/v1/en/Data/
+discovery:
+  namespace: odd.surs_sistat_trade.latest
+  discover_sql: |
+    SELECT 'trade_by_country_monthly_eur' AS name,
+           'open_data_pxweb_v1_post' AS reader,
+           'https://pxweb.stat.si/SiStatData/api/v1/en/Data/2490003S.px' AS path,
+           NULL AS layer,
+           '{"query":{"query":[{"code":"ENOTA","selection":{"filter":"item","values":["EUR"]}}]}}' AS reader_options
+    UNION ALL
+    SELECT 'trade_by_country_monthly_usd',
+           'open_data_pxweb_v1_post',
+           'https://pxweb.stat.si/SiStatData/api/v1/en/Data/2490003S.px',
+           NULL,
+           '{"query":{"query":[{"code":"ENOTA","selection":{"filter":"item","values":["USD"]}}]}}'
+    UNION ALL
+    SELECT 'trade_by_country_monthly_kg',
+           'open_data_pxweb_v1_post',
+           'https://pxweb.stat.si/SiStatData/api/v1/en/Data/2490003S.px',
+           NULL,
+           '{"query":{"query":[{"code":"ENOTA","selection":{"filter":"item","values":["MASA"]}}]}}';

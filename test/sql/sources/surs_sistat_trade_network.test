@@ -1,0 +1,54 @@
+# name: test/sql/sources/surs_sistat_trade_network.test
+# description: surs.sistat.trade source-specific network facade smoke (PxWeb API v1 POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# SiStat allows 500 calls / 10 s; each facade read below is one POST of 163,576 cells.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.surs_sistat_trade.latest.%'
+  AND reader = 'open_data_pxweb_v1_post';
+----
+odd.surs_sistat_trade.latest.trade_by_country_monthly_eur,odd.surs_sistat_trade.latest.trade_by_country_monthly_kg,odd.surs_sistat_trade.latest.trade_by_country_monthly_usd
+
+# Full EUR slice: 2 flows x 254 partner codes x months since 2000M01, no NULLs, one unit.
+query IIIIIII
+SELECT count(*) = 2 * 254 * count(DISTINCT MESEC) AS full_cube,
+       count(DISTINCT "DRŽAVA") = 254 AS all_partners,
+       count(DISTINCT "UVOZ/IZVOZ") = 2 AS both_flows,
+       count(DISTINCT ENOTA) = 1 AND min(ENOTA) = 'EUR' AS one_unit,
+       min(MESEC) = '2000M01' AS starts_2000,
+       max(MESEC) >= '2026M10' AS has_recent_month,
+       count(*) FILTER (WHERE "Exports and imports" IS NULL) = 0 AS no_nulls
+FROM odd.surs_sistat_trade.latest.trade_by_country_monthly_eur;
+----
+true	true	true	true	true	true	true
+
+# 2024M12 is final: Slovenia's imports ('1') and exports ('2') with Germany and Italy in euros.
+query TTTR
+SELECT "UVOZ/IZVOZ", "DRŽAVA", MESEC, "Exports and imports" AS value_eur
+FROM odd.surs_sistat_trade.latest.trade_by_country_monthly_eur
+WHERE "DRŽAVA" IN ('DE', 'IT') AND MESEC = '2024M12'
+ORDER BY 1, 2;
+----
+1	DE	2024M12	503493796.0
+1	IT	2024M12	513372168.0
+2	DE	2024M12	454035339.0
+2	IT	2024M12	283881731.0
+
+# The kg slice carries the same shape but the MASA unit; 2024M12 totals in kilograms.
+query ITTRR
+SELECT count(*) = 2 * 254 * count(DISTINCT MESEC) AS full_cube,
+       min(ENOTA) AS unit,
+       max(ENOTA) AS unit_max,
+       sum("Exports and imports") FILTER (WHERE "UVOZ/IZVOZ" = '1' AND "DRŽAVA" = '00' AND MESEC = '2024M12') AS imports_kg,
+       sum("Exports and imports") FILTER (WHERE "UVOZ/IZVOZ" = '2' AND "DRŽAVA" = '00' AND MESEC = '2024M12') AS exports_kg
+FROM odd.surs_sistat_trade.latest.trade_by_country_monthly_kg;
+----
+true	MASA	MASA	1670378282.0	1274577061.0
