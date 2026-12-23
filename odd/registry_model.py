@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+# libyaml parses ~15x faster than the pure-Python loader; fall back when it is absent.
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+# Parsed YAML keyed by (path, content digest). The registry is re-read hundreds of times
+# per test run, so re-parsing 400+ source files each time dominated CI wall time.
+_YAML_CACHE: dict[tuple[str, bytes], Any] = {}
 
 
 @dataclass(frozen=True)
@@ -106,8 +114,11 @@ class Source:
 
 
 def load_yaml(path: Path) -> dict[str, Any]:
-    with path.open("r", encoding="utf-8") as handle:
-        data = yaml.safe_load(handle)
+    raw = path.read_bytes()
+    key = (str(path), hashlib.blake2b(raw, digest_size=16).digest())
+    if key not in _YAML_CACHE:
+        _YAML_CACHE[key] = yaml.load(raw, Loader=_YAML_LOADER)
+    data = copy.deepcopy(_YAML_CACHE[key])
     if not isinstance(data, dict):
         raise ValueError(f"{path} must contain a YAML mapping")
     return data
