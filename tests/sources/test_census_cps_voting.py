@@ -8,6 +8,7 @@ import duckdb
 import yaml
 
 from odd.registry import load_registry
+from odd.source_coverage import source_categories
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -163,6 +164,7 @@ def test_census_cps_voting_warnings_and_ask_for_carry_the_universe_rules() -> No
 def test_census_cps_voting_source_coverage_classifies_the_prefix_as_elections() -> None:
     coverage = yaml.safe_load(Path("docs/source-coverage.yml").read_text())
 
-    assert coverage["classify"]["census.cps-voting"] == ["elections", "us-national"]
+    assert coverage["classify"]["census.cps-voting"] == "us-national"
+    assert source_categories("census.cps-voting")[0] == "elections"
     # The generic census. prefix maps to economy-labor; the longer prefix must win.
-    assert coverage["classify"]["census."] == ["economy-labor", "us-national"]
+    assert coverage["classify"]["census."] == "us-national"

@@ -7,7 +7,7 @@ from pathlib import Path
 import duckdb
 
 from odd.registry import load_registry
-from odd.source_coverage import classify_source, load_plan
+from odd.source_coverage import classify_source, load_plan, source_categories
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -133,4 +133,4 @@ def test_psa_imts_warnings_cover_pxweb_code_pitfalls() -> None:
 
 def test_psa_imts_is_classified_as_emerging_national_trade() -> None:
     plan = load_plan(Path("docs/source-coverage.yml"))
-    assert classify_source(SOURCE_ID, plan.classify) == ("trade", "emerging-national")
+    assert classify_source(SOURCE_ID, source_categories(SOURCE_ID), plan.classify) == ("trade", "emerging-national")

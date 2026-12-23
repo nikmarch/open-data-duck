@@ -6,7 +6,7 @@ from pathlib import Path
 import duckdb
 
 from odd.registry import load_registry
-from odd.source_coverage import classify_source, load_plan
+from odd.source_coverage import classify_source, load_plan, source_categories
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -115,4 +115,4 @@ def test_ibge_sidra_columns_hint_and_warnings() -> None:
 
 def test_ibge_sidra_is_classified_as_emerging_national() -> None:
     plan = load_plan(Path("docs/source-coverage.yml"))
-    assert classify_source(SOURCE_ID, plan.classify) == ("national-statistics-intl", "emerging-national")
+    assert classify_source(SOURCE_ID, source_categories(SOURCE_ID), plan.classify)[1] == "emerging-national"

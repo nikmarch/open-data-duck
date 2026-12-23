@@ -7,7 +7,7 @@ from pathlib import Path
 import duckdb
 
 from odd.registry import load_registry
-from odd.source_coverage import classify_source, load_plan
+from odd.source_coverage import classify_source, load_plan, source_categories
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -148,4 +148,4 @@ def test_fmcsa_crash_file_shares_fmcsa_namespace_without_table_collision() -> No
 
 def test_fmcsa_crash_file_is_classified_as_us_transport() -> None:
     plan = load_plan(Path("docs/source-coverage.yml"))
-    assert classify_source(SOURCE_ID, plan.classify) == ("transport", "us-national")
+    assert classify_source(SOURCE_ID, source_categories(SOURCE_ID), plan.classify) == ("transport", "us-national")

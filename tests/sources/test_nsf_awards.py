@@ -6,6 +6,7 @@ from pathlib import Path
 import duckdb
 
 from odd.registry import load_registry
+from odd.source_coverage import source_categories
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -246,4 +247,5 @@ def test_nsf_awards_source_coverage_classifies_the_prefix() -> None:
     import yaml
 
     coverage = yaml.safe_load(Path("docs/source-coverage.yml").read_text())
-    assert coverage["classify"]["nsf."] == ["science-culture", "us-national"]
+    assert coverage["classify"]["nsf."] == "us-national"
+    assert source_categories("nsf.awards")[0] == "science-culture"

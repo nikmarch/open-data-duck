@@ -119,6 +119,7 @@ def render_source_detail(source: Source) -> str:
         ("Status", source.status),
         ("Queryable", "yes" if source.queryable else "no"),
         ("Type", source.source_type),
+        ("Categories", ", ".join(source.categories)),
         ("Authority", source.authority),
         ("License", source.license_url),
         ("Attribution", source.attribution),

@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from odd.registry import load_registry
-from odd.source_coverage import classify_source, load_plan
+from odd.source_coverage import classify_source, load_plan, source_categories
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -219,4 +219,4 @@ def test_eac_eavs_namespace_is_unique_and_classified_as_us_elections() -> None:
     assert validation_ids == [JURISDICTIONS_REF, POLICY_REF]
 
     plan = load_plan()
-    assert classify_source(SOURCE_ID, plan.classify) == ("elections", "us-national")
+    assert classify_source(SOURCE_ID, source_categories(SOURCE_ID), plan.classify) == ("elections", "us-national")

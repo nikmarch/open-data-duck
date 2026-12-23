@@ -7,7 +7,7 @@ from pathlib import Path
 import duckdb
 
 from odd.registry import load_registry
-from odd.source_coverage import classify_source, load_plan
+from odd.source_coverage import classify_source, load_plan, source_categories
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -135,4 +135,4 @@ def test_fhfa_pudb_warnings_cover_codes_and_pinned_year() -> None:
 
 def test_fhfa_pudb_is_classified_as_us_property_housing() -> None:
     plan = load_plan(Path("docs/source-coverage.yml"))
-    assert classify_source(SOURCE_ID, plan.classify) == ("property-housing", "us-national")
+    assert classify_source(SOURCE_ID, source_categories(SOURCE_ID), plan.classify) == ("property-housing", "us-national")

@@ -51,11 +51,15 @@ LOAD open_data_duck;
 -- Attach the virtual ODD catalog.
 ATTACH ':memory:' AS odd (TYPE open_data_duck);
 
--- Search the attached index view.
-SELECT *
+-- Search the attached index view. Every source carries 1-3 categories (primary first);
+-- the vocabulary is the domain list in docs/source-coverage.yml.
+SELECT id, name, categories
 FROM odd.index
-WHERE list_contains(tags, 'buildings')
+WHERE list_contains(categories, 'property-housing')
    OR name ILIKE '%building%';
+
+-- Whole-word search: 'rent' matches "rents" but not "current"; every term must match.
+SELECT id, name FROM open_data_search('rent france');
 
 -- Inspect available data tables (discovered lazily from each source, cached per process).
 SELECT table_reference, resolved_table_reference, reader, path, auth_required, auth_status

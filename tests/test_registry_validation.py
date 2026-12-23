@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 import argparse
 import importlib
@@ -73,6 +74,7 @@ VALID_REGISTRY = {
             "name": "Example source",
             "status": "candidate",
             "source_type": "parquet",
+            "categories": ["science-culture"],
             "authority": "Example Authority",
             "license_url": "https://example.com/license",
             "attribution": "Credit Example Authority.",
@@ -141,6 +143,7 @@ MINIMAL_REGISTRY = {
             "name": "Minimal source",
             "status": "candidate",
             "source_type": "parquet",
+            "categories": ["science-culture"],
             "authority": "Minimal Authority",
             "license_url": "https://example.com/license",
             "attribution": "Credit Minimal Authority.",
@@ -210,6 +213,7 @@ def test_schema_source_required_fields_are_small_core_without_duckdb() -> None:
         "name",
         "status",
         "source_type",
+        "categories",
         "authority",
         "license_url",
         "attribution",
@@ -3047,3 +3051,23 @@ def test_arcgis_feature_server_pagination_acceptance_uses_multiple_pages() -> No
     assert [page.params["resultRecordCount"] for page in pages] == ["200", "200", "35"]
     assert all(page.params["returnGeometry"] == "false" for page in pages)
     assert all(page.params["orderByFields"] == "OBJECTID" for page in pages)
+
+
+def test_categories_are_required_from_a_fixed_list(tmp_path: Path) -> None:
+    missing = copy.deepcopy(MINIMAL_REGISTRY)
+    del missing["sources"][0]["categories"]
+    registry_path, schema_path = write_registry(tmp_path, missing)
+    assert any("categories" in error.message for error in validate_registry(registry_path, schema_path))
+
+    unknown = copy.deepcopy(MINIMAL_REGISTRY)
+    unknown["sources"][0]["categories"] = ["housing"]
+    registry_path, schema_path = write_registry(tmp_path, unknown)
+    assert any(error.path.endswith("categories[0]") for error in validate_registry(registry_path, schema_path))
+
+    too_many = copy.deepcopy(MINIMAL_REGISTRY)
+    too_many["sources"][0]["categories"] = ["trade", "economy-labor", "finance-fiscal", "demographics"]
+    registry_path, schema_path = write_registry(tmp_path, too_many)
+    assert any(error.path.endswith("categories") for error in validate_registry(registry_path, schema_path))
+
+    registry_path, schema_path = write_registry(tmp_path, MINIMAL_REGISTRY)
+    assert validate_registry(registry_path, schema_path) == []

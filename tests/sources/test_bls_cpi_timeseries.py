@@ -6,7 +6,7 @@ from pathlib import Path
 import duckdb
 
 from odd.registry import load_registry
-from odd.source_coverage import classify_source, load_plan
+from odd.source_coverage import classify_source, load_plan, source_categories
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -78,7 +78,7 @@ def test_bls_cpi_opts_into_odd_http_identity_for_the_bls_download_host_only() ->
 
 def test_bls_cpi_is_classified_as_us_national_economy_labor() -> None:
     plan = load_plan(Path("docs/source-coverage.yml"))
-    assert classify_source(SOURCE_ID, plan.classify) == ("economy-labor", "us-national")
+    assert classify_source(SOURCE_ID, source_categories(SOURCE_ID), plan.classify) == ("economy-labor", "us-national")
 
 
 def test_bls_cpi_discovery_is_safe_source_controlled_sql() -> None:

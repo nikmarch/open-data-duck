@@ -18,7 +18,8 @@ from odd.source_coverage import (
     format_report,
     load_plan,
     open_wanted,
-    registry_source_ids,
+    registry_source_statuses,
+    registry_sources,
     registry_source_statuses,
 )
 
@@ -30,7 +31,7 @@ def main() -> int:
     args = parser.parse_args()
 
     plan = load_plan(args.plan)
-    report = build_report(registry_source_ids(args.sources_dir), plan)
+    report = build_report(registry_sources(args.sources_dir), plan)
     print(format_report(report, plan, open_wanted(plan, registry_source_statuses(args.sources_dir))))
     return 0
 
