@@ -1,0 +1,237 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: destatis.population
+name: Destatis GENESIS-Online German population (Fortschreibung des Bevölkerungsstandes, statistic 12411) - resident population by Land, 31 December reference date, sex and single year of age 1967-2025 (12411-0013) and Germany by single year of age 1970-2025 (12411-0005), keyless JSON-stat 2.0 REST API
+status: candidate
+source_type: other
+authority: Statistisches Bundesamt (Destatis), the Federal Statistical Office of Germany - statistic 12411 Fortschreibung des Bevölkerungsstandes (intercensal population update), the official population figures of Germany and its Länder that are the legal basis for fiscal equalisation and seat apportionment, disseminated through the GENESIS-Online database
+license_url: https://www.govdata.de/dl-de/by-2-0
+attribution: 'Source: Statistisches Bundesamt (Destatis), GENESIS-Online, tables 12411-0013 / 12411-0005 (Fortschreibung des Bevölkerungsstandes), Datenlizenz Deutschland – Namensnennung – Version 2.0. Changes: Open Data Duck flattens the JSON-stat cubes into one row per Land x reference date x sex x age (or reference date x age) and derives an integer age_years column from the GENESIS age codes.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: population_land_age_sex
+  ref: odd.destatis_population.latest.population_land_age_sex
+  rows_estimate: 260544
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Resident population of the 16 German Länder by sex and single year of age (GENESIS table 12411-0013). One row is one Land (16) x 31 December reference date (59, 1967-12-31 to 2025-12-31) x sex ('%TOTAL%', 'GESM', 'GESW') x single year of age ('%TOTAL%', 'ALT000' to 'ALT089', 'ALT090UM' 90 and over), with the number of persons. 260,544 rows on 2026-12-22; Germany total 83,467,117 at 2025-12-31 (preliminary).
+  columns_hint:
+    land: "Two-digit DLAND code (the Land part of the AGS) as VARCHAR: '01' Schleswig-Holstein, '02' Hamburg, '03' Niedersachsen, '04' Bremen, '05' Nordrhein-Westfalen, '06' Hessen, '07' Rheinland-Pfalz, '08' Baden-Württemberg, '09' Bayern, '10' Saarland, '11' Berlin, '12' Brandenburg, '13' Mecklenburg-Vorpommern, '14' Sachsen, '15' Sachsen-Anhalt, '16' Thüringen. Keep it VARCHAR; the leading zero matters."
+    land_name: Land name from the DLAND code list.
+    reference_date: Reference date (Stichtag) as DATE, always 31 December of a year from 1967 to the latest published year.
+    sex: "'GESM' male, 'GESW' female, '%TOTAL%' both."
+    age: "GENESIS ALT103 single-year-of-age code as VARCHAR: 'ALT000' under 1 year, 'ALT001' 1 year, ... 'ALT089' 89 years, 'ALT090UM' 90 years and over, '%TOTAL%' all ages."
+    age_years: Completed years of age as INTEGER derived from the age code (0-89), 90 for 'ALT090UM' (open-ended 90 and over) and NULL for the '%TOTAL%' row. Use it for age-range filters and ordering.
+    persons: Number of resident persons on the reference date, BIGINT; 0 (not NULL) when the GENESIS status is '-'.
+    status: "GENESIS cell status: 'e' final, 'p' preliminary (on 2026-12-22 only the Niedersachsen sex x age detail for 1987-12-31 and 1988-12-31, 550 cells) or '-' (nothing; value 0, the East German Länder before 1990-12-31)."
+  ask_for:
+  - Land code such as '09' Bayern or '11' Berlin, or all 16 Länder summed for Germany
+  - reference date or year range (31 December 1967 onward)
+  - sex ('%TOTAL%', 'GESM' or 'GESW')
+  - a single age, an age range on age_years, or the '%TOTAL%' row for all ages
+  warnings:
+  - "sex and age each have a '%TOTAL%' member sitting in the same column as the detail. Filter the dimension you are not breaking down to '%TOTAL%' (or exclude '%TOTAL%' before summing), or totals will be double counted. Check: 2025-12-31 Germany men 41,184,322 + women 42,282,795 = total 83,467,117."
+  - "There is no Germany row: sum the 16 Länder (with sex and age filtered as needed) for the national figure, or use odd.destatis_population.latest.population_germany_age for the national total by age class."
+  - "Before 1990-12-31 the East German Länder ('12' to '16') have status '-' and persons 0 (not NULL), so pre-1990 sums over all Länder are West Germany plus West Berlin (59,948,474 in 1967, 79,753,227 in 1990 for all of Germany). Berlin ('11') covers West Berlin only before 1990."
+  - "The intercensal update was re-based on the 2011 census (visible as a level shift at 2011-12-31) and on the 2022 census (shift at 2022-12-31); year-on-year changes across those dates mix real change and census correction."
+  - "Status 'p' (preliminary) does not mark the latest year: on 2026-12-22 the 2025-12-31 figures are already final ('e'), while the 550 'p' cells are the Niedersachsen ('03') sex x age detail for 1987-12-31 and 1988-12-31 (the Land total is 'e'). A new 31 December appears each summer and the cube is updated in place, so the latest date can change between reads."
+  - "Germany total 83,467,117 at 2025-12-31 is 110,023 below the 83,577,140 of 2024-12-31. Year-on-year declines are real in this series (2003-2011, 2020 and the census-driven drops at 2011-12-31 and 2022-12-31), not data errors."
+  - "age_years is 90 for 'ALT090UM', which is an open-ended class (90 and over), not a single year; weighted-age arithmetic that treats it as exactly 90 understates the mean."
+  - "Overlap: eurostat.dissemination-api (demo_pjan national by single age, demo_r_pjangrp3 NUTS-3 by five-year group) carries Germany as well; prefer this table for German Länder by single year of age back to 1967. statistik_at.population is the Austrian municipality analogue, ssb.statbank.population the Norwegian one."
+  - "The facade flattens a JSON-stat 2.0 cube in SQL: it reads the value and status arrays and maps every row-major offset through each dimension's category.index (which is not in display order). It fails with 'unexpected JSON-stat dimension order' if Destatis changes the cube layout."
+  - "Only the keyless https://genesis.destatis.de/genesis/api/rest path is used; the CSV tablefile endpoints on /genesisWS/rest/2020 need a user token and are not used. The www-genesis.destatis.de/genesisGONLINE host redirects to a login and is not used."
+  - "Anonymous GENESIS access is throttled under load and can answer HTTP 200 with an HTML 'zu viele Anfragen' page instead of JSON, which surfaces as a JSON parse error. The payload is 3.0 MB; materialize the table once (CREATE TABLE ... AS) instead of re-reading it per query."
+  - "Licence: Datenlizenz Deutschland – Namensnennung – Version 2.0; cite Statistisches Bundesamt (Destatis), GENESIS-Online, with the table code."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0): 260,544 rows, 16 Länder, 59 reference dates 1967-12-31 to 2025-12-31, 92 age codes, no NULL persons; status counts e 228,254 / '-' 31,740 / p 550; Germany total 83,577,140 at 2024-12-31 and 83,467,117 at 2025-12-31; Bayern 13,248,928 and Berlin 3,685,265 at 2024-12-31 (under 1 year 114,224 and 32,889; 90 and over 125,390 and 32,943); the age detail sums to the '%TOTAL%' row and GESM + GESW sums to '%TOTAL%' in every cell. The read took about 4 s and the flatten under 1 s."
+  validations:
+  - id: odd.destatis_population.latest.population_land_age_sex
+    description: Compare Bayern and Berlin total population, under-1-year-olds, 30-year-olds and 90-and-over at 2024-12-31 through an independent join-based JSON-stat flatten over direct httpfs read_json and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      WITH ds AS (
+        SELECT unnest(data) AS d
+        FROM read_json('https://genesis.destatis.de/genesis/api/rest/tables/12411-0013/data',
+                       columns = {'data': 'STRUCT(id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]'},
+                       maximum_object_size = 200000000)
+      ),
+      pos AS (
+        SELECT dim, k AS code,
+               CAST(json_extract_string(d.dimension, '$.' || dim || '.category.index."' || k || '"') AS BIGINT) AS p
+        FROM ds, (SELECT unnest(['GES', 'DLAND', 'STAG', 'ALT103']) AS dim),
+             LATERAL (SELECT unnest(json_keys(json_extract(d.dimension, '$.' || dim || '.category.index'))) AS k)
+      ),
+      obs AS (
+        SELECT i - 1 AS i, d.value[i] AS value, d.size AS sz
+        FROM ds, range(1, len(d.value) + 1) r(i)
+      )
+      SELECT l.code AS land, a.code AS age, CAST(s.code AS DATE) AS reference_date, CAST(o.value AS BIGINT) AS persons
+      FROM obs o
+      JOIN pos g ON g.dim = 'GES'    AND g.p = (o.i // (o.sz[4] * o.sz[5] * o.sz[6])) % o.sz[3]
+      JOIN pos l ON l.dim = 'DLAND'  AND l.p = (o.i // (o.sz[5] * o.sz[6])) % o.sz[4]
+      JOIN pos s ON s.dim = 'STAG'   AND s.p = (o.i // o.sz[6]) % o.sz[5]
+      JOIN pos a ON a.dim = 'ALT103' AND a.p = o.i % o.sz[6]
+      WHERE l.code IN ('09', '11') AND g.code = '%TOTAL%'
+        AND a.code IN ('%TOTAL%', 'ALT000', 'ALT030', 'ALT090UM')
+        AND s.code = '2024-12-31'
+      ORDER BY land, age
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT land, age, reference_date, persons
+      FROM odd.destatis_population.latest.population_land_age_sex
+      WHERE land IN ('09', '11') AND sex = '%TOTAL%'
+        AND age IN ('%TOTAL%', 'ALT000', 'ALT030', 'ALT090UM')
+        AND reference_date = DATE '2024-12-31'
+      ORDER BY land, age
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - land
+    - age
+    limit: 8
+- id: population_germany_age
+  ref: odd.destatis_population.latest.population_germany_age
+  rows_estimate: 4872
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: Resident population of Germany by single year of age (GENESIS table 12411-0005). One row is one 31 December reference date (56, 1970-12-31 to 2025-12-31) x age class ('%TOTAL%', 'ALT000' to 'ALT084', 'ALT085UM' 85 and over), with the number of persons. 4,872 rows on 2026-12-22; a 67 KB payload that reads in about 1 s.
+  columns_hint:
+    reference_date: Reference date (Stichtag) as DATE, always 31 December of a year from 1970 to the latest published year.
+    age: "GENESIS ALT013 age class code as VARCHAR: 'ALT000' under 1 year, 'ALT001' 1 year, ... 'ALT084' 84 years, 'ALT085UM' 85 years and over, '%TOTAL%' all ages. Note the open-ended class starts at 85 here but at 90 in population_land_age_sex."
+    age_years: Completed years of age as INTEGER derived from the age code (0-84), 85 for 'ALT085UM' (open-ended 85 and over) and NULL for the '%TOTAL%' row.
+    persons: Number of resident persons in Germany on the reference date, BIGINT.
+    status: "GENESIS cell status: 'e' final (every cell on 2026-12-22, including 2025-12-31) or 'p' preliminary."
+  ask_for:
+  - reference date or year range (31 December 1970 onward)
+  - a single age, an age range on age_years, or the '%TOTAL%' row for all ages
+  warnings:
+  - "age has a '%TOTAL%' member in the same column as the single years: exclude it before summing or you double count. The single years and 'ALT085UM' sum exactly to '%TOTAL%' on every date."
+  - "This cube has no sex and no Land dimension; use population_land_age_sex for those. Its totals equal the sum of the 16 Länder in population_land_age_sex on every common date (1990-12-31 onward for all of Germany; before that both cubes cover the former federal territory only)."
+  - "Before 1990-12-31 the figures cover the former territory of the Federal Republic including West Berlin (61,001,164 in 1970); all of Germany from 1990-12-31 (79,753,227). The 2011 and 2022 census re-basings appear as level shifts at 2011-12-31 and 2022-12-31."
+  - "The open-ended class is 85 and over ('ALT085UM'), five years lower than in the Länder table; age_years is 85 for it, not a single year."
+  - "Overlap: eurostat.dissemination-api demo_pjan has Germany by single age to 100+ from 1960 with sex; un.wpp has estimates and projections. Prefer this table when the official Destatis figure is wanted."
+  - "The facade flattens a JSON-stat 2.0 cube in SQL: it reads the value and status arrays and maps every row-major offset through each dimension's category.index (which is not in display order). It fails with 'unexpected JSON-stat dimension order' if Destatis changes the cube layout."
+  - "Only the keyless https://genesis.destatis.de/genesis/api/rest path is used; the CSV tablefile endpoints on /genesisWS/rest/2020 need a user token and are not used."
+  - "Anonymous GENESIS access is throttled under load and can answer HTTP 200 with an HTML 'zu viele Anfragen' page instead of JSON, which surfaces as a JSON parse error. Materialize the table once (CREATE TABLE ... AS) instead of re-reading it per query."
+  - "Licence: Datenlizenz Deutschland – Namensnennung – Version 2.0; cite Statistisches Bundesamt (Destatis), GENESIS-Online, with the table code."
+  - "Smoke sample on 2026-12-22 (DuckDB 2.0.0): 4,872 rows, 56 reference dates 1970-12-31 to 2025-12-31, 87 age codes, every status 'e', no NULL persons; Germany total 83,577,140 at 2024-12-31 (under 1 year 673,380; 30 years 988,288; 85 and over 3,025,803) and 83,467,117 at 2025-12-31; totals match the Länder sum in population_land_age_sex on every date."
+  validations:
+  - id: odd.destatis_population.latest.population_germany_age
+    description: Compare the Germany total, under-1-year-olds, 30-year-olds and 85-and-over at 2024-12-31 through a direct positional JSON-stat lookup over httpfs read_json and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      WITH ds AS (
+        SELECT unnest(data) AS d
+        FROM read_json('https://genesis.destatis.de/genesis/api/rest/tables/12411-0005/data',
+                       columns = {'data': 'STRUCT(id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]'},
+                       maximum_object_size = 200000000)
+      ),
+      pick AS (
+        SELECT d, a.code AS age,
+               CAST(json_extract_string(d.dimension, '$.STAG.category.index."2024-12-31"') AS BIGINT) AS p_stag,
+               CAST(json_extract_string(d.dimension, '$.ALT013.category.index."' || a.code || '"') AS BIGINT) AS p_alt
+        FROM ds, (SELECT unnest(['%TOTAL%', 'ALT000', 'ALT030', 'ALT085UM']) AS code) a
+      )
+      SELECT DATE '2024-12-31' AS reference_date, age,
+             CAST(d.value[p_stag * d.size[5] + p_alt + 1] AS BIGINT) AS persons
+      FROM pick
+      ORDER BY age
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT reference_date, age, persons
+      FROM odd.destatis_population.latest.population_germany_age
+      WHERE reference_date = DATE '2024-12-31' AND age IN ('%TOTAL%', 'ALT000', 'ALT030', 'ALT085UM')
+      ORDER BY age
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - age
+    limit: 4
+release:
+  latest:
+    method: static-genesis-rest-jsonstat
+    url: https://genesis.destatis.de/genesis/api/rest/tables/12411-0013/data
+discovery:
+  namespace: odd.destatis_population.latest
+  # GENESIS serves the cubes as JSON-stat 2.0 only. Each population table is a
+  # source-controlled SELECT that reads the value/status arrays with a typed
+  # read_json schema, asserts the cube layout, sorts each dimension's
+  # category.index into position order and decodes every row-major offset.
+  discover_sql: |
+    SELECT 'population_land_age_sex' AS name,
+           'sql' AS reader,
+           'WITH ds AS (
+             SELECT unnest(data) AS d
+             FROM read_json(''https://genesis.destatis.de/genesis/api/rest/tables/12411-0013/data'',
+                            columns = {''data'': ''STRUCT(id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]''},
+                            maximum_object_size = 200000000)
+           ),
+           c AS (
+             SELECT CASE WHEN d.id = [''statistic'', ''content'', ''GES'', ''DLAND'', ''STAG'', ''ALT103''] THEN d.size
+                         ELSE error(''destatis.population: unexpected JSON-stat dimension order '' || CAST(d.id AS VARCHAR)) END AS sz,
+                    d.value AS v,
+                    d.status AS st,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.GES.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.GES.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS ges_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.DLAND.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.DLAND.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS dland_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.STAG.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.STAG.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS stag_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.ALT103.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.ALT103.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS alt103_codes
+             FROM ds
+           ),
+           cells AS (
+             SELECT c.ges_codes[((j // (c.sz[4] * c.sz[5] * c.sz[6])) % c.sz[3]) + 1] AS sex,
+                    c.dland_codes[((j // (c.sz[5] * c.sz[6])) % c.sz[4]) + 1] AS land,
+                    c.stag_codes[((j // (c.sz[6])) % c.sz[5]) + 1] AS stag_code,
+                    c.alt103_codes[(j % c.sz[6]) + 1] AS age,
+                    CASE WHEN c.st[j + 1] IN (''.'', ''...'', ''x'', ''/'') THEN NULL ELSE CAST(c.v[j + 1] AS BIGINT) END AS persons,
+                    c.st[j + 1] AS status
+             FROM c, range(len(c.v)) r(j)
+           )
+           SELECT land,
+                  CASE land WHEN ''01'' THEN ''Schleswig-Holstein'' WHEN ''02'' THEN ''Hamburg'' WHEN ''03'' THEN ''Niedersachsen'' WHEN ''04'' THEN ''Bremen'' WHEN ''05'' THEN ''Nordrhein-Westfalen'' WHEN ''06'' THEN ''Hessen'' WHEN ''07'' THEN ''Rheinland-Pfalz'' WHEN ''08'' THEN ''Baden-Württemberg'' WHEN ''09'' THEN ''Bayern'' WHEN ''10'' THEN ''Saarland'' WHEN ''11'' THEN ''Berlin'' WHEN ''12'' THEN ''Brandenburg'' WHEN ''13'' THEN ''Mecklenburg-Vorpommern'' WHEN ''14'' THEN ''Sachsen'' WHEN ''15'' THEN ''Sachsen-Anhalt'' WHEN ''16'' THEN ''Thüringen'' END AS land_name,
+                  CAST(stag_code AS DATE) AS reference_date,
+                  sex,
+                  age,
+                  CASE WHEN age = ''%TOTAL%'' THEN NULL WHEN age = ''ALT090UM'' THEN 90 ELSE CAST(substr(age, 4, 3) AS INTEGER) END AS age_years,
+                  persons,
+                  status
+           FROM cells' AS path
+    UNION ALL
+    SELECT 'population_germany_age' AS name,
+           'sql' AS reader,
+           'WITH ds AS (
+             SELECT unnest(data) AS d
+             FROM read_json(''https://genesis.destatis.de/genesis/api/rest/tables/12411-0005/data'',
+                            columns = {''data'': ''STRUCT(id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]''},
+                            maximum_object_size = 200000000)
+           ),
+           c AS (
+             SELECT CASE WHEN d.id = [''statistic'', ''DINSG'', ''content'', ''STAG'', ''ALT013''] THEN d.size
+                         ELSE error(''destatis.population: unexpected JSON-stat dimension order '' || CAST(d.id AS VARCHAR)) END AS sz,
+                    d.value AS v,
+                    d.status AS st,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.STAG.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.STAG.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS stag_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.ALT013.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.ALT013.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS alt013_codes
+             FROM ds
+           ),
+           cells AS (
+             SELECT c.stag_codes[((j // (c.sz[5])) % c.sz[4]) + 1] AS stag_code,
+                    c.alt013_codes[(j % c.sz[5]) + 1] AS age,
+                    CASE WHEN c.st[j + 1] IN (''.'', ''...'', ''x'', ''/'') THEN NULL ELSE CAST(c.v[j + 1] AS BIGINT) END AS persons,
+                    c.st[j + 1] AS status
+             FROM c, range(len(c.v)) r(j)
+           )
+           SELECT CAST(stag_code AS DATE) AS reference_date,
+                  age,
+                  CASE WHEN age = ''%TOTAL%'' THEN NULL WHEN age = ''ALT085UM'' THEN 85 ELSE CAST(substr(age, 4, 3) AS INTEGER) END AS age_years,
+                  persons,
+                  status
+           FROM cells' AS path
