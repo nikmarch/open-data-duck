@@ -62,7 +62,7 @@ def test_new_overture_tables_follow_the_existing_direct_parquet_recipe() -> None
         assert [validation["id"] for validation in validations] == [ref]
         validation = validations[0]
         assert validation["release"] == "latest"
-        assert validation["source_release"] == "2026-10-21.0"
+        assert validation["source_release"] == "2026-12-16.0"
         assert validation["compare"] == "exact"
         assert validation["order_by"] == ["id"]
         assert validation["limit"] == 10
