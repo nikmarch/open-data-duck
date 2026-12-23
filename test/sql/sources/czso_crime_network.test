@@ -1,0 +1,105 @@
+# name: test/sql/sources/czso_crime_network.test
+# description: czso.crime source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# ČSÚ open-data CSVs read through source-controlled SQL readers: Czech headers
+# renamed to snake_case, every code kept as text, KRI11-KRI15 unioned with a
+# constant crime_family, person counts cast to BIGINT.
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.czso_crime.latest.%'
+ORDER BY table_reference;
+----
+odd.czso_crime.latest.convicted_persons	sql
+odd.czso_crime.latest.prisoners	sql
+odd.czso_crime.latest.registered_crime	sql
+odd.czso_crime.latest.registered_crime_detail	sql
+
+statement ok
+CREATE TEMP TABLE crime AS
+SELECT * FROM odd.czso_crime.latest.registered_crime;
+
+# Shape: 15 areas x 8 classes x 3 indicators, Czechia 2000-2025, regions from 2005, typed columns, no NULLs.
+query I
+SELECT count(*) >= 6796
+   AND count(DISTINCT region_code) = 15
+   AND count(DISTINCT crime_class) = 8
+   AND count(DISTINCT indicator_code) = 3
+   AND min(year) = 2000
+   AND max(year) >= 2025
+   AND min(year) FILTER (WHERE region_code <> 'CZ') = 2005
+   AND count(*) FILTER (WHERE value IS NULL) = 0
+   AND typeof(any_value(year)) = 'INTEGER'
+   AND typeof(any_value(indicator_code)) = 'VARCHAR'
+   AND typeof(any_value(value)) = 'DOUBLE'
+FROM crime;
+----
+true
+
+# Czechia 2025 total crime: registered, cleared and the rate; CZ equals the sum of the 14 regions.
+query I
+SELECT max(value) FILTER (WHERE region_code = 'CZ' AND indicator_code = '6068') = 170051
+   AND max(value) FILTER (WHERE region_code = 'CZ' AND indicator_code = '6065') = 76827
+   AND round(max(value) FILTER (WHERE region_code = 'CZ' AND indicator_code = '10121'), 2) = 1561.37
+   AND sum(value) FILTER (WHERE region_code <> 'CZ' AND indicator_code = '6068') = 170051
+   AND any_value(region_name) FILTER (WHERE region_code = 'CZ') = 'Česko'
+   AND any_value(crime_class_name) = 'Celková kriminalita'
+FROM crime
+WHERE year = 2025 AND crime_class = '0-999';
+----
+true
+
+# The sub-class union: five families, family totals agree with registered_crime, murders 2025.
+statement ok
+CREATE TEMP TABLE detail AS
+SELECT * FROM odd.czso_crime.latest.registered_crime_detail;
+
+query I
+SELECT count(*) >= 6573
+   AND count(DISTINCT crime_family) = 5
+   AND count(DISTINCT region_code) = 15
+   AND count(*) FILTER (WHERE value IS NULL) = 0
+   AND count(*) FILTER (WHERE crime_class <> crime_family AND region_code <> 'CZ') = 0
+   AND max(value) FILTER (WHERE crime_family = '100-199' AND crime_class = '9' AND indicator_code = '6068' AND year = 2025) = 156
+   AND any_value(crime_class_name) FILTER (WHERE crime_class = '9') = 'Vraždy'
+FROM detail;
+----
+true
+
+query I
+SELECT count(*) = 0
+FROM detail d
+JOIN crime c
+  ON c.region_code = d.region_code AND c.year = d.year AND c.indicator_code = d.indicator_code AND c.crime_class = d.crime_family
+WHERE d.crime_class = d.crime_family AND c.value <> d.value;
+----
+true
+
+# Prisoners at 31 December 2025: statuses sum to the total, men + women = total, codes stay text.
+query I
+SELECT max(persons) FILTER (WHERE prisoner_status = '0' AND sex = '0') = 19359
+   AND sum(persons) FILTER (WHERE prisoner_status <> '0' AND sex = '0') = 19359
+   AND sum(persons) FILTER (WHERE prisoner_status = '0' AND sex <> '0') = 19359
+   AND typeof(any_value(persons)) = 'BIGINT'
+   AND typeof(any_value(age_group)) = 'VARCHAR'
+FROM odd.czso_crime.latest.prisoners
+WHERE year = 2025 AND citizenship = '0' AND age_group = '0' AND recidivism = '0';
+----
+true
+
+# Convicted persons 2025: first-time + recidivists = total; series starts 2012.
+query I
+SELECT max(persons) FILTER (WHERE conviction_type = '0') = 47980
+   AND sum(persons) FILTER (WHERE conviction_type <> '0') = 47980
+   AND (SELECT min(year) FROM odd.czso_crime.latest.convicted_persons) = 2012
+FROM odd.czso_crime.latest.convicted_persons
+WHERE year = 2025 AND sex = '0' AND age_group = '0';
+----
+true
