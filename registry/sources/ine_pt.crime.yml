@@ -1,0 +1,236 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ine_pt.crime
+name: "Statistics Portugal (INE/DGPJ) police-recorded crimes — 16 crime categories x 347 territories (national, NUTS-2, NUTS-3, all 308 municipalities), annual counts 2021-2025 on NUTS-2024 and 2011-2022 on NUTS-2013, plus crime rate per 1,000 inhabitants 2021-2025; keyless JSON Database API read with read_json, CC BY 4.0"
+status: candidate
+source_type: other
+authority: "Statistics Portugal (Instituto Nacional de Estatística, INE), Portugal's national statistical office under the Statistical Act (Law 22/2008), republishing the official police-recorded crime statistics compiled by the Directorate General for Justice Policy (DGPJ, Ministry of Justice) from the PJ, PSP, GNR, Tax and Customs Authority, Maritime Police, Military Judicial Police, SEF (until 2023) and ASAE — the same series Portugal reports to Eurostat crim_off_cat; served by INE's official Database API (JSON indicator service pindica.jsp, indicators 0012261, 0008073, 0012260)"
+license_url: https://www.ine.pt/xportal/xmain?INST=3585857&xlang=en&xpgid=ine_cont_inst&xpid=INE
+attribution: "Source: Instituto Nacional de Estatística – Portugal (Statistics Portugal), Registered crimes by the police authorities (Directorate General for Justice Policy, DGPJ), indicators 0012261 / 0008073 / 0012260, CC BY 4.0, last updated 2026-03-31 (0012261), 2026-10-30 (0008073), 2026-06-26 (0012260), accessed 2026-12-19. Changes: ODD unnests the JSON Dados map into rows, renames geocod / geodsg / dim_3 / dim_3_t / sinal_conv to geo / geo_name / crime / crime_name / flag, and casts valor to BIGINT (counts) or DOUBLE (rate, comma decimal replaced by a dot)."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: registered_crimes_nuts2024
+  ref: odd.ine_pt_crime.latest.registered_crimes_nuts2024
+  rows_estimate: 27760
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: "Crimes registered by the Portuguese police authorities from INE indicator 0012261 ('Registered crimes (No.) for police forces by Geographic localization (NUTS - 2024) and Category of crime; Annual'), read from the INE JSON Database API. One row is one reference year (2021-2025) x one territory (geo, 347 codes: 'PT', 3 mainland / autonomous-region codes, 9 NUTS-2, 26 NUTS-3 and all 308 municipalities on the NUTS-2024 geography) x one of 16 crime categories (crime, 'T' total plus 15 categories and headline sub-categories), with the number of registered crimes. 27,760 rows on 2026-12-19 (5 years x 347 territories x 16 categories); 5,119 NULL where INE prints 'x' (not available, 2,754) or '…' (confidential, 2,365)."
+  columns_hint:
+    year: "Reference year as INTEGER (2021-2025), cast from the Dados map key. Annual series; the latest year is added each spring (DataUltimoAtualizacao 2026-03-31 for 2025)."
+    geo: "Territory code (geocod) as VARCHAR on the NUTS-2024 geography: 'PT' Portugal; 1 character '1' Continente, '2' Região Autónoma dos Açores, '3' Região Autónoma da Madeira; 2 characters NUTS-2 ('11' Norte, '19' Centro, '1A' Grande Lisboa, '1B' Península de Setúbal, '1C' Alentejo, '1D' Oeste e Vale do Tejo, '15' Algarve, '20' Açores, '30' Madeira); 3 characters NUTS-3 ('11A' Área Metropolitana do Porto, '1A0' Grande Lisboa, '150' Algarve, ...); 7 characters municipality = NUTS-3 code + 4-digit DGT municipality code ('1A01106' Lisboa, '11A1312' Porto, '1500805' Faro). Filter length(geo) = 7 for municipalities."
+    geo_name: "English/Portuguese territory name from geodsg ('Portugal', 'Norte', 'Área Metropolitana do Porto', 'Lisboa', 'Porto'). Names repeat across levels ('Algarve' is NUTS-2 '15' and NUTS-3 '150'; 'Região Autónoma dos Açores' is '2', '20' and '200'), so filter on geo, not geo_name."
+    crime: "Crime category code (dim_3) as VARCHAR: 'T' Total; '1' Crimes against persons, '111' voluntary manslaughter, '12' assault, '127' bodily harm, '12194' domestic violence against spouse/akin; '2' Crimes against patrimony, '28211_2840' theft/purse snatching in public places, '2831_2832' theft of motor vehicle and theft in a motor vehicle; '3' Crimes against cultural identity and personal integrity; '4' Crimes against life in society, '41682' driving with blood alcohol >= 1.2 g/l; '5' Crimes against the State; '10' Crimes against pet animals; '6' Crimes set out in sundry legislation, '646' driving without legal documentation. The seven chapter codes '1', '2', '3', '4', '5', '10', '6' sum to 'T'; the longer codes are sub-categories inside their chapter."
+    crime_name: "English category label from dim_3_t ('Total', 'Crimes against persons', 'Domestic violence against spouse/akin', 'Theft of motor vehicle and theft in a motor vehicle')."
+    crimes: "Number of registered crimes as BIGINT (TRY_CAST of the numeric string valor). NULL where INE withholds the cell; see flag."
+    flag: "INE convention sign (sinal_conv): NULL for a published value, 'x' not available, '…' confidential data. crimes is NULL exactly when flag is set."
+  ask_for:
+  - territory (municipality name or 7-character code, NUTS-2 / NUTS-3 code, or 'PT' for Portugal)
+  - crime category code ('T' for the total, a chapter '1'-'6' / '10', or a headline sub-category such as '12194' domestic violence)
+  - year or year range (2021-2025)
+  - whether the NUTS-2013 historic table (registered_crimes_nuts2013, 2011-2022) is also wanted for a longer series
+  warnings:
+  - "The geo hierarchy is nested (PT > Continente / Açores / Madeira > NUTS-2 > NUTS-3 > municipality) and the crime codes are nested too ('T' > chapters > sub-categories), so SUM over all rows multiplies the total several times. Filter one geo level (geo = 'PT', length(geo) = 2, length(geo) = 3 or length(geo) = 7) and one crime level before aggregating. Municipalities do not sum to PT because of withheld cells (2025 'T': 308 municipalities 338,750 vs PT 365,802; nine NUTS-2 340,895)."
+  - "Zero vs NULL: crimes is NULL where INE prints 'x' (not available) or '…' (confidential), with the reason in flag; 5,119 of 27,760 cells on 2026-12-19, mostly small municipalities in the rarer categories. 0 is a real zero."
+  - "NUTS-2024 geography only (2021-2025 so far). The NUTS-2013 twin registered_crimes_nuts2013 holds 2011-2022; national and municipal totals agree in the 2021-2022 overlap (PT 'T' 2021 301,394 and 2022 343,845 in both) but NUTS-2 / NUTS-3 aggregates differ because the regions were redrawn (Centro '16' became '19' plus the new '1D' Oeste e Vale do Tejo; Área Metropolitana de Lisboa '17' split into '1A' Grande Lisboa and '1B' Península de Setúbal), and municipality codes change with their NUTS-3 prefix (Lisboa '1701106' in NUTS-2013, '1A01106' here). Join the two tables on geo_name + year only for municipalities, or on geo = 'PT'."
+  - "From 2024 'Theft of motor vehicle and theft in a motor vehicle' (2831_2832) also includes thefts of fuel and of vehicle accessories (INE note), so that series has a break between 2023 and 2024."
+  - "INE republishes revised figures in place (DataUltimoAtualizacao 2026-03-31); the API is a live JSP endpoint with no version history, so quote the access date."
+  - "Each query downloads the whole indicator JSON (3.9 MB, about 5 s on 2026-12-19) because the facade uses Dim1=T (all periods); filter early or materialize with CREATE TABLE AS before iterating. The reader passes maximum_object_size = 200000000 because the default 16 MB limit fails on the single-object array."
+  - "Reader: the facade reads the INE JSON with read_json(format = 'array') and an explicit columns schema typing Dados as MAP(VARCHAR, STRUCT(geocod, geodsg, dim_3, dim_3_t, ind_string, valor, sinal_conv, sinal_conv_desc)[]), then unnests map keys (years) and the per-year record lists; valor is a numeric string cast with TRY_CAST to BIGINT."
+  - "Overlap: first Portuguese crime source in ODD; istat.crime (Italy, 55 offences x 242 territories, 2006-2025), cbs.crime (Netherlands), police_uk.street_crimes (England and Wales street level), statcan.crime (Canada) and ine.convictions (Spain, convictions not police records) are the national siblings; Eurostat crim_off_cat carries Portugal only at national level. INE does not publish monthly or station-level crime, so this is annual x municipality only."
+  - "Smoke sample on 2026-12-19 (DuckDB 2.0.0, 5.3 s): 27,760 rows = 5 years x 347 territories x 16 categories, 5,119 NULL. PT 'T': 2021 301,394; 2022 343,845; 2023 371,995; 2024 354,878; 2025 365,802. Lisboa municipality ('1A01106') 'T': 25,912 / 32,463 / 33,616 / 30,853 / 32,821; voluntary manslaughter ('111') 10 / 12 / 10 / 8 / 11; domestic violence ('12194') 1,406 / 1,703 / 1,777 / 1,578 / 1,641."
+  validations:
+  - id: odd.ine_pt_crime.latest.registered_crimes_nuts2024
+    description: Compare the Lisboa municipality's total, voluntary manslaughter, domestic violence and motor-vehicle theft counts for 2021-2025 through direct httpfs read_json over INE indicator 0012261 and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      WITH raw AS (
+        SELECT * FROM read_json(
+          'https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0012261&Dim1=T&lang=EN',
+          format = 'array', maximum_object_size = 200000000,
+          columns = {'IndicadorCod': 'VARCHAR', 'IndicadorDsg': 'VARCHAR', 'DataUltimoAtualizacao': 'VARCHAR', 'UltimoPref': 'VARCHAR',
+                     'Dados': 'MAP(VARCHAR, STRUCT(geocod VARCHAR, geodsg VARCHAR, dim_3 VARCHAR, dim_3_t VARCHAR, ind_string VARCHAR, valor VARCHAR, sinal_conv VARCHAR, sinal_conv_desc VARCHAR)[])'})
+      ), per AS (
+        SELECT unnest(map_keys(Dados)) AS period, unnest(map_values(Dados)) AS cells FROM raw
+      ), rec AS (
+        SELECT CAST(period AS INTEGER) AS year, unnest(cells) AS r FROM per
+      )
+      SELECT year, r.geocod AS geo, r.geodsg AS geo_name, r.dim_3 AS crime, r.dim_3_t AS crime_name, TRY_CAST(r.valor AS BIGINT) AS crimes
+      FROM rec
+      WHERE r.geocod = '1A01106' AND r.dim_3 IN ('T', '111', '12194', '2831_2832')
+      ORDER BY year, crime
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, geo, geo_name, crime, crime_name, crimes
+      FROM odd.ine_pt_crime.latest.registered_crimes_nuts2024
+      WHERE geo = '1A01106' AND crime IN ('T', '111', '12194', '2831_2832')
+      ORDER BY year, crime
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - year
+    - crime
+    limit: 20
+- id: registered_crimes_nuts2013
+  ref: odd.ine_pt_crime.latest.registered_crimes_nuts2013
+  rows_estimate: 66048
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: "Crimes registered by the Portuguese police authorities from INE indicator 0008073 ('Registered crimes (No.) by the police authorities by Geographic localization (NUTS - 2013) and Category of crime; Annual'), the same cube as registered_crimes_nuts2024 on the previous NUTS-2013 geography, read from the INE JSON Database API. One row is one reference year (2011-2022) x one territory (geo, 344 codes: 'PT', 3 mainland / autonomous-region codes, 7 NUTS-2, 25 NUTS-3 and all 308 municipalities) x one of the same 16 crime categories, with the number of registered crimes. 66,048 rows on 2026-12-19 (12 years x 344 territories x 16 categories); 12,591 NULL where INE prints 'x' (not available, 7,506) or '…' (confidential, 5,085). Closed series: the last year is 2022."
+  columns_hint:
+    year: "Reference year as INTEGER (2011-2022), cast from the Dados map key. The NUTS-2013 series ended with 2022 (DataUltimoAtualizacao 2026-10-30 is a revision, not a new year)."
+    geo: "Territory code (geocod) as VARCHAR on the NUTS-2013 geography: 'PT'; '1' / '2' / '3' Continente / Açores / Madeira; 2-character NUTS-2 ('11' Norte, '16' Centro, '17' Área Metropolitana de Lisboa, '18' Alentejo, '15' Algarve, '20' Açores, '30' Madeira); 3-character NUTS-3 ('11A' Área Metropolitana do Porto, '170' Área Metropolitana de Lisboa, '16B' Oeste, '185' Lezíria do Tejo, ...); 7-character municipality = NUTS-3 code + 4-digit DGT code ('1701106' Lisboa, '11A1312' Porto). Municipality codes differ from registered_crimes_nuts2024 wherever the NUTS-3 prefix changed."
+    geo_name: "Territory name from geodsg ('Portugal', 'Centro', 'Área Metropolitana de Lisboa', 'Lisboa'). Names repeat across levels, so filter on geo."
+    crime: "Crime category code (dim_3) as VARCHAR, identical to registered_crimes_nuts2024: 'T' Total; chapters '1' persons, '2' patrimony, '3' cultural identity and personal integrity, '4' life in society, '5' the State, '10' pet animals, '6' sundry legislation; sub-categories '111', '12', '127', '12194', '28211_2840', '2831_2832', '41682', '646'."
+    crime_name: "English category label from dim_3_t."
+    crimes: "Number of registered crimes as BIGINT (TRY_CAST of valor). NULL where flag is set."
+    flag: "INE convention sign (sinal_conv): NULL for a published value, 'x' not available, '…' confidential data."
+  ask_for:
+  - territory (municipality name or 7-character NUTS-2013 code, NUTS-2 / NUTS-3 code, or 'PT')
+  - crime category code ('T' for the total, a chapter, or a sub-category such as '12194')
+  - year or year range (2011-2022)
+  - whether to stack with registered_crimes_nuts2024 for 2023-2025 (same crime codes; reconcile territories by geo_name for municipalities or use geo = 'PT')
+  warnings:
+  - "Same nested geo and crime hierarchies as registered_crimes_nuts2024: filter one geo level (geo = 'PT', length(geo) = 2, 3 or 7) and one crime level before aggregating, and expect municipalities to sum below PT because of withheld cells."
+  - "Historic geography: NUTS-2013 regions differ from NUTS-2024 (Centro '16' vs '19', Área Metropolitana de Lisboa '17' vs Grande Lisboa '1A' + Península de Setúbal '1B', Alentejo '18' vs '1C' + Oeste e Vale do Tejo '1D'), and municipality codes carry the NUTS-3 prefix (Lisboa '1701106' here, '1A01106' in the NUTS-2024 table). For a 2011-2025 municipal series, UNION the two tables and match on geo_name + year; for a national series use geo = 'PT' in both (overlap 2021-2022 is identical: 301,394 and 343,845)."
+  - "Zero vs NULL: crimes is NULL where INE prints 'x' or '…' (12,591 of 66,048 cells, flag explains which); 0 is a real zero."
+  - "Closed series ending 2022; INE still revises it in place (DataUltimoAtualizacao 2026-10-30), so quote the access date."
+  - "Each query downloads the whole indicator JSON (9.4 MB, about 9 s on 2026-12-19) with Dim1=T and maximum_object_size = 200000000; filter early or materialize with CREATE TABLE AS."
+  - "Reader: the facade reads the INE JSON with read_json(format = 'array') and an explicit columns schema typing Dados as MAP(VARCHAR, STRUCT(...)[]), unnests years and records, and casts valor with TRY_CAST to BIGINT."
+  - "Smoke sample on 2026-12-19 (DuckDB 2.0.0, 9.3 s): 66,048 rows = 12 years x 344 territories x 16 categories, 12,591 NULL. PT 'T': 2011 415,325; 2012 404,917; 2013 376,403; 2014 351,311; 2015 356,032; 2016 330,872; 2017 341,950; 2018 333,223; 2019 335,614; 2020 298,797; 2021 301,394; 2022 343,845."
+  validations:
+  - id: odd.ine_pt_crime.latest.registered_crimes_nuts2013
+    description: Compare Portugal's national total of registered crimes for 2011, 2016 and 2022 through direct httpfs read_json over INE indicator 0008073 and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      WITH raw AS (
+        SELECT * FROM read_json(
+          'https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0008073&Dim1=T&lang=EN',
+          format = 'array', maximum_object_size = 200000000,
+          columns = {'IndicadorCod': 'VARCHAR', 'IndicadorDsg': 'VARCHAR', 'DataUltimoAtualizacao': 'VARCHAR', 'UltimoPref': 'VARCHAR',
+                     'Dados': 'MAP(VARCHAR, STRUCT(geocod VARCHAR, geodsg VARCHAR, dim_3 VARCHAR, dim_3_t VARCHAR, ind_string VARCHAR, valor VARCHAR, sinal_conv VARCHAR, sinal_conv_desc VARCHAR)[])'})
+      ), per AS (
+        SELECT unnest(map_keys(Dados)) AS period, unnest(map_values(Dados)) AS cells FROM raw
+      ), rec AS (
+        SELECT CAST(period AS INTEGER) AS year, unnest(cells) AS r FROM per
+      )
+      SELECT year, r.geocod AS geo, r.dim_3 AS crime, TRY_CAST(r.valor AS BIGINT) AS crimes
+      FROM rec
+      WHERE r.geocod = 'PT' AND r.dim_3 = 'T' AND year IN (2011, 2016, 2022)
+      ORDER BY year
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, geo, crime, crimes
+      FROM odd.ine_pt_crime.latest.registered_crimes_nuts2013
+      WHERE geo = 'PT' AND crime = 'T' AND year IN (2011, 2016, 2022)
+      ORDER BY year
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - year
+    limit: 3
+- id: crime_rate_nuts2024
+  ref: odd.ine_pt_crime.latest.crime_rate_nuts2024
+  rows_estimate: 12145
+  rows_as_of: '2026-12-19'
+  rows_basis: full
+  description: "Crime rate per 1,000 resident inhabitants from INE indicator 0012260 ('Crime rate (‰) by Geographic localization (NUTS - 2024) and Category of crime; Annual'), read from the INE JSON Database API. One row is one reference year (2021-2025) x one territory (geo, the same 347 NUTS-2024 codes as registered_crimes_nuts2024) x one of 7 headline categories (crime, 'T' overall total plus six types), with the rate in per mille. 12,145 rows on 2026-12-19 (5 years x 347 territories x 7 categories); 882 NULL where INE prints '…' (confidential, 880) or 'o' (less than half the unit, 2)."
+  columns_hint:
+    year: "Reference year as INTEGER (2021-2025), cast from the Dados map key (DataUltimoAtualizacao 2026-06-26)."
+    geo: "Territory code (geocod) on the NUTS-2024 geography, identical to registered_crimes_nuts2024: 'PT', '1' / '2' / '3', 2-character NUTS-2, 3-character NUTS-3, 7-character municipality ('1A01106' Lisboa). Join to the count table on (year, geo)."
+    geo_name: "Territory name from geodsg; names repeat across levels, so filter on geo."
+    crime: "Headline category code (dim_3) as VARCHAR. These codes are NOT the ones used in the count tables: 'T' Overall total; '1' Crimes of assault (count code '12'); '2' Theft/purse snatching in public places ('28211_2840'); '3' Theft of motor vehicle and theft in a motor vehicle ('2831_2832'); '4' Driving with blood alcohol >= 1.2 g/l ('41682'); '5' Driving without legal documentation ('646'); '6' Crimes against patrimony (count code '2'). Map through crime_name, not through the code, when comparing with registered_crimes_nuts2024."
+    crime_name: "English category label from dim_3_t ('Overall total', 'Crimes of assault', 'Crimes against patrimony', ...)."
+    rate_permille: "Registered crimes per 1,000 resident inhabitants as DOUBLE, one decimal (TRY_CAST of valor; INE serves the decimal with a dot in valor and with a comma in ind_string). NULL where flag is set."
+    flag: "INE convention sign (sinal_conv): NULL for a published value, '…' confidential data, 'o' less than half of the unit used (a rate that rounds to 0.0)."
+  ask_for:
+  - territory (municipality name or 7-character code, NUTS-2 / NUTS-3 code, or 'PT')
+  - "headline category: 'T' overall, or one of the six types by crime_name (assault, purse snatching, motor-vehicle theft, drink driving, driving without documents, crimes against patrimony)"
+  - year or year range (2021-2025)
+  warnings:
+  - "Rates are already normalised per 1,000 resident population, so never SUM them across territories or categories; average only with population weights. The six types are a selection, not a partition of 'T' (2021 Lisboa: 'T' 42.8 while the six types sum to 40.8)."
+  - "Category codes '1'-'6' here mean different offences than '1'-'6' in registered_crimes_nuts2024 / registered_crimes_nuts2013 (here '1' is assault and '6' crimes against patrimony; there '1' is crimes against persons and '6' sundry legislation). Compare with the count tables through crime_name."
+  - "Zero vs NULL: rate_permille is NULL where INE prints '…' (confidential) or 'o' (less than 0.05 per mille), 882 of 12,145 cells; 0.0 is a published rounded zero."
+  - "Nested geo hierarchy: filter one level (geo = 'PT', length(geo) = 2, 3 or 7) before ranking municipalities."
+  - "INE revises the rate when the resident-population estimates are revised (DataUltimoAtualizacao 2026-06-26); quote the access date."
+  - "Each query downloads the whole indicator JSON (1.7 MB, about 1 s on 2026-12-19) with Dim1=T and maximum_object_size = 200000000."
+  - "Reader: the facade reads the INE JSON with read_json(format = 'array') and an explicit columns schema typing Dados as MAP(VARCHAR, STRUCT(...)[]), unnests years and records, and casts valor with TRY_CAST to DOUBLE."
+  - "Smoke sample on 2026-12-19 (DuckDB 2.0.0, 1.1 s): 12,145 rows = 5 years x 347 territories x 7 categories, 882 NULL. PT 'T': 2021 28.4; 2022 31.5; 2023 33.2; 2024 31.2; 2025 32.0 per mille. Lisboa municipality 'T': 42.8 / 50.9 / 51.3 / 46.4 / 49.9."
+  validations:
+  - id: odd.ine_pt_crime.latest.crime_rate_nuts2024
+    description: Compare the overall crime rate per 1,000 inhabitants for Portugal and the Lisboa municipality in 2021 and 2025 through direct httpfs read_json over INE indicator 0012260 and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      WITH raw AS (
+        SELECT * FROM read_json(
+          'https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0012260&Dim1=T&lang=EN',
+          format = 'array', maximum_object_size = 200000000,
+          columns = {'IndicadorCod': 'VARCHAR', 'IndicadorDsg': 'VARCHAR', 'DataUltimoAtualizacao': 'VARCHAR', 'UltimoPref': 'VARCHAR',
+                     'Dados': 'MAP(VARCHAR, STRUCT(geocod VARCHAR, geodsg VARCHAR, dim_3 VARCHAR, dim_3_t VARCHAR, ind_string VARCHAR, valor VARCHAR, sinal_conv VARCHAR, sinal_conv_desc VARCHAR)[])'})
+      ), per AS (
+        SELECT unnest(map_keys(Dados)) AS period, unnest(map_values(Dados)) AS cells FROM raw
+      ), rec AS (
+        SELECT CAST(period AS INTEGER) AS year, unnest(cells) AS r FROM per
+      )
+      SELECT year, r.geocod AS geo, r.dim_3 AS crime, TRY_CAST(r.valor AS DOUBLE) AS rate_permille
+      FROM rec
+      WHERE r.geocod IN ('PT', '1A01106') AND r.dim_3 = 'T' AND year IN (2021, 2025)
+      ORDER BY year, geo
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, geo, crime, rate_permille
+      FROM odd.ine_pt_crime.latest.crime_rate_nuts2024
+      WHERE geo IN ('PT', '1A01106') AND crime = 'T' AND year IN (2021, 2025)
+      ORDER BY year, geo
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - year
+    - geo
+    limit: 4
+release:
+  latest:
+    method: static-ine-json-api
+    url: https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0012261&Dim1=T&lang=EN
+discovery:
+  namespace: odd.ine_pt_crime.latest
+  # INE's keyless JSON Database API returns one-element arrays whose Dados field
+  # maps each reference year to a list of records. All three tables use the
+  # source-controlled SQL reader: an explicit columns schema types Dados as
+  # MAP(VARCHAR, STRUCT(...)[]), the map keys become year, the record lists are
+  # unnested, geocod / geodsg / dim_3 / dim_3_t / sinal_conv are renamed and
+  # valor is cast to BIGINT (counts) or DOUBLE (per-mille rate).
+  discover_sql: |
+    SELECT 'registered_crimes_nuts2024' AS name,
+           'sql' AS reader,
+           'SELECT CAST(period AS INTEGER) AS year, r.geocod AS geo, r.geodsg AS geo_name, r.dim_3 AS crime, r.dim_3_t AS crime_name, TRY_CAST(r.valor AS BIGINT) AS crimes, r.sinal_conv AS flag
+            FROM (SELECT period, unnest(cells) AS r FROM (SELECT unnest(map_keys(Dados)) AS period, unnest(map_values(Dados)) AS cells
+                  FROM read_json(''https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0012261&Dim1=T&lang=EN'', format = ''array'', maximum_object_size = 200000000,
+                                 columns = {''IndicadorCod'': ''VARCHAR'', ''IndicadorDsg'': ''VARCHAR'', ''DataUltimoAtualizacao'': ''VARCHAR'', ''UltimoPref'': ''VARCHAR'', ''Dados'': ''MAP(VARCHAR, STRUCT(geocod VARCHAR, geodsg VARCHAR, dim_3 VARCHAR, dim_3_t VARCHAR, ind_string VARCHAR, valor VARCHAR, sinal_conv VARCHAR, sinal_conv_desc VARCHAR)[])''})))' AS path
+    UNION ALL
+    SELECT 'registered_crimes_nuts2013',
+           'sql',
+           'SELECT CAST(period AS INTEGER) AS year, r.geocod AS geo, r.geodsg AS geo_name, r.dim_3 AS crime, r.dim_3_t AS crime_name, TRY_CAST(r.valor AS BIGINT) AS crimes, r.sinal_conv AS flag
+            FROM (SELECT period, unnest(cells) AS r FROM (SELECT unnest(map_keys(Dados)) AS period, unnest(map_values(Dados)) AS cells
+                  FROM read_json(''https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0008073&Dim1=T&lang=EN'', format = ''array'', maximum_object_size = 200000000,
+                                 columns = {''IndicadorCod'': ''VARCHAR'', ''IndicadorDsg'': ''VARCHAR'', ''DataUltimoAtualizacao'': ''VARCHAR'', ''UltimoPref'': ''VARCHAR'', ''Dados'': ''MAP(VARCHAR, STRUCT(geocod VARCHAR, geodsg VARCHAR, dim_3 VARCHAR, dim_3_t VARCHAR, ind_string VARCHAR, valor VARCHAR, sinal_conv VARCHAR, sinal_conv_desc VARCHAR)[])''})))'
+    UNION ALL
+    SELECT 'crime_rate_nuts2024',
+           'sql',
+           'SELECT CAST(period AS INTEGER) AS year, r.geocod AS geo, r.geodsg AS geo_name, r.dim_3 AS crime, r.dim_3_t AS crime_name, TRY_CAST(r.valor AS DOUBLE) AS rate_permille, r.sinal_conv AS flag
+            FROM (SELECT period, unnest(cells) AS r FROM (SELECT unnest(map_keys(Dados)) AS period, unnest(map_values(Dados)) AS cells
+                  FROM read_json(''https://www.ine.pt/ine/json_indicador/pindica.jsp?op=2&varcd=0012260&Dim1=T&lang=EN'', format = ''array'', maximum_object_size = 200000000,
+                                 columns = {''IndicadorCod'': ''VARCHAR'', ''IndicadorDsg'': ''VARCHAR'', ''DataUltimoAtualizacao'': ''VARCHAR'', ''UltimoPref'': ''VARCHAR'', ''Dados'': ''MAP(VARCHAR, STRUCT(geocod VARCHAR, geodsg VARCHAR, dim_3 VARCHAR, dim_3_t VARCHAR, ind_string VARCHAR, valor VARCHAR, sinal_conv VARCHAR, sinal_conv_desc VARCHAR)[])''})))';
