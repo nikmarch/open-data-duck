@@ -810,3 +810,55 @@ def test_inspect_table_schema_with_retries_keeps_all_transient_attempts_when_the
         canary.inspect_table_schema_with_retries("SELECT 1", timeout_seconds=120, sleep=sleep, clock=lambda: now["t"])
 
     assert len(calls) == canary.TRANSIENT_UPSTREAM_ATTEMPTS
+
+
+def test_check_table_drops_the_placeholder_api_key_setting(monkeypatch: Any) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        captured["setup_sql"] = setup_sql
+        return [SchemaColumn("id", "INTEGER", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", fake_inspect)
+    source = Source(
+        id="fred.series-observations",
+        name="FRED",
+        status="verified",
+        source_type="api",
+        authority="St. Louis Fed",
+        license_url="https://example.com/license",
+        attribution="FRED.",
+        requirements={},
+        auth={"type": "api_key", "required": True, "duckdb_setting": "odd_fred_api_key", "env_var": "FRED_API_KEY"},
+        release={},
+        discovery={"namespace": "odd.fred.latest", "discover_sql": "SELECT 1"},
+        tables=[],
+    )
+    table = {
+        "id": "series",
+        "ref": "odd.fred.latest.series",
+        "description": "Series.",
+        "columns_hint": {"id": "Identifier."},
+        "validations": [
+            {
+                "id": "odd.fred.latest.series",
+                "odd_sql": """
+                    SET odd_fred_api_key = '<your FRED API key>';
+                    SET VARIABLE fred_series = 'UNRATE';
+                    SELECT series_id FROM odd.fred.latest.series LIMIT 5;
+                """,
+            }
+        ],
+    }
+
+    result = check_table(source, table, install_repository=None)
+
+    assert result.status == "ok"
+    assert captured["setup_sql"] == ["SET VARIABLE fred_series = 'UNRATE'"]
+
+
+def test_drop_auth_setting_statements_only_drops_that_setting() -> None:
+    statements = ["SET odd_fred_api_key = 'abc'", "set ODD_FRED_API_KEY='x'", "SET VARIABLE a = 1", "SET odd_bls_api_key = 'k'"]
+
+    assert canary.drop_auth_setting_statements(statements, "odd_fred_api_key") == ["SET VARIABLE a = 1", "SET odd_bls_api_key = 'k'"]
+    assert canary.drop_auth_setting_statements(statements, None) == statements

@@ -325,6 +325,12 @@ def test_normalize_odd_sql_keeps_real_setup_statements() -> None:
     assert statements[-1] == "SELECT 1 FROM odd.a.latest.b"
 
 
+def test_normalize_odd_sql_drops_the_placeholder_api_key_setting_for_keyed_sources() -> None:
+    sql = "LOAD open_data_duck; SET odd_census_api_key = '<your Census API key>'; SET VARIABLE y = 2; ATTACH ':memory:' AS odd (TYPE open_data_duck); SELECT 1 FROM odd.a.latest.b"
+    statements = [s.strip() for s in normalize_odd_sql(sql, auth_setting="odd_census_api_key").split(";\n")]
+    assert statements[2:] == ["SET VARIABLE y = 2", "SELECT 1 FROM odd.a.latest.b"]
+
+
 BASE_SOURCE_YAML = """\
 id: local.rows
 name: Local rows
