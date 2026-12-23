@@ -81,7 +81,7 @@ def _local_facade(table_id: str, tmp_path: Path, text: str) -> duckdb.DuckDBPyRe
     assert f"read_csv('{URLS[table_id]}', {READ_OPTIONS})" in path
     local_sql = path.replace(f"'{URLS[table_id]}'", f"'{csv_path}'")
     connection = duckdb.connect()
-    connection.execute("LOAD encodings")
+    connection.execute("INSTALL encodings; LOAD encodings;")
     return connection.sql(local_sql)
 
 
