@@ -1346,6 +1346,75 @@ static bool IsUnrecoverableDiscoveryError(const ErrorData &error) {
 	}
 }
 
+//! Successful discovery is cached per process in DiscoverTables; failures were not, so
+//! every odd.tables scan re-ran every unreachable source's network lookup. One slow
+//! upstream (a 429 that backs off for a minute, an HTTP timeout) then multiplied by the
+//! number of scans in a session. A failed source is remembered for a short while and
+//! served from here as discovery_status = 'unreachable' without going back out.
+static constexpr int64_t FAILED_DISCOVERY_CACHE_SECONDS = 300;
+
+struct FailedDiscovery {
+	string error;
+	string release_pin;
+	string auth_value;
+	std::chrono::steady_clock::time_point failed_at;
+};
+
+static std::mutex &FailedDiscoveryLock() {
+	static std::mutex lock;
+	return lock;
+}
+
+static std::unordered_map<string, FailedDiscovery> &FailedDiscoveryCache() {
+	static std::unordered_map<string, FailedDiscovery> cache;
+	return cache;
+}
+
+//! The session inputs that could turn a failed discovery into a working one: pinning the
+//! release (the documented remedy) or configuring a key. A change in either bypasses the
+//! remembered failure.
+static string PinnedReleaseForFailureKey(ClientContext &context, const OpenDataSource &source) {
+	if (source.pinned_variable.empty()) {
+		return string();
+	}
+	Value pinned;
+	if (ClientConfig::GetConfig(context).GetUserVariable(source.pinned_variable, pinned) && !pinned.IsNull()) {
+		return pinned.ToString();
+	}
+	return string();
+}
+
+static bool TryGetRememberedDiscoveryFailure(ClientContext &context, const OpenDataSource &source, string &error) {
+	std::lock_guard<std::mutex> guard(FailedDiscoveryLock());
+	auto &cache = FailedDiscoveryCache();
+	auto entry = cache.find(source.id);
+	if (entry == cache.end()) {
+		return false;
+	}
+	auto age = std::chrono::steady_clock::now() - entry->second.failed_at;
+	if (age >= std::chrono::seconds(FAILED_DISCOVERY_CACHE_SECONDS)) {
+		cache.erase(entry);
+		return false;
+	}
+	if (entry->second.release_pin != PinnedReleaseForFailureKey(context, source) ||
+	    entry->second.auth_value != TryResolveSourceAuthValue(context, source)) {
+		cache.erase(entry);
+		return false;
+	}
+	error = entry->second.error;
+	return true;
+}
+
+static void RememberDiscoveryFailure(ClientContext &context, const OpenDataSource &source, const string &error) {
+	FailedDiscovery failure;
+	failure.error = error;
+	failure.release_pin = PinnedReleaseForFailureKey(context, source);
+	failure.auth_value = TryResolveSourceAuthValue(context, source);
+	failure.failed_at = std::chrono::steady_clock::now();
+	std::lock_guard<std::mutex> guard(FailedDiscoveryLock());
+	FailedDiscoveryCache()[source.id] = std::move(failure);
+}
+
 // Discovery happens during scan, not bind, so browsing odd.tables does not let one
 // unrelated key-gated source hold the whole catalog hostage. Required API-key sources
 // without usable credentials still list their registry-declared table refs with
@@ -1427,6 +1496,13 @@ static void OpenDataTablesScan(ClientContext &context, TableFunctionInput &data_
 			state.current_discovery_status = "auth_required";
 			continue;
 		}
+		string remembered_error;
+		if (!StrictDiscoveryEnabled(context) && TryGetRememberedDiscoveryFailure(context, source, remembered_error)) {
+			state.discovered = StaticCatalogTables(source);
+			state.current_discovery_status = "unreachable";
+			state.current_discovery_error = remembered_error;
+			continue;
+		}
 		try {
 			state.discovered = DiscoverTables(context, source);
 			state.current_discovery_status = "discovered";
@@ -1442,6 +1518,7 @@ static void OpenDataTablesScan(ClientContext &context, TableFunctionInput &data_
 			state.discovered = StaticCatalogTables(source);
 			state.current_discovery_status = "unreachable";
 			state.current_discovery_error = error.RawMessage();
+			RememberDiscoveryFailure(context, source, state.current_discovery_error);
 		}
 		state.current_release = state.discovered.release;
 	}
