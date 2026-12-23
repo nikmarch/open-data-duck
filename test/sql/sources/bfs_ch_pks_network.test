@@ -1,0 +1,127 @@
+# name: test/sql/sources/bfs_ch_pks_network.test
+# description: bfs_ch.pks source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.bfs_ch_pks.latest.%'
+ORDER BY table_reference;
+----
+odd.bfs_ch_pks.latest.defendants_article	sql
+odd.bfs_ch_pks.latest.defendants_canton	sql
+odd.bfs_ch_pks.latest.offences	sql
+
+# disseminate.stats.swiss rejects HEAD (405) and range GETs (416).
+statement ok
+SET force_download = true;
+
+# Materialize once: the offences cube is ~80 MB of code-only CSV.
+statement ok
+CREATE TEMP TABLE pks_offences AS
+SELECT * FROM odd.bfs_ch_pks.latest.offences;
+
+# Cube shape: 27 cantons x 275 offence codes x 3 completion x 3 clearance x years from 2009, typed columns, labels joined everywhere.
+query I
+SELECT count(*) = 27 * 275 * 3 * 3 * count(DISTINCT year)
+   AND count(DISTINCT canton_code) = 27
+   AND count(DISTINCT offence_code) = 275
+   AND min(year) = 2009
+   AND max(year) >= 2025
+   AND count(*) FILTER (WHERE canton IS NULL OR article IS NULL) = 0
+   AND count(*) FILTER (WHERE completion_level IS NULL OR clarification_level IS NULL) = 0
+   AND count(*) FILTER (WHERE offences IS NULL AND obs_status <> 'B') = 0
+   AND typeof(any_value(canton_code)) = 'INTEGER'
+   AND typeof(any_value(year)) = 'INTEGER'
+   AND typeof(any_value(offences)) = 'BIGINT'
+FROM pks_offences;
+----
+true
+
+# Switzerland 2024 (final): SCC total, completed + attempted = total, cleared + uncleared = total, 20 titles sum to the SCC total.
+query I
+SELECT max(offences) FILTER (WHERE offence_code = '_S_311_0' AND attempt = '_T' AND clarification = '_T') = 563633
+   AND sum(offences) FILTER (WHERE offence_code = '_S_311_0' AND attempt <> '_T' AND clarification = '_T') = 563633
+   AND sum(offences) FILTER (WHERE offence_code = '_S_311_0' AND attempt = '_T' AND clarification <> '_T') = 563633
+   AND sum(offences) FILTER (WHERE offence_code LIKE '311\_0\_\_S\_%' ESCAPE '\' AND attempt = '_T' AND clarification = '_T') = 563633
+   AND any_value(canton) = 'Switzerland'
+FROM pks_offences
+WHERE canton_code = 8100 AND year = 2024;
+----
+true
+
+# Zurich violent robbery 2024: total 544, cleared 278; labels resolve.
+query I
+SELECT max(offences) FILTER (WHERE clarification = '_T') = 544
+   AND max(offences) FILTER (WHERE clarification = '1') = 278
+   AND any_value(article) = 'Art. 140 SCC - Violent robbery'
+   AND any_value(canton) = 'Zurich'
+   AND max(clarification_level) FILTER (WHERE clarification = '1') = 'Cleared'
+FROM pks_offences
+WHERE canton_code = 1 AND offence_code = '311_0__art_140' AND attempt = '_T' AND year = 2024;
+----
+true
+
+# Series breaks are NULL with obs_status 'B' (art. 124 FGM exists only from 2012).
+query I
+SELECT count(*) FILTER (WHERE year < 2012 AND (offences IS NOT NULL OR obs_status <> 'B')) = 0
+   AND count(*) FILTER (WHERE year >= 2012 AND offences IS NULL) = 0
+FROM pks_offences
+WHERE canton_code = 8100 AND offence_code = '311_0__art_124';
+----
+true
+
+# Defendants by canton: shape, Switzerland 2024 total and residence split, suppression is NULL + 'Q'.
+statement ok
+CREATE TEMP TABLE pks_def_canton AS
+SELECT * FROM odd.bfs_ch_pks.latest.defendants_canton;
+
+query I
+SELECT count(*) = 27 * 3 * 19 * 5 * count(DISTINCT year)
+   AND count(DISTINCT canton_code) = 27
+   AND count(DISTINCT age_group) = 19
+   AND count(DISTINCT residence_status) = 5
+   AND bool_and(offence_code = '_S_311_0')
+   AND min(year) = 2009
+   AND count(*) FILTER (WHERE canton IS NULL OR age_group_label IS NULL OR residence_status_label IS NULL OR sex_label IS NULL) = 0
+   AND count(*) FILTER (WHERE defendants IS NULL AND obs_status <> 'Q') = 0
+   AND typeof(any_value(defendants)) = 'BIGINT'
+FROM pks_def_canton;
+----
+true
+
+query I
+SELECT max(defendants) FILTER (WHERE residence_status = '_T') = 91929
+   AND sum(defendants) FILTER (WHERE residence_status <> '_T') = 91929
+   AND max(defendants) FILTER (WHERE residence_status = '_S_SWISS') = 38925
+   AND max(residence_status_label) FILTER (WHERE residence_status = '_S_NON_RESID_FOREIGNERS') = 'Asylum-registered population'
+FROM pks_def_canton
+WHERE canton_code = 8100 AND sex = '_T' AND age_group = '_T' AND year = 2024;
+----
+true
+
+# Defendants by article: Switzerland only, 275 codes, violent robbery 2024 by residence status sums to its total.
+query I
+SELECT count(*) = 275 * 3 * 5 * count(DISTINCT year)
+   AND bool_and(canton_code = 8100 AND canton = 'Switzerland')
+   AND count(DISTINCT offence_code) = 275
+   AND count(*) FILTER (WHERE article IS NULL OR residence_status_label IS NULL) = 0
+   AND count(*) FILTER (WHERE defendants IS NULL AND obs_status NOT IN ('Q', 'B')) = 0
+FROM odd.bfs_ch_pks.latest.defendants_article;
+----
+true
+
+query I
+SELECT max(defendants) FILTER (WHERE residence_status = '_T') = sum(defendants) FILTER (WHERE residence_status <> '_T')
+   AND max(defendants) FILTER (WHERE residence_status = '_T') > 1000
+   AND any_value(article) = 'Art. 140 SCC - Violent robbery'
+FROM odd.bfs_ch_pks.latest.defendants_article
+WHERE offence_code = '311_0__art_140' AND sex = '_T' AND year = 2024;
+----
+true
