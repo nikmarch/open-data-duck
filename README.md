@@ -39,8 +39,6 @@ true
 
 The nikmarch builds are temporary unsigned builds, not signed community artifacts. Start DuckDB with unsigned extensions enabled when using that direct latest-build path.
 
-Manual GitHub release asset downloads remain available for debugging, rollback, and checksum verification, but they are not the normal install path.
-
 ## Query with the ODD catalog
 
 After loading the extension, attach the virtual ODD catalog and query table facades directly. You should not need to write `read_parquet`, `ST_Read`, or source-specific release/path plumbing for the common Overture, Census, and NOAA flows.
@@ -216,58 +214,6 @@ SELECT open_data_duck_ping();
 ```
 
 Use this path when you need the latest repository build instead of the community build. It fetches the latest GitHub Pages-published build for the current DuckDB version and platform. This is still a temporary unsigned bridge; use `INSTALL open_data_duck FROM community;` when you want the signed community install path.
-
-Manual release-asset install example:
-
-```bash
-bash <<BASH
-set -euo pipefail
-
-release_tag=v0.1.0
-case \$(uname -s)-\$(uname -m) in
-  Darwin-arm64) platform=osx_arm64 ;;
-  Linux-x86_64) platform=linux_amd64 ;;
-  *) echo unsupported platform: \$(uname -s)-\$(uname -m) >&2; exit 1 ;;
-esac
-
-curl --fail --location --show-error \
-  --output open_data_duck.duckdb_extension \
-  h""ttps://git""hub"".com/nikmarch/open-data-duck/releases/download/\${release_tag}/open_data_duck-v2.0.0-\${platform}.duckdb_extension
-
-xattr -dr com.apple.quarantine open_data_duck.duckdb_extension 2>/dev/null || true
-codesign --force --deep --sign - open_data_duck.duckdb_extension 2>/dev/null || true
-
-duckdb -unsigned :memory: <<SQL
-LOAD './open_data_duck.duckdb_extension';
-SELECT open_data_duck_ping();
-SELECT count(*) > 0 FROM open_data_sources();
-SQL
-BASH
-```
-
-The downloaded file is saved as `open_data_duck.duckdb_extension` on purpose. DuckDB derives the extension entrypoint name from the local filename; loading the versioned asset filename directly can fail.
-
-Python load example:
-
-```python
-import duckdb
-
-con = duckdb.connect(":memory:", config={"allow_unsigned_extensions": "true"})
-con.execute("LOAD './open_data_duck.duckdb_extension'")
-print(con.execute("SELECT open_data_duck_ping()").fetchone()[0])
-```
-
-## Release from GitHub Actions
-
-Use the existing **Pre-community Extension Release** workflow for pre-community binaries:
-
-1. Open GitHub Actions -> **Pre-community Extension Release** -> **Run workflow**.
-2. Select `main` as the workflow ref.
-3. Enter a new tag such as `v0.1.0-pre.4`.
-4. Keep `create_tag=true` so the workflow creates the Git tag from `target_ref`.
-5. Use `draft=true` for a private test release, or `draft=false` to publish a public prerelease.
-
-The workflow validates the tag, refuses to overwrite existing tags/releases unless `update_existing=true`, builds Linux/macOS assets, smoke-tests the Linux asset, and writes release notes with a one-copy-paste install block for that exact tag.
 
 ## Development
 
