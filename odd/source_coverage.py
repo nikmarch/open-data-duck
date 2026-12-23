@@ -13,6 +13,8 @@ from typing import Any
 
 import yaml
 
+from odd.registry_model import load_yaml
+
 DEFAULT_PLAN = Path("docs/source-coverage.yml")
 DEFAULT_SOURCES_DIR = Path("registry/sources")
 UNCLASSIFIED = "unclassified"
@@ -63,7 +65,7 @@ def is_fixture(source_id: str) -> bool:
 def registry_source_ids(sources_dir: Path = DEFAULT_SOURCES_DIR) -> list[str]:
     ids = []
     for path in sorted(sources_dir.glob("*.yml")):
-        source_id = yaml.safe_load(path.read_text(encoding="utf-8"))["id"]
+        source_id = load_yaml(path)["id"]
         if not is_fixture(source_id):
             ids.append(source_id)
     return ids
@@ -72,7 +74,7 @@ def registry_source_ids(sources_dir: Path = DEFAULT_SOURCES_DIR) -> list[str]:
 def registry_source_statuses(sources_dir: Path = DEFAULT_SOURCES_DIR) -> dict[str, str]:
     statuses = {}
     for path in sorted(sources_dir.glob("*.yml")):
-        source = yaml.safe_load(path.read_text(encoding="utf-8"))
+        source = load_yaml(path)
         statuses[source["id"]] = source.get("status", "")
     return statuses
 
