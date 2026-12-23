@@ -1,0 +1,89 @@
+# name: test/sql/sources/moj_cjs_outcomes_by_offence_network.test
+# description: moj.cjs.outcomes_by_offence source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# MoJ Criminal Justice Statistics Quarterly (June 2026) Outcomes by Offence CSV
+# members inside the 383 MB GOV.UK ZIP, read through community zipfs with pinned
+# snake_case column names, quote/escape pinned to '"' and typed counts.
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.moj_cjs.latest.%'
+ORDER BY table_reference;
+----
+odd.moj_cjs.latest.prosecutions_convictions	read_csv
+odd.moj_cjs.latest.sentence_outcomes	read_csv
+
+# One scan of the 1.61 GB member; everything below queries the temp copy.
+statement ok
+CREATE TEMP TABLE pcs AS
+SELECT * FROM odd.moj_cjs.latest.prosecutions_convictions;
+
+# Shape: 43 police force areas (+ Not known), 13 offence groups, years ending June 2017-2026, typed counts, no NULLs.
+query I
+SELECT count(*) >= 4167436
+   AND count(DISTINCT police_force_area) = 44
+   AND count(DISTINCT offence_group) = 13
+   AND count(DISTINCT year_ending_june) = 10
+   AND min(year_ending_june) = 'Year ending June 2017'
+   AND max(year_ending_june) = 'Year ending June 2026'
+   AND count(*) FILTER (WHERE proceeded_against IS NULL OR convicted IS NULL OR sentenced IS NULL) = 0
+   AND typeof(any_value(year_ending_june)) = 'VARCHAR'
+   AND typeof(any_value(proceeded_against)) = 'BIGINT'
+   AND typeof(any_value(sentenced)) = 'BIGINT'
+FROM pcs;
+----
+true
+
+# The doubled-double-quote offence title on upstream line 11,277 reads as one clean value.
+query I
+SELECT count(*) > 0
+FROM pcs
+WHERE ho_offence_code = '19573 - Failure to comply with "breach of condition" notice';
+----
+true
+
+# The validation pair: Cheshire violence and robbery, years ending June 2025 and 2026.
+query TTTIII
+SELECT year_ending_june, police_force_area, offence_group,
+       sum(proceeded_against), sum(convicted), sum(sentenced)
+FROM pcs
+WHERE year_ending_june IN ('Year ending June 2025', 'Year ending June 2026')
+  AND police_force_area = 'Cheshire'
+  AND offence_group IN ('01: Violence against the person', '03: Robbery')
+GROUP BY ALL
+ORDER BY year_ending_june, police_force_area, offence_group;
+----
+Year ending June 2025	Cheshire	01: Violence against the person	1385	1078	1058
+Year ending June 2025	Cheshire	03: Robbery	62	23	23
+Year ending June 2026	Cheshire	01: Violence against the person	1195	864	843
+Year ending June 2026	Cheshire	03: Robbery	42	21	21
+
+# National totals for the latest year ending June.
+query III
+SELECT sum(proceeded_against), sum(convicted), sum(sentenced)
+FROM pcs
+WHERE year_ending_june = 'Year ending June 2026';
+----
+1356559	1197659	1198167
+
+# Sentence outcomes: Cheshire robbery in the year ending June 2026 with the ACSL helper totals.
+query TTTIIR
+SELECT year_ending_june, police_force_area, sentence_outcome,
+       sum(sentenced), sum(acsl_filter), round(sum(acsl_months), 2)
+FROM odd.moj_cjs.latest.sentence_outcomes
+WHERE year_ending_june = 'Year ending June 2026'
+  AND police_force_area = 'Cheshire'
+  AND offence_group = '03: Robbery'
+GROUP BY ALL
+ORDER BY year_ending_june, police_force_area, sentence_outcome;
+----
+Year ending June 2026	Cheshire	04: Community Sentence	5	0	0.0
+Year ending June 2026	Cheshire	05: Suspended Sentence	1	0	0.0
+Year ending June 2026	Cheshire	06: Immediate Custody	15	15	562.83
