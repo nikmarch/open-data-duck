@@ -253,7 +253,7 @@ def check_table(
     setup_sql = []
     if install_repository:
         setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
-    setup_sql.extend(_setup_statements_from_sql(validation_sql, table_ref=table_ref))
+    setup_sql.extend(_setup_statements_from_sql(validation_sql, table_ref=table_ref, auth_setting=auth_setting(source)))
 
     via_proxy = False
     try:
@@ -834,7 +834,7 @@ def _table_contract_schema_sql(table_ref: str) -> str:
     )
 
 
-def _setup_statements_from_sql(sql: str, *, table_ref: str | None = None) -> list[str]:
+def _setup_statements_from_sql(sql: str, *, table_ref: str | None = None, auth_setting: str | None = None) -> list[str]:
     statements = split_sql_statements(sql)
     if len(statements) <= 1:
         return []
@@ -846,7 +846,34 @@ def _setup_statements_from_sql(sql: str, *, table_ref: str | None = None) -> lis
         setup_statements = [
             statement for statement in setup_statements if _normalize_sql_statement(statement) not in duplicated_schema_setup
         ]
+    if auth_setting:
+        setup_statements = [statement for statement in setup_statements if not is_auth_setting_statement(statement, auth_setting)]
     return setup_statements
+
+
+def auth_setting(source: Source) -> str | None:
+    """Name of the DuckDB setting that carries the source API key (``auth.duckdb_setting``), if any."""
+    value = source.auth.get("duckdb_setting")
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def is_auth_setting_statement(statement: str, auth_setting: str | None) -> bool:
+    """True for ``SET <auth_setting> = ...`` written in ``odd_sql`` as a placeholder for the reader.
+
+    Keyed sources show ``SET odd_census_api_key = '<your Census API key>'`` so a human copying the
+    recipe knows where the key goes. Automation must not replay it: the setup statements run before
+    ``LOAD open_data_duck`` registers the setting, so DuckDB fails with "unrecognized configuration
+    parameter", and even after LOAD the literal placeholder would outrank the real key the run gets
+    from ``auth.env_var``. The key always comes from the environment here.
+    """
+    if not auth_setting:
+        return False
+    folded = _normalize_sql_statement(statement)
+    for scope in ("set ", "set global ", "set session ", "set local "):
+        prefix = f"{scope}{auth_setting.casefold()}"
+        if folded == prefix or folded.startswith(f"{prefix} ") or folded.startswith(f"{prefix}="):
+            return True
+    return False
 
 
 def _normalize_sql_statement(statement: str) -> str:

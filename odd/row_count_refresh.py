@@ -31,6 +31,7 @@ from odd.source_contract_canary import (
     _setup_statements_from_sql,
     _table_contract_sql,
     _wait_for_worker_result,
+    auth_setting,
     configure_gdal_ca_bundle,
     is_upstream_access_error,
     should_check_source,
@@ -109,7 +110,9 @@ def measure_table(
     setup_sql: list[str] = []
     if install_repository:
         setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
-    setup_sql.extend(_setup_statements_from_sql(_table_contract_sql(table) or "", table_ref=table_ref))
+    setup_sql.extend(
+        _setup_statements_from_sql(_table_contract_sql(table) or "", table_ref=table_ref, auth_setting=auth_setting(source))
+    )
     started = datetime.now(UTC)
     try:
         rows = (counter or count_rows_with_timeout)(count_sql(table_ref), setup_sql=setup_sql, timeout_seconds=timeout_seconds)

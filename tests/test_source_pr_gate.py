@@ -325,6 +325,28 @@ def test_normalize_odd_sql_keeps_real_setup_statements() -> None:
     assert statements[-1] == "SELECT 1 FROM odd.a.latest.b"
 
 
+def test_normalize_odd_sql_drops_placeholder_api_key_set_for_the_keyed_source() -> None:
+    # The gate only runs a keyed source when auth.env_var is set; the recipe's placeholder
+    # SET would shadow that real key inside the extension, so it must not be replayed.
+    source = Source(
+        id="fred.series-observations",
+        name="FRED",
+        status="candidate",
+        source_type="other",
+        authority="FRED",
+        license_url="https://example.com/license",
+        attribution="FRED.",
+        requirements={},
+        auth={"type": "api_key", "required": True, "duckdb_setting": "odd_fred_api_key", "env_var": "FRED_API_KEY"},
+        release={},
+        discovery={"namespace": "odd.fred.latest", "discover_sql": "SELECT 1"},
+        tables=[],
+    )
+    sql = "SET odd_fred_api_key = '<your FRED API key>'; SET VARIABLE series = 'GDP'; SELECT 1 FROM odd.fred.latest.series"
+    statements = [s.strip() for s in normalize_odd_sql(sql, source).split(";\n")]
+    assert statements[2:] == ["SET VARIABLE series = 'GDP'", "SELECT 1 FROM odd.fred.latest.series"]
+
+
 BASE_SOURCE_YAML = """\
 id: local.rows
 name: Local rows

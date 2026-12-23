@@ -111,6 +111,76 @@ def test_check_table_drops_setup_already_added_by_contract_schema(monkeypatch: A
     assert result.status == "ok"
 
 
+def test_check_table_drops_placeholder_api_key_set_for_keyed_sources(monkeypatch: Any) -> None:
+    # census.acs-api / fred.series-observations write `SET odd_<x>_api_key = '<your key>'` in
+    # odd_sql for human readers. Replaying it before LOAD fails with "unrecognized configuration
+    # parameter"; after LOAD it would shadow the real key from the environment. Drop it.
+    seen: dict[str, Any] = {}
+
+    def fake_inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        seen["setup_sql"] = setup_sql
+        return [SchemaColumn("NAME", "VARCHAR", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", fake_inspect)
+    source = Source(
+        id="census.acs-api",
+        name="U.S. Census ACS data API",
+        status="candidate",
+        source_type="other",
+        authority="U.S. Census Bureau",
+        license_url="https://example.com/license",
+        attribution="Census.",
+        requirements={},
+        auth={"type": "api_key", "required": True, "duckdb_setting": "odd_census_api_key", "env_var": "CENSUS_API_KEY"},
+        release={},
+        discovery={"namespace": "odd.census_acs.x2022", "discover_sql": "SELECT 1"},
+        tables=[],
+    )
+    table = {
+        "id": "acs5_profile_state",
+        "ref": "odd.census_acs.x2022.acs5_profile_state",
+        "description": "States.",
+        "columns_hint": {"NAME": "Name."},
+        "validations": [
+            {
+                "id": "odd.census_acs.x2022.acs5_profile_state",
+                "odd_sql": """
+                    LOAD open_data_duck;
+                    SET odd_census_api_key = '<your Census API key>';
+                    ATTACH ':memory:' AS odd (TYPE open_data_duck);
+                    SET VARIABLE acs_year = '2022';
+                    SELECT NAME FROM odd.census_acs.x2022.acs5_profile_state;
+                """,
+            }
+        ],
+    }
+
+    result = check_table(source, table, install_repository="https://example.com/extensions")
+
+    assert result.status == "ok"
+    assert seen["setup_sql"] == [
+        "FORCE INSTALL open_data_duck FROM 'https://example.com/extensions'",
+        "SET VARIABLE acs_year = '2022'",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("SET odd_census_api_key = '<your Census API key>'", True),
+        ("set ODD_CENSUS_API_KEY='x'", True),
+        ("SET SESSION odd_census_api_key = 'x'", True),
+        ("SET odd_census_api_key_suffix = 'x'", False),
+        ("SET odd_fred_api_key = 'x'", False),
+        ("SET VARIABLE odd_census_api_key = 'x'", False),
+        ("SET force_download = true", False),
+    ],
+)
+def test_is_auth_setting_statement_matches_only_the_declared_setting(statement: str, expected: bool) -> None:
+    assert canary.is_auth_setting_statement(statement, "odd_census_api_key") is expected
+    assert canary.is_auth_setting_statement(statement, None) is False
+
+
 def test_check_table_retries_transient_schema_inspection_failure(monkeypatch: Any) -> None:
     source = Source(
         id="local.contract",

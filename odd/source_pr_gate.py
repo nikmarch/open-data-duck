@@ -29,8 +29,10 @@ from odd.registry_model import Source, _mapping_list, load_sources
 from odd.schema_manifest import split_sql_statements
 from odd.source_contract_canary import (
     DEFAULT_INSTALL_REPOSITORY,
+    auth_setting,
     check_source,
     configure_gdal_ca_bundle,
+    is_auth_setting_statement,
     should_check_source,
 )
 
@@ -257,7 +259,9 @@ def compare_validation_pair(
     except Exception as exc:  # noqa: BLE001 - reported, not raised
         return ValidationOutcome(source.id, table_id, validation_id, "error", f"direct_sql failed: {exc}")
     try:
-        odd = _rows_with_timeout(normalize_odd_sql(odd_sql), install_repository=install_repository, timeout_seconds=timeout_seconds)
+        odd = _rows_with_timeout(
+            normalize_odd_sql(odd_sql, source), install_repository=install_repository, timeout_seconds=timeout_seconds
+        )
     except Exception as exc:  # noqa: BLE001
         return ValidationOutcome(source.id, table_id, validation_id, "error", f"odd_sql failed: {exc}", direct_rows=len(direct))
 
@@ -321,17 +325,22 @@ def _install_statement(extension: tuple[str, str | None]) -> str:
     return f"INSTALL {name} FROM {repository}" if repository else f"INSTALL {name}"
 
 
-def normalize_odd_sql(odd_sql: str) -> str:
+def normalize_odd_sql(odd_sql: str, source: Source | None = None) -> str:
     """Make ``odd_sql`` runnable whether or not the author included the catalog setup.
 
     65 of 81 queryable sources start ``odd_sql`` with ``LOAD open_data_duck; ATTACH ... AS odd``;
     the rest rely on the caller. The canary tolerates both, so the gate does too: drop any
     author-written LOAD/ATTACH-as-odd statements and inject one idempotent setup.
+
+    When ``source`` declares ``auth.duckdb_setting``, its ``SET <setting> = '<placeholder>'`` is
+    dropped too: the gate only runs keyed sources when ``auth.env_var`` is set, and a literal
+    placeholder would otherwise outrank that real key inside the extension.
     """
+    setting = auth_setting(source) if source is not None else None
     kept = [
         statement
         for statement in split_sql_statements(odd_sql)
-        if not _is_odd_catalog_setup(statement)
+        if not _is_odd_catalog_setup(statement) and not is_auth_setting_statement(statement, setting)
     ]
     return ";\n".join([*ODD_CATALOG_SETUP, *kept])
 
