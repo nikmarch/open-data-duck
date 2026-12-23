@@ -1,0 +1,95 @@
+# name: test/sql/sources/moi_tw_crime_network.test
+# description: moi_tw.crime source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The MOI query service renders one CSV per request; the facade reads 30 per-year
+# windows in one read_csv list, splits the period/agency label, derives calendar
+# year/month and renames the 51 Chinese offence headers to English.
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.moi_tw_crime.latest.%'
+ORDER BY table_reference;
+----
+odd.moi_tw_crime.latest.criminal_cases_by_agency	sql
+
+statement ok
+CREATE TEMP TABLE crime AS
+SELECT * FROM odd.moi_tw_crime.latest.criminal_cases_by_agency;
+
+# Shape: 24 agencies in every period, 2000 to the current year, three period grains, typed columns, no NULL counts.
+query I
+SELECT count(*) >= 8376
+   AND count(DISTINCT agency) = 24
+   AND count(DISTINCT agency_en) = 24
+   AND count(*) FILTER (WHERE agency_en IS NULL) = 0
+   AND count(DISTINCT period_type) = 3
+   AND min(year) = 2000
+   AND max(year) >= 2026
+   AND count(*) FILTER (WHERE period_type = 'month' AND month IS NULL) = 0
+   AND count(*) FILTER (WHERE period_type <> 'month' AND month IS NOT NULL) = 0
+   AND count(*) FILTER (WHERE period_type = 'year_to_date' AND through_month IS NULL) = 0
+   AND count(*) FILTER (WHERE total IS NULL OR theft IS NULL OR fraud_breach_of_trust IS NULL) = 0
+   AND count(*) = count(DISTINCT period_label || '/' || agency)
+   AND typeof(any_value(year)) = 'INTEGER'
+   AND typeof(any_value(total)) = 'BIGINT'
+   AND typeof(any_value(period_label)) = 'VARCHAR'
+FROM crime;
+----
+true
+
+# Calendar-year 2024 and October 2025 figures for the Taiwan total and Taipei City (the validation pair values).
+query I
+SELECT max(total) FILTER (WHERE period_label = '113年' AND agency = '機關別總計') = 399926
+   AND max(fraud_breach_of_trust) FILTER (WHERE period_label = '113年' AND agency = '機關別總計') = 120081
+   AND max(homicide) FILTER (WHERE period_label = '113年' AND agency = '機關別總計') = 217
+   AND max(total) FILTER (WHERE period_label = '113年' AND agency = '臺北市') = 48250
+   AND max(total) FILTER (WHERE period_label = '114年 10月' AND agency = '機關別總計') = 51741
+   AND max(drug_offences) FILTER (WHERE period_label = '114年 10月' AND agency = '臺北市') = 407
+   AND max(total) FILTER (WHERE year = 2000 AND period_type = 'year' AND agency = '機關別總計') = 438520
+   AND any_value(agency_en) FILTER (WHERE agency = '臺北市') = 'Taipei City'
+   AND any_value(year) FILTER (WHERE period_label = '113年') = 2024
+   AND any_value(month) FILTER (WHERE period_label = '114年 10月') = 10
+FROM crime;
+----
+true
+
+# Consistency: the Taiwan total is the sum of the 23 other agencies, annual rows equal their 12 months,
+# and 總計 equals the sum of the 51 offence columns.
+query I
+SELECT count(*) = 0
+FROM crime t
+WHERE t.agency = '機關別總計'
+  AND t.total <> (SELECT sum(o.total) FROM crime o WHERE o.period_label = t.period_label AND o.agency <> '機關別總計');
+----
+true
+
+query I
+SELECT count(*) = 0
+FROM crime y
+WHERE y.period_type = 'year'
+  AND y.total <> (SELECT sum(m.total) FROM crime m WHERE m.period_type = 'month' AND m.year = y.year AND m.agency = y.agency);
+----
+true
+
+query I
+SELECT count(*) = 0
+FROM crime
+WHERE total <> theft + stolen_goods + gambling + injury + fraud_breach_of_trust + offences_against_liberty + homicide
+  + negligent_driving + offences_against_family_marriage + public_indecency + sexual_offences + extortion
+  + kidnapping_for_ransom + embezzlement + forgery_documents_seals + drug_offences + property_damage
+  + obstruction_of_officials + computer_offences + robbery_snatching + sedition + usury + unlawful_occupation
+  + forgery_securities + public_order_offences + pharmaceutical_affairs_act + national_mobilization_act
+  + forestry_act + copyright_act + patent_act + trademark_act + public_endangerment + desecration_graves_corpses
+  + defamation + employment_service_act + election_recall_act + privacy_offences + abandonment
+  + anti_corruption_act + malfeasance_in_office + smuggling_act + military_service_offences
+  + counterfeiting_currency + counterfeiting_weights_measures + perjury + false_accusation + destroying_evidence
+  + harboring_offenders + escape + firearms_act + other;
+----
+true
