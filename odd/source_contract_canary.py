@@ -397,26 +397,39 @@ def inspect_table_schema_with_retries(
     transient_attempts: int = TRANSIENT_UPSTREAM_ATTEMPTS,
     backoff_seconds: tuple[float, ...] = TRANSIENT_UPSTREAM_BACKOFF_SECONDS,
     sleep: Any = time.sleep,
+    clock: Any = time.monotonic,
 ) -> list[SchemaColumn]:
     """Inspect a table schema, retrying transient upstream failures with a pause between attempts.
 
     Every error gets `attempts` back-to-back tries. Errors that look like upstream flakiness
-    (HTTP 5xx/429, timeouts, connection resets) get up to `transient_attempts` tries with
+    (HTTP 5xx/429, connection resets) get up to `transient_attempts` tries with
     `backoff_seconds` between them, so a single bad gateway response does not open an issue.
+
+    Two limits keep a dead upstream from eating the run: an inspection that hits
+    `timeout_seconds` is not retried at all (one full wait is the evidence; the unreachable
+    issue escalates only after days), and transient retries stop once `timeout_seconds` of
+    wall time has gone into the table. A 503 that DuckDB already retried internally takes
+    over a minute per attempt, so without the budget one table could cost nine minutes.
     """
     last_error: Exception | None = None
     max_attempts = max(1, attempts)
+    started = clock()
     attempt = 0
     while attempt < max_attempts:
         attempt += 1
         try:
             return inspect_table_schema_with_timeout(sql, setup_sql=setup_sql, timeout_seconds=timeout_seconds)
+        except TimeoutError:
+            raise
         except Exception as exc:  # noqa: BLE001 - final failure is reported in the canary result
             last_error = exc
             if is_transient_upstream_error(exc):
                 max_attempts = max(max_attempts, transient_attempts)
                 if attempt < max_attempts:
-                    sleep(backoff_seconds[min(attempt - 1, len(backoff_seconds) - 1)] if backoff_seconds else 0.0)
+                    pause = backoff_seconds[min(attempt - 1, len(backoff_seconds) - 1)] if backoff_seconds else 0.0
+                    if clock() - started + pause >= timeout_seconds:
+                        break
+                    sleep(pause)
     if last_error is None:  # pragma: no cover - max(1, attempts) guarantees at least one try
         raise RuntimeError("schema inspection failed without an exception")
     raise last_error

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from odd.registry_model import Source
 import odd.source_contract_canary as canary
 from odd.source_contract_canary import (
@@ -748,3 +750,63 @@ def test_build_report_reports_progress_per_table_as_it_completes(tmp_path: Any, 
     assert " unreachable " in unreachable and "HTTP 403 Forbidden" in unreachable
     assert all(" ok " in line for line in done if "local.s1/rows" not in line)
     assert [result["source_id"] for result in report["results"]] == ["local.s0", "local.s1", "local.s2"]
+
+
+def test_inspect_table_schema_with_retries_does_not_retry_an_inspection_timeout(monkeypatch: Any) -> None:
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def timed_out(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        calls.append(1)
+        raise TimeoutError("schema inspection timed out after 120s")
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", timed_out)
+
+    with pytest.raises(TimeoutError, match="timed out after 120s"):
+        canary.inspect_table_schema_with_retries("SELECT 1", timeout_seconds=120, sleep=sleeps.append)
+
+    assert len(calls) == 1
+    assert sleeps == []
+
+
+def test_inspect_table_schema_with_retries_stops_transient_retries_once_the_budget_is_spent(monkeypatch: Any) -> None:
+    calls: list[int] = []
+    sleeps: list[float] = []
+    now = {"t": 1000.0}
+
+    def slow_503(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        calls.append(1)
+        now["t"] += 80.0  # DuckDB's own retries make each 503 attempt take over a minute
+        raise RuntimeError("HTTP Error: Request returned HTTP 503 for HTTP HEAD to 'https://example.com/a.csv'")
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now["t"] += seconds
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", slow_503)
+
+    with pytest.raises(RuntimeError, match="HTTP 503"):
+        canary.inspect_table_schema_with_retries("SELECT 1", timeout_seconds=120, sleep=sleep, clock=lambda: now["t"])
+
+    assert len(calls) == 2  # 80s, sleep 5s, 80s = 165s; a third attempt would start past the 120s budget
+    assert sleeps == [5.0]
+
+
+def test_inspect_table_schema_with_retries_keeps_all_transient_attempts_when_they_are_fast(monkeypatch: Any) -> None:
+    calls: list[int] = []
+    now = {"t": 0.0}
+
+    def fast_503(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        calls.append(1)
+        now["t"] += 2.0
+        raise RuntimeError("HTTP Error: Request returned HTTP 503 for HTTP HEAD to 'https://example.com/a.csv'")
+
+    def sleep(seconds: float) -> None:
+        now["t"] += seconds
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", fast_503)
+
+    with pytest.raises(RuntimeError, match="HTTP 503"):
+        canary.inspect_table_schema_with_retries("SELECT 1", timeout_seconds=120, sleep=sleep, clock=lambda: now["t"])
+
+    assert len(calls) == canary.TRANSIENT_UPSTREAM_ATTEMPTS
