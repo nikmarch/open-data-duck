@@ -1,0 +1,187 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: defensa_consumidor_uy.sipc
+name: Uruguay SIPC consumer price microdata (Defensa del Consumidor, MEF) - daily shelf prices declared by about 930 supermarkets and pharmacies for 379 product presentations (20.3M rows for 2026 through September), plus the product and store dimension tables; keyless CKAN CSV, Licencia de Datos Abiertos - Uruguay
+status: candidate
+source_type: ckan
+authority: Área de Defensa del Consumidor, Ministerio de Economía y Finanzas (MEF), República Oriental del Uruguay - Sistema de Información de Precios al Consumidor (SIPC), the statutory price-reporting system under Ley 17.250 and Decreto 151/2013 in which retailers declare daily shelf prices for a fixed basket; published on the national open data catalogue catalogodatos.gub.uy (AGESIC)
+license_url: https://www.gub.uy/agencia-gobierno-electronico-sociedad-informacion-conocimiento/sites/agencia-gobierno-electronico-sociedad-informacion-conocimiento/files/documentos/publicaciones/licencia_de_datos_abiertos_0.pdf
+attribution: "Defensa del Consumidor (MEF Uruguay), Sistema de Información de Precios al Consumidor 2026, catalogodatos.gub.uy, Licencia de Datos Abiertos – Uruguay. Changes: ODD casts the price columns to typed DATE/DOUBLE/INTEGER with \\N read as NULL, snake_cases the dotted dimension headers (id.producto -> id_producto, nombre.sucursal -> nombre_sucursal, superficie (m2) -> superficie_m2), trims depto, decodes windows-1252, and swaps the mislabelled comma-decimal lat/long columns into latitude/longitude DOUBLEs."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - encodings
+tables:
+- id: prices
+  ref: odd.defensa_consumidor_uy.latest.prices
+  rows_estimate: 20340368
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "Daily shelf prices declared to Uruguay's SIPC for the current year, file precios_2026.csv (1.53 GB). One row is one product presentation (brand + size) in one store on one reporting date: the declared shelf price in Uruguayan pesos with VAT, an offer flag, the declaration timestamp, and the store and product ids that join to the stores and products tables. 20,340,368 rows from 2026-01-01 to 2026-09-30 across 751 stores and 293 presentations as of 2026-12-22; 2,528,715 rows (12%) are promotional prices (Oferta = 1). Prices range from 16 to 2,539.56 UYU."
+  columns_hint:
+    ID_PrecioDiario: "Upstream row id (BIGINT), unique per row."
+    Declaracion: "Timestamp of the price declaration sent by the retailer (TIMESTAMP), for example 2026-01-01 04:01:25."
+    Fecha: "Reporting date (DATE). Filter on it first: the file holds one calendar year."
+    Fecha_anterior: "Date of the previous declaration (DATE); NULL in every 2026 row because retailers report daily."
+    Oferta: "1 when the price is a promotional offer of the day, 0 for the regular shelf price (INTEGER)."
+    Precio: "Shelf price in Uruguayan pesos including VAT (DOUBLE), for one presentation on that date in that store."
+    PrecioAnterior: "Price at the previous declaration in UYU (DOUBLE); NULL in every 2026 row."
+    Publico: "Customer segment the price is addressed to; NULL for ordinary retail sales (all 2026 rows)."
+    Establecimiento: "Store id (INTEGER); joins stores.id_establecimiento."
+    Feria_id: "Open-air market (feria) id (INTEGER); NULL in every 2026 row."
+    Presentacion_Producto: "Product presentation id (INTEGER); joins products.id_producto."
+  ask_for:
+  - date or date range within the current year (Fecha)
+  - product presentation id(s) or a product name to look up in the products table
+  - store chain (stores.cadena) or department (stores.id_depto), when comparing stores
+  - regular prices only (Oferta = 0) or offers included
+  warnings:
+  - "Large remote file: every query downloads the whole 1.53 GB CSV from catalogodatos.gub.uy (about 2 minutes in testing, even with LIMIT). Always filter on Fecha and Presentacion_Producto, aggregate, and never SELECT * without LIMIT. For repeated analysis, CREATE TABLE a local copy first."
+  - "A row is a price for one presentation (brand and pack size), not a generic product: average over products.producto only after joining and saying so. Use Oferta = 0 for regular prices and Oferta = 1 for offers."
+  - "latest is the current-year file (precios_2026.csv), which the publisher replaces in place as months are added (CKAN modified 2026-11-05, data through 2026-09-30). Earlier years are separate catalogue datasets (2007-2022 under 'declaraciones-al-sistema-de-informacion-de-precios-al-consumidor-2019', then one dataset per year), 100 MB to 1.7 GB each, not wired as releases yet."
+  - "Only 751 of the 930 stores and 293 of the 379 presentations appear in 2026; absence means no declaration, not a zero price. Fecha_anterior, PrecioAnterior, Publico and Feria_id are entirely NULL in 2026 and are kept for schema stability."
+  - "Overlap: no other registry source has store-level retail prices for a Latin American country; datos_gob_ar.series-tiempo carries aggregate CPI only, datagovmy.commodities.fuelprice covers Malaysian fuel."
+  validations:
+  - id: odd.defensa_consumidor_uy.latest.prices
+    description: Compare the first five stores' prices for presentation 1 (Aceite de girasol Óptimo 900 cc) on 2026-01-02 through a direct read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT Fecha, Establecimiento, Presentacion_Producto, Precio, Oferta
+      FROM read_csv('https://catalogodatos.gub.uy/dataset/c2edcd30-8a99-45da-b208-b76056de430e/resource/8226cb72-6ff0-4ed5-84a4-6eb7ee3be208/download/precios_2026.csv', header = true, nullstr = '\N')
+      WHERE Fecha = DATE '2026-01-02' AND Presentacion_Producto = 1
+      ORDER BY Establecimiento
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT Fecha, Establecimiento, Presentacion_Producto, Precio, Oferta
+      FROM odd.defensa_consumidor_uy.latest.prices
+      WHERE Fecha = DATE '2026-01-02' AND Presentacion_Producto = 1
+      ORDER BY Establecimiento
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - Establecimiento
+    limit: 5
+- id: products
+  ref: odd.defensa_consumidor_uy.latest.products
+  rows_estimate: 379
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "SIPC product presentation dimension, file productos.csv (31 KB, windows-1252). One row is one presentation of the fixed basket: a generic product name, brand and pack specification. 379 presentations of 194 generic products, for example 6 brands of 1 kg white rice; id_producto 1 to 381 with gaps."
+  columns_hint:
+    id_producto: "Presentation id (INTEGER), unique; the key prices.Presentacion_Producto points to. Upstream header id.producto."
+    producto: "Generic product name in Spanish, for example 'Arroz blanco', 'Aceite de girasol', 'Pasta dental' (194 values)."
+    marca: "Brand, for example 'Saman Blanco', 'Óptimo'; 'Sin marca' when unbranded (1 row)."
+    especificacion: "Pack size and unit, for example 'Bolsa 1 kg.', 'Envase 900 cc'."
+    nombre: "Full presentation name, the concatenation of producto, marca and especificacion."
+  ask_for:
+  - product name or brand text to search (ILIKE on producto, marca or nombre)
+  warnings:
+  - "Prices are per presentation, so compare the same id_producto over time or across stores; brands of one producto are different pack sizes and qualities, not substitutes."
+  - "The file is windows-1252 (accents such as 'Óptimo', 'Río de la Plata'); the facade decodes it with the core encodings extension. The file is small and is replaced in place when the basket changes (last 2026-04-23)."
+  validations:
+  - id: odd.defensa_consumidor_uy.latest.products
+    description: Compare the six sunflower-oil presentations (accented brands) through a direct windows-1252 read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      SELECT "id.producto" AS id_producto, producto, marca, especificacion
+      FROM read_csv('https://catalogodatos.gub.uy/dataset/c2edcd30-8a99-45da-b208-b76056de430e/resource/03e4e104-5a4a-4597-988f-7ba6df749ff8/download/productos.csv', delim = ';', header = true, encoding = 'windows-1252')
+      WHERE producto = 'Aceite de girasol'
+      ORDER BY id_producto
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id_producto, producto, marca, especificacion
+      FROM odd.defensa_consumidor_uy.latest.products
+      WHERE producto = 'Aceite de girasol'
+      ORDER BY id_producto
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - id_producto
+    limit: 6
+- id: stores
+  ref: odd.defensa_consumidor_uy.latest.stores
+  rows_estimate: 930
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: "SIPC reporting store dimension, file establecimiento.csv (134 KB, windows-1252). One row is one supermarket, self-service or pharmacy branch that declares prices: legal entity, branch name, chain, address, Montevideo neighbourhood and CCZ, department, locality code, checkout count, floor area and coordinates. 930 stores in 39 chains (Farmashop 179, Ta - Ta 95, El Dorado 85, 'Sin Cadena' 73) across all 19 departments; 517 are in Montevideo."
+  columns_hint:
+    id_establecimiento: "Store id (INTEGER), unique, 1 to 1099 with gaps; the key prices.Establecimiento points to. Upstream header id.establecimientos."
+    razon_social: "Legal entity name, for example 'CAFITUR S.A.'. Upstream header razon.social."
+    nombre_sucursal: "Branch name, for example 'Ta - Ta - Goes'. Upstream header nombre.sucursal."
+    direccion: "Street address."
+    ccz: "Montevideo Centro Comunal Zonal 1-18 (INTEGER); NULL outside Montevideo (721 rows)."
+    barrio: "Neighbourhood, for example 'Pocitos', 'La Teja'."
+    cajas: "Number of checkouts (INTEGER)."
+    cadena: "Chain name (39 values), for example 'Ta - Ta', 'Disco', 'Devoto', 'Farmashop'; 'Sin Cadena' for independents."
+    latitude: "Store latitude in decimal degrees, WGS84 (DOUBLE), about -30 to -35. Taken from the upstream column named long, which actually holds the latitude; NULL on 14 rows whose upstream value is missing, corrupt or outside Uruguay (2 have a dropped minus sign)."
+    longitude: "Store longitude in decimal degrees, WGS84 (DOUBLE), about -53 to -59. Taken from the upstream column named lat, which actually holds the longitude; NULL on 12 of those 14 rows."
+    ciudad: "City, for example 'Montevideo', 'Punta del Este'."
+    depto: "Department name, trimmed (upstream has 'Montevideo ' variants); group on id_depto because 3 rows carry a name that disagrees with the code."
+    id_depto: "Department code 1-19 (INTEGER): 1 Montevideo, 2 Artigas, 3 Canelones, 4 Cerro Largo, 5 Colonia, 6 Durazno, 7 Flores, 8 Florida, 9 Lavalleja, 10 Maldonado, 11 Paysandú, 12 Río Negro, 13 Rivera, 14 Rocha, 15 Salto, 16 San José, 17 Soriano, 18 Tacuarembó, 19 Treinta y Tres."
+    localidad: "INE locality code (INTEGER), for example 1020 for Montevideo."
+    superficie_m2: "Sales floor area in square metres (INTEGER); NULL on 309 rows. Upstream header 'superficie (m2)'."
+  ask_for:
+  - department (id_depto) or city
+  - chain (cadena) or legal entity
+  warnings:
+  - "Upstream swaps the coordinate headers: its lat column holds longitudes (about -56) and its long column holds latitudes (about -34), both as comma-decimal text, and 14 rows carry missing, corrupt (-5,61E+15) or sign-flipped values. The facade already swaps and parses them and keeps only values inside Uruguay: use latitude and longitude as named, and expect 14 stores without a full coordinate pair."
+  - "depto has trailing-space variants and 3 rows disagree with id_depto; the facade trims the name, but group on id_depto for department totals."
+  - "Only 751 of the 930 stores declared prices in 2026; join prices to find the active ones. The file is small and is replaced in place when stores are added (last 2026-11-05)."
+  validations:
+  - id: odd.defensa_consumidor_uy.latest.stores
+    description: Compare the first five Ta - Ta branches in Montevideo through a direct windows-1252 read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      SELECT "id.establecimientos" AS id_establecimiento, "nombre.sucursal" AS nombre_sucursal, cadena, trim(depto) AS depto
+      FROM read_csv('https://catalogodatos.gub.uy/dataset/c2edcd30-8a99-45da-b208-b76056de430e/resource/26a1743a-2a63-4712-a220-a5a19879e748/download/establecimiento.csv', delim = ';', header = true, encoding = 'windows-1252')
+      WHERE "id.depto" = 1 AND cadena = 'Ta - Ta'
+      ORDER BY id_establecimiento
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id_establecimiento, nombre_sucursal, cadena, depto
+      FROM odd.defensa_consumidor_uy.latest.stores
+      WHERE id_depto = 1 AND cadena = 'Ta - Ta'
+      ORDER BY id_establecimiento
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - id_establecimiento
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://catalogodatos.gub.uy/dataset/defensa-del-consumidor-sistema-de-informacion-de-precios-al-consumidor-2026
+discovery:
+  namespace: odd.defensa_consumidor_uy.latest
+  # Three static CKAN resource CSVs of the 2026 dataset. The price file is
+  # plain ASCII with MySQL-style \N nulls (the metadata also promises 'NA'),
+  # read with declared column types so a republish cannot flip them. The two
+  # dimension files are windows-1252 and semicolon-delimited (native
+  # validation rejects any literal semicolon, hence delim = chr(59)); they
+  # are read as text and cast in the outer SELECT. The store file labels its
+  # coordinate columns backwards and uses comma decimals, so the facade
+  # swaps them into latitude/longitude and keeps only values inside Uruguay.
+  discover_sql: |
+    SELECT 'prices' AS name,
+           'sql' AS reader,
+           'SELECT ID_PrecioDiario, Declaracion, Fecha, Fecha_anterior, Oferta, Precio, PrecioAnterior, Publico, Establecimiento, Feria_id, Presentacion_Producto FROM read_csv(''https://catalogodatos.gub.uy/dataset/c2edcd30-8a99-45da-b208-b76056de430e/resource/8226cb72-6ff0-4ed5-84a4-6eb7ee3be208/download/precios_2026.csv'', delim = '','', header = true, nullstr = [''\N'', ''NA''], columns = {''ID_PrecioDiario'': ''BIGINT'', ''Declaracion'': ''TIMESTAMP'', ''Fecha'': ''DATE'', ''Fecha_anterior'': ''DATE'', ''Oferta'': ''INTEGER'', ''Precio'': ''DOUBLE'', ''PrecioAnterior'': ''DOUBLE'', ''Publico'': ''VARCHAR'', ''Establecimiento'': ''INTEGER'', ''Feria_id'': ''INTEGER'', ''Presentacion_Producto'': ''INTEGER''})' AS path
+    UNION ALL
+    SELECT 'products',
+           'sql',
+           'SELECT CAST("id.producto" AS INTEGER) AS id_producto, producto, marca, especificacion, nombre FROM read_csv(''https://catalogodatos.gub.uy/dataset/c2edcd30-8a99-45da-b208-b76056de430e/resource/03e4e104-5a4a-4597-988f-7ba6df749ff8/download/productos.csv'', delim = chr(59), header = true, encoding = ''windows-1252'', all_varchar = true)'
+    UNION ALL
+    SELECT 'stores',
+           'sql',
+           'SELECT CAST("id.establecimientos" AS INTEGER) AS id_establecimiento, "razon.social" AS razon_social, "nombre.sucursal" AS nombre_sucursal, direccion, CAST(ccz AS INTEGER) AS ccz, barrio, CAST(cajas AS INTEGER) AS cajas, cadena, CASE WHEN TRY_CAST(replace("long", '','', ''.'') AS DOUBLE) BETWEEN -36 AND -30 THEN TRY_CAST(replace("long", '','', ''.'') AS DOUBLE) END AS latitude, CASE WHEN TRY_CAST(replace("lat", '','', ''.'') AS DOUBLE) BETWEEN -59 AND -53 THEN TRY_CAST(replace("lat", '','', ''.'') AS DOUBLE) END AS longitude, ciudad, trim(depto) AS depto, CAST("id.depto" AS INTEGER) AS id_depto, CAST(replace(localidad, ''.'', '''') AS INTEGER) AS localidad, CAST("superficie (m2)" AS INTEGER) AS superficie_m2 FROM read_csv(''https://catalogodatos.gub.uy/dataset/c2edcd30-8a99-45da-b208-b76056de430e/resource/26a1743a-2a63-4712-a220-a5a19879e748/download/establecimiento.csv'', delim = chr(59), header = true, encoding = ''windows-1252'', all_varchar = true, nullstr = ''NULL'')';
