@@ -197,6 +197,17 @@ def test_direct_sql_needs_odd_matches_only_a_load_statement() -> None:
     assert not gate.direct_sql_needs_odd("SELECT * FROM read_csv('https://x/open_data_duck.csv')")
 
 
+def test_normalize_direct_sql_substitutes_the_key_placeholder_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _source(auth={"type": "api_key", "env_var": "CENSUS_API_KEY", "duckdb_setting": "odd_census_api_key"})
+    sql = "SELECT * FROM read_json('https://example.com/data?key=<your Census API key>')"
+
+    monkeypatch.delenv("CENSUS_API_KEY", raising=False)
+    assert gate.normalize_direct_sql(source, sql) == sql
+
+    monkeypatch.setenv("CENSUS_API_KEY", "k3y")
+    assert gate.normalize_direct_sql(source, sql) == "SELECT * FROM read_json('https://example.com/data?key=k3y')"
+
+
 def test_normalize_direct_sql_without_requirements_is_a_no_op() -> None:
     sql = "SELECT 1 AS id, 'a' AS name"
     assert gate.normalize_direct_sql(_source(), sql) == sql

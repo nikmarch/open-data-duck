@@ -17,6 +17,7 @@ else's problem and is covered by the scheduled canary.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -287,7 +288,22 @@ def normalize_direct_sql(source: Source, direct_sql: str) -> str:
     ``FROM <repository>`` when declared); INSTALL is idempotent so author-written ones stay.
     """
     installs = [_install_statement(extension) for extension in _declared_extensions(source)]
-    return ";\n".join([*installs, *split_sql_statements(direct_sql)])
+    return ";\n".join([*installs, *split_sql_statements(_with_source_api_key(source, direct_sql))])
+
+
+_KEY_PLACEHOLDER_RE = re.compile(r"<your [^'<>]*key>", re.IGNORECASE)
+
+
+def _with_source_api_key(source: Source, sql: str) -> str:
+    """Replace the registry's ``'<your ... key>'`` hint with the key from ``auth.env_var``.
+
+    ``direct_sql`` runs on bare DuckDB, so unlike ``odd_sql`` nothing resolves the key for it.
+    """
+    env_var = source.auth.get("env_var")
+    key = os.environ.get(env_var) if isinstance(env_var, str) and env_var else None
+    if not key:
+        return sql
+    return _KEY_PLACEHOLDER_RE.sub(lambda _: key, sql)
 
 
 _LOAD_ODD_RE = re.compile(r"^\s*LOAD\s+open_data_duck\s*$", re.IGNORECASE)
