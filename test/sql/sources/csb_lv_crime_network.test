@@ -1,0 +1,115 @@
+# name: test/sql/sources/csb_lv_crime_network.test
+# description: csb_lv.crime source-specific network facade smoke (PxWeb API v1 POST through the sql reader)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The portal allows 200 POSTs / 10 s and 100,000 cells per POST; each facade read is one
+# whole-cube POST (2,760 / 1,008 / 1,080 cells), so every facade is scanned once into a temp table.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.csb_lv_crime.latest.%';
+----
+odd.csb_lv_crime.latest.persons_accused:sql,odd.csb_lv_crime.latest.recorded_crimes_by_municipality:sql,odd.csb_lv_crime.latest.recorded_crimes_by_offence:sql
+
+statement ok
+CREATE TEMP TABLE csb_municipality AS SELECT * FROM odd.csb_lv_crime.latest.recorded_crimes_by_municipality;
+
+# Whole NOR023 cube: 46 areas x 6 severity classes x years since 2021, English column names;
+# rates are NULL for 2021 (reform year), 'UNK' and the empty Madona-from-2025 code.
+query IIIIII
+SELECT count(*) = 46 * 6 * count(DISTINCT year) AS full_cube,
+       count(DISTINCT area_code) = 46 AS all_areas,
+       count(DISTINCT crime) = 6 AS all_classes,
+       min(year) = '2021' AND max(year) >= '2025' AS year_range,
+       count(*) FILTER (WHERE crimes IS NULL) = count(*) FILTER (WHERE area_code = 'LV0038001') AS nulls_only_madona_split,
+       count(*) FILTER (WHERE crimes_per_10k IS NULL AND year > '2021' AND area_code NOT IN ('UNK', 'LV0038001')) = 0 AS rates_present
+FROM csb_municipality
+WHERE year <= '2025';
+----
+true	true	true	true	true	true
+
+# 2024 and 2025 are published: Latvia and Riga, all crimes and serious + particularly serious (the validation pair's rows).
+query TTTRR
+SELECT area_code, crime, year, crimes, crimes_per_10k
+FROM csb_municipality
+WHERE area_code IN ('LV', 'LV0001000') AND crime IN ('TOTAL', 'CRIM_SER_PART_SER') AND year IN ('2024', '2025')
+ORDER BY area_code, crime, year;
+----
+LV	CRIM_SER_PART_SER	2024	9497.0	50.8
+LV	CRIM_SER_PART_SER	2025	9797.0	52.9
+LV	TOTAL	2024	36080.0	193.0
+LV	TOTAL	2025	37373.0	201.7
+LV0001000	CRIM_SER_PART_SER	2024	4156.0	69.4
+LV0001000	CRIM_SER_PART_SER	2025	4370.0	73.8
+LV0001000	TOTAL	2024	15366.0	256.8
+LV0001000	TOTAL	2025	16339.0	276.0
+
+# Serious + particularly serious is the exact sum of its two parts in every area-year with data.
+query I
+SELECT count(*)
+FROM (
+    SELECT area_code, year,
+           max(crimes) FILTER (WHERE crime = 'CRIM_SER_PART_SER') AS both_classes,
+           max(crimes) FILTER (WHERE crime = 'CRIM_PART_SER') + max(crimes) FILTER (WHERE crime = 'CRIM_SER') AS parts
+    FROM csb_municipality
+    WHERE area_code <> 'LV0038001'
+    GROUP BY area_code, year
+)
+WHERE both_classes <> parts;
+----
+0
+
+statement ok
+CREATE TEMP TABLE csb_offence AS SELECT * FROM odd.csb_lv_crime.latest.recorded_crimes_by_offence;
+
+# Whole NOR010 cube: 14 offence groups x years since 1990; the national TOTAL matches NOR023 'LV'.
+query IIIIT
+SELECT count(*) = 14 * count(DISTINCT year) AS full_cube,
+       count(DISTINCT crime) = 14 AS all_groups,
+       min(year) = '1990' AND max(year) >= '2025' AS year_range,
+       count(*) FILTER (WHERE crime = 'TOTAL' AND crimes IS NULL) = 0 AS total_complete,
+       (SELECT crimes FROM csb_offence WHERE crime = 'TOTAL' AND year = '2024')::VARCHAR AS total_2024
+FROM csb_offence;
+----
+true	true	true	true	36080.0
+
+query TTRR
+SELECT crime, year, crimes, crimes_per_10k
+FROM csb_offence
+WHERE crime IN ('TOTAL', 'CC116-118') AND year IN ('1990', '2024')
+ORDER BY crime, year;
+----
+CC116-118	1990	165.0	0.6
+CC116-118	2024	80.0	0.4
+TOTAL	1990	34686.0	130.2
+TOTAL	2024	36080.0	193.0
+
+statement ok
+CREATE TEMP TABLE csb_accused AS SELECT * FROM odd.csb_lv_crime.latest.persons_accused;
+
+# Whole NOR030 cube: 3 sexes x 2 age groups x 9 offence groups x years since 2016, no NULLs.
+query IIIII
+SELECT count(*) = 3 * 2 * 9 * count(DISTINCT year) AS full_cube,
+       count(DISTINCT sex) = 3 AND count(DISTINCT age) = 2 AND count(DISTINCT crime) = 9 AS all_dimensions,
+       min(year) = '2016' AND max(year) >= '2025' AS year_range,
+       count(*) FILTER (WHERE persons_accused IS NULL OR offences_by_accused IS NULL) = 0 AS no_nulls,
+       count(*) FILTER (WHERE age = 'Y_LE17' AND crime = 'TOTAL' AND persons_accused > 1000) = 0 AS minors_are_a_subset
+FROM csb_accused;
+----
+true	true	true	true	true
+
+query TTTTRR
+SELECT sex, age, crime, year, persons_accused, offences_by_accused
+FROM csb_accused
+WHERE age = 'TOTAL' AND crime = 'TOTAL' AND year = '2024'
+ORDER BY sex;
+----
+F	TOTAL	TOTAL	2024	1104.0	1444.0
+M	TOTAL	TOTAL	2024	7778.0	9641.0
+T	TOTAL	TOTAL	2024	8882.0	10921.0
