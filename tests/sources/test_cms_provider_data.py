@@ -55,7 +55,9 @@ def test_cms_provider_data_opts_into_odd_http_identity_for_the_cms_host() -> Non
     assert source["http"] == {"identify": True, "scopes": ["https://data.cms.gov/"]}
     for table in source["tables"]:
         assert "http.identify" in " ".join(table["warnings"])
-        assert "EXTRA_HTTP_HEADERS MAP {'User-Agent': 'open-data-duck/" in table["validations"][0]["direct_sql"]
+        # The direct control mirrors the engine's agent: version plus maintainer e-mail, no URL.
+        assert "EXTRA_HTTP_HEADERS MAP {'User-Agent': 'open-data-duck/dev (nik@marchen.co)'}" in table["validations"][0]["direct_sql"]
+        assert "github.com" not in table["validations"][0]["direct_sql"]
 
 
 def test_cms_provider_data_nursing_home_pair_sets_force_download_on_both_sides() -> None:
