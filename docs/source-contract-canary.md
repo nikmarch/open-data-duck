@@ -46,6 +46,28 @@ The issue body includes:
 
 When a source/table becomes green again, the workflow closes the matching open canary issue.
 
+## Unreachable upstreams and the proxy fallback
+
+Timeouts, 5xx responses, and HTTP 401/403 refusals are reported as `unreachable`, not `breaking`.
+They open a held `upstream-unreachable` issue that only escalates to `source-contract-broken`
+after three consecutive failing daily runs.
+
+Some upstreams (for example `results.aec.gov.au`) answer HTTP 403 to a subset of GitHub Actions
+runner IP ranges while serving everyone else. For those, the canary has an optional proxy fallback:
+
+- Set the repository secret `CANARY_HTTP_PROXY` to `http://user:pass@host:port` (plain HTTP
+  proxies only, which is what DuckDB httpfs supports). Locally, pass `--http-proxy` or export the
+  same variable.
+- Each table is still inspected directly first. Only when the direct attempt fails with HTTP
+  401/403 is it retried once through the proxy (`SET http_proxy` / `http_proxy_username` /
+  `http_proxy_password` on a fresh connection), so proxy bandwidth stays near zero. Timeouts,
+  5xx, and 404s never touch the proxy.
+- A table that only passed through the proxy is reported with `via_proxy: true`, and the summary
+  gains a `via_proxy` count, so runner-IP blocks stay visible without filing issues.
+- If the proxy attempt fails as well, the direct error is reported exactly as before.
+- With `CANARY_HTTP_PROXY` unset, the canary behaves and reports exactly as it did without this
+  feature.
+
 ## Weekly next step
 
 The next layer should be a separate weekly result-value canary.

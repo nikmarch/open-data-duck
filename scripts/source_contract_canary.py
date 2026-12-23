@@ -5,7 +5,14 @@ import argparse
 import json
 from pathlib import Path
 
-from odd.source_contract_canary import DEFAULT_INSTALL_REPOSITORY, build_report, sync_github_issues
+from odd.source_contract_canary import (
+    DEFAULT_INSTALL_REPOSITORY,
+    HTTP_PROXY_ENV_VAR,
+    HttpProxy,
+    build_report,
+    http_proxy_from_env,
+    sync_github_issues,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -28,18 +35,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="maximum seconds to spend inspecting one source table",
     )
     parser.add_argument("--jobs", type=int, default=1, help="number of tables to inspect concurrently")
+    parser.add_argument(
+        "--http-proxy",
+        default=None,
+        help=(
+            "http://[user:pass@]host:port proxy used to retry tables the upstream refuses with HTTP 401/403; "
+            f"defaults to ${HTTP_PROXY_ENV_VAR}; unset disables the fallback"
+        ),
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     install_repository = args.install_repository or None
+    http_proxy = http_proxy_from_env() if args.http_proxy is None else HttpProxy.from_url(args.http_proxy)
+    if http_proxy is not None:
+        print(f"HTTP proxy fallback enabled for refused upstreams via {http_proxy.host}")
     report = build_report(
         args.registry,
         source_ids=args.source_ids,
         install_repository=install_repository,
         table_timeout_seconds=args.table_timeout_seconds,
         jobs=args.jobs,
+        http_proxy=http_proxy,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
