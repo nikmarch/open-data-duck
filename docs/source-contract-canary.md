@@ -46,6 +46,16 @@ The issue body includes:
 
 When a source/table becomes green again, the workflow closes the matching open canary issue.
 
+## Runner IP blocks
+
+Some upstreams answer HTTP 403 only to a subset of GitHub runner IP ranges (for example
+`results.aec.gov.au`). With the repo secret `CANARY_HTTP_PROXY` set to one or more
+`http://user:pass@host:port` URLs (comma separated), a table that fails with HTTP 403 directly is
+inspected once more through each proxy in turn using DuckDB's httpfs `http_proxy` settings. Such
+upstreams block most datacenter proxy IPs as well, so list every proxy that is known to pass. A pass through the proxy is reported as `"via_proxy": true` on the
+result and files no issue; if the proxy also fails, the table is reported as `upstream-unreachable`
+exactly as before. Only blocked tables touch the proxy. Without the secret, nothing changes.
+
 ## Weekly next step
 
 The next layer should be a separate weekly result-value canary.

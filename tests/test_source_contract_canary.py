@@ -702,3 +702,118 @@ def test_build_report_checks_tables_in_parallel_and_keeps_registry_order(tmp_pat
     assert elapsed < 0.6
     assert report["summary"]["checked"] == 4
     assert [result["source_id"] for result in report["results"]] == [f"local.s{i}" for i in range(4)]
+
+
+def test_proxy_setup_statements_apply_duckdb_httpfs_proxy_settings() -> None:
+    statements = canary.proxy_setup_statements("http://user:p'ss@proxy.example.com:8080")
+
+    assert statements == [
+        "SET http_proxy = 'proxy.example.com:8080'",
+        "SET http_proxy_username = 'user'",
+        "SET http_proxy_password = 'p''ss'",
+    ]
+    assert canary.proxy_setup_statements("http://proxy.example.com:3128") == ["SET http_proxy = 'proxy.example.com:3128'"]
+
+
+def test_check_table_retries_http_403_through_proxy_and_marks_result(monkeypatch: Any) -> None:
+    calls: list[list[str]] = []
+
+    def inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        calls.append(list(setup_sql or []))
+        if not any(statement.startswith("SET http_proxy ") for statement in setup_sql or []):
+            raise RuntimeError("HTTP Error: HTTP GET error on 'https://example.com/a.zip' (HTTP 403 Forbidden)")
+        return [SchemaColumn(name="id", duckdb_type="INTEGER", nullable=False)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", inspect)
+
+    result = check_table(
+        _unreachable_source(), _UNREACHABLE_TABLE, install_repository=None, proxy_urls=["http://u:p@proxy.example.com:8080"]
+    )
+
+    assert result.status == "ok"
+    assert result.via_proxy is True
+    assert result.to_dict()["via_proxy"] is True
+    assert calls[-1] == [
+        "SET http_proxy = 'proxy.example.com:8080'",
+        "SET http_proxy_username = 'u'",
+        "SET http_proxy_password = 'p'",
+    ]
+    assert not any(statement.startswith("SET http_proxy") for statement in calls[0])
+
+
+def test_check_table_falls_back_to_unreachable_when_proxy_also_fails(monkeypatch: Any) -> None:
+    def inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        if any(statement.startswith("SET http_proxy ") for statement in setup_sql or []):
+            raise RuntimeError("Could not establish connection to proxy")
+        raise RuntimeError("HTTP Error: HTTP GET error on 'https://example.com/a.zip' (HTTP 403 Forbidden)")
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", inspect)
+
+    result = check_table(_unreachable_source(), _UNREACHABLE_TABLE, install_repository=None, proxy_urls=["http://proxy.example.com:8080"])
+
+    assert result.status == "unreachable"
+    assert result.via_proxy is False
+    assert "via_proxy" not in result.to_dict()
+    assert "HTTP 403 Forbidden" in result.to_dict()["error"]
+    assert "proxy proxy.example.com: Could not establish connection to proxy" in result.to_dict()["error"]
+
+
+def test_check_table_tries_each_proxy_in_turn(monkeypatch: Any) -> None:
+    calls: list[list[str]] = []
+
+    def inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        calls.append(list(setup_sql or []))
+        if "SET http_proxy = 'second.example.com:2'" in (setup_sql or []):
+            return [SchemaColumn(name="id", duckdb_type="INTEGER", nullable=False)]
+        raise RuntimeError("HTTP Error: HTTP GET error on 'https://example.com/a.zip' (HTTP 403 Forbidden)")
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", inspect)
+
+    result = check_table(
+        _unreachable_source(),
+        _UNREACHABLE_TABLE,
+        install_repository=None,
+        proxy_urls=["http://first.example.com:1", "http://second.example.com:2"],
+    )
+
+    assert result.status == "ok"
+    assert result.via_proxy is True
+    assert [call[0] for call in calls[2:]] == ["SET http_proxy = 'first.example.com:1'", "SET http_proxy = 'second.example.com:2'"]
+
+
+def test_parse_proxy_urls_splits_on_commas_and_whitespace() -> None:
+    assert canary.parse_proxy_urls("http://a:1, http://b:2\nhttp://c:3") == ["http://a:1", "http://b:2", "http://c:3"]
+    assert canary.parse_proxy_urls("") == []
+    assert canary.parse_proxy_urls(None) == []
+
+
+def test_check_table_does_not_use_proxy_for_non_403_failures(monkeypatch: Any) -> None:
+    calls: list[list[str]] = []
+
+    def inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        calls.append(list(setup_sql or []))
+        raise RuntimeError("HTTP Error: HTTP GET error on 'https://example.com/a.zip' (HTTP 404 Not Found)")
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", inspect)
+
+    result = check_table(_unreachable_source(), _UNREACHABLE_TABLE, install_repository=None, proxy_urls=["http://proxy.example.com:8080"])
+
+    assert result.status == "breaking"
+    assert "via_proxy" not in result.to_dict()
+    assert not any(statement.startswith("SET http_proxy") for call in calls for statement in call)
+
+
+def test_check_table_without_proxy_does_not_retry_403(monkeypatch: Any) -> None:
+    calls: list[list[str]] = []
+
+    def inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        calls.append(list(setup_sql or []))
+        raise RuntimeError("HTTP Error: HTTP GET error on 'https://example.com/a.zip' (HTTP 403 Forbidden)")
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", inspect)
+
+    result = check_table(_unreachable_source(), _UNREACHABLE_TABLE, install_repository=None)
+
+    assert result.status == "unreachable"
+    assert len(calls) == 2  # schema_inspection_attempts, no proxy attempt
+    assert "via_proxy" not in result.to_dict()

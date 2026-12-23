@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from queue import Empty
 from typing import Any, MutableMapping
+from urllib.parse import unquote, urlsplit
 
 from odd.registry_model import Source, load_sources, _mapping_list
 from odd.schema_manifest import SchemaColumn, canonical_type, split_sql_statements
@@ -38,6 +39,13 @@ SYSTEM_CA_BUNDLE_CANDIDATES = (
     "/etc/ssl/cert.pem",
     "/usr/lib/ssl/cert.pem",
 )
+# Some upstreams (results.aec.gov.au, ed-public-download.scorecard.network) answer HTTP 403
+# to a subset of GitHub runner IP ranges while serving everyone else. When this env var holds
+# proxy URLs (http://user:pass@host:port, comma or whitespace separated), a table that fails
+# with one of these statuses is inspected once more through each proxy in turn before it is
+# reported as unreachable. Datacenter proxy IPs get blocked too, so list more than one.
+PROXY_ENV_VAR = "CANARY_HTTP_PROXY"
+PROXY_RETRY_HTTP_STATUSES = ("403",)
 
 
 @dataclass(frozen=True)
@@ -65,6 +73,7 @@ class TableContractResult:
     issues: list[ContractIssue]
     error: str | None = None
     validation_id: str | None = None
+    via_proxy: bool = False
 
     @property
     def breaking(self) -> bool:
@@ -84,6 +93,8 @@ class TableContractResult:
             data["error"] = self.error
         if self.validation_id:
             data["validation_id"] = self.validation_id
+        if self.via_proxy:
+            data["via_proxy"] = True
         return data
 
 
@@ -94,6 +105,7 @@ def build_report(
     install_repository: str | None = DEFAULT_INSTALL_REPOSITORY,
     table_timeout_seconds: int = 120,
     jobs: int = 1,
+    proxy_urls: list[str] | None = None,
 ) -> dict[str, Any]:
     sources = _selected_sources(load_sources(registry_path), source_ids or [])
     work = [
@@ -109,7 +121,11 @@ def build_report(
         results = list(
             pool.map(
                 lambda item: check_table(
-                    item[0], item[1], install_repository=install_repository, table_timeout_seconds=table_timeout_seconds
+                    item[0],
+                    item[1],
+                    install_repository=install_repository,
+                    table_timeout_seconds=table_timeout_seconds,
+                    proxy_urls=proxy_urls,
                 ),
                 work,
             )
@@ -157,6 +173,7 @@ def check_table(
     install_repository: str | None = DEFAULT_INSTALL_REPOSITORY,
     table_timeout_seconds: int = 120,
     schema_inspection_attempts: int = 2,
+    proxy_urls: list[str] | None = None,
 ) -> TableContractResult:
     table_ref = str(table.get("ref", ""))
     table_id = str(table.get("id", table_ref.rsplit(".", 1)[-1]))
@@ -170,13 +187,26 @@ def check_table(
         setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
     setup_sql.extend(_setup_statements_from_sql(validation_sql, table_ref=table_ref))
 
+    via_proxy = False
     try:
-        current_columns = inspect_table_schema_with_retries(
-            sql,
-            setup_sql=setup_sql,
-            timeout_seconds=table_timeout_seconds,
-            attempts=schema_inspection_attempts,
-        )
+        try:
+            current_columns = inspect_table_schema_with_retries(
+                sql,
+                setup_sql=setup_sql,
+                timeout_seconds=table_timeout_seconds,
+                attempts=schema_inspection_attempts,
+            )
+        except Exception as direct_exc:  # noqa: BLE001 - retried through the proxies when configured
+            if not (proxy_urls and is_proxy_retry_error(direct_exc)):
+                raise
+            current_columns = _inspect_through_proxies(
+                sql,
+                setup_sql=setup_sql,
+                proxy_urls=proxy_urls,
+                timeout_seconds=table_timeout_seconds,
+                direct_error=direct_exc,
+            )
+            via_proxy = True
     except Exception as exc:  # noqa: BLE001 - captured in machine-readable report
         if is_upstream_access_error(exc):
             return TableContractResult(
@@ -213,7 +243,64 @@ def check_table(
         expected_columns=expected_columns,
         current_columns=current_columns,
         issues=issues,
+        via_proxy=via_proxy,
     )
+
+
+def _inspect_through_proxies(
+    sql: str,
+    *,
+    setup_sql: list[str],
+    proxy_urls: list[str],
+    timeout_seconds: int,
+    direct_error: Exception,
+) -> list[SchemaColumn]:
+    """Try each proxy once; raise the direct error annotated with every proxy failure."""
+    failures: list[str] = []
+    for proxy_url in proxy_urls:
+        try:
+            return inspect_table_schema_with_timeout(
+                sql,
+                setup_sql=[*setup_sql, *proxy_setup_statements(proxy_url)],
+                timeout_seconds=timeout_seconds,
+            )
+        except Exception as proxy_exc:  # noqa: BLE001 - never worse than the direct failure
+            failures.append(f"proxy {_proxy_label(proxy_url)}: {proxy_exc}")
+    raise RuntimeError(f"{direct_error} (proxy retry failed: {'; '.join(failures)})") from direct_error
+
+
+def _proxy_label(proxy_url: str) -> str:
+    parts = urlsplit(proxy_url if "://" in proxy_url else f"http://{proxy_url}")
+    return parts.hostname or proxy_url
+
+
+def parse_proxy_urls(value: str | None) -> list[str]:
+    """Split the `CANARY_HTTP_PROXY` value (comma or whitespace separated) into proxy URLs."""
+    return [item for item in (value or "").replace(",", " ").split() if item]
+
+
+def is_proxy_retry_error(error: Exception | str) -> bool:
+    """Return True when a failure is an HTTP refusal worth one more try through the canary proxy."""
+    message = str(error).lower()
+    return any(f"http {status}" in message for status in PROXY_RETRY_HTTP_STATUSES)
+
+
+def proxy_setup_statements(proxy_url: str) -> list[str]:
+    """DuckDB httpfs `SET` statements that route the connection through `proxy_url`."""
+    parts = urlsplit(proxy_url if "://" in proxy_url else f"http://{proxy_url}")
+    if not parts.hostname:
+        raise ValueError(f"{PROXY_ENV_VAR} must look like http://user:pass@host:port")
+    host = parts.hostname if parts.port is None else f"{parts.hostname}:{parts.port}"
+    statements = [f"SET http_proxy = '{_sql_quote(host)}'"]
+    if parts.username:
+        statements.append(f"SET http_proxy_username = '{_sql_quote(unquote(parts.username))}'")
+    if parts.password:
+        statements.append(f"SET http_proxy_password = '{_sql_quote(unquote(parts.password))}'")
+    return statements
+
+
+def _sql_quote(value: str) -> str:
+    return value.replace("'", "''")
 
 
 TRANSIENT_UPSTREAM_ATTEMPTS = 4

@@ -3,9 +3,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
-from odd.source_contract_canary import DEFAULT_INSTALL_REPOSITORY, build_report, sync_github_issues
+from odd.source_contract_canary import (
+    DEFAULT_INSTALL_REPOSITORY,
+    PROXY_ENV_VAR,
+    build_report,
+    parse_proxy_urls,
+    sync_github_issues,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -28,6 +35,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="maximum seconds to spend inspecting one source table",
     )
     parser.add_argument("--jobs", type=int, default=1, help="number of tables to inspect concurrently")
+    parser.add_argument(
+        "--proxy",
+        default=os.environ.get(PROXY_ENV_VAR, ""),
+        help=f"HTTP proxy URLs (comma separated) tried in turn for tables that answer HTTP 403 directly; defaults to ${PROXY_ENV_VAR}",
+    )
     return parser
 
 
@@ -40,6 +52,7 @@ def main(argv: list[str] | None = None) -> int:
         install_repository=install_repository,
         table_timeout_seconds=args.table_timeout_seconds,
         jobs=args.jobs,
+        proxy_urls=parse_proxy_urls(args.proxy),
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
