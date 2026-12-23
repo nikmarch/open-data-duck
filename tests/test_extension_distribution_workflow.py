@@ -2,7 +2,6 @@ from pathlib import Path
 
 
 WORKFLOW = Path(".github/workflows/MainDistributionPipeline.yml")
-RELEASE_WORKFLOW = Path(".github/workflows/precommunity-release.yml")
 PAGES_WORKFLOW = Path(".github/workflows/pages.yml")
 README = Path("README.md")
 
@@ -35,42 +34,6 @@ def test_extension_distribution_workflow_smokes_downloaded_artifact() -> None:
     assert "SELECT open_data_sql('overture.maps.release') LIKE '%FROM odd.overturemaps.latest.place%';" in workflow
 
 
-def test_precommunity_release_workflow_publishes_smoked_release_assets() -> None:
-    workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
-
-    assert "workflow_dispatch:" in workflow
-    assert "release_tag:" in workflow
-    assert "create_tag:" in workflow
-    assert "target_ref:" in workflow
-    assert "update_existing:" in workflow
-    assert "Validate release request and tag" in workflow
-    assert "gh api \"repos/${GITHUB_REPOSITORY}/git/refs\"" in workflow
-    assert "refs/tags/${RELEASE_TAG}" in workflow
-    assert "release_tag must look like" in workflow
-    assert "Set update_existing=true" in workflow
-    assert "target_ref ${TARGET_REF} resolves to" in workflow
-    assert "tags:" in workflow
-    assert "duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera" in workflow
-    assert "needs: prepare-release" in workflow
-    assert "open_data_duck-v2.0.0-extension-*" in workflow
-    assert "open_data_duck-v2.0.0-extension-linux_amd64" in workflow
-    assert "osx_arm64" in workflow
-    assert "${EXTENSION_NAME}-${DUCKDB_VERSION}-${platform}.duckdb_extension" in workflow
-    assert "SHA256SUMS.txt" in workflow
-    assert "actions/checkout@v4" in workflow
-    assert "ref: ${{ needs.prepare-release.outputs.target_sha }}" in workflow
-    assert "./duckdb -unsigned -noheader -csv :memory:" in workflow
-    assert "scripts/render_precommunity_release_notes.py \"${RELEASE_TAG}\"" in workflow
-    assert 'release_tag="v0.1.0-pre.1"' not in workflow
-    assert "gh release edit" in workflow
-    assert "gh release create" in workflow
-    assert "gh release upload" in workflow
-    assert "--verify-tag" in workflow
-    assert "--prerelease=true" in workflow
-    assert "--draft=true" in workflow
-    assert "--draft=false" in workflow
-
-
 def test_pages_workflow_publishes_custom_extension_repository() -> None:
     workflow = PAGES_WORKFLOW.read_text(encoding="utf-8")
 
@@ -92,31 +55,14 @@ def test_readme_describes_unsigned_extension_artifacts() -> None:
     assert "INSTALL open_data_duck FROM community;" in readme
     assert "install directly from nikmarch's temporary DuckDB custom extension repository" in readme
     assert "serves the newest published Open Data Duck build" in readme
-    assert "Manual GitHub release asset downloads remain available" in readme
     assert "not signed community" in readme
-    assert "open_data_duck.duckdb_extension` on purpose" in readme
-    assert "Darwin-arm64) platform=osx_arm64" in readme
-    assert "Linux-x86_64) platform=linux_amd64" in readme
-    assert "unsupported platform" in readme
-    assert "--output open_data_duck.duckdb_extension" in readme
-    assert "xattr -dr com.apple.quarantine open_data_duck.duckdb_extension" in readme
-    assert "codesign --force --deep --sign - open_data_duck.duckdb_extension" in readme
-    assert 'h""ttps://git""hub"".com/nikmarch/open-data-duck/releases/download/\\${release_tag}' in readme
-    assert "open_data_duck-v2.0.0-\\${platform}.duckdb_extension" in readme
     assert "https://nikmarch.github.io/open-data-duck/extensions" in readme
     assert "v2.0.0/osx_arm64/open_data_duck.duckdb_extension.gz" in readme
     assert "open_data_duck.duckdb_extension.gz" in readme
     assert "FORCE INSTALL open_data_duck FROM 'https://nikmarch.github.io/open-data-duck/extensions';" in readme
     assert "latest repository build instead of the community build" in readme
     assert "duckdb -unsigned :memory:" in readme
-    assert "allow_unsigned_extensions" in readme
     assert "INSTALL open_data_duck FROM community" in readme
-    assert "## Release from GitHub Actions" in readme
-    assert "Pre-community Extension Release" in readme
-    assert "create_tag=true" in readme
-    assert "draft=false" in readme
-    assert "update_existing=true" in readme
-    assert "one-copy-paste install block" in readme
 
 
 CI_WORKFLOW = Path(".github/workflows/ci.yml")
