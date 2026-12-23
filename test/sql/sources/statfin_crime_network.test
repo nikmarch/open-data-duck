@@ -1,0 +1,156 @@
+# name: test/sql/sources/statfin_crime_network.test
+# description: statfin.crime source-specific network facade smoke (PxWeb API v1 POST through the sql reader)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# StatFin allows 30 POSTs / 60 s and 120,000 cells per POST; every facade read below is one POST,
+# so each facade is scanned once into a temp table.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.statfin_crime.latest.%';
+----
+odd.statfin_crime.latest.offences_by_municipality_latest_year:sql,odd.statfin_crime.latest.offences_national_monthly:sql,odd.statfin_crime.latest.offences_national_yearly:sql,odd.statfin_crime.latest.offences_total_by_municipality_monthly:sql,odd.statfin_crime.latest.offences_total_by_municipality_yearly:sql
+
+statement ok
+CREATE TEMP TABLE statfin_national AS SELECT * FROM odd.statfin_crime.latest.offences_national_yearly;
+
+# Whole country x every offence code x every year since 1980, English column names, seven measures.
+query IIIIII
+SELECT count(*) = 46 * 209 AS full_slice,
+       count(DISTINCT offence_code) = 209 AS all_codes,
+       count(DISTINCT area_code) = 1 AND min(area_code) = 'SSS' AS national_only,
+       min(year) = '1980' AND max(year) >= '2025' AS year_range,
+       count(*) FILTER (WHERE offences_known IS NULL) = 437 AS codes_not_in_force,
+       count(*) FILTER (WHERE offences_known IS NOT NULL AND clearance_rate_pct IS NULL) = 0 AS rate_present
+FROM statfin_national
+WHERE year <= '2025';
+----
+true	true	true	true	true	true
+
+# 2025 is final: all offences, thefts and robbery (the validation pair's rows).
+query TRRRRRRR
+SELECT offence_code, offences_known, solved_offences, reported_to_prosecutor, not_reported_to_prosecutor, under_investigation, no_offence_found, clearance_rate_pct
+FROM statfin_national
+WHERE year = '2025' AND offence_code IN ('101T603', '101T103', '121T122')
+ORDER BY offence_code;
+----
+101T103	149566.0	62088.0	45910.0	16177.0	103402.0	1383.0	41.5
+101T603	571736.0	341938.0	224304.0	117628.0	324340.0	25739.0	59.8
+121T122	2434.0	1626.0	1510.0	116.0	1591.0	34.0	66.8
+
+# The 2021 series break (traffic infractions became traffic penalty fees).
+query RR
+SELECT max(offences_known) FILTER (WHERE year = '2020'), max(offences_known) FILTER (WHERE year = '2021')
+FROM statfin_national
+WHERE offence_code = '101T603';
+----
+694546.0	511163.0
+
+statement ok
+CREATE TEMP TABLE statfin_municipal AS SELECT * FROM odd.statfin_crime.latest.offences_total_by_municipality_yearly;
+
+# Total offences for 311 areas (SSS + 308 municipalities + 200 foreign + X unknown) x 46 years, no NULL.
+query IIIII
+SELECT count(*) = 46 * 311 AS full_slice,
+       count(DISTINCT area_code) = 311 AS all_areas,
+       count(*) FILTER (WHERE area_code LIKE 'KU%') = 46 * 308 AS municipalities,
+       count(DISTINCT offence_code) = 1 AND min(offence_code) = '101T603' AS total_only,
+       count(*) FILTER (WHERE offences_known IS NULL) = 0 AS no_null
+FROM statfin_municipal
+WHERE year <= '2025';
+----
+true	true	true	true	true
+
+# Municipalities plus foreign and unknown sum to the whole-country row.
+query IR
+SELECT sum(offences_known) FILTER (WHERE area_code <> 'SSS') = sum(offences_known) FILTER (WHERE area_code = 'SSS') AS parts_sum_to_total,
+       sum(offences_known) FILTER (WHERE area_code = 'SSS')
+FROM statfin_municipal
+WHERE year = '2025';
+----
+true	571736.0
+
+# 2025 for the four largest cities, offences known / solved / clearance rate.
+query TRRR
+SELECT area_code, offences_known, solved_offences, clearance_rate_pct
+FROM statfin_municipal
+WHERE year = '2025' AND area_code IN ('KU091', 'KU092', 'KU837', 'KU049')
+ORDER BY offences_known DESC;
+----
+KU091	95166.0	51347.0	54.0
+KU092	36783.0	18532.0	50.4
+KU837	29067.0	15388.0	52.9
+KU049	26795.0	13753.0	51.3
+
+statement ok
+CREATE TEMP TABLE statfin_latest AS SELECT * FROM odd.statfin_crime.latest.offences_by_municipality_latest_year;
+
+# top(1): exactly one year, every area x every offence code.
+query IIIII
+SELECT count(DISTINCT year) = 1 AS one_year,
+       min(year) >= '2025' AS newest_year,
+       count(*) = 311 * 209 AS full_cross,
+       count(DISTINCT area_code) = 311 AND count(DISTINCT offence_code) = 209 AS all_areas_and_codes,
+       sum(offences_known) FILTER (WHERE area_code <> 'SSS' AND offence_code = '101T603')
+           = sum(offences_known) FILTER (WHERE area_code = 'SSS' AND offence_code = '101T603') AS parts_sum_to_total
+FROM statfin_latest;
+----
+true	true	true	true	true
+
+statement ok
+CREATE TEMP TABLE statfin_monthly AS SELECT * FROM odd.statfin_crime.latest.offences_total_by_municipality_monthly;
+
+# Total offences by month for 311 areas since 2009M01, preliminary, no NULL.
+query IIIII
+SELECT count(*) = 311 * count(DISTINCT month) AS full_slice,
+       min(month) = '2009M01' AS starts_2009,
+       max(month) >= '2026M09' AS has_recent_month,
+       count(DISTINCT area_code) = 311 AS all_areas,
+       count(*) FILTER (WHERE offences_known IS NULL) = 0 AS no_null
+FROM statfin_monthly;
+----
+true	true	true	true	true
+
+# July-September 2026, whole country and Helsinki (the validation pair's rows).
+query TTR
+SELECT month, area_code, offences_known
+FROM statfin_monthly
+WHERE month IN ('2026M07', '2026M08', '2026M09') AND area_code IN ('SSS', 'KU091')
+ORDER BY month, area_code;
+----
+2026M07	KU091	8551.0
+2026M07	SSS	51249.0
+2026M08	KU091	8932.0
+2026M08	SSS	51737.0
+2026M09	KU091	6728.0
+2026M09	SSS	44660.0
+
+statement ok
+CREATE TEMP TABLE statfin_national_monthly AS SELECT * FROM odd.statfin_crime.latest.offences_national_monthly;
+
+# Whole country x every offence code by month; codes not in force are NULL.
+query IIII
+SELECT count(*) = 209 * count(DISTINCT month) AS full_slice,
+       count(DISTINCT area_code) = 1 AND min(area_code) = 'SSS' AS national_only,
+       min(month) = '2009M01' AND max(month) >= '2026M09' AS month_range,
+       count(*) FILTER (WHERE offences_known IS NULL) > 3000 AS codes_not_in_force
+FROM statfin_national_monthly;
+----
+true	true	true	true
+
+# Thefts (101T103) in the third quarter of 2026.
+query TR
+SELECT month, offences_known
+FROM statfin_national_monthly
+WHERE offence_code = '101T103' AND month IN ('2026M07', '2026M08', '2026M09')
+ORDER BY month;
+----
+2026M07	14177.0
+2026M08	14081.0
+2026M09	11642.0
