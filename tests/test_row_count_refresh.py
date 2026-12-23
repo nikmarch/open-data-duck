@@ -29,6 +29,8 @@ id: local.rows
 name: Local rows
 status: candidate
 source_type: other
+categories:
+- other
 authority: Local
 license_url: https://example.com/license
 attribution: Local.

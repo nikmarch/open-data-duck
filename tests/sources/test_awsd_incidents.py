@@ -6,7 +6,7 @@ from pathlib import Path
 import duckdb
 
 from odd.registry import load_registry
-from odd.source_coverage import classify_source, load_plan
+from odd.source_coverage import classify_source, load_plan, source_categories
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -78,7 +78,7 @@ def test_awsd_is_a_keyless_cc_by_hdx_source() -> None:
 
 def test_awsd_is_classified_as_global_conflict_humanitarian() -> None:
     plan = load_plan(Path("docs/source-coverage.yml"))
-    assert classify_source(SOURCE_ID, plan.classify) == ("conflict-humanitarian", "global")
+    assert classify_source(SOURCE_ID, source_categories(SOURCE_ID), plan.classify) == ("conflict-humanitarian", "global")
 
 
 def test_awsd_discovery_is_safe_source_controlled_sql() -> None:

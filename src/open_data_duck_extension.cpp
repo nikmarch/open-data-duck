@@ -6,6 +6,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -82,6 +83,10 @@ struct OpenDataSource {
 	string authority;
 	string license_url;
 	string attribution;
+	//! Topic categories from the registry's fixed vocabulary; the first is primary.
+	vector<string> categories;
+	//! Every string under tables[] (descriptions, column hints, warnings, ...), searchable but not a column.
+	vector<string> table_text;
 	vector<DuckDBExtensionRequirement> extensions;
 	//! discovery.namespace: odd.<provider>.<version> prefix of this source's data tables.
 	string tables_namespace;
@@ -115,8 +120,8 @@ struct OpenDataSource {
 	string latest_resolve_sql;
 	//! release.pinned.duckdb_setting: user variable that pins the release instead.
 	string pinned_variable;
-	//! Casefolded haystack used by open_data_search(); mirrors odd.registry.Source.search_text().
-	string search_text;
+	//! Lowercase whole-word tokens used by open_data_search(); mirrors odd.registry_model.Source.search_tokens().
+	unordered_set<string> search_tokens;
 };
 
 static string JsonString(const JSONValue &object, const string &key) {
@@ -162,6 +167,22 @@ static int64_t JsonNonNegativeInteger(const JSONValue &object, const string &key
 		                                                                            : static_cast<int64_t>(value);
 	}
 	return fallback;
+}
+
+//! Every key and scalar under a JSON value, in document order. Mirrors odd.registry_model._flatten_text.
+static void CollectJsonText(const JSONValue &value, vector<string> &out) {
+	if (value.IsObject()) {
+		value.IterateObject([&](const string &key, JSONValue child) {
+			out.push_back(key);
+			CollectJsonText(child, out);
+		});
+	} else if (value.IsArray()) {
+		value.IterateArray([&](JSONValue child) { CollectJsonText(child, out); });
+	} else if (value.IsString()) {
+		out.push_back(value.GetString());
+	} else if (value.IsNumber()) {
+		out.push_back(value.ToString());
+	}
 }
 
 static string Stripped(string value) {
@@ -591,9 +612,33 @@ static void JsonHttp(const JSONValue &source_value, OpenDataSource &source) {
 	}
 }
 
+//! Lowercase runs of ASCII letters and digits. Shared rule with odd/search_terms.py.
+static vector<string> SearchTerms(const string &text) {
+	vector<string> terms;
+	string current;
+	for (unsigned char c : text) {
+		if (std::isalnum(c)) {
+			current.push_back(static_cast<char>(std::tolower(c)));
+		} else if (!current.empty()) {
+			terms.push_back(current);
+			current.clear();
+		}
+	}
+	if (!current.empty()) {
+		terms.push_back(current);
+	}
+	return terms;
+}
+
 static string BuildSearchText(const OpenDataSource &source) {
 	vector<string> parts {source.id,   source.name,       source.status,      source.source_type,
 	                      source.authority, source.license_url, source.attribution};
+	for (auto &category : source.categories) {
+		parts.push_back(category);
+	}
+	for (auto &text : source.table_text) {
+		parts.push_back(text);
+	}
 	for (auto &extension : source.extensions) {
 		parts.push_back(ExtensionDisplayString(extension));
 	}
@@ -615,6 +660,21 @@ static string BuildSearchText(const OpenDataSource &source) {
 	return StringUtil::Lower(StringUtil::Join(parts, " "));
 }
 
+static unordered_set<string> BuildSearchTokens(const OpenDataSource &source) {
+	auto terms = SearchTerms(BuildSearchText(source));
+	return unordered_set<string>(terms.begin(), terms.end());
+}
+
+//! Whole-word match: the term equals a token, or the token is the term plus a trailing "s".
+static bool SearchTokensMatch(const unordered_set<string> &tokens, const vector<string> &terms) {
+	for (auto &term : terms) {
+		if (tokens.count(term) == 0 && tokens.count(term + "s") == 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static vector<OpenDataSource> ParseEmbeddedRegistry() {
 	auto json = string(open_data_duck::REGISTRY_JSON);
 	auto document = JSONDocument::Parse(json.c_str(), json.size());
@@ -634,6 +694,11 @@ static vector<OpenDataSource> ParseEmbeddedRegistry() {
 		source.authority = JsonString(item, "authority");
 		source.license_url = JsonString(item, "license_url");
 		source.attribution = JsonString(item, "attribution");
+		source.categories = JsonStringArray(item, "categories");
+		auto tables_value = item.GetMember("tables");
+		if (tables_value.IsValid()) {
+			CollectJsonText(tables_value, source.table_text);
+		}
 
 		auto requirements_value = item.GetMember("requirements");
 		if (requirements_value.IsValid() && requirements_value.IsObject()) {
@@ -655,7 +720,7 @@ static vector<OpenDataSource> ParseEmbeddedRegistry() {
 				source.pinned_variable = Stripped(JsonString(pinned_value, "duckdb_setting"));
 			}
 		}
-		source.search_text = BuildSearchText(source);
+		source.search_tokens = BuildSearchTokens(source);
 		sources.push_back(std::move(source));
 	});
 
@@ -1149,6 +1214,8 @@ static void DefineSourceColumns(vector<LogicalType> &return_types, vector<Identi
 	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("queryable");
 	return_types.emplace_back(LogicalType::BOOLEAN);
+	names.emplace_back("categories");
+	return_types.emplace_back(LogicalType::LIST(LogicalType::VARCHAR));
 }
 
 static unique_ptr<FunctionData> OpenDataSourcesBind(ClientContext &context, TableFunctionBindInput &input,
@@ -1169,29 +1236,17 @@ static unique_ptr<FunctionData> OpenDataSearchBind(ClientContext &context, Table
 		throw BinderException("open_data_search(query) requires a non-NULL search string");
 	}
 
-	// Same matching rule as `odd search`: every whitespace-separated term must appear
-	// (case-insensitively) in the source's search text. The CLI's --type/--status
-	// filters map to plain SQL: WHERE source_type = ... AND status = ...
-	vector<string> terms;
-	for (auto &term : StringUtil::Split(StringValue::Get(input.inputs[0]), ' ')) {
-		auto stripped = Stripped(term);
-		if (!stripped.empty()) {
-			terms.push_back(StringUtil::Lower(stripped));
-		}
-	}
+	// Same matching rule as `odd search` (odd/search_terms.py): the query is split into
+	// lowercase alphanumeric terms and every term must equal a whole token of the source's
+	// search text, or that token minus a trailing "s". The CLI's --type/--status filters
+	// map to plain SQL: WHERE source_type = ... AND status = ...
+	auto terms = SearchTerms(StringValue::Get(input.inputs[0]));
 
 	auto result = make_uniq<OpenDataSourcesBindData>();
 	auto &registry = GetEmbeddedRegistry();
 	for (idx_t i = 0; i < registry.size(); i++) {
 		auto &source = registry[i];
-		bool matches = true;
-		for (auto &term : terms) {
-			if (!StringUtil::Contains(source.search_text, term)) {
-				matches = false;
-				break;
-			}
-		}
-		if (matches) {
+		if (SearchTokensMatch(source.search_tokens, terms)) {
 			result->selected.push_back(i);
 		}
 	}
@@ -1232,6 +1287,7 @@ static void OpenDataSourcesScan(ClientContext &context, TableFunctionInput &data
 		output.data[col++].Append(StringListValue(ExtensionDisplayStrings(source.extensions)));
 		output.data[col++].Append(Value(source.tables_namespace));
 		output.data[col++].Append(Value::BOOLEAN(!source.tables_namespace.empty()));
+		output.data[col++].Append(StringListValue(source.categories));
 		count++;
 	}
 }

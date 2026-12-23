@@ -8,6 +8,7 @@ import duckdb
 import yaml
 
 from odd.registry import load_registry
+from odd.source_coverage import source_categories
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -202,4 +203,5 @@ def test_dine_columns_hints_match_readers_and_warn_about_the_provisional_count()
 
 def test_dine_prefix_is_classified_as_emerging_national_elections() -> None:
     plan = yaml.safe_load(COVERAGE_PLAN_PATH.read_text(encoding="utf-8"))
-    assert plan["classify"]["dine."] == ["elections", "emerging-national"]
+    assert plan["classify"]["dine."] == "emerging-national"
+    assert source_categories("dine.resultados_2023")[0] == "elections"

@@ -17,6 +17,7 @@ _SOURCE_FIELDS = (
     "name",
     "source_type",
     "status",
+    "categories",
     "authority",
     "license_url",
     "attribution",

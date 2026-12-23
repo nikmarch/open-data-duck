@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from odd.registry import load_registry
-from odd.source_coverage import classify_source, load_plan
+from odd.source_coverage import classify_source, load_plan, source_categories
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -178,7 +178,7 @@ def test_fbi_ucr_namespace_is_unique_and_classified_as_us_crime_justice() -> Non
     assert validation_ids == [TABLE_REF]
 
     plan = load_plan()
-    assert classify_source(SOURCE_ID, plan.classify) == ("crime-justice", "us-national")
+    assert classify_source(SOURCE_ID, source_categories(SOURCE_ID), plan.classify) == ("crime-justice", "us-national")
 
 
 def test_native_discovery_honours_force_download_and_cache_ttl() -> None:

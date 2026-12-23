@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from odd.registry_model import Source, _mapping_list, load_sources
 from odd.schema_manifest import split_sql_statements
 from odd.source_contract_canary import (
@@ -113,8 +115,26 @@ def changed_source_ids(changed_paths: list[str], registry_path: Path) -> list[st
     return ids
 
 
-def changed_paths_from_git(base_ref: str, repo_root: Path | None = None) -> list[str]:
-    """Return paths changed between ``base_ref`` and the working tree (added/modified only)."""
+# Registry keys that describe a source but never change how its data is read.
+# A PR that only touches these does not need a network probe of the source.
+DESCRIPTIVE_KEYS = frozenset({"categories"})
+
+
+def descriptive_only_change(base_text: str | None, head_text: str | None) -> bool:
+    """True when the source file differs from base only in DESCRIPTIVE_KEYS."""
+    if base_text is None or head_text is None:
+        return False
+    try:
+        base_data, head_data = yaml.safe_load(base_text), yaml.safe_load(head_text)
+    except yaml.YAMLError:
+        return False
+    if not isinstance(base_data, dict) or not isinstance(head_data, dict):
+        return False
+    strip = lambda data: {key: value for key, value in data.items() if key not in DESCRIPTIVE_KEYS}
+    return strip(base_data) == strip(head_data)
+
+
+def _git_diff_names(base_ref: str, repo_root: Path | None) -> list[str]:
     result = subprocess.run(
         ["git", "diff", "--name-only", "--diff-filter=AMR", f"{base_ref}...HEAD"],
         cwd=repo_root,
@@ -123,6 +143,28 @@ def changed_paths_from_git(base_ref: str, repo_root: Path | None = None) -> list
         check=True,
     )
     return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def _git_show(base_ref: str, path: str, repo_root: Path | None) -> str | None:
+    result = subprocess.run(["git", "show", f"{base_ref}:{path}"], cwd=repo_root, capture_output=True, text=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def _read_head(path: str, repo_root: Path | None) -> str | None:
+    file_path = (repo_root or Path(".")) / path
+    return file_path.read_text(encoding="utf-8") if file_path.exists() else None
+
+
+def changed_paths_from_git(base_ref: str, repo_root: Path | None = None) -> list[str]:
+    """Paths changed between ``base_ref`` and HEAD (added/modified only), minus registry
+    source files whose only change is descriptive (see DESCRIPTIVE_KEYS)."""
+    paths = []
+    for path in _git_diff_names(base_ref, repo_root):
+        if path.startswith(SOURCE_FILE_PREFIX) and path.endswith(SOURCE_FILE_SUFFIXES):
+            if descriptive_only_change(_git_show(base_ref, path, repo_root), _read_head(path, repo_root)):
+                continue
+        paths.append(path)
+    return paths
 
 
 def run_gate(

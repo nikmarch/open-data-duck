@@ -9,6 +9,9 @@ from typing import Any
 
 import yaml
 
+from odd.search_terms import matches as terms_match
+from odd.search_terms import query_terms, tokenize
+
 # libyaml parses ~15x faster than the pure-Python loader; fall back when it is absent.
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 # Parsed YAML keyed by (path, content digest). The registry is re-read hundreds of times
@@ -41,6 +44,8 @@ class Source:
     discovery: dict[str, Any]
     # Keyword-only with a default so direct Source(...) construction in tests and scripts stays stable.
     http: dict[str, Any] = field(default_factory=dict)
+    # Topic categories from the fixed vocabulary in schema/source.schema.json; the first is primary.
+    categories: list[str] = field(default_factory=list)
 
     @property
     def queryable(self) -> bool:
@@ -62,6 +67,7 @@ class Source:
             http=dict(source.get("http", {})),
             release=dict(source.get("release", {})),
             discovery=dict(source.get("discovery", {})),
+            categories=[str(category) for category in source.get("categories", [])],
         )
 
     def search_text(self) -> str:
@@ -72,6 +78,7 @@ class Source:
                 self.name,
                 self.status,
                 self.source_type,
+                " ".join(self.categories),
                 self.authority,
                 self.license_url,
                 self.attribution,
@@ -83,6 +90,9 @@ class Source:
                 _flatten_text(self.tables),
             )
         ).casefold()
+
+    def search_tokens(self) -> set[str]:
+        return tokenize(self.search_text())
 
     def to_ai_dict(self, *, include_sql: bool = True) -> dict[str, Any]:
         tables: list[dict[str, Any]] = []
@@ -100,6 +110,7 @@ class Source:
             "status": self.status,
             "queryable": self.queryable,
             "source_type": self.source_type,
+            "categories": list(self.categories),
             "authority": self.authority,
             "license_url": self.license_url,
             "attribution": self.attribution,
@@ -175,15 +186,14 @@ def search_sources(
     status: str | None = None,
     limit: int | None = None,
 ) -> list[Source]:
-    terms = [term.casefold() for term in query.split() if term.strip()]
+    terms = query_terms(query)
     matches: list[Source] = []
     for source in load_sources(registry_path):
         if source_type and source.source_type != source_type:
             continue
         if status and source.status != status:
             continue
-        haystack = source.search_text()
-        if terms and not all(term in haystack for term in terms):
+        if not terms_match(terms, source.search_tokens()):
             continue
         matches.append(source)
         if limit is not None and len(matches) >= limit:

@@ -6,7 +6,7 @@ from pathlib import Path
 import duckdb
 
 from odd.registry import load_registry
-from odd.source_coverage import classify_source, load_plan
+from odd.source_coverage import classify_source, load_plan, source_categories
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -89,7 +89,7 @@ def test_sipc_is_an_attribution_licensed_ckan_csv_source() -> None:
 
 def test_sipc_is_classified_as_emerging_national_economy() -> None:
     plan = load_plan(Path("docs/source-coverage.yml"))
-    assert classify_source(SOURCE_ID, plan.classify) == ("economy-labor", "emerging-national")
+    assert classify_source(SOURCE_ID, source_categories(SOURCE_ID), plan.classify) == ("economy-labor", "emerging-national")
 
 
 def test_sipc_discovery_is_safe_source_controlled_sql() -> None:

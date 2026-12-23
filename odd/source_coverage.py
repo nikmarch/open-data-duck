@@ -1,7 +1,8 @@
 """Count registry sources by domain and geography against the coverage plan.
 
-The plan lives in ``docs/source-coverage.yml``. Sources are classified by
-source-id prefix (longest prefix wins) so the registry schema stays small.
+The plan lives in ``docs/source-coverage.yml``. The domain is the source's
+primary category (``categories[0]`` in its registry file). Geography is
+classified by source-id prefix (longest prefix wins).
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ class CoveragePlan:
     geography_targets: dict[str, float]
     domains: dict[str, dict[str, Any]]
     closed_families: list[dict[str, str]]
-    classify: dict[str, list[str]]
+    classify: dict[str, str]
     wanted: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -50,25 +51,38 @@ def load_plan(path: Path = DEFAULT_PLAN) -> CoveragePlan:
     )
 
 
-def classify_source(source_id: str, rules: dict[str, list[str]]) -> tuple[str, str]:
+def classify_geography(source_id: str, rules: dict[str, str]) -> str:
     matches = [prefix for prefix in rules if source_id.startswith(prefix)]
     if not matches:
-        return UNCLASSIFIED, UNCLASSIFIED
-    domain, geography = rules[max(matches, key=len)]
-    return domain, geography
+        return UNCLASSIFIED
+    return rules[max(matches, key=len)]
+
+
+def classify_source(source_id: str, categories: list[str], rules: dict[str, str]) -> tuple[str, str]:
+    """(domain, geography): the primary category and the prefix-classified geography."""
+    return (categories[0] if categories else UNCLASSIFIED), classify_geography(source_id, rules)
 
 
 def is_fixture(source_id: str) -> bool:
     return source_id.startswith(("aaa.", "open-data-duck.")) or source_id.endswith("-fixture")
 
 
-def registry_source_ids(sources_dir: Path = DEFAULT_SOURCES_DIR) -> list[str]:
-    ids = []
+def registry_sources(sources_dir: Path = DEFAULT_SOURCES_DIR) -> dict[str, list[str]]:
+    """Non-fixture source id -> categories, in file order."""
+    sources = {}
     for path in sorted(sources_dir.glob("*.yml")):
-        source_id = load_yaml(path)["id"]
-        if not is_fixture(source_id):
-            ids.append(source_id)
-    return ids
+        source = load_yaml(path)
+        if not is_fixture(source["id"]):
+            sources[source["id"]] = list(source.get("categories", []))
+    return sources
+
+
+def registry_source_ids(sources_dir: Path = DEFAULT_SOURCES_DIR) -> list[str]:
+    return list(registry_sources(sources_dir))
+
+
+def source_categories(source_id: str, sources_dir: Path = DEFAULT_SOURCES_DIR) -> list[str]:
+    return list(load_yaml(sources_dir / f"{source_id}.yml").get("categories", []))
 
 
 def registry_source_statuses(sources_dir: Path = DEFAULT_SOURCES_DIR) -> dict[str, str]:
@@ -85,13 +99,13 @@ def open_wanted(plan: CoveragePlan, statuses: dict[str, str]) -> list[dict[str, 
     return [item for item in plan.wanted if not queryable & set(item["satisfied_by"])]
 
 
-def build_report(source_ids: list[str], plan: CoveragePlan) -> CoverageReport:
-    report = CoverageReport(total=len(source_ids))
-    for source_id in source_ids:
-        domain, geography = classify_source(source_id, plan.classify)
+def build_report(sources: dict[str, list[str]], plan: CoveragePlan) -> CoverageReport:
+    report = CoverageReport(total=len(sources))
+    for source_id, categories in sources.items():
+        domain, geography = classify_source(source_id, categories, plan.classify)
         report.by_domain[domain] += 1
         report.by_geography[geography] += 1
-        if domain == UNCLASSIFIED:
+        if geography == UNCLASSIFIED:
             report.unclassified.append(source_id)
     return report
 
@@ -124,5 +138,5 @@ def format_report(report: CoverageReport, plan: CoveragePlan, wanted: list[dict[
     if plan.closed_families:
         lines.append("Closed families: " + ", ".join(f["prefix"] for f in plan.closed_families))
     if report.unclassified:
-        lines.append("Unclassified (add a prefix to docs/source-coverage.yml): " + ", ".join(report.unclassified))
+        lines.append("No geography (add a prefix to classify in docs/source-coverage.yml): " + ", ".join(report.unclassified))
     return "\n".join(lines)
