@@ -12,6 +12,7 @@ from odd.source_pr_gate import (
     ValidationOutcome,
     changed_source_ids,
     compare_validation_pair,
+    descriptive_only_change,
     format_report,
     normalize_odd_sql,
     run_gate,
@@ -322,3 +323,34 @@ def test_normalize_odd_sql_keeps_real_setup_statements() -> None:
     statements = [s.strip() for s in normalize_odd_sql(sql).split(";\n")]
     assert statements[2] == "SET odd_fred_api_key = 'x'"
     assert statements[-1] == "SELECT 1 FROM odd.a.latest.b"
+
+
+BASE_SOURCE_YAML = """\
+id: local.rows
+name: Local rows
+status: candidate
+source_type: other
+authority: Local
+tables:
+- id: first
+  ref: odd.local.latest.first
+"""
+
+
+def test_descriptive_only_change_ignores_categories_but_not_data_fields() -> None:
+    with_categories = BASE_SOURCE_YAML.replace("source_type: other\n", "source_type: other\ncategories:\n- trade\n")
+    assert descriptive_only_change(BASE_SOURCE_YAML, with_categories)
+    assert descriptive_only_change(with_categories, with_categories.replace("- trade", "- elections"))
+    assert not descriptive_only_change(BASE_SOURCE_YAML, with_categories.replace("odd.local.latest.first", "odd.local.latest.second"))
+    assert not descriptive_only_change(None, with_categories)  # new source: always probe
+    assert not descriptive_only_change(BASE_SOURCE_YAML, "not: [valid")  # unparsable: let the gate look
+
+
+def test_changed_paths_skip_sources_whose_only_change_is_descriptive(monkeypatch: pytest.MonkeyPatch) -> None:
+    head = {"registry/sources/a.yml": BASE_SOURCE_YAML.replace("source_type: other\n", "source_type: other\ncategories:\n- trade\n"),
+            "registry/sources/b.yml": BASE_SOURCE_YAML.replace("latest.first", "latest.second")}
+    base = {"registry/sources/a.yml": BASE_SOURCE_YAML, "registry/sources/b.yml": BASE_SOURCE_YAML}
+    monkeypatch.setattr(gate, "_git_diff_names", lambda base_ref, repo_root: ["registry/sources/a.yml", "registry/sources/b.yml", "odd/cli.py"])
+    monkeypatch.setattr(gate, "_git_show", lambda base_ref, path, repo_root: base.get(path))
+    monkeypatch.setattr(gate, "_read_head", lambda path, repo_root: head.get(path))
+    assert gate.changed_paths_from_git("origin/main") == ["registry/sources/b.yml", "odd/cli.py"]
