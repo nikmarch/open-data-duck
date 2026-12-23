@@ -1,0 +1,88 @@
+# name: test/sql/sources/destatis_population_network.test
+# description: destatis.population source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.destatis_population.latest.%'
+ORDER BY table_reference;
+----
+odd.destatis_population.latest.population_germany_age	sql
+odd.destatis_population.latest.population_land_age_sex	sql
+
+# Materialize once: the 3 MB cube is throttled under anonymous load.
+statement ok
+CREATE TEMP TABLE land_pop AS
+SELECT * FROM odd.destatis_population.latest.population_land_age_sex;
+
+# Cube shape: 16 Länder x 59 year-ends x 3 sexes x 92 ages, no NULL persons, typed columns.
+query I
+SELECT count(*) = 16 * 59 * 3 * 92
+   AND count(DISTINCT land) = 16
+   AND min(reference_date) = DATE '1967-12-31'
+   AND max(reference_date) >= DATE '2025-12-31'
+   AND count(DISTINCT age) = 92
+   AND count(*) FILTER (WHERE persons IS NULL) = 0
+   AND typeof(any_value(land)) = 'VARCHAR'
+   AND typeof(any_value(persons)) = 'BIGINT'
+   AND typeof(any_value(age_years)) = 'INTEGER'
+FROM land_pop;
+----
+true
+
+# Germany at 2024-12-31 (final): men + women = total, and the single ages sum to '%TOTAL%'.
+query I
+SELECT sum(persons) FILTER (WHERE sex = '%TOTAL%' AND age = '%TOTAL%') = 83577140
+   AND sum(persons) FILTER (WHERE sex <> '%TOTAL%' AND age = '%TOTAL%') = 83577140
+   AND sum(persons) FILTER (WHERE sex = '%TOTAL%' AND age <> '%TOTAL%') = 83577140
+FROM land_pop
+WHERE reference_date = DATE '2024-12-31';
+----
+true
+
+# Land codes keep their leading zero; Bayern total and 90-and-over at 2024-12-31; age_years mapping.
+query I
+SELECT max(persons) FILTER (WHERE age = '%TOTAL%') = 13248928
+   AND max(persons) FILTER (WHERE age = 'ALT090UM') = 125390
+   AND max(age_years) = 90
+   AND count(*) FILTER (WHERE age = '%TOTAL%' AND age_years IS NOT NULL) = 0
+   AND max(age_years) FILTER (WHERE age = 'ALT000') = 0
+   AND any_value(land_name) = 'Bayern'
+FROM land_pop
+WHERE land = '09' AND sex = '%TOTAL%' AND reference_date = DATE '2024-12-31';
+----
+true
+
+# East German Länder before 1990-12-31 are status '-' with persons 0, never NULL.
+query I
+SELECT count(*) FILTER (WHERE status <> '-' OR persons <> 0) = 0
+FROM land_pop
+WHERE land IN ('12', '13', '14', '15', '16') AND reference_date < DATE '1990-12-31';
+----
+true
+
+# The small national cube agrees with the Länder sum on a final date.
+query I
+SELECT persons = 83577140
+   AND persons = (SELECT sum(persons) FROM land_pop WHERE reference_date = DATE '2024-12-31' AND sex = '%TOTAL%' AND age = '%TOTAL%')
+FROM odd.destatis_population.latest.population_germany_age
+WHERE reference_date = DATE '2024-12-31' AND age = '%TOTAL%';
+----
+true
+
+query I
+SELECT count(*) = 56 * 87
+   AND min(reference_date) = DATE '1970-12-31'
+   AND count(DISTINCT age) = 87
+   AND max(age_years) = 85
+   AND count(*) FILTER (WHERE persons IS NULL) = 0
+FROM odd.destatis_population.latest.population_germany_age;
+----
+true
