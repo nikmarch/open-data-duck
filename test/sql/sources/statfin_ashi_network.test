@@ -1,0 +1,114 @@
+# name: test/sql/sources/statfin_ashi_network.test
+# description: statfin.ashi source-specific network facade smoke (PxWeb API v1 POST through the sql reader)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# StatFin allows 30 POSTs / 60 s and 120,000 cells per POST; every facade read below is one POST,
+# so each facade is scanned once into a temp table.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.statfin.latest.%';
+----
+odd.statfin.latest.price_index_monthly:sql,odd.statfin.latest.price_per_sqm_by_municipality_yearly:sql,odd.statfin.latest.price_per_sqm_by_postal_code_yearly:sql
+
+statement ok
+CREATE TEMP TABLE statfin_municipality AS SELECT * FROM odd.statfin.latest.price_per_sqm_by_municipality_yearly;
+
+# Full 13mx cube: 20 years x 301 municipalities (2015 division) x 3 building types, English column names.
+query IIIIII
+SELECT count(*) = 20 * 301 * 3 AS full_cube,
+       count(DISTINCT municipality_code) = 301 AS all_municipalities,
+       count(DISTINCT building_type) = 3 AS three_types,
+       min(year) = '2006' AND max(year) >= '2025' AS year_range,
+       count(*) FILTER (WHERE sales_until_2019 IS NOT NULL AND year > '2019') = 0 AS series_until_2019,
+       count(*) FILTER (WHERE sales_from_2020 IS NOT NULL AND year < '2020') = 0 AS series_from_2020
+FROM statfin_municipality;
+----
+true	true	true	true	true	true
+
+# 2025 is final: the five largest cities, building types total (the validation pair's rows).
+query TTRRR
+SELECT municipality_code, building_type, price_eur_m2, sales_from_2020, sales
+FROM statfin_municipality
+WHERE year = '2025' AND building_type = '0' AND municipality_code IN ('091', '049', '837', '853', '564')
+ORDER BY municipality_code;
+----
+049	0	3773.0	4094.0	4094.0
+091	0	4983.0	10455.0	10455.0
+564	0	2105.0	3172.0	3172.0
+837	0	2979.0	4320.0	4320.0
+853	0	2653.0	3024.0	3024.0
+
+# Suppressed cells are NULL, and `sales` coalesces the two tax-data series.
+query IIR
+SELECT count(*) FILTER (WHERE price_eur_m2 IS NULL) > 5000 AS many_suppressed,
+       count(*) FILTER (WHERE sales IS DISTINCT FROM coalesce(sales_until_2019, sales_from_2020)) = 0 AS sales_coalesced,
+       sum(sales) FILTER (WHERE year = '2025' AND building_type = '0') AS national_sales_2025
+FROM statfin_municipality;
+----
+true	true	62323.0
+
+statement ok
+CREATE TEMP TABLE statfin_index AS SELECT * FROM odd.statfin.latest.price_index_monthly;
+
+# Full 15iq cube: 16 regions x 3 building types per month since 2025M01, no NULL index or time to sale.
+query IIIIII
+SELECT count(*) = 16 * 3 * count(DISTINCT month) AS full_cube,
+       count(DISTINCT region_code) = 16 AS all_regions,
+       min(month) = '2025M01' AS starts_2025,
+       max(month) >= '2026M10' AS has_recent_month,
+       count(*) FILTER (WHERE price_index IS NULL OR time_to_sale_days IS NULL OR price_eur_m2 IS NULL) = 0 AS no_null_levels,
+       count(*) FILTER (WHERE price_index_yoy_pct IS NOT NULL AND month < '2026M01') = 0 AS yoy_starts_2026
+FROM statfin_index;
+----
+true	true	true	true	true	true
+
+# 2025=100: the twelve 2025 months of the whole-country total average 100.0.
+query R
+SELECT round(avg(price_index), 1)
+FROM statfin_index
+WHERE region_code = 'SSS' AND building_type = '0' AND month LIKE '2025M%';
+----
+100.0
+
+# December 2025 whole country and Greater Helsinki, building types total.
+query TRRRRRR
+SELECT region_code, price_index, real_price_index, price_eur_m2, transactions_agents, transactions_tax_data, time_to_sale_days
+FROM statfin_index
+WHERE month = '2025M12' AND building_type = '0' AND region_code IN ('SSS', 'pks')
+ORDER BY region_code;
+----
+SSS	97.5	97.5	2483.0	3324.0	5207.0	128.0
+pks	98.0	98.1	4222.0	1010.0	1409.0	126.0
+
+statement ok
+CREATE TEMP TABLE statfin_postal AS SELECT * FROM odd.statfin.latest.price_per_sqm_by_postal_code_yearly;
+
+# 13mu window: the six newest years x 1,724 postal-code areas x 4 dwelling types, heavily suppressed.
+query IIIII
+SELECT count(*) = 6 * 1724 * 4 AS full_window,
+       count(DISTINCT year) = 6 AS six_years,
+       max(year) >= '2025' AS has_latest_year,
+       count(DISTINCT dwelling_type) = 4 AS four_types,
+       count(*) FILTER (WHERE price_eur_m2 IS NULL) > count(*) / 2 AS mostly_suppressed
+FROM statfin_postal;
+----
+true	true	true	true	true
+
+# Helsinki centre 00100 in 2025: one-, two- and three-room flats; terraced houses suppressed.
+query TRR
+SELECT dwelling_type, price_eur_m2, sales_from_2020
+FROM statfin_postal
+WHERE year = '2025' AND postal_code = '00100'
+ORDER BY dwelling_type;
+----
+1	7371.0	136.0
+2	7254.0	152.0
+3	7353.0	132.0
+5	NULL	NULL

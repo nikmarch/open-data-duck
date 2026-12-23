@@ -1,0 +1,223 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statfin.ashi
+name: Statistics Finland prices of dwellings in housing companies - transaction-based EUR/m2 and sales counts for all 301 municipalities x building type 2006-2025 (13mx) and 1,724 postal-code areas x dwelling type for the six newest years (13mu), plus the monthly 2025=100 price index, real index, EUR/m2, transactions and average time to sale for 16 regions 2025M01- (15iq), keyless PxWeb API v1 POST, CC BY 4.0
+status: candidate
+source_type: other
+authority: Statistics Finland (Tilastokeskus), Finland's national statistical institute under the Statistics Act (280/2004); "Prices of dwellings in housing companies" (ashi) is an Official Statistics of Finland series compiled from the Finnish Tax Administration's asset-transfer-tax returns and real-estate-agent transaction data, disseminated through the StatFin PxWeb database (pxdata.stat.fi, folder StatFin/ashi)
+license_url: https://stat.fi/org/lainsaadanto/copyright_en.html
+attribution: 'Source: Statistics Finland, Prices of dwellings in housing companies (StatFin tables 13mx / 13mu / 15iq), CC BY 4.0. Changes: ODD renames the PxWeb variable and measure codes to English column names.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: price_per_sqm_by_municipality_yearly
+  ref: odd.statfin.latest.price_per_sqm_by_municipality_yearly
+  rows_estimate: 18060
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: StatFin table 13mx "Prices per square meter of old dwellings in housing companies and numbers of transactions by municipality, yearly", the whole cube in one POST. One row is one year x one Finnish municipality (301 codes, 2015 municipal division) x one building type (total / terraced houses / blocks of flats) with the arithmetic-mean transaction price of old (existing) dwellings in housing companies in EUR per m2 and the number of sales from asset-transfer-tax data, published as two series (through 2019 and from 2020) because of a break in the tax data. 20 years (2006-2025) x 301 x 3 = 18,060 rows, about 1-15 s per read.
+  columns_hint:
+    year: Calendar year as VARCHAR ('2006' ... '2025'); PxWeb variable timeperiod_y. Sorts chronologically as text.
+    municipality_code: Statistics Finland three-digit municipality code as VARCHAR with leading zeros (PxWeb variable kunta_1_20150101, 2015 municipal division, 301 codes). 091 Helsinki, 049 Espoo, 092 Vantaa, 837 Tampere, 853 Turku, 564 Oulu, 179 Jyvaskyla, 398 Lahti, 405 Lappeenranta, 609 Pori. English names are only in the PxWeb metadata valueTexts.
+    building_type: 'Building type code as VARCHAR (PxWeb variable talotyyppi_5_20111209): 0 = Building types total, 1 = Terraced houses, 3 = Blocks of flats.'
+    price_eur_m2: Arithmetic mean transaction price of old dwellings in housing companies, EUR per square metre (DOUBLE; PxWeb measure keskihinta_aritm_nw). NULL where Statistics Finland suppresses the cell (too few sales), 6,536 of 18,060 rows.
+    sales_until_2019: Number of sales from asset-transfer-tax data, series until 2019 (DOUBLE; PxWeb measure lkm_julk19). Populated for 2006-2019 only, NULL from 2020.
+    sales_from_2020: Number of sales from asset-transfer-tax data, series starting from 2020 (DOUBLE; PxWeb measure lkm_julk20). Populated for 2020-2025 only, NULL before 2020.
+    sales: coalesce(sales_until_2019, sales_from_2020) (DOUBLE) - the published sales count for the row regardless of series; NULL where neither series is published (1,674 rows).
+  ask_for:
+  - municipality code (three digits with leading zero) or name
+  - year or year range (2006-2025)
+  - building type (0 total, 1 terraced houses, 3 blocks of flats)
+  - price per square metre, sales count, or both
+  warnings:
+  - Statistics Finland's own note - the EUR/m2 figures are arithmetic means of transactions and "should not be used to calculate price change"; use price_index_monthly (15iq) or the chained quarterly indices (15it, direct POST) for change over time.
+  - Many municipality x building-type cells are NULL for confidentiality (too few sales) - 6,536 of 18,060 price cells (36 percent), 386 of 903 in 2025 (43 percent). Filter price_eur_m2 IS NOT NULL before ranking or averaging.
+  - Sales counts come as two series that switch in 2020 (sales_until_2019 from lkm_julk19, sales_from_2020 from lkm_julk20) because the asset-transfer-tax data changed; exactly one is populated per year and `sales` coalesces them. Do not read a 2019 to 2020 difference as a market change without noting the break. 2025 national sales (building_type = '0') sum to 62,323.
+  - municipality_code follows the 2015 municipal division (kunta_1_20150101); municipalities merged since keep their 2015 code. building_type has elimination enabled in PxWeb, so a direct POST that omits it returns the total only; the facade requests all three types.
+  - The facade keeps the three measures and renames the PxWeb codes (timeperiod_y, kunta_1_20150101, talotyyppi_5_20111209, keskihinta_aritm_nw, lkm_julk19, lkm_julk20) to English names; a direct open_data_pxweb_v1_post call returns the Finnish codes.
+  - 'Each facade read is one POST of 18,060 rows x 3 measures (54,180 cells, 1-15 s depending on the server); the StatFin API caps a POST at 120,000 cells and 30 calls per 60 s per client, so loop over years sparingly. Use the short table URL https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/ashi/13mx.px - the long statfin_ashi_pxt_13mx.px form answers HTTP 400.'
+  - 'Needs open_data_pxweb_v1_post() (ODD builds from main after #1045); the facade only binds on builds that ship the PxWeb v1 POST wrapper.'
+  - 'Smoke sample on 2026-12-22 (DuckDB 2.0.0 + httpfs): 18,060 rows, 20 years, 301 municipalities, 3 building types; 2025 totals (building_type 0) Helsinki 091 4,983 EUR/m2 and 10,455 sales, Espoo 049 3,773 / 4,094, Tampere 837 2,979 / 4,320, Turku 853 2,653 / 3,024, Oulu 564 2,105 / 3,172.'
+  validations:
+  - id: odd.statfin.latest.price_per_sqm_by_municipality_yearly
+    description: Compare 2025 prices per square metre and sales counts for Helsinki, Espoo, Tampere, Turku and Oulu across all three building types through the direct PxWeb v1 POST wrapper and the ODD facade. 2025 is a final year (released 2026-07-01), so the pair does not drift.
+    release: latest
+    source_release: '2025'
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT timeperiod_y AS year, kunta_1_20150101 AS municipality_code, talotyyppi_5_20111209 AS building_type,
+             keskihinta_aritm_nw AS price_eur_m2, lkm_julk19 AS sales_until_2019, lkm_julk20 AS sales_from_2020
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/ashi/13mx.px',
+        '{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2025"]}},{"code":"kunta_1_20150101","selection":{"filter":"item","values":["091","049","837","853","564"]}},{"code":"talotyyppi_5_20111209","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["keskihinta_aritm_nw","lkm_julk19","lkm_julk20"]}}]}'
+      )
+      ORDER BY year, municipality_code, building_type
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, municipality_code, building_type,
+             price_eur_m2, sales_until_2019, sales_from_2020
+      FROM odd.statfin.latest.price_per_sqm_by_municipality_yearly
+      WHERE year = '2025' AND municipality_code IN ('091', '049', '837', '853', '564')
+      ORDER BY year, municipality_code, building_type
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - year
+    - municipality_code
+    - building_type
+    limit: 20
+- id: price_index_monthly
+  ref: odd.statfin.latest.price_index_monthly
+  rows_estimate: 1056
+  rows_as_of: '2026-12-22'
+  rows_basis: full
+  description: StatFin table 15iq "Price index, prices per square metre and transactions of old dwellings in housing companies (2025=100), monthly", the whole cube in one POST. One row is one month x one region (16 codes - whole country, Greater Helsinki, major cities, six cities, satellite municipalities and four major regions) x one building type (total / terraced houses / blocks of flats) with the quality-adjusted price index (2025=100) and its month-on-month and year-on-year change, the real (CPI-deflated) index with the same changes, the average EUR/m2, the number of transactions through real-estate agents and from asset-transfer-tax data, and the average time to sale in days. 22 months (2025M01-2026M10) x 16 x 3 = 1,056 rows, about 2 s; grows by 48 rows per monthly release.
+  columns_hint:
+    month: Month as VARCHAR in YYYYMmm form ('2025M01' ... '2026M10'; PxWeb variable timeperiod_m). Sorts chronologically as text.
+    region_code: 'Region code as VARCHAR (PxWeb variable alue_43_20260625): SSS whole country, pks Greater Helsinki, msu whole country excluding Greater Helsinki, kas major cities, muu whole country excluding major cities, 091 Helsinki, 049 Espoo-Kauniainen, 092 Vantaa, keh satellite municipalities, 853 Turku, 837 Tampere, 564 Oulu, SA1 Southern Finland, SA2 Western Finland, SA3 Eastern Finland, SA4 Northern Finland.'
+    building_type: 'Building type code as VARCHAR (PxWeb variable talotyyppi_5_20111209): 0 = Building types total, 1 = Terraced houses, 3 = Blocks of flats.'
+    price_index: Price index of old dwellings in housing companies, 2025=100 (DOUBLE, one decimal; PxWeb measure ashivm_indeksi_2025). The twelve 2025 months average 100.0 by construction.
+    price_index_mom_pct: Month-on-month change of price_index, percent (DOUBLE; ashivm_indeksi_kkmuutos_2025).
+    price_index_yoy_pct: Year-on-year change of price_index, percent (DOUBLE; ashivm_indeksi_vmuutos_2025); NULL for the first twelve months (2025M01-2025M12) because the 2025=100 series starts in 2025M01.
+    real_price_index: Real (consumer-price-deflated) price index, 2025=100 (DOUBLE; ashivm_realindeksi_2025).
+    real_price_index_mom_pct: Month-on-month change of real_price_index, percent (DOUBLE; ashivm_realindeksi_kkmuutos_2025).
+    real_price_index_yoy_pct: Year-on-year change of real_price_index, percent (DOUBLE; ashivm_realindeksi_vmuutos_2025); NULL for 2025M01-2025M12.
+    price_eur_m2: Average price per square metre of old dwellings in housing companies, EUR/m2 (DOUBLE; ashivm_keskineliohinta). Whole country 2026M10 total = 2,491.
+    transactions_agents: Number of transactions of old dwellings in housing companies through real-estate agents in the month (DOUBLE; ashivm_kauppamaara_kvkl). Whole country 2026M10 total = 3,607.
+    transactions_tax_data: Number of transactions of old dwellings in housing companies from asset-transfer-tax data in the month (DOUBLE; ashivm_kauppamaara_vvero). Whole country 2026M10 total = 4,528; larger than transactions_agents because it also covers sales without an agent.
+    time_to_sale_days: Average time to sale of old dwellings in housing companies, days (DOUBLE; ashivm_myyntiaika). Whole country 2026M10 total = 117.
+  ask_for:
+  - region code (SSS whole country, pks Greater Helsinki, 091 Helsinki, SA1-SA4 major regions, ...)
+  - month or month range (YYYYMmm, from 2025M01)
+  - building type (0 total, 1 terraced houses, 3 blocks of flats)
+  - nominal or real index, level or percent change, EUR/m2, transactions (agents or tax data) or time to sale
+  warnings:
+  - The two newest months are preliminary and are revised at each monthly release (marked with * in the StatFin table title); table 15ir publishes the revisions. Use a month at least three releases old when results must be reproducible.
+  - 'price_index_yoy_pct and real_price_index_yoy_pct are NULL for 2025M01-2025M12 (576 of 1,056 rows on 2026-12-22): the 2025=100 series has no earlier year to compare with. The chained quarterly indices back to 1988Q1 (table 15it, 1970=100 ... 2020=100 bases) and the monthly 2015=100 series need a direct open_data_pxweb_v1_post call.'
+  - transactions_agents (real-estate-agent data, available first) and transactions_tax_data (asset-transfer-tax returns, complete) are two different counts of the same market; do not add them. The index itself is computed from both sources with quality adjustment, which is why price_eur_m2 here can differ from the yearly 13mx means.
+  - Region codes mix the whole country (SSS), overlapping aggregates (pks, msu, kas, muu, keh, SA1-SA4) and six cities (091, 049, 092, 853, 837, 564); never sum across region_code. Both region_code and building_type have elimination enabled in PxWeb, so a direct POST that omits them returns only the whole-country total; the facade requests every region and type.
+  - The facade keeps all ten measures and renames the PxWeb codes (timeperiod_m, alue_43_20260625, talotyyppi_5_20111209, ashivm_indeksi_2025, ashivm_indeksi_kkmuutos_2025, ashivm_indeksi_vmuutos_2025, ashivm_realindeksi_2025, ashivm_realindeksi_kkmuutos_2025, ashivm_realindeksi_vmuutos_2025, ashivm_keskineliohinta, ashivm_kauppamaara_kvkl, ashivm_kauppamaara_vvero, ashivm_myyntiaika) to English names; a direct call returns the Finnish codes.
+  - 'Each facade read is one POST of 1,056 rows x 10 measures (10,560 cells, about 2 s); the StatFin API caps a POST at 120,000 cells and 30 calls per 60 s. Short table URL: https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/ashi/15iq.px.'
+  - 'Needs open_data_pxweb_v1_post() (ODD builds from main after #1045); the facade only binds on builds that ship the PxWeb v1 POST wrapper.'
+  - 'Smoke sample on 2026-12-22 (DuckDB 2.0.0 + httpfs): 1,056 rows, 22 months 2025M01-2026M10, 16 regions, 3 building types, 0 NULL in price_index, price_eur_m2, transactions and time_to_sale_days; whole country total 2026M10 index 96.9 (y/y -1.9 percent), real index 94.0 (y/y -4.9), 2,491 EUR/m2, 3,607 agent / 4,528 tax-data transactions, 117 days; Greater Helsinki 96.7, 4,167 EUR/m2, 108 days; Helsinki 2025M12 total 98.0, 4,919 EUR/m2.'
+  validations:
+  - id: odd.statfin.latest.price_index_monthly
+    description: Compare December 2025 index levels, changes, EUR/m2, transactions and time to sale for the whole country, Greater Helsinki and Helsinki across all three building types through the direct PxWeb v1 POST wrapper and the ODD facade. Both sides read the same live table, so monthly revisions cannot split the pair.
+    release: latest
+    source_release: 2026M10
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT timeperiod_m AS month, alue_43_20260625 AS region_code, talotyyppi_5_20111209 AS building_type,
+             ashivm_indeksi_2025 AS price_index, ashivm_indeksi_vmuutos_2025 AS price_index_yoy_pct,
+             ashivm_realindeksi_2025 AS real_price_index, ashivm_keskineliohinta AS price_eur_m2,
+             ashivm_kauppamaara_kvkl AS transactions_agents, ashivm_kauppamaara_vvero AS transactions_tax_data,
+             ashivm_myyntiaika AS time_to_sale_days
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/ashi/15iq.px',
+        '{"query":[{"code":"timeperiod_m","selection":{"filter":"item","values":["2025M12"]}},{"code":"alue_43_20260625","selection":{"filter":"item","values":["SSS","pks","091"]}},{"code":"talotyyppi_5_20111209","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["ashivm_indeksi_2025","ashivm_indeksi_vmuutos_2025","ashivm_realindeksi_2025","ashivm_keskineliohinta","ashivm_kauppamaara_kvkl","ashivm_kauppamaara_vvero","ashivm_myyntiaika"]}}]}'
+      )
+      ORDER BY month, region_code, building_type
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month, region_code, building_type,
+             price_index, price_index_yoy_pct,
+             real_price_index, price_eur_m2,
+             transactions_agents, transactions_tax_data,
+             time_to_sale_days
+      FROM odd.statfin.latest.price_index_monthly
+      WHERE month = '2025M12' AND region_code IN ('SSS', 'pks', '091')
+      ORDER BY month, region_code, building_type
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - month
+    - region_code
+    - building_type
+    limit: 20
+- id: price_per_sqm_by_postal_code_yearly
+  ref: odd.statfin.latest.price_per_sqm_by_postal_code_yearly
+  rows_estimate: 41376
+  rows_as_of: '2026-12-22'
+  rows_basis: sample
+  description: StatFin table 13mu "Prices per square meter of old dwellings in housing companies and numbers of transactions by postal code area, yearly", fetched for every postal-code area and dwelling type for the six newest years (PxWeb filter top(6), 2020-2025 on 2026-12-22). One row is one year x one Finnish postal-code area (1,724 five-digit codes, 2022 postal-code division) x one dwelling type (blocks of flats one-room / two-room / three-room-plus, terraced houses total) with the arithmetic-mean transaction price of old dwellings in housing companies in EUR per m2 and the number of sales from asset-transfer-tax data (2020- series). 6 years x 1,724 x 4 = 41,376 rows, about 3 s. The full table (2009-2025, 117,232 cells x 2 measures) exceeds the StatFin 120,000-cell POST limit and is read by direct POSTs with an explicit year or postal-code list.
+  columns_hint:
+    year: Calendar year as VARCHAR, the six newest in the table ('2020' ... '2025' on 2026-12-22; PxWeb variable timeperiod_y). The full table starts in 2009.
+    postal_code: Finnish five-digit postal-code area as VARCHAR with leading zeros (PxWeb variable postinumeroalue_4_20220101, 1,724 areas, 2022 division); 00100 Helsinki centre, 02100 Tapiola (Espoo), 20100 Turku centre, 33100 Tampere centre, 90100 Oulu centre. Area names are only in the PxWeb metadata valueTexts.
+    dwelling_type: 'Dwelling type code as VARCHAR (PxWeb variable talotyyppi_6_20131021): 1 = Blocks of flats, one-room flat; 2 = Blocks of flats, two-room flat; 3 = Blocks of flats, three-room flat or larger; 5 = Terraced houses total.'
+    price_eur_m2: Arithmetic mean transaction price of old dwellings in housing companies, EUR per square metre (DOUBLE; PxWeb measure keskihinta_aritm_nw). NULL where suppressed - 29,826 of 41,376 rows (72 percent), 5,037 of 6,896 in 2025.
+    sales_from_2020: Number of sales from asset-transfer-tax data, series starting from 2020 (DOUBLE; PxWeb measure lkm_julk20). NULL where suppressed (19,835 of 41,376 rows); a row can carry a sales count while its price is suppressed.
+  ask_for:
+  - postal code (five digits with leading zero) or a prefix such as 00 for Helsinki
+  - year within the six newest (2020-2025 on 2026-12-22); older years need a direct POST
+  - dwelling type (1 one-room, 2 two-room, 3 three-room-plus flats, 5 terraced houses)
+  warnings:
+  - Postal-code level is heavily suppressed outside the cities - 72 percent of price cells are NULL (confidentiality, too few sales); filter price_eur_m2 IS NOT NULL and prefer rows with a sales count of at least 10 before ranking areas.
+  - 'The facade requests years with the PxWeb filter top(6), so it holds only the six newest years and shifts forward at each annual release (2020-2025 on 2026-12-22); 2009-2019 and the pre-2020 sales series (lkm_julk19, not in this table) need a direct open_data_pxweb_v1_post call with an explicit timeperiod_y item list. The full cube is 17 x 1,724 x 4 x 2 = 234,464 cells, above the 120,000-cell StatFin POST limit (HTTP 403 Forbidden).'
+  - Statistics Finland's own note - the EUR/m2 figures are arithmetic means and "should not be used to calculate price change"; use price_index_monthly for change over time. Different dwelling types are not comparable per m2 (one-room flats cost more per m2 than larger flats in the same area).
+  - postal_code follows the 2022 postal-code division (postinumeroalue_4_20220101); dwelling_type codes differ from the municipality table's building_type codes. No dimension has elimination enabled here, so a direct POST must list every variable.
+  - The facade keeps both measures and renames the PxWeb codes (timeperiod_y, postinumeroalue_4_20220101, talotyyppi_6_20131021, keskihinta_aritm_nw, lkm_julk20) to English names; a direct call returns the Finnish codes.
+  - 'Each facade read is one POST of 41,376 rows x 2 measures (82,752 cells, about 3 s); the StatFin API caps a POST at 120,000 cells and 30 calls per 60 s. Short table URL: https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/ashi/13mu.px.'
+  - 'Needs open_data_pxweb_v1_post() (ODD builds from main after #1045); the facade only binds on builds that ship the PxWeb v1 POST wrapper.'
+  - 'Smoke sample on 2026-12-22 (DuckDB 2.0.0 + httpfs): 41,376 rows, years 2020-2025, 1,724 postal codes, 4 dwelling types; 2025 Helsinki 00100 one-room flats 7,371 EUR/m2 (136 sales), two-room 7,254 (152), three-room-plus 7,353 (132), terraced houses suppressed; Tampere 33100 one-room 4,256 (97); Turku 20100 one-room 3,999 (179).'
+  validations:
+  - id: odd.statfin.latest.price_per_sqm_by_postal_code_yearly
+    description: Compare 2025 prices per square metre and sales counts for the Helsinki, Turku and Tampere centre postal codes across all four dwelling types through the direct PxWeb v1 POST wrapper and the ODD facade. 2025 stays inside the facade's six-year window until the 2031 release.
+    release: latest
+    source_release: '2025'
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT timeperiod_y AS year, postinumeroalue_4_20220101 AS postal_code, talotyyppi_6_20131021 AS dwelling_type,
+             keskihinta_aritm_nw AS price_eur_m2, lkm_julk20 AS sales_from_2020
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/ashi/13mu.px',
+        '{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2025"]}},{"code":"postinumeroalue_4_20220101","selection":{"filter":"item","values":["00100","20100","33100"]}},{"code":"talotyyppi_6_20131021","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["keskihinta_aritm_nw","lkm_julk20"]}}]}'
+      )
+      ORDER BY year, postal_code, dwelling_type
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, postal_code, dwelling_type,
+             price_eur_m2, sales_from_2020
+      FROM odd.statfin.latest.price_per_sqm_by_postal_code_yearly
+      WHERE year = '2025' AND postal_code IN ('00100', '20100', '33100')
+      ORDER BY year, postal_code, dwelling_type
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - year
+    - postal_code
+    - dwelling_type
+    limit: 20
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/ashi/
+discovery:
+  namespace: odd.statfin.latest
+  # Each table is one PxWeb API v1 POST through open_data_pxweb_v1_post(). The
+  # wrapper returns the PxWeb variable and measure codes as column names, so the
+  # facade uses the source-controlled `sql` reader to rename them to English.
+  # 13mx and 15iq fetch the whole cube; 13mu is bounded to the six newest years
+  # (top(6)) because the full table exceeds the 120,000-cell StatFin POST limit.
+  # Short table URLs only (…/ashi/13mx.px); the long statfin_ashi_pxt_* form is HTTP 400.
+  discover_sql: |
+    SELECT 'price_per_sqm_by_municipality_yearly' AS name,
+           'sql' AS reader,
+           'SELECT timeperiod_y AS year, kunta_1_20150101 AS municipality_code, talotyyppi_5_20111209 AS building_type, keskihinta_aritm_nw AS price_eur_m2, lkm_julk19 AS sales_until_2019, lkm_julk20 AS sales_from_2020, coalesce(lkm_julk19, lkm_julk20) AS sales FROM open_data_pxweb_v1_post(''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/ashi/13mx.px'', ''{"query":[{"code":"timeperiod_y","selection":{"filter":"all","values":["*"]}},{"code":"kunta_1_20150101","selection":{"filter":"all","values":["*"]}},{"code":"talotyyppi_5_20111209","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["keskihinta_aritm_nw","lkm_julk19","lkm_julk20"]}}]}'')' AS path
+    UNION ALL
+    SELECT 'price_index_monthly',
+           'sql',
+           'SELECT timeperiod_m AS month, alue_43_20260625 AS region_code, talotyyppi_5_20111209 AS building_type, ashivm_indeksi_2025 AS price_index, ashivm_indeksi_kkmuutos_2025 AS price_index_mom_pct, ashivm_indeksi_vmuutos_2025 AS price_index_yoy_pct, ashivm_realindeksi_2025 AS real_price_index, ashivm_realindeksi_kkmuutos_2025 AS real_price_index_mom_pct, ashivm_realindeksi_vmuutos_2025 AS real_price_index_yoy_pct, ashivm_keskineliohinta AS price_eur_m2, ashivm_kauppamaara_kvkl AS transactions_agents, ashivm_kauppamaara_vvero AS transactions_tax_data, ashivm_myyntiaika AS time_to_sale_days FROM open_data_pxweb_v1_post(''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/ashi/15iq.px'', ''{"query":[{"code":"timeperiod_m","selection":{"filter":"all","values":["*"]}},{"code":"alue_43_20260625","selection":{"filter":"all","values":["*"]}},{"code":"talotyyppi_5_20111209","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["ashivm_indeksi_2025","ashivm_indeksi_kkmuutos_2025","ashivm_indeksi_vmuutos_2025","ashivm_realindeksi_2025","ashivm_realindeksi_kkmuutos_2025","ashivm_realindeksi_vmuutos_2025","ashivm_keskineliohinta","ashivm_kauppamaara_kvkl","ashivm_kauppamaara_vvero","ashivm_myyntiaika"]}}]}'')'
+    UNION ALL
+    SELECT 'price_per_sqm_by_postal_code_yearly',
+           'sql',
+           'SELECT timeperiod_y AS year, postinumeroalue_4_20220101 AS postal_code, talotyyppi_6_20131021 AS dwelling_type, keskihinta_aritm_nw AS price_eur_m2, lkm_julk20 AS sales_from_2020 FROM open_data_pxweb_v1_post(''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/ashi/13mu.px'', ''{"query":[{"code":"timeperiod_y","selection":{"filter":"top","values":["6"]}},{"code":"postinumeroalue_4_20220101","selection":{"filter":"all","values":["*"]}},{"code":"talotyyppi_6_20131021","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["keskihinta_aritm_nw","lkm_julk20"]}}]}'')';
