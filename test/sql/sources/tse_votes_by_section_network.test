@@ -1,0 +1,73 @@
+# name: test/sql/sources/tse_votes_by_section_network.test
+# description: tse.votes_by_section source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# TSE per-state section-level results: the 5.6 MB Acre 2024 ZIP on cdn.tse.jus.br,
+# Latin-1 semicolon CSV read through community zipfs with all 26 column types pinned.
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.tse.latest.%';
+----
+odd.tse.latest.votes_by_section:read_csv:x2024_AC
+
+statement ok
+CREATE TEMP TABLE tse_secao_ac_2024 AS SELECT * FROM odd.tse.latest.votes_by_section;
+
+# 156,259 rows over 2,118 sections in 22 municipalities and 674 polling places, round 1 only.
+query IIIII
+SELECT count(*), count(DISTINCT (CD_MUNICIPIO, NR_ZONA, NR_SECAO)), count(DISTINCT CD_MUNICIPIO),
+       count(DISTINCT (CD_MUNICIPIO, NR_ZONA, NR_LOCAL_VOTACAO)), count(DISTINCT NR_TURNO)
+FROM tse_secao_ac_2024;
+----
+156259	2118	22	674	1
+
+# The validation pair: round-1 mayoral tally of Rio Branco zone 9, section 11.
+query IIIITIIT
+SELECT NR_TURNO, CD_MUNICIPIO, NR_ZONA, NR_SECAO, DS_CARGO, NR_VOTAVEL, QT_VOTOS, NM_LOCAL_VOTACAO
+FROM tse_secao_ac_2024
+WHERE CD_MUNICIPIO = 1392 AND NR_ZONA = 9 AND NR_SECAO = 11 AND DS_CARGO = 'Prefeito'
+ORDER BY NR_TURNO, NR_VOTAVEL
+LIMIT 10;
+----
+1	1392	9	11	Prefeito	15	63	ESCOLA INFANTIL MONTEIRO LOBATO
+1	1392	9	11	Prefeito	22	89	ESCOLA INFANTIL MONTEIRO LOBATO
+1	1392	9	11	Prefeito	30	9	ESCOLA INFANTIL MONTEIRO LOBATO
+1	1392	9	11	Prefeito	40	12	ESCOLA INFANTIL MONTEIRO LOBATO
+1	1392	9	11	Prefeito	95	3	ESCOLA INFANTIL MONTEIRO LOBATO
+1	1392	9	11	Prefeito	96	4	ESCOLA INFANTIL MONTEIRO LOBATO
+
+# Rio Branco mayoral totals summed over sections match the TSE canary (Bocalom 108,605).
+query ITI
+SELECT NR_VOTAVEL, NM_VOTAVEL, sum(QT_VOTOS) AS votos
+FROM tse_secao_ac_2024
+WHERE CD_MUNICIPIO = 1392 AND DS_CARGO = 'Prefeito' AND NR_TURNO = 1
+GROUP BY ALL
+ORDER BY NR_VOTAVEL;
+----
+15	MARCUS ALEXANDRE MEDICI AGUIAR VIANA DA SILVA	68884
+22	SEBASTIAO BOCALOM RODRIGUES	108605
+30	EMERSON OLIVEIRA JARUDE THOMAZ	14186
+40	JANILSON LOPES LEITE	6420
+95	VOTO BRANCO	2782
+96	VOTO NULO	4787
+
+# Pinning another release switches the state file: Acre 2022 is a general election
+# (Governador, Senador, deputies): 277,665 rows, round 1 only in Acre.
+statement ok
+SET VARIABLE tse_votes_by_section_release = 'x2022_AC';
+
+query IT
+SELECT count(*), string_agg(DISTINCT DS_CARGO, '|' ORDER BY DS_CARGO)
+FROM odd.tse.latest.votes_by_section;
+----
+277665	Deputado Estadual|Deputado Federal|Governador|Senador
+
+statement ok
+RESET VARIABLE tse_votes_by_section_release;
