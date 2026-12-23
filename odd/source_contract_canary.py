@@ -13,12 +13,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from queue import Empty
 from typing import Any, MutableMapping
+from urllib.parse import unquote, urlsplit
 
 from odd.registry_model import Source, load_sources, _mapping_list
 from odd.schema_manifest import SchemaColumn, canonical_type, split_sql_statements
 
 DUCKDB_HELPERS_PATH = Path(__file__).resolve().parents[1] / "sql" / "open_data_duck.sql"
 DEFAULT_INSTALL_REPOSITORY = "https://nikmarch.github.io/open-data-duck/extensions"
+# Optional `http://[user:pass@]host:port` proxy. Only tables an upstream refuses (HTTP 401/403,
+# typically a CDN blocking GitHub runner IPs) are retried through it; unset keeps today's behavior.
+HTTP_PROXY_ENV_VAR = "CANARY_HTTP_PROXY"
 CONTRACT_LABEL = "source-contract-broken"
 UNREACHABLE_LABEL = "upstream-unreachable"
 # Keeps repo-kanban workers off an unreachable-upstream issue until it escalates.
@@ -55,6 +59,49 @@ class ContractIssue:
 
 
 @dataclass(frozen=True)
+class HttpProxy:
+    """DuckDB httpfs proxy settings parsed from a `http://[user:pass@]host[:port]` URL."""
+
+    host: str
+    username: str | None = None
+    password: str | None = None
+
+    @classmethod
+    def from_url(cls, url: str | None) -> HttpProxy | None:
+        if url is None or not url.strip():
+            return None
+        url = url.strip()
+        parsed = urlsplit(url if "://" in url else f"http://{url}")
+        if parsed.scheme != "http":
+            raise ValueError(f"{HTTP_PROXY_ENV_VAR} scheme {parsed.scheme!r} is not supported; DuckDB speaks plain HTTP to a proxy")
+        if not parsed.hostname:
+            raise ValueError(f"{HTTP_PROXY_ENV_VAR} must include a proxy host")
+        host = parsed.hostname if parsed.port is None else f"{parsed.hostname}:{parsed.port}"
+        return cls(
+            host=host,
+            username=unquote(parsed.username) if parsed.username else None,
+            password=unquote(parsed.password) if parsed.password else None,
+        )
+
+    def setup_statements(self) -> list[str]:
+        statements = [f"SET http_proxy = {_sql_literal(self.host)}"]
+        if self.username is not None:
+            statements.append(f"SET http_proxy_username = {_sql_literal(self.username)}")
+        if self.password is not None:
+            statements.append(f"SET http_proxy_password = {_sql_literal(self.password)}")
+        return statements
+
+
+def http_proxy_from_env(environ: MutableMapping[str, str] | None = None) -> HttpProxy | None:
+    env = os.environ if environ is None else environ
+    return HttpProxy.from_url(env.get(HTTP_PROXY_ENV_VAR))
+
+
+def _sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+@dataclass(frozen=True)
 class TableContractResult:
     source_id: str
     table_id: str
@@ -65,6 +112,7 @@ class TableContractResult:
     issues: list[ContractIssue]
     error: str | None = None
     validation_id: str | None = None
+    via_proxy: bool = False
 
     @property
     def breaking(self) -> bool:
@@ -84,6 +132,8 @@ class TableContractResult:
             data["error"] = self.error
         if self.validation_id:
             data["validation_id"] = self.validation_id
+        if self.via_proxy:
+            data["via_proxy"] = True
         return data
 
 
@@ -94,6 +144,7 @@ def build_report(
     install_repository: str | None = DEFAULT_INSTALL_REPOSITORY,
     table_timeout_seconds: int = 120,
     jobs: int = 1,
+    http_proxy: HttpProxy | None = None,
 ) -> dict[str, Any]:
     sources = _selected_sources(load_sources(registry_path), source_ids or [])
     work = [
@@ -109,7 +160,11 @@ def build_report(
         results = list(
             pool.map(
                 lambda item: check_table(
-                    item[0], item[1], install_repository=install_repository, table_timeout_seconds=table_timeout_seconds
+                    item[0],
+                    item[1],
+                    install_repository=install_repository,
+                    table_timeout_seconds=table_timeout_seconds,
+                    http_proxy=http_proxy,
                 ),
                 work,
             )
@@ -122,6 +177,8 @@ def build_report(
         "skipped": sum(1 for result in results if result.status == "skipped"),
         "unreachable": sum(1 for result in results if result.status == "unreachable"),
     }
+    if http_proxy is not None:
+        summary["via_proxy"] = sum(1 for result in results if result.via_proxy)
     return {
         "generated_at": _utc_now(),
         "summary": summary,
@@ -142,9 +199,16 @@ def check_source(
     *,
     install_repository: str | None = DEFAULT_INSTALL_REPOSITORY,
     table_timeout_seconds: int = 120,
+    http_proxy: HttpProxy | None = None,
 ) -> list[TableContractResult]:
     return [
-        check_table(source, table, install_repository=install_repository, table_timeout_seconds=table_timeout_seconds)
+        check_table(
+            source,
+            table,
+            install_repository=install_repository,
+            table_timeout_seconds=table_timeout_seconds,
+            http_proxy=http_proxy,
+        )
         for table in source.tables
         if table.get("ref") and _table_contract_sql(table)
     ]
@@ -157,6 +221,7 @@ def check_table(
     install_repository: str | None = DEFAULT_INSTALL_REPOSITORY,
     table_timeout_seconds: int = 120,
     schema_inspection_attempts: int = 2,
+    http_proxy: HttpProxy | None = None,
 ) -> TableContractResult:
     table_ref = str(table.get("ref", ""))
     table_id = str(table.get("id", table_ref.rsplit(".", 1)[-1]))
@@ -170,13 +235,32 @@ def check_table(
         setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
     setup_sql.extend(_setup_statements_from_sql(validation_sql, table_ref=table_ref))
 
+    via_proxy = False
     try:
-        current_columns = inspect_table_schema_with_retries(
-            sql,
-            setup_sql=setup_sql,
-            timeout_seconds=table_timeout_seconds,
-            attempts=schema_inspection_attempts,
-        )
+        try:
+            current_columns = inspect_table_schema_with_retries(
+                sql,
+                setup_sql=setup_sql,
+                timeout_seconds=table_timeout_seconds,
+                attempts=schema_inspection_attempts,
+            )
+        except Exception as direct_exc:  # noqa: BLE001 - decides between proxy retry and report
+            if http_proxy is None or not is_access_refused_error(direct_exc):
+                raise
+            # The upstream answered but refused this client, usually a CDN blocking the runner's
+            # IP range. One more try through the proxy; if that fails too, report the direct error
+            # so the result is never worse than without a proxy. The extension install stays
+            # direct: GitHub Pages does not block runners and the download would eat proxy quota.
+            try:
+                current_columns = inspect_table_schema_with_retries(
+                    sql,
+                    setup_sql=_with_proxy_setup(setup_sql, http_proxy),
+                    timeout_seconds=table_timeout_seconds,
+                    attempts=1,
+                )
+            except Exception:  # noqa: BLE001 - the direct failure is the one worth reporting
+                raise direct_exc from None
+            via_proxy = True
     except Exception as exc:  # noqa: BLE001 - captured in machine-readable report
         if is_upstream_access_error(exc):
             return TableContractResult(
@@ -213,7 +297,16 @@ def check_table(
         expected_columns=expected_columns,
         current_columns=current_columns,
         issues=issues,
+        via_proxy=via_proxy,
     )
+
+
+def _with_proxy_setup(setup_sql: list[str], http_proxy: HttpProxy) -> list[str]:
+    """Apply the proxy settings after the extension install but before any upstream access."""
+    install, rest = [], []
+    for statement in setup_sql:
+        (install if _normalize_sql_statement(statement).startswith("force install ") else rest).append(statement)
+    return [*install, *http_proxy.setup_statements(), *rest]
 
 
 TRANSIENT_UPSTREAM_ATTEMPTS = 4
@@ -255,6 +348,16 @@ def is_transient_upstream_error(error: Exception | str) -> bool:
 _ACCESS_DENIED_HTTP_STATUSES = ("401", "403")
 
 
+def is_access_refused_error(error: Exception | str) -> bool:
+    """Return True when the upstream answered with HTTP 401/403, i.e. it refused this client.
+
+    This is the only failure the optional HTTP proxy fallback retries: a different egress IP can
+    fix a CDN block, but not a timeout, a 5xx, or a missing file.
+    """
+    message = str(error).lower()
+    return any(f"http {status}" in message for status in _ACCESS_DENIED_HTTP_STATUSES)
+
+
 def is_upstream_access_error(error: Exception | str) -> bool:
     """Return True when a failure says the upstream could not be reached, not that its schema changed.
 
@@ -262,12 +365,7 @@ def is_upstream_access_error(error: Exception | str) -> bool:
     refusals. Such failures are reported as `unreachable` and only escalate to a contract issue
     after `UNREACHABLE_ESCALATION_DAYS` consecutive daily runs.
     """
-    if is_transient_upstream_error(error):
-        return True
-    message = str(error).lower()
-    return any(
-        f"http {status}" in message or f"returned http {status}" in message for status in _ACCESS_DENIED_HTTP_STATUSES
-    )
+    return is_transient_upstream_error(error) or is_access_refused_error(error)
 
 
 def inspect_table_schema_with_retries(
