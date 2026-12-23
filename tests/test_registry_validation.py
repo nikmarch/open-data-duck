@@ -533,8 +533,8 @@ def test_validate_registry_rejects_odd_facade_inside_direct_sql(tmp_path: Path) 
 def test_validate_registry_accepts_quoted_release_ids(tmp_path: Path) -> None:
     registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))
     validation = registry["sources"][0]["tables"][0]["validations"][0]
-    validation["id"] = 'odd.example."2026-10-21.0".rows'
-    validation["release"] = "2026-10-21.0"
+    validation["id"] = 'odd.example."2026-12-16.0".rows'
+    validation["release"] = "2026-12-16.0"
     registry_path, schema_path = write_registry(tmp_path, registry)
 
     errors = validate_registry(registry_path, schema_path)
@@ -597,7 +597,7 @@ def test_validate_registry_accepts_explicitly_floating_dynamic_latest_validation
 def test_validate_registry_rejects_quoted_release_metadata(tmp_path: Path) -> None:
     registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))
     validation = registry["sources"][0]["tables"][0]["validations"][0]
-    validation["release"] = '"2026-10-21.0"'
+    validation["release"] = '"2026-12-16.0"'
     registry_path, schema_path = write_registry(tmp_path, registry)
 
     errors = validate_registry(registry_path, schema_path)
@@ -1149,7 +1149,7 @@ def test_seed_validation_pairs_use_odd_ids_and_direct_sql_contract() -> None:
     ]
 
     assert "odd.overturemaps.latest.place" in {validation["id"] for validation in validations}
-    assert 'odd.overturemaps."2026-10-21.0".place' in {validation["id"] for validation in validations}
+    assert 'odd.overturemaps."2026-12-16.0".place' in {validation["id"] for validation in validations}
     assert "odd.noaa.latest.storm_events_details" in {validation["id"] for validation in validations}
     assert "odd.noaa_nclimgrid.latest.epinoaa_daily_county" in {validation["id"] for validation in validations}
     table_refs = {
@@ -1181,7 +1181,7 @@ def test_seed_validation_pairs_use_odd_ids_and_direct_sql_contract() -> None:
 def test_dynamic_latest_validations_declare_concrete_or_floating_source_releases() -> None:
     registry = load_project_registry()
     examples = {
-        "date release": ("overture.maps.release", "odd.overturemaps.latest.building", "2026-10-21.0"),
+        "date release": ("overture.maps.release", "odd.overturemaps.latest.building", "2026-12-16.0"),
         "year/month release": (
             "wikimedia.pageviews",
             "odd.wikimedia.latest.pageviews_hourly",

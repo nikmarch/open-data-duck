@@ -33,7 +33,7 @@ def test_overture_latest_place_stac_rewrite_uses_single_escaped_regex() -> None:
 def test_overture_latest_address_bbox_has_rows_in_pinned_and_latest_releases() -> None:
     # Samarkand (66.98E, 39.65N) has no Overture address rows, so the shared place/
     # building/segment bbox proved nothing for addresses. Downtown Fairbanks returns
-    # the same first ten ids in 2026-10-21.0 and 2026-11-18.0.
+    # the same first ten ids in 2026-12-16.0 and 2026-11-18.0.
     validation = _overture_validations()["odd.overturemaps.latest.address"]
     for sql in (validation["direct_sql"], validation["odd_sql"]):
         assert "bbox.xmin <= -147.716" in sql

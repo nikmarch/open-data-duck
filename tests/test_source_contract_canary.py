@@ -649,3 +649,56 @@ def test_sync_closes_unreachable_issue_when_upstream_recovers(monkeypatch: Any) 
     actions = canary.sync_github_issues({"generated_at": "x", "results": [ok]})
 
     assert actions == ["close #701: Source upstream unreachable: local.contract / rows"]
+
+
+def test_build_report_checks_tables_in_parallel_and_keeps_registry_order(tmp_path: Any, monkeypatch: Any) -> None:
+    import threading
+    import time
+
+    active = {"now": 0, "peak": 0}
+    lock = threading.Lock()
+
+    def slow_inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        with lock:
+            active["now"] += 1
+            active["peak"] = max(active["peak"], active["now"])
+        time.sleep(0.2)
+        with lock:
+            active["now"] -= 1
+        return [SchemaColumn("id", "INTEGER", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", slow_inspect)
+    registry = tmp_path / "sources.yml"
+    sources = "\n".join(
+        f"""
+  - id: local.s{index}
+    name: Local {index}
+    status: candidate
+    source_type: other
+    authority: Local
+    license_url: https://example.com/license
+    attribution: Local fixture.
+    discovery:
+      namespace: odd.local{index}.latest
+      discover_sql: SELECT 1
+    tables:
+      - id: rows
+        ref: rows{index}
+        description: Rows.
+        columns_hint:
+          id: Identifier.
+        validations:
+          - id: odd.local{index}.latest.rows
+            odd_sql: SELECT count(*) FROM rows{index};"""
+        for index in range(4)
+    )
+    registry.write_text("sources:" + sources + "\n", encoding="utf-8")
+
+    started = time.monotonic()
+    report = build_report(registry, install_repository=None, jobs=4)
+    elapsed = time.monotonic() - started
+
+    assert active["peak"] >= 2, "tables were not inspected concurrently"
+    assert elapsed < 0.6
+    assert report["summary"]["checked"] == 4
+    assert [result["source_id"] for result in report["results"]] == [f"local.s{i}" for i in range(4)]

@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -92,14 +93,27 @@ def build_report(
     source_ids: list[str] | None = None,
     install_repository: str | None = DEFAULT_INSTALL_REPOSITORY,
     table_timeout_seconds: int = 120,
+    jobs: int = 1,
 ) -> dict[str, Any]:
     sources = _selected_sources(load_sources(registry_path), source_ids or [])
-    results = [
-        result
+    work = [
+        (source, table)
         for source in sources
         if should_check_source(source)
-        for result in check_source(source, install_repository=install_repository, table_timeout_seconds=table_timeout_seconds)
+        for table in source.tables
+        if table.get("ref") and _table_contract_sql(table)
     ]
+    # Each check runs the inspection in its own subprocess, so a thread pool only
+    # overlaps the upstream round trips. pool.map keeps registry order.
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        results = list(
+            pool.map(
+                lambda item: check_table(
+                    item[0], item[1], install_repository=install_repository, table_timeout_seconds=table_timeout_seconds
+                ),
+                work,
+            )
+        )
     summary = {
         "checked": len(results),
         "breaking": sum(1 for result in results if result.breaking),

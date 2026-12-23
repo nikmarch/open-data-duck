@@ -72,7 +72,7 @@ WHERE bbox.xmin <= -149
 LIMIT 10;
 ```
 
-`odd.index` is the SQL-searchable catalog view. Each source that exposes data tables carries a `namespace` such as `odd.overturemaps.latest`. The native extension exposes the catalog through `ATTACH ... (TYPE open_data_duck)` and resolves `namespace.<table>` references with replacement scans into DuckDB readers. Query `odd.tables` first and copy either the `table_reference` alias or the `resolved_table_reference` exact-release path; quoted release segments such as `"2026-10-21.0"` are normal DuckDB identifiers. Overture facade table names are singular, for example `place`, `building`, `address`, and `segment`. Keep bbox filters tight; Overture tables are large.
+`odd.index` is the SQL-searchable catalog view. Each source that exposes data tables carries a `namespace` such as `odd.overturemaps.latest`. The native extension exposes the catalog through `ATTACH ... (TYPE open_data_duck)` and resolves `namespace.<table>` references with replacement scans into DuckDB readers. Query `odd.tables` first and copy either the `table_reference` alias or the `resolved_table_reference` exact-release path; quoted release segments such as `"2026-12-16.0"` are normal DuckDB identifiers. Overture facade table names are singular, for example `place`, `building`, `address`, and `segment`. Keep bbox filters tight; Overture tables are large.
 
 ### How `latest` tables are discovered
 
@@ -86,8 +86,8 @@ Some public hosts reject DuckDB's default HTTP `User-Agent` but accept any agent
 On the first touch of `odd.tables` or of any `namespace.<table>` in a process, the extension runs both snippets on its own connection and caches the rows for that `source@release`. A source whose discovered paths expire (the FBI Crime Data Explorer hands out 15-minute pre-signed S3 URLs from a signer endpoint) sets `discovery.cache_ttl_seconds` below that lifetime so a long session re-runs discovery instead of reading a dead URL; a source whose signer rejects DuckDB's HTTP `HEAD` probe sets `discovery.force_download: true`, which the extension applies only on its own discovery connection (`force_download` is a session-local setting, so the caller's session is never changed). `odd.tables` discovers sources during scan rather than bind, so `LIMIT` and early catalog browsing do not force every source to resolve up front. Required API-key sources without a usable key still appear in `odd.tables` from registry metadata with `auth_required = true` and `auth_status = 'missing_key'`; inspect `odd.auth` / `open_data_auth()` for the detailed setup metadata. Directly querying a key-gated facade still fails fast with the source-specific `SET <setting> = '<secret>'` / environment-variable guidance before discovery touches the API. Pin a release with the source's `release.pinned.duckdb_setting` variable; the pin always wins over the lookup and gets its own cache entry:
 
 ```sql
-SET VARIABLE overture_release = '2026-10-21.0';
-SELECT open_data_release('overture.maps.release');  -- 2026-10-21.0
+SET VARIABLE overture_release = '2026-12-16.0';
+SELECT open_data_release('overture.maps.release');  -- 2026-12-16.0
 RESET VARIABLE overture_release;
 SELECT open_data_release('overture.maps.release');  -- resolved from the STAC catalog, then cached
 SELECT table_reference, resolved_table_reference, source_release, path FROM odd.tables WHERE source_id = 'overture.maps.release';
@@ -190,7 +190,7 @@ tables:
 For exact releases, keep the upstream release readable and quote only the identifier segment that DuckDB cannot parse unquoted:
 
 ```sql
-SELECT * FROM odd.overturemaps."2026-10-21.0".place;
+SELECT * FROM odd.overturemaps."2026-12-16.0".place;
 ```
 
 The same validation should select the same columns, filters, ordering, and limit in direct SQL and ODD SQL so the result sets can be compared.
