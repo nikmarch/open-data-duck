@@ -380,9 +380,16 @@ static constexpr const char *SOURCE_EXTENSION_INSTALL_ERROR = "open_data_duck: c
 static constexpr const char *SOURCE_EXTENSION_LOAD_ERROR = "open_data_duck: could not load DuckDB extension";
 
 static void EnsureSourceExtensions(Connection &connection, const OpenDataSource &source) {
+	auto &db = DatabaseInstance::GetDatabase(*connection.context);
 	for (auto &extension : source.extensions) {
 		auto extension_name = ValidateExtensionIdentifier(source.id, "name", extension.name);
 		if (extension_name.empty()) {
+			continue;
+		}
+		// Already loaded: nothing to do. INSTALL touches the local file system
+		// even for an installed extension, which a sandboxed session
+		// (disabled_filesystems = 'LocalFileSystem') refuses.
+		if (db.ExtensionIsLoaded(extension_name)) {
 			continue;
 		}
 		auto repository_name = ValidateExtensionIdentifier(source.id, "repository", extension.repository);
