@@ -85,8 +85,8 @@ struct OpenDataSource {
 	string attribution;
 	//! Topic categories from the registry's fixed vocabulary; the first is primary.
 	vector<string> categories;
-	//! tables[].description, searchable but not a column.
-	vector<string> table_descriptions;
+	//! Every string under tables[] (descriptions, column hints, warnings, ...), searchable but not a column.
+	vector<string> table_text;
 	vector<DuckDBExtensionRequirement> extensions;
 	//! discovery.namespace: odd.<provider>.<version> prefix of this source's data tables.
 	string tables_namespace;
@@ -167,6 +167,22 @@ static int64_t JsonNonNegativeInteger(const JSONValue &object, const string &key
 		                                                                            : static_cast<int64_t>(value);
 	}
 	return fallback;
+}
+
+//! Every key and scalar under a JSON value, in document order. Mirrors odd.registry_model._flatten_text.
+static void CollectJsonText(const JSONValue &value, vector<string> &out) {
+	if (value.IsObject()) {
+		value.IterateObject([&](const string &key, JSONValue child) {
+			out.push_back(key);
+			CollectJsonText(child, out);
+		});
+	} else if (value.IsArray()) {
+		value.IterateArray([&](JSONValue child) { CollectJsonText(child, out); });
+	} else if (value.IsString()) {
+		out.push_back(value.GetString());
+	} else if (value.IsNumber()) {
+		out.push_back(value.ToString());
+	}
 }
 
 static string Stripped(string value) {
@@ -620,8 +636,8 @@ static string BuildSearchText(const OpenDataSource &source) {
 	for (auto &category : source.categories) {
 		parts.push_back(category);
 	}
-	for (auto &description : source.table_descriptions) {
-		parts.push_back(description);
+	for (auto &text : source.table_text) {
+		parts.push_back(text);
 	}
 	for (auto &extension : source.extensions) {
 		parts.push_back(ExtensionDisplayString(extension));
@@ -680,13 +696,8 @@ static vector<OpenDataSource> ParseEmbeddedRegistry() {
 		source.attribution = JsonString(item, "attribution");
 		source.categories = JsonStringArray(item, "categories");
 		auto tables_value = item.GetMember("tables");
-		if (tables_value.IsValid() && tables_value.IsArray()) {
-			tables_value.IterateArray([&](JSONValue table_value) {
-				auto description = JsonString(table_value, "description");
-				if (!description.empty()) {
-					source.table_descriptions.push_back(description);
-				}
-			});
+		if (tables_value.IsValid()) {
+			CollectJsonText(tables_value, source.table_text);
 		}
 
 		auto requirements_value = item.GetMember("requirements");
