@@ -7,12 +7,12 @@ import os
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from queue import Empty
-from typing import Any, MutableMapping
+from typing import Any, Callable, MutableMapping
 from urllib.parse import unquote, urlsplit
 
 from odd.registry_model import Source, load_sources, _mapping_list
@@ -145,7 +145,9 @@ def build_report(
     table_timeout_seconds: int = 120,
     jobs: int = 1,
     http_proxy: HttpProxy | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
+    """Check every table; `progress` gets one line up front and one per table as it completes."""
     sources = _selected_sources(load_sources(registry_path), source_ids or [])
     work = [
         (source, table)
@@ -154,21 +156,30 @@ def build_report(
         for table in source.tables
         if table.get("ref") and _table_contract_sql(table)
     ]
-    # Each check runs the inspection in its own subprocess, so a thread pool only
-    # overlaps the upstream round trips. pool.map keeps registry order.
-    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        results = list(
-            pool.map(
-                lambda item: check_table(
-                    item[0],
-                    item[1],
-                    install_repository=install_repository,
-                    table_timeout_seconds=table_timeout_seconds,
-                    http_proxy=http_proxy,
-                ),
-                work,
-            )
+    jobs = max(1, jobs)
+    if progress:
+        progress(f"Checking {len(work)} tables from {len({source.id for source, _ in work})} sources with {jobs} jobs")
+
+    def check(item: tuple[Source, dict[str, Any]]) -> tuple[TableContractResult, float]:
+        started = time.monotonic()
+        result = check_table(
+            item[0],
+            item[1],
+            install_repository=install_repository,
+            table_timeout_seconds=table_timeout_seconds,
+            http_proxy=http_proxy,
         )
+        return result, time.monotonic() - started
+
+    # Each check runs the inspection in its own subprocess, so a thread pool only
+    # overlaps the upstream round trips. Futures are collected in registry order;
+    # progress lines go out in completion order so a long run shows it is alive.
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(check, item) for item in work]
+        for done, future in enumerate(as_completed(futures), start=1):
+            if progress:
+                progress(_progress_line(done, len(futures), *future.result()))
+        results = [future.result()[0] for future in futures]
     summary = {
         "checked": len(results),
         "breaking": sum(1 for result in results if result.breaking),
@@ -184,6 +195,15 @@ def build_report(
         "summary": summary,
         "results": [result.to_dict() for result in results],
     }
+
+
+def _progress_line(done: int, total: int, result: TableContractResult, seconds: float) -> str:
+    line = f"[{done}/{total}] {result.source_id}/{result.table_id} {result.status} {seconds:.0f}s"
+    if result.via_proxy:
+        line += " via proxy"
+    if result.error:
+        line += f": {result.error.splitlines()[0][:200]}"
+    return line
 
 
 def should_check_source(source: Source) -> bool:

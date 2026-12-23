@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     install_repository = args.install_repository or None
     http_proxy = http_proxy_from_env() if args.http_proxy is None else HttpProxy.from_url(args.http_proxy)
     if http_proxy is not None:
-        print(f"HTTP proxy fallback enabled for refused upstreams via {http_proxy.host}")
+        print(f"HTTP proxy fallback enabled for refused upstreams via {http_proxy.host}", flush=True)
     report = build_report(
         args.registry,
         source_ids=args.source_ids,
@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         table_timeout_seconds=args.table_timeout_seconds,
         jobs=args.jobs,
         http_proxy=http_proxy,
+        progress=lambda line: print(line, flush=True),
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

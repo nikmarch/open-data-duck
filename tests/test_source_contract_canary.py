@@ -702,3 +702,49 @@ def test_build_report_checks_tables_in_parallel_and_keeps_registry_order(tmp_pat
     assert elapsed < 0.6
     assert report["summary"]["checked"] == 4
     assert [result["source_id"] for result in report["results"]] == [f"local.s{i}" for i in range(4)]
+
+
+def test_build_report_reports_progress_per_table_as_it_completes(tmp_path: Any, monkeypatch: Any) -> None:
+    def inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        if "rows1" in sql:
+            raise RuntimeError("HTTP Error: HTTP GET error on 'https://example.com/a.zip' (HTTP 403 Forbidden)")
+        return [SchemaColumn("id", "INTEGER", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", inspect)
+    registry = tmp_path / "sources.yml"
+    sources = "\n".join(
+        f"""
+  - id: local.s{index}
+    name: Local {index}
+    status: candidate
+    source_type: other
+    authority: Local
+    license_url: https://example.com/license
+    attribution: Local fixture.
+    discovery:
+      namespace: odd.local{index}.latest
+      discover_sql: SELECT 1
+    tables:
+      - id: rows
+        ref: rows{index}
+        description: Rows.
+        columns_hint:
+          id: Identifier.
+        validations:
+          - id: odd.local{index}.latest.rows
+            odd_sql: SELECT count(*) FROM rows{index};"""
+        for index in range(3)
+    )
+    registry.write_text("sources:" + sources + "\n", encoding="utf-8")
+    lines: list[str] = []
+
+    report = build_report(registry, install_repository=None, jobs=2, progress=lines.append)
+
+    assert lines[0] == "Checking 3 tables from 3 sources with 2 jobs"
+    assert len(lines) == 4
+    done = sorted(lines[1:])
+    assert all(line.startswith("[") and "/3] local.s" in line for line in done)
+    unreachable = next(line for line in done if "local.s1/rows" in line)
+    assert " unreachable " in unreachable and "HTTP 403 Forbidden" in unreachable
+    assert all(" ok " in line for line in done if "local.s1/rows" not in line)
+    assert [result["source_id"] for result in report["results"]] == ["local.s0", "local.s1", "local.s2"]
