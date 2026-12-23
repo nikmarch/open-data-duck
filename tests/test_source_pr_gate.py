@@ -325,6 +325,12 @@ def test_normalize_odd_sql_keeps_real_setup_statements() -> None:
     assert statements[-1] == "SELECT 1 FROM odd.a.latest.b"
 
 
+def test_normalize_odd_sql_drops_the_placeholder_api_key_setting_for_keyed_sources() -> None:
+    sql = "LOAD open_data_duck; SET odd_census_api_key = '<your Census API key>'; SET VARIABLE y = 2; ATTACH ':memory:' AS odd (TYPE open_data_duck); SELECT 1 FROM odd.a.latest.b"
+    statements = [s.strip() for s in normalize_odd_sql(sql, auth_setting="odd_census_api_key").split(";\n")]
+    assert statements[2:] == ["SET VARIABLE y = 2", "SELECT 1 FROM odd.a.latest.b"]
+
+
 BASE_SOURCE_YAML = """\
 id: local.rows
 name: Local rows
@@ -354,3 +360,12 @@ def test_changed_paths_skip_sources_whose_only_change_is_descriptive(monkeypatch
     monkeypatch.setattr(gate, "_git_show", lambda base_ref, path, repo_root: base.get(path))
     monkeypatch.setattr(gate, "_read_head", lambda path, repo_root: head.get(path))
     assert gate.changed_paths_from_git("origin/main") == ["registry/sources/b.yml", "odd/cli.py"]
+
+
+def test_canary_and_gate_pass_keyed_source_secrets_into_their_step_env() -> None:
+    canary_workflow = Path(".github/workflows/source-contract-canary.yml").read_text(encoding="utf-8")
+    gate_workflow = WORKFLOW.read_text(encoding="utf-8")
+    for env_var in ("FRED_API_KEY", "CENSUS_API_KEY", "BLS_API_KEY"):
+        line = f"{env_var}: ${{{{ secrets.{env_var} }}}}"
+        assert line in canary_workflow, f"canary workflow must pass {env_var}"
+        assert line in gate_workflow, f"source PR gate must pass {env_var}"

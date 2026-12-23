@@ -68,6 +68,12 @@ runner IP ranges while serving everyone else. For those, the canary has an optio
 - With `CANARY_HTTP_PROXY` unset, the canary behaves and reports exactly as it did without this
   feature.
 
+Sources with `auth.required: true` are skipped unless their `auth.env_var` is set. The canary and
+the Source PR gate read these repository secrets into the step environment, and the extension
+picks them up from the environment: `FRED_API_KEY` (`fred.series-observations`), `CENSUS_API_KEY`
+(`census.acs-api`), `BLS_API_KEY` (`bls.series`, optional: raises the daily quota). An unset secret
+is an empty variable, so forks and fork PRs keep skipping those sources.
+
 ## Weekly next step
 
 The next layer should be a separate weekly result-value canary.

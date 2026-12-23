@@ -31,6 +31,7 @@ from odd.source_contract_canary import (
     DEFAULT_INSTALL_REPOSITORY,
     check_source,
     configure_gdal_ca_bundle,
+    drop_auth_setting_statements,
     should_check_source,
 )
 
@@ -257,7 +258,11 @@ def compare_validation_pair(
     except Exception as exc:  # noqa: BLE001 - reported, not raised
         return ValidationOutcome(source.id, table_id, validation_id, "error", f"direct_sql failed: {exc}")
     try:
-        odd = _rows_with_timeout(normalize_odd_sql(odd_sql), install_repository=install_repository, timeout_seconds=timeout_seconds)
+        odd = _rows_with_timeout(
+            normalize_odd_sql(odd_sql, auth_setting=source.auth.get("duckdb_setting")),
+            install_repository=install_repository,
+            timeout_seconds=timeout_seconds,
+        )
     except Exception as exc:  # noqa: BLE001
         return ValidationOutcome(source.id, table_id, validation_id, "error", f"odd_sql failed: {exc}", direct_rows=len(direct))
 
@@ -321,18 +326,21 @@ def _install_statement(extension: tuple[str, str | None]) -> str:
     return f"INSTALL {name} FROM {repository}" if repository else f"INSTALL {name}"
 
 
-def normalize_odd_sql(odd_sql: str) -> str:
+def normalize_odd_sql(odd_sql: str, *, auth_setting: str | None = None) -> str:
     """Make ``odd_sql`` runnable whether or not the author included the catalog setup.
 
     65 of 81 queryable sources start ``odd_sql`` with ``LOAD open_data_duck; ATTACH ... AS odd``;
     the rest rely on the caller. The canary tolerates both, so the gate does too: drop any
-    author-written LOAD/ATTACH-as-odd statements and inject one idempotent setup.
+    author-written LOAD/ATTACH-as-odd statements and inject one idempotent setup. With
+    ``auth_setting``, ``SET <auth_setting> = ...`` is dropped as well: the registry value is a
+    placeholder and the key comes from ``auth.env_var`` in the environment.
     """
     kept = [
         statement
         for statement in split_sql_statements(odd_sql)
         if not _is_odd_catalog_setup(statement)
     ]
+    kept = drop_auth_setting_statements(kept, auth_setting)
     return ";\n".join([*ODD_CATALOG_SETUP, *kept])
 
 

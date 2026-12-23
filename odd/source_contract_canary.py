@@ -4,6 +4,7 @@ import importlib
 import json
 import multiprocessing as mp
 import os
+import re
 import subprocess
 import sys
 import time
@@ -253,7 +254,11 @@ def check_table(
     setup_sql = []
     if install_repository:
         setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
-    setup_sql.extend(_setup_statements_from_sql(validation_sql, table_ref=table_ref))
+    setup_sql.extend(
+        drop_auth_setting_statements(
+            _setup_statements_from_sql(validation_sql, table_ref=table_ref), source.auth.get("duckdb_setting")
+        )
+    )
 
     via_proxy = False
     try:
@@ -832,6 +837,19 @@ def _table_contract_schema_sql(table_ref: str) -> str:
             f"SELECT * FROM {table_ref} LIMIT 0",
         ]
     )
+
+
+def drop_auth_setting_statements(statements: list[str], auth_setting: Any) -> list[str]:
+    """Drop `SET <auth.duckdb_setting> = ...` from validation setup; the environment supplies the key.
+
+    Registry `odd_sql` carries a placeholder such as `SET odd_fred_api_key = '<your FRED API key>'`.
+    The extension treats any non-template value as a real key, so running that statement would
+    shadow `auth.env_var` with the placeholder and the request would fail with a bad key.
+    """
+    if not isinstance(auth_setting, str) or not auth_setting:
+        return statements
+    pattern = re.compile(rf"^set\s+{re.escape(auth_setting)}\s*=", re.IGNORECASE)
+    return [statement for statement in statements if not pattern.match(statement.strip())]
 
 
 def _setup_statements_from_sql(sql: str, *, table_ref: str | None = None) -> list[str]:
