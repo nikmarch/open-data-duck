@@ -27,6 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=120,
         help="maximum seconds to spend inspecting one source table",
     )
+    parser.add_argument("--jobs", type=int, default=1, help="number of tables to inspect concurrently")
     return parser
 
 
@@ -38,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
         source_ids=args.source_ids,
         install_repository=install_repository,
         table_timeout_seconds=args.table_timeout_seconds,
+        jobs=args.jobs,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

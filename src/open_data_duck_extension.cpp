@@ -367,8 +367,13 @@ static void EnsureSourceHttpIdentity(ClientContext &context, const OpenDataSourc
 		input.scope = {scope};
 		input.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
 		input.persist_type = persist_type;
+		// Accept-Encoding: identity alongside the User-Agent. httpfs never decompresses
+		// bodies, and some CDNs (CloudFront on stac.overturemaps.org) answer a gzip-capable
+		// request with a weak ETag (W/"...") but a range read with the strong one; httpfs
+		// compares the two as strings and aborts with "ETag ... was initially ... and now".
 		input.options["extra_http_headers"] =
-		    Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, {Value("User-Agent")}, {Value(OpenDataDuckUserAgent())});
+		    Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, {Value("User-Agent"), Value("Accept-Encoding")},
+		               {Value(OpenDataDuckUserAgent()), Value("identity")});
 		try {
 			secret_manager.CreateSecret(context, input);
 		} catch (std::exception &ex) {
