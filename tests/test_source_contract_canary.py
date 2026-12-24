@@ -528,6 +528,40 @@ def test_etag_change_mid_read_is_transient() -> None:
     assert canary.is_upstream_access_error(_ETAG_FLIP_ERROR)
 
 
+# DuckDB 2.0 httpfs wording: the ranged GET sends If-Match with the ETag seen by the HEAD probe
+# and the server answers 412 (results.aec.gov.au while every path redirected to the home page).
+_ETAG_REJECTED_ERROR = (
+    'HTTP Error: ETag on reading file "https://results.aec.gov.au/31496/Website/Downloads/'
+    'GeneralPollingPlacesDownload-31496.csv" changed after it was opened: the server rejected "05f776a689dd1:0"\n\n'
+    "LINE 1: SELECT name, duckdb_type, nullable FROM open_data_schema(?)"
+)
+
+
+def test_etag_rejected_mid_read_is_transient() -> None:
+    assert canary.is_transient_upstream_error(_ETAG_REJECTED_ERROR)
+    assert canary.is_upstream_access_error(_ETAG_REJECTED_ERROR)
+
+
+def test_check_table_reports_etag_rejection_as_unreachable_not_breaking(monkeypatch: Any) -> None:
+    def rejected(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        raise RuntimeError(_ETAG_REJECTED_ERROR)
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", rejected)
+    # The retry loop binds time.sleep as a default argument; route check_table through a no-wait copy.
+    with_retries = canary.inspect_table_schema_with_retries
+    monkeypatch.setattr(
+        canary,
+        "inspect_table_schema_with_retries",
+        lambda sql, **kwargs: with_retries(sql, sleep=lambda _seconds: None, **kwargs),
+    )
+
+    result = check_table(_unreachable_source(), _UNREACHABLE_TABLE, install_repository=None)
+
+    assert result.status == "unreachable"
+    assert not result.breaking
+    assert [issue.classification for issue in result.issues] == ["upstream-unreachable"]
+
+
 def test_etag_change_mid_read_is_retried_then_succeeds(monkeypatch: Any) -> None:
     calls = {"count": 0}
     sleeps: list[float] = []

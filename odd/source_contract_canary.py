@@ -351,6 +351,10 @@ _TRANSIENT_ERROR_MARKERS = (
     # DuckDB httpfs aborts a read when the ETag differs between requests for the same file,
     # e.g. a CDN answering one request with W/"x" and the next with "x" (stac.overturemaps.org).
     "this likely means the remote file has changed",
+    # DuckDB 2.0 wording of the same abort: the range GET carries If-Match with the ETag the
+    # HEAD probe saw and the server answers 412, e.g. an origin redirecting every path to a
+    # maintenance/home page during an outage (results.aec.gov.au over the holiday shutdown).
+    "changed after it was opened",
 )
 
 
