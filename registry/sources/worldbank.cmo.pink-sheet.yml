@@ -1,0 +1,347 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: worldbank.cmo.pink-sheet
+name: World Bank Commodity Price Data (The Pink Sheet) - monthly nominal US$ prices for 71 energy, agriculture, fertilizer and metals commodities since 1960M01, 16 monthly commodity price indices (2010=100), and annual nominal and real (2010 US$) prices and indices since 1960, keyless XLSX via the core excel extension, CC BY 4.0
+status: candidate
+source_type: other
+categories:
+- economy-labor
+- energy
+- agriculture-food
+authority: World Bank Group, Prospects Group (Development Economics) - World Bank Commodity Price Data (The Pink Sheet), the data behind the monthly Pink Sheet and the semi-annual Commodity Markets Outlook (CMO), catalogued as dataset 0038238 "Commodity Prices - History and Projections" on the World Bank Data Catalog
+license_url: https://datacatalog.worldbank.org/search/dataset/0038238/commodity-prices-history-and-projections
+attribution: "Source: World Bank, Commodity Price Data (The Pink Sheet), https://www.worldbank.org/en/research/commodity-markets, accessed <date>, CC BY 4.0. Changes: ODD unpivots the wide CMO-Historical-Data-Monthly.xlsx / CMO-Historical-Data-Annual.xlsx sheets to one row per series and period, strips footnote markers (**) from series names and drops missing values (the '…' symbol). Do not imply World Bank endorsement."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - excel
+tables:
+- id: monthly_prices
+  ref: odd.worldbank_cmo.latest.monthly_prices
+  rows_estimate: 50587
+  rows_as_of: '2026-12-24'
+  rows_basis: full
+  description: Pink Sheet monthly commodity prices in nominal US dollars from sheet 'Monthly Prices' of CMO-Historical-Data-Monthly.xlsx. One row is one commodity x one month with a published price; months where the World Bank prints the missing symbol '…' are dropped. The December 2026 edition (updated 2026-12-02) has 50,587 prices for 71 commodities (crude oil, coal, natural gas, beverages, oils and meals, grains, other food, timber, raw materials, fertilizers, base and precious metals) from 1960M01 to 2026M11.
+  columns_hint:
+    commodity: "Commodity name as printed in sheet row 5 with footnote markers (**) and extra spaces removed, for example 'Crude oil, Brent', 'Crude oil, average', 'Natural gas, Europe', 'Liquefied natural gas, Japan', 'Gold', 'Copper', 'Iron ore, cfr spot', 'Wheat, US HRW', 'Rice, Thai 5%', 'Urea', 'Potassium chloride'."
+    unit: "Price unit as printed in sheet row 6, for example '($/bbl)', '($/mt)', '($/troy oz)', '($/mmbtu)', '($/kg)', '($/dmtu)', '($/cubic meter)', '(cents/sheet)'; 'Natural gas index' is '(2010=100)', not a price."
+    period: Month as published by the World Bank, text YYYYMmm such as '2026M11'.
+    month: First day of the month as DATE (2026M11 -> 2026-11-01).
+    price: Monthly average price in nominal US dollars per unit (DOUBLE).
+  ask_for:
+  - commodity names as printed in the Pink Sheet (for example 'Crude oil, Brent', 'Gold', 'Copper', 'Wheat, US HRW', 'Urea')
+  - month range (period text YYYYMmm or the month DATE)
+  - whether nominal monthly prices are enough or real (2010 US$) annual prices from annual_prices are needed
+  - limit
+  warnings:
+  - "The release is latest only: the World Bank overwrites the workbook in place on the 2nd business day of each month (2026-12-02 edition: data through 2026M11), and earlier months can be revised. Cite the access date and the 'Updated on ...' line of the sheet."
+  - "The URL folder (doc hash 74e8be41ceb20fa0da750cda2f6b9e4e-0050012026) rotates about once a year; the previous folder (...-0050012025) still answers with a frozen copy, so a stale registry URL returns old data instead of failing. Check max(period) against the current month and bump the URL from https://www.worldbank.org/en/research/commodity-markets when it lags."
+  - "Monthly prices are nominal US dollars only; the World Bank publishes real (2010 US$, MUV-deflated) prices only at annual frequency (annual_prices with basis = 'real')."
+  - "The facade reads fixed sheet ranges (names row 5, units row 6, data from row 7, columns B onwards). A layout change in the workbook (new header rows or a renamed sheet) breaks the facade; the canary compares the schema."
+  - "Units differ per commodity ('($/bbl)', '($/mt)', '($/troy oz)', '($/kg)', '(cents/sheet)') and 'Natural gas index' is an index (2010=100); never average price across commodities."
+  - "Some series are World Bank estimates, proxies or spliced series (see the Description sheet of the workbook and the Pink Sheet footnotes); the '**' marker the facade strips from names such as 'Coal, South African', 'Beef' or 'Potassium chloride' flags such notes."
+  - "Every query downloads the whole workbook (about 0.6 MB) three times (names, units, data); materialize with CREATE TEMP TABLE when running several queries."
+  - "Overlap: worldbank.gem.indicators carries a few commodity series via the Indicators API and fred.series-observations re-hosts some Pink Sheet series (P* mirrors); prefer this publisher panel for the full 71-commodity set."
+  validations:
+  - id: odd.worldbank_cmo.latest.monthly_prices
+    description: Compare Brent crude, gold and copper monthly prices for 2026M09-2026M11 through a direct read_xlsx of the Monthly Prices sheet and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      WITH hdr AS (
+        SELECT * FROM read_xlsx('https://thedocs.worldbank.org/en/doc/74e8be41ceb20fa0da750cda2f6b9e4e-0050012026/related/CMO-Historical-Data-Monthly.xlsx',
+                                sheet = 'Monthly Prices', range = 'A5:BU6', header = false, all_varchar = true)
+      ), h AS (
+        SELECT col, list(val ORDER BY rn) AS v
+        FROM (SELECT *, row_number() OVER () AS rn FROM hdr)
+        UNPIVOT (val FOR col IN (COLUMNS(* EXCLUDE (A, rn))))
+        GROUP BY col
+      ), m AS (
+        SELECT * FROM read_xlsx('https://thedocs.worldbank.org/en/doc/74e8be41ceb20fa0da750cda2f6b9e4e-0050012026/related/CMO-Historical-Data-Monthly.xlsx',
+                                sheet = 'Monthly Prices', range = 'A7:BU2000', header = false, all_varchar = true)
+        WHERE A IS NOT NULL
+      ), l AS (UNPIVOT m ON COLUMNS(* EXCLUDE (A)) INTO NAME col VALUE val)
+      SELECT h.v[1] AS commodity, h.v[2] AS unit, l.A AS period, TRY_CAST(l.val AS DOUBLE) AS price
+      FROM l JOIN h USING (col)
+      WHERE h.v[1] IN ('Crude oil, Brent', 'Gold', 'Copper') AND l.A IN ('2026M09', '2026M10', '2026M11')
+      ORDER BY commodity, period
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT commodity, unit, period, price
+      FROM odd.worldbank_cmo.latest.monthly_prices
+      WHERE commodity IN ('Crude oil, Brent', 'Gold', 'Copper') AND period IN ('2026M09', '2026M10', '2026M11')
+      ORDER BY commodity, period
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - commodity
+    - period
+    limit: 9
+- id: monthly_indices
+  ref: odd.worldbank_cmo.latest.monthly_indices
+  rows_estimate: 12848
+  rows_as_of: '2026-12-24'
+  rows_basis: full
+  description: Pink Sheet monthly commodity price indices (2010=100, based on nominal US dollars) from sheet 'Monthly Indices' of CMO-Historical-Data-Monthly.xlsx. One row is one index x one month. The December 2026 edition has 16 indices x 803 months (1960M01-2026M11) = 12,848 values; the indices form the published hierarchy Total Index > Energy / Non-energy > Agriculture / Fertilizers / Metals & Minerals > Beverages / Food / Raw Materials / Base Metals (ex. iron ore) > Oils & Meals / Grains / Other Food / Timber / Other Raw Mat., plus Precious Metals.
+  columns_hint:
+    index_name: "Index name from the indented four-row sheet header with footnote markers removed: 'Total Index', 'Energy', 'Non-energy', 'Agriculture', 'Beverages', 'Food', 'Oils & Meals', 'Grains', 'Other Food', 'Raw Materials', 'Timber', 'Other Raw Mat.', 'Fertilizers', 'Metals & Minerals', 'Base Metals (ex. iron ore)', 'Precious Metals'."
+    level: "Header row (1-4) the name sits on, i.e. the depth in the published hierarchy: 1 = Total Index, Energy, Non-energy, Precious Metals; 2 = Agriculture, Fertilizers, Metals & Minerals; 3 = Beverages, Food, Raw Materials, Base Metals (ex. iron ore); 4 = Oils & Meals, Grains, Other Food, Timber, Other Raw Mat."
+    period: Month as published, text YYYYMmm such as '2026M11'.
+    month: First day of the month as DATE.
+    value: Index value, 2010 = 100, nominal US dollar basis (DOUBLE).
+  ask_for:
+  - index names (for example 'Total Index', 'Energy', 'Non-energy', 'Food', 'Fertilizers', 'Precious Metals')
+  - month range
+  - limit
+  warnings:
+  - "The release is latest only and the workbook is overwritten monthly (2nd business day); the URL folder rotates about once a year and the old folder keeps serving a frozen copy. Check max(period) and bump the URL from https://www.worldbank.org/en/research/commodity-markets when it lags."
+  - "Indices are 2010 = 100 on a nominal US dollar basis; real (MUV-deflated) indices exist only at annual frequency (annual_indices with basis = 'real')."
+  - "Indices overlap by construction (Total Index contains Energy and Non-energy, Food contains Grains...); never sum values across index_name. The 'Precious Metals' index is not part of 'Non-energy' or 'Total Index'."
+  - "The facade reads the fixed header block A6:DZ9 and data from row 10; a layout change breaks it."
+  - "Every query downloads the whole workbook (about 0.6 MB) twice; materialize with CREATE TEMP TABLE when running several queries."
+  validations:
+  - id: odd.worldbank_cmo.latest.monthly_indices
+    description: Compare the level-1 monthly indices for 2026M11 through a direct read_xlsx of the Monthly Indices sheet and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SELECT unnest(['Energy', 'Non-energy', 'Precious Metals', 'Total Index']) AS index_name,
+             unnest([TRY_CAST(C AS DOUBLE), TRY_CAST(D AS DOUBLE), TRY_CAST(Q AS DOUBLE), TRY_CAST(B AS DOUBLE)]) AS value
+      FROM read_xlsx('https://thedocs.worldbank.org/en/doc/74e8be41ceb20fa0da750cda2f6b9e4e-0050012026/related/CMO-Historical-Data-Monthly.xlsx', sheet = 'Monthly Indices', range = 'A10:Q1000', header = false, all_varchar = true)
+      WHERE A = '2026M11'
+      ORDER BY index_name
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT index_name, value
+      FROM odd.worldbank_cmo.latest.monthly_indices
+      WHERE level = 1 AND period = '2026M11'
+      ORDER BY index_name
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - index_name
+    limit: 4
+- id: annual_prices
+  ref: odd.worldbank_cmo.latest.annual_prices
+  rows_estimate: 8300
+  rows_as_of: '2026-12-24'
+  rows_basis: full
+  description: Pink Sheet annual commodity prices from CMO-Historical-Data-Annual.xlsx, sheets 'Annual Prices (Nominal)' (basis = 'nominal', US dollars) and 'Annual Prices (Real)' (basis = 'real', constant 2010 US dollars deflated by the MUV index). One row is one basis x commodity x calendar year with a published price. The December 2026 workbook has 4,116 nominal values (69 commodities) and 4,184 real values (69 commodities plus 'MUV Index') for 1960-2025.
+  columns_hint:
+    basis: "'nominal' (current US dollars, sheet 'Annual Prices (Nominal)') or 'real' (constant 2010 US dollars, sheet 'Annual Prices (Real)')."
+    commodity: "Commodity name from sheet row 7 with footnote markers (**) and extra spaces removed, for example 'Crude oil, Brent', 'Gold', 'Copper', 'Urea'. The real sheet adds 'MUV Index', the deflator itself."
+    unit: "Unit from sheet row 8, for example '($/bbl)', '($/mt)', '($/troy oz)'; in the real sheet the unit label is the same but values are 2010 dollars."
+    year: Calendar year (INTEGER).
+    price: Annual average price (DOUBLE), current US dollars when basis = 'nominal', constant 2010 US dollars when basis = 'real'.
+  ask_for:
+  - basis ('nominal' or 'real' 2010 US$)
+  - commodity names as printed in the Pink Sheet
+  - year range
+  - limit
+  warnings:
+  - "Always filter basis: every commodity appears twice per year, once in current and once in constant 2010 US dollars."
+  - "The annual workbook lags the monthly one: it holds complete calendar years only (1960-2025 in the 2026-12-02 edition) and its sheets say 'Updated on September 02, 2026'. Use monthly_prices for the current year."
+  - "The annual sheets carry two fewer commodities than the monthly sheet (no 'Rapeseed oil' and 'Sunflower oil' in the 2026 edition); 'MUV Index' in the real sheet is the Manufactures Unit Value deflator, not a commodity."
+  - "The URL folder rotates about once a year and the old folder keeps serving a frozen copy; check max(year) and bump the URL from https://www.worldbank.org/en/research/commodity-markets when it lags."
+  - "Every query downloads the whole workbook (about 0.4 MB) six times (names, units and data for two sheets); materialize with CREATE TEMP TABLE when running several queries."
+  validations:
+  - id: odd.worldbank_cmo.latest.annual_prices
+    description: Compare nominal and real 2025 annual prices of Brent crude and gold through a direct read_xlsx of both annual price sheets and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SELECT 'nominal' AS basis, unnest(['Crude oil, Brent', 'Gold']) AS commodity, A AS year,
+             unnest([TRY_CAST(C AS DOUBLE), TRY_CAST(BP AS DOUBLE)]) AS price
+      FROM read_xlsx('https://thedocs.worldbank.org/en/doc/74e8be41ceb20fa0da750cda2f6b9e4e-0050012026/related/CMO-Historical-Data-Annual.xlsx', sheet = 'Annual Prices (Nominal)', range = 'A9:BR200', header = false, all_varchar = true)
+      WHERE A = '2025'
+      UNION ALL
+      SELECT 'real' AS basis, unnest(['Crude oil, Brent', 'Gold']) AS commodity, A AS year,
+             unnest([TRY_CAST(C AS DOUBLE), TRY_CAST(BP AS DOUBLE)]) AS price
+      FROM read_xlsx('https://thedocs.worldbank.org/en/doc/74e8be41ceb20fa0da750cda2f6b9e4e-0050012026/related/CMO-Historical-Data-Annual.xlsx', sheet = 'Annual Prices (Real)', range = 'A9:BR200', header = false, all_varchar = true)
+      WHERE A = '2025'
+      ORDER BY basis, commodity
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT basis, commodity, CAST(year AS VARCHAR) AS year, price
+      FROM odd.worldbank_cmo.latest.annual_prices
+      WHERE commodity IN ('Crude oil, Brent', 'Gold') AND year = 2025
+      ORDER BY basis, commodity
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - basis
+    - commodity
+    limit: 4
+- id: annual_indices
+  ref: odd.worldbank_cmo.latest.annual_indices
+  rows_estimate: 2178
+  rows_as_of: '2026-12-24'
+  rows_basis: full
+  description: Pink Sheet annual commodity price indices (2010=100) from CMO-Historical-Data-Annual.xlsx, sheets 'Annual Indices (Nominal)' (basis = 'nominal') and 'Annual Indices (Real)' (basis = 'real', deflated by the MUV index). One row is one basis x index x calendar year. The December 2026 workbook has 16 nominal indices and 16 real indices plus 'Deflator MUV Index' for 1960-2025 (2,178 values).
+  columns_hint:
+    basis: "'nominal' (sheet 'Annual Indices (Nominal)') or 'real' (constant 2010 US dollars, sheet 'Annual Indices (Real)')."
+    index_name: "Index name from the indented four-row header with footnote markers and line breaks removed; the top index printed 'World Bank Commodity Price Index' in the annual sheets is exposed as 'Total Index', the name the monthly sheet uses. The real sheet adds 'Deflator MUV Index'."
+    level: Header row (1-4) the name sits on, i.e. the depth in the published hierarchy (same layout as monthly_indices).
+    year: Calendar year (INTEGER).
+    value: Index value, 2010 = 100 (DOUBLE).
+  ask_for:
+  - basis ('nominal' or 'real')
+  - index names
+  - year range
+  - limit
+  warnings:
+  - "Always filter basis: every index appears in a nominal and a real (MUV-deflated) version."
+  - "Indices overlap by construction (Total Index contains Energy and Non-energy...); never sum values across index_name."
+  - "The annual workbook holds complete calendar years only (1960-2025 in the 2026-12-02 edition); use monthly_indices for the current year."
+  - "The URL folder rotates about once a year and the old folder keeps serving a frozen copy; check max(year) and bump the URL from https://www.worldbank.org/en/research/commodity-markets when it lags."
+  validations:
+  - id: odd.worldbank_cmo.latest.annual_indices
+    description: Compare the nominal and real 2025 Energy and Non-energy annual indices through a direct read_xlsx of both annual index sheets and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SELECT 'nominal' AS basis, unnest(['Energy', 'Non-energy']) AS index_name,
+             unnest([TRY_CAST(C AS DOUBLE), TRY_CAST(D AS DOUBLE)]) AS value
+      FROM read_xlsx('https://thedocs.worldbank.org/en/doc/74e8be41ceb20fa0da750cda2f6b9e4e-0050012026/related/CMO-Historical-Data-Annual.xlsx', sheet = 'Annual Indices (Nominal)', range = 'A10:D200', header = false, all_varchar = true)
+      WHERE A = '2025'
+      UNION ALL
+      SELECT 'real' AS basis, unnest(['Energy', 'Non-energy']) AS index_name,
+             unnest([TRY_CAST(C AS DOUBLE), TRY_CAST(D AS DOUBLE)]) AS value
+      FROM read_xlsx('https://thedocs.worldbank.org/en/doc/74e8be41ceb20fa0da750cda2f6b9e4e-0050012026/related/CMO-Historical-Data-Annual.xlsx', sheet = 'Annual Indices (Real)', range = 'A10:D200', header = false, all_varchar = true)
+      WHERE A = '2025'
+      ORDER BY basis, index_name
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT basis, index_name, value
+      FROM odd.worldbank_cmo.latest.annual_indices
+      WHERE index_name IN ('Energy', 'Non-energy') AND year = 2025
+      ORDER BY basis, index_name
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - basis
+    - index_name
+    limit: 4
+release:
+  latest:
+    method: static-monthly-overwritten-xlsx
+    url: https://www.worldbank.org/en/research/commodity-markets
+discovery:
+  namespace: odd.worldbank_cmo.latest
+  # Both workbooks are wide (one column per commodity or index) with header rows
+  # above the data, so every table uses the source-controlled SQL reader: read
+  # the header rows and the data block with read_xlsx (header = false,
+  # all_varchar = true so the missing symbol '…' stays readable), UNPIVOT each on
+  # the spreadsheet column letter and join on it. UNPIVOT drops the empty
+  # trailing columns of the A:DZ range. Footnote markers (**) and repeated
+  # whitespace are stripped from names. The regex avoids {n} quantifiers.
+  discover_sql: |
+    WITH u AS (
+      SELECT 'https://thedocs.worldbank.org/en/doc/74e8be41ceb20fa0da750cda2f6b9e4e-0050012026/related/' AS base
+    )
+    SELECT 'monthly_prices' AS name,
+           'sql' AS reader,
+           'WITH n AS (
+              UNPIVOT (SELECT * FROM read_xlsx(''' || base || 'CMO-Historical-Data-Monthly.xlsx'', sheet = ''Monthly Prices'', range = ''A5:DZ5'', header = false, all_varchar = true))
+              ON COLUMNS(* EXCLUDE (A)) INTO NAME col VALUE v
+            ), un AS (
+              UNPIVOT (SELECT * FROM read_xlsx(''' || base || 'CMO-Historical-Data-Monthly.xlsx'', sheet = ''Monthly Prices'', range = ''A6:DZ6'', header = false, all_varchar = true))
+              ON COLUMNS(* EXCLUDE (A)) INTO NAME col VALUE unit
+            ), d AS (
+              UNPIVOT (SELECT * FROM read_xlsx(''' || base || 'CMO-Historical-Data-Monthly.xlsx'', sheet = ''Monthly Prices'', range = ''A7:DZ3000'', header = false, all_varchar = true) WHERE regexp_full_match(A, ''[0-9][0-9][0-9][0-9]M[0-9][0-9]''))
+              ON COLUMNS(* EXCLUDE (A)) INTO NAME col VALUE val
+            )
+            SELECT regexp_replace(regexp_replace(trim(n.v), ''\s*\*+$'', ''''), ''\s+'', '' '', ''g'') AS commodity,
+                   trim(un.unit) AS unit,
+                   d.A AS period,
+                   CAST(strptime(d.A, ''%YM%m'') AS DATE) AS month,
+                   TRY_CAST(d.val AS DOUBLE) AS price
+            FROM d JOIN n USING (col) LEFT JOIN un USING (col)
+            WHERE TRY_CAST(d.val AS DOUBLE) IS NOT NULL' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM u
+    UNION ALL
+    SELECT 'monthly_indices',
+           'sql',
+           'WITH h AS (
+              SELECT col, min_by(regexp_replace(regexp_replace(trim(v), ''\s*\*+$'', ''''), ''\s+'', '' '', ''g''), rn) AS index_name, CAST(min(rn) AS INTEGER) AS level
+              FROM (UNPIVOT (SELECT row_number() OVER () AS rn, * FROM read_xlsx(''' || base || 'CMO-Historical-Data-Monthly.xlsx'', sheet = ''Monthly Indices'', range = ''A6:DZ9'', header = false, all_varchar = true))
+                    ON COLUMNS(* EXCLUDE (rn, A)) INTO NAME col VALUE v)
+              WHERE trim(v) <> ''''
+              GROUP BY col
+            ), d AS (
+              UNPIVOT (SELECT * FROM read_xlsx(''' || base || 'CMO-Historical-Data-Monthly.xlsx'', sheet = ''Monthly Indices'', range = ''A10:DZ3000'', header = false, all_varchar = true) WHERE regexp_full_match(A, ''[0-9][0-9][0-9][0-9]M[0-9][0-9]''))
+              ON COLUMNS(* EXCLUDE (A)) INTO NAME col VALUE val
+            )
+            SELECT h.index_name,
+                   h.level,
+                   d.A AS period,
+                   CAST(strptime(d.A, ''%YM%m'') AS DATE) AS month,
+                   TRY_CAST(d.val AS DOUBLE) AS value
+            FROM d JOIN h USING (col)
+            WHERE TRY_CAST(d.val AS DOUBLE) IS NOT NULL',
+           NULL,
+           NULL
+    FROM u
+    UNION ALL
+    SELECT 'annual_prices',
+           'sql',
+           string_agg(
+             'SELECT ''' || s.basis || ''' AS basis,
+                     regexp_replace(regexp_replace(trim(n.v), ''\s*\*+$'', ''''), ''\s+'', '' '', ''g'') AS commodity,
+                     trim(un.unit) AS unit,
+                     CAST(d.A AS INTEGER) AS year,
+                     TRY_CAST(d.val AS DOUBLE) AS price
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || base || 'CMO-Historical-Data-Annual.xlsx'', sheet = ''' || s.sheet || ''', range = ''A9:DZ300'', header = false, all_varchar = true) WHERE regexp_full_match(A, ''[0-9][0-9][0-9][0-9]''))
+                    ON COLUMNS(* EXCLUDE (A)) INTO NAME col VALUE val) AS d
+              JOIN (UNPIVOT (SELECT * FROM read_xlsx(''' || base || 'CMO-Historical-Data-Annual.xlsx'', sheet = ''' || s.sheet || ''', range = ''A7:DZ7'', header = false, all_varchar = true))
+                    ON COLUMNS(* EXCLUDE (A)) INTO NAME col VALUE v) AS n USING (col)
+              LEFT JOIN (UNPIVOT (SELECT * FROM read_xlsx(''' || base || 'CMO-Historical-Data-Annual.xlsx'', sheet = ''' || s.sheet || ''', range = ''A8:DZ8'', header = false, all_varchar = true))
+                    ON COLUMNS(* EXCLUDE (A)) INTO NAME col VALUE unit) AS un USING (col)
+              WHERE TRY_CAST(d.val AS DOUBLE) IS NOT NULL', ' UNION ALL ' ORDER BY s.basis),
+           NULL,
+           NULL
+    FROM u, (VALUES ('nominal', 'Annual Prices (Nominal)'), ('real', 'Annual Prices (Real)')) AS s(basis, sheet)
+    GROUP BY base
+    UNION ALL
+    SELECT 'annual_indices',
+           'sql',
+           string_agg(
+             'SELECT ''' || s.basis || ''' AS basis,
+                     CASE WHEN h.index_name = ''World Bank Commodity Price Index'' THEN ''Total Index'' ELSE h.index_name END AS index_name,
+                     h.level,
+                     CAST(d.A AS INTEGER) AS year,
+                     TRY_CAST(d.val AS DOUBLE) AS value
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || base || 'CMO-Historical-Data-Annual.xlsx'', sheet = ''' || s.sheet || ''', range = ''A10:DZ300'', header = false, all_varchar = true) WHERE regexp_full_match(A, ''[0-9][0-9][0-9][0-9]''))
+                    ON COLUMNS(* EXCLUDE (A)) INTO NAME col VALUE val) AS d
+              JOIN (SELECT col, min_by(regexp_replace(regexp_replace(trim(v), ''\s*\*+$'', ''''), ''\s+'', '' '', ''g''), rn) AS index_name, CAST(min(rn) AS INTEGER) AS level
+                    FROM (UNPIVOT (SELECT row_number() OVER () AS rn, * FROM read_xlsx(''' || base || 'CMO-Historical-Data-Annual.xlsx'', sheet = ''' || s.sheet || ''', range = ''A6:DZ9'', header = false, all_varchar = true))
+                          ON COLUMNS(* EXCLUDE (rn, A)) INTO NAME col VALUE v)
+                    WHERE trim(v) <> ''''
+                    GROUP BY col) AS h USING (col)
+              WHERE TRY_CAST(d.val AS DOUBLE) IS NOT NULL', ' UNION ALL ' ORDER BY s.basis),
+           NULL,
+           NULL
+    FROM u, (VALUES ('nominal', 'Annual Indices (Nominal)'), ('real', 'Annual Indices (Real)')) AS s(basis, sheet)
+    GROUP BY base;
