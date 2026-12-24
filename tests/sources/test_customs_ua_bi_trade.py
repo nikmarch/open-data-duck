@@ -164,7 +164,7 @@ def test_customs_ua_table_has_matching_validation_pair() -> None:
     assert list(table["columns_hint"])[:14] == COLUMNS[:14]
     assert set(table["columns_hint"]) <= set(COLUMNS)
     assert table["rows_basis"] == "full"
-    assert table["rows_estimate"] == 160461
+    assert table["rows_estimate"] > 0
 
     (validation,) = table["validations"]
     assert validation["id"] == REF

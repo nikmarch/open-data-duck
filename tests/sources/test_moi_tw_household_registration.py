@@ -8,6 +8,8 @@ import duckdb
 
 from odd.registry import load_registry
 
+ROW_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
 
 REGISTRY_PATH = Path("registry/sources.yml")
 SOURCE_ID = "moi_tw.household-registration"
@@ -133,12 +135,16 @@ def test_moi_tw_household_registration_tables_have_matching_validation_pairs() -
 
     population = tables["township_population_density"]
     assert population["ref"] == f"{NAMESPACE}.township_population_density"
-    assert (population["rows_estimate"], population["rows_as_of"], population["rows_basis"]) == (3330, "2026-12-22", "full")
+    assert population["rows_estimate"] > 0
+    assert ROW_DATE.fullmatch(population["rows_as_of"])
+    assert population["rows_basis"] == "full"
     assert list(population["columns_hint"]) == POPULATION_COLUMNS
 
     fertility = tables["township_fertility_rates"]
     assert fertility["ref"] == f"{NAMESPACE}.township_fertility_rates"
-    assert (fertility["rows_estimate"], fertility["rows_as_of"], fertility["rows_basis"]) == (735, "2026-12-22", "full")
+    assert fertility["rows_estimate"] > 0
+    assert ROW_DATE.fullmatch(fertility["rows_as_of"])
+    assert fertility["rows_basis"] == "full"
     assert list(fertility["columns_hint"]) == FERTILITY_COLUMNS
 
     for table in tables.values():

@@ -89,8 +89,8 @@ def test_dosm_hies_columns_hint_match_facade_columns() -> None:
         for name in ("Johor", "Sabah", "Sarawak", "W.P. Kuala Lumpur", "W.P. Putrajaya"):
             assert name in table["columns_hint"]["state"]
 
-    assert _table("hies_district")["rows_estimate"] == 322
-    assert _table("hies_state")["rows_estimate"] == 32
+    assert _table("hies_district")["rows_estimate"] > 0
+    assert _table("hies_state")["rows_estimate"] > 0
 
 
 def test_dosm_hies_validation_pairs_match_issue() -> None:

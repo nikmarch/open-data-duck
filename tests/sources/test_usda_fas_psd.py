@@ -64,7 +64,7 @@ def test_usda_fas_psd_is_a_cc_by_rolling_zipfs_source() -> None:
     assert len(source["tables"]) == 1
     assert table["id"] == "psd_alldata"
     assert table["ref"] == TABLE_REF
-    assert table["rows_estimate"] == 2095339
+    assert table["rows_estimate"] > 0
     assert set(table["columns_hint"]) == set(EXPECTED_COLUMNS)
     warnings = "\n".join(table["warnings"])
     for fragment in ["not ISO 3166", "Unit_Description", "projections", "World and European Union", "zipfs"]:

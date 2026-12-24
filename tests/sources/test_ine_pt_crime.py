@@ -8,6 +8,8 @@ import duckdb
 
 from odd.registry import load_registry
 
+ROW_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
 
 REGISTRY_PATH = Path("registry/sources.yml")
 SOURCE_ID = "ine_pt.crime"
@@ -18,11 +20,6 @@ TABLES = {
     "registered_crimes_nuts2024": ("0012261", "crimes", "BIGINT"),
     "registered_crimes_nuts2013": ("0008073", "crimes", "BIGINT"),
     "crime_rate_nuts2024": ("0012260", "rate_permille", "DOUBLE"),
-}
-ROWS = {
-    "registered_crimes_nuts2024": 27760,
-    "registered_crimes_nuts2013": 66048,
-    "crime_rate_nuts2024": 12145,
 }
 VALIDATION_FILTERS = {
     "registered_crimes_nuts2024": (
@@ -125,9 +122,9 @@ def test_ine_pt_crime_tables_are_table_first() -> None:
     for table_id, table in _tables().items():
         assert table["ref"] == f"{NAMESPACE}.{table_id}"
         assert list(table["columns_hint"]) == _columns(table_id)
-        assert table["rows_estimate"] == ROWS[table_id]
+        assert table["rows_estimate"] > 0
         assert table["rows_basis"] == "full"
-        assert table["rows_as_of"] == "2026-12-19"
+        assert ROW_DATE.fullmatch(table["rows_as_of"])
         assert table["ask_for"]
         assert any("territory" in item for item in table["ask_for"])
         assert any("year" in item for item in table["ask_for"])

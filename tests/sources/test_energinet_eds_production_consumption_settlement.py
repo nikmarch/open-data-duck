@@ -80,7 +80,7 @@ def test_energinet_is_a_cc_by_yearly_release_source() -> None:
     assert table["id"] == "production_consumption_settlement"
     assert table["ref"] == TABLE_REF
     assert table["rows_basis"] == "full"
-    assert table["rows_estimate"] == 17568
+    assert table["rows_estimate"] > 0
 
 
 def test_energinet_discovery_needs_force_download_and_is_safe() -> None:

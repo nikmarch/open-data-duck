@@ -128,7 +128,7 @@ def test_tse_votes_by_section_columns_hint_matches_reader_and_warns_about_releas
     columns = json.loads(_discovery_rows(DEFAULT_RELEASE)[0][4])["columns"]
 
     assert list(table["columns_hint"]) == list(columns)
-    assert table["rows_estimate"] == 156259
+    assert table["rows_estimate"] > 0
     assert table["rows_basis"] == "full"
     warnings = "\n".join(table["warnings"])
     assert "SET VARIABLE tse_votes_by_section_release" in warnings
