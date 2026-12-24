@@ -1,0 +1,200 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ecb.fm.monetary-policy-rates
+name: ECB Data Portal monetary policy rates (FM key interest rates, EST euro short-term rate, YC euro area AAA yield curve) CSV API
+status: candidate
+source_type: other
+categories:
+- finance-fiscal
+authority: European Central Bank (ECB), Directorate General Statistics — ECB Data Portal
+license_url: https://www.ecb.europa.eu/stats/ecb_statistics/governance_and_quality_framework/html/usage_policy.en.html
+attribution: 'Source: ECB statistics (ECB Data Portal, datasets FM / EST / YC). Free reuse, commercial or non-commercial, on condition the source is quoted and the statistics and metadata are not modified; see also https://www.ecb.europa.eu/services/using-our-site/disclaimer/html/index.en.html.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: key_rates
+  ref: odd.ecb_fm.latest.key_rates
+  description: ECB key interest rates from the ECB Data Portal SDMX REST API in flat CSV (format=csvdata), dataset FM, key B.U2.EUR.4F.KR.MRR_FR+DFR+MLFR.LEV. One row is the level of one ECB key interest rate (deposit facility DFR, main refinancing operations fixed rate MRR_FR, marginal lending facility MLFR) effective from one change date set by the Governing Council. Full history 1999-01-01 onward, 189 rows on 2026-12-24.
+  columns_hint:
+    KEY: Full SDMX series key such as FM.B.U2.EUR.4F.KR.DFR.LEV (dataset.FREQ.REF_AREA.CURRENCY.PROVIDER_FM.INSTRUMENT_FM.PROVIDER_FM_ID.DATA_TYPE_FM).
+    FREQ: Frequency code; B (business-day series of change points).
+    REF_AREA: Reference area; U2 (euro area).
+    PROVIDER_FM_ID: Rate type; DFR deposit facility, MRR_FR main refinancing operations fixed rate, MLFR marginal lending facility.
+    DATA_TYPE_FM: Data type; LEV (level).
+    TIME_PERIOD: Date from which the new rate level applies, auto-detected as DATE.
+    OBS_VALUE: Interest rate in percent per annum, auto-detected as DOUBLE.
+    OBS_STATUS: SDMX observation status flag; A is normal value.
+    OBS_CONF: Observation confidentiality flag; the CSV value F (free) is auto-detected as BOOLEAN false, so cast or ignore it.
+    TITLE: Human-readable series title such as Deposit facility - date of changes (raw data) - Level.
+    TITLE_COMPL: Long series title with the full dimension description.
+    UNIT: Unit of measure; PCPA (percent per annum).
+  ask_for:
+  - rate type (deposit facility DFR, main refinancing MRR_FR, marginal lending MLFR)
+  - date range of change dates, or the as-of date whose prevailing rate is wanted
+  warnings:
+  - Rows are change points, not a daily series; to get the rate in force on date X, take the latest TIME_PERIOD <= X per PROVIDER_FM_ID (an ASOF join).
+  - The rate type is PROVIDER_FM_ID (DFR, MRR_FR, MLFR), not DATA_TYPE_FM, which is LEV for every row.
+  - Main refinancing operations used variable-rate tenders from June 2000 to October 2008, so MRR_FR jumps from the 2000-06-09 change point (4.25) to 2008-10-15 (3.75) and is not the policy rate in between; the minimum bid rate for that period lives in the separate series FM/B.U2.EUR.4F.KR.MRR_MBR.LEV (21 change points), which this facade does not include.
+  - The ECB Data Portal is slow on cold keys; the first request for a key can take 10 s to about 2 min and occasionally times out a HEAD request, while warm repeats take under 1 s. Retry, or raise SET http_timeout, on a timeout.
+  - The CSV is wide (40 columns, most SDMX attributes empty); project the core columns.
+  - 'Preserve the ECB attribution ("Source: ECB statistics") and do not present modified statistics or metadata as ECB data.'
+  - 'Smoke sample on 2026-12-24: 189 rows 1999-01-01 to 2026-12-23 (DFR 70, MLFR 70, MRR_FR 49); 2026 change points DFR 2.25 / MRR_FR 2.4 / MLFR 2.65 from 2026-06-17, 2.5 / 2.65 / 2.9 from 2026-09-16, and 2.75 / 2.9 / 3.15 from 2026-12-23.'
+  validations:
+  - id: odd.ecb_fm.latest.key_rates
+    description: Compare the first nine 2026 ECB key interest rate change points through a direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT KEY, PROVIDER_FM_ID, TIME_PERIOD, OBS_VALUE, OBS_STATUS
+      FROM read_csv_auto(
+        'https://data-api.ecb.europa.eu/service/data/FM/B.U2.EUR.4F.KR.MRR_FR+DFR+MLFR.LEV?format=csvdata',
+        header = true
+      )
+      WHERE TIME_PERIOD >= DATE '2026-01-01'
+      ORDER BY TIME_PERIOD, KEY
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT KEY, PROVIDER_FM_ID, TIME_PERIOD, OBS_VALUE, OBS_STATUS
+      FROM odd.ecb_fm.latest.key_rates
+      WHERE TIME_PERIOD >= DATE '2026-01-01'
+      ORDER BY TIME_PERIOD, KEY
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - TIME_PERIOD
+    - KEY
+    limit: 9
+- id: estr
+  ref: odd.ecb_fm.latest.estr
+  description: Euro short-term rate (€STR) from the ECB Data Portal SDMX REST API in flat CSV (format=csvdata), dataset EST, key B.EU000A2X2A25.WT. One row is the €STR volume-weighted trimmed mean rate for one TARGET2 business day, the euro area overnight unsecured benchmark that replaced EONIA. Full history 2019-10-01 onward, 1,852 rows on 2026-12-24.
+  columns_hint:
+    KEY: Full SDMX series key EST.B.EU000A2X2A25.WT (dataset.FREQ.BENCHMARK_ITEM.DATA_TYPE_EST).
+    FREQ: Frequency code; B (TARGET2 business days).
+    BENCHMARK_ITEM: Benchmark ISIN; EU000A2X2A25 is €STR.
+    DATA_TYPE_EST: Data type; WT is the volume-weighted trimmed mean rate.
+    TIME_PERIOD: Reference business day the rate applies to, auto-detected as DATE; published the next TARGET2 business day at 08:00 CET.
+    OBS_VALUE: €STR in percent per annum, auto-detected as DOUBLE.
+    OBS_STATUS: SDMX observation status flag; A is normal value.
+    CONF_STATUS: Confidentiality flag; the CSV value F (free) is auto-detected as BOOLEAN false, so cast or ignore it.
+    TITLE: Human-readable series title; Euro short-term rate.
+    TITLE_COMPL: Long series title with the full dimension description.
+    UNIT_MEASURE: Unit of measure; PC (percent, annualised rate).
+  ask_for:
+  - date range (2019-10-01 onward)
+  - whether daily values, a period average or a compounded rate is wanted
+  warnings:
+  - There are no weekend or TARGET2 holiday observations; TIME_PERIOD is the reference day, not the publication day.
+  - This facade is only the volume-weighted trimmed mean (WT); volume, number of transactions, banks and percentile series are other DATA_TYPE_EST codes in the EST dataset and need a direct read.
+  - The ECB Data Portal is slow on cold keys; the first request can take 10 s to about 2 min while warm repeats take under 1 s. Retry, or raise SET http_timeout, on a timeout.
+  - 'Preserve the ECB attribution ("Source: ECB statistics") and do not present modified statistics or metadata as ECB data.'
+  - 'Smoke sample on 2026-12-24: 1,852 rows 2019-10-01 (-0.549) to 2026-12-22; 2026-12-14 to 2026-12-18 = 2.443, 2.443, 2.443, 2.443, 2.447.'
+  validations:
+  - id: odd.ecb_fm.latest.estr
+    description: Compare one fixed week of €STR values through a direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT KEY, TIME_PERIOD, OBS_VALUE, OBS_STATUS
+      FROM read_csv_auto(
+        'https://data-api.ecb.europa.eu/service/data/EST/B.EU000A2X2A25.WT?format=csvdata',
+        header = true
+      )
+      WHERE TIME_PERIOD BETWEEN DATE '2026-12-14' AND DATE '2026-12-18'
+      ORDER BY TIME_PERIOD
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT KEY, TIME_PERIOD, OBS_VALUE, OBS_STATUS
+      FROM odd.ecb_fm.latest.estr
+      WHERE TIME_PERIOD BETWEEN DATE '2026-12-14' AND DATE '2026-12-18'
+      ORDER BY TIME_PERIOD
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - TIME_PERIOD
+    limit: 5
+- id: yield_curve
+  ref: odd.ecb_fm.latest.yield_curve
+  description: Euro area AAA-rated central government bond yield curve spot rates from the ECB Data Portal SDMX REST API in flat CSV (format=csvdata), dataset YC, key B.U2.EUR.4F.G_N_A.SV_C_YM.SR_3M+SR_1Y+SR_2Y+SR_5Y+SR_10Y+SR_30Y. One row is the Svensson-model spot rate for one maturity x business day. The facade fixes six benchmark maturities (3 months, 1, 2, 5, 10 and 30 years); full history 2004-09-06 onward, 34,206 rows on 2026-12-24.
+  columns_hint:
+    KEY: Full SDMX series key such as YC.B.U2.EUR.4F.G_N_A.SV_C_YM.SR_10Y.
+    FREQ: Frequency code; B (TARGET2 business days).
+    REF_AREA: Reference area; U2 (euro area).
+    INSTRUMENT_FM: Instrument; G_N_A is AAA-rated euro area central government bonds.
+    PROVIDER_FM_ID: Model; SV_C_YM is the Svensson model, continuous compounding, yield error minimisation.
+    DATA_TYPE_FM: Maturity code; SR_3M, SR_1Y, SR_2Y, SR_5Y, SR_10Y or SR_30Y (spot rate, residual maturity).
+    TIME_PERIOD: Business day of the estimated curve, auto-detected as DATE.
+    OBS_VALUE: Spot rate in percent per annum, auto-detected as DOUBLE.
+    OBS_STATUS: SDMX observation status flag; A is normal value.
+    OBS_CONF: Observation confidentiality flag; the CSV value F (free) is auto-detected as BOOLEAN false, so cast or ignore it.
+    TITLE: Human-readable series title such as AAA yield curve - 10-year spot rate.
+    TITLE_COMPL: Long series title with the full dimension description.
+    UNIT: Unit of measure; PCPA (percent per annum).
+  ask_for:
+  - maturities (SR_3M, SR_1Y, SR_2Y, SR_5Y, SR_10Y, SR_30Y in the facade)
+  - date range (2004-09-06 onward)
+  - whether spot rates, par yields or instantaneous forwards are wanted, and whether the all-issuer (G_N_C) curve is wanted instead of AAA
+  warnings:
+  - Always filter DATA_TYPE_FM; every business day has one row per maturity, so averaging OBS_VALUE without a maturity filter mixes 3-month and 30-year rates.
+  - The facade fixes six maturities (a fixed sample of the curve). Other maturities (SR_3M to SR_30Y in monthly and yearly steps), par yields (PY_*), instantaneous forwards (IF_*), Svensson parameters (BETA0 to TAU2) and the all-issuer G_N_C curve need a direct read with the matching key; never request the full wildcard key, which has 1,083 series and about 270,750 rows per year.
+  - The curve is a model estimate from AAA-rated euro area government bonds with changing composition, not a traded yield of one bond; it is computed for each TARGET2 business day.
+  - The ECB Data Portal is slow on cold keys; the first request can take 10 s to about 2 min while warm repeats take a few seconds. Retry, or raise SET http_timeout, on a timeout.
+  - 'Preserve the ECB attribution ("Source: ECB statistics") and do not present modified statistics or metadata as ECB data.'
+  - 'Smoke sample on 2026-12-24: 34,206 rows 2004-09-06 to 2026-12-22; 2026-12-18 spot rates SR_3M 2.7750, SR_1Y 2.9547, SR_2Y 2.9694, SR_5Y 2.9714, SR_10Y 3.2354, SR_30Y 3.6172.'
+  validations:
+  - id: odd.ecb_fm.latest.yield_curve
+    description: Compare the six fixed-maturity AAA spot rates on one fixed business day through a direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT KEY, DATA_TYPE_FM, TIME_PERIOD, round(OBS_VALUE, 6) AS OBS_VALUE
+      FROM read_csv_auto(
+        'https://data-api.ecb.europa.eu/service/data/YC/B.U2.EUR.4F.G_N_A.SV_C_YM.SR_3M+SR_1Y+SR_2Y+SR_5Y+SR_10Y+SR_30Y?format=csvdata',
+        header = true
+      )
+      WHERE TIME_PERIOD = DATE '2026-12-18'
+      ORDER BY KEY
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT KEY, DATA_TYPE_FM, TIME_PERIOD, round(OBS_VALUE, 6) AS OBS_VALUE
+      FROM odd.ecb_fm.latest.yield_curve
+      WHERE TIME_PERIOD = DATE '2026-12-18'
+      ORDER BY KEY
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - KEY
+    limit: 6
+release:
+  latest:
+    method: static-sdmx-csvdata-api-sample
+    url: https://data-api.ecb.europa.eu/service/data/FM/B.U2.EUR.4F.KR.MRR_FR+DFR+MLFR.LEV?format=csvdata
+discovery:
+  namespace: odd.ecb_fm.latest
+  discover_sql: |
+    SELECT 'key_rates' AS name,
+           'read_csv_auto' AS reader,
+           'https://data-api.ecb.europa.eu/service/data/FM/B.U2.EUR.4F.KR.MRR_FR+DFR+MLFR.LEV?format=csvdata' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options
+    UNION ALL
+    SELECT 'estr' AS name,
+           'read_csv_auto' AS reader,
+           'https://data-api.ecb.europa.eu/service/data/EST/B.EU000A2X2A25.WT?format=csvdata' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options
+    UNION ALL
+    SELECT 'yield_curve' AS name,
+           'read_csv_auto' AS reader,
+           'https://data-api.ecb.europa.eu/service/data/YC/B.U2.EUR.4F.G_N_A.SV_C_YM.SR_3M+SR_1Y+SR_2Y+SR_5Y+SR_10Y+SR_30Y?format=csvdata' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options;
