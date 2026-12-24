@@ -1,0 +1,209 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: nec_kr.elections
+name: South Korea National Election Commission (NEC) official vote-count results by voting district - 2025 presidential election, 2024 National Assembly constituency and party-list (proportional) results; one count line per voting district or special ballot bucket (electors, ballots cast, votes per candidate or party, invalid ballots, abstentions); keyless CSV on data.go.kr, KOGL Type 1 / unrestricted
+status: candidate
+source_type: other
+categories:
+- elections
+authority: 중앙선거관리위원회 (National Election Commission of the Republic of Korea, NEC) - the constitutional body that administers all Korean public elections under the Public Official Election Act (공직선거법); these are its official count records (개표결과), published as open-format CSV on the national open-data portal data.go.kr (공공데이터포털, Ministry of the Interior and Safety)
+license_url: https://www.kogl.or.kr/info/licenseType1.do
+attribution: 'Source: 중앙선거관리위원회 (National Election Commission, Republic of Korea), 개표결과, via data.go.kr, KOGL Type 1 (공공누리 제1유형: 출처표시)'
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - encodings
+tables:
+- id: president_2025_votes
+  ref: odd.nec_kr.latest.president_2025_votes
+  rows_estimate: 169749
+  rows_as_of: '2026-12-24'
+  rows_basis: full
+  description: Official count of the 21st presidential election of 3 June 2025, file 중앙선거관리위원회_대통령선거 개표결과_20250603 on data.go.kr (dataset 15025528). One row is one count line (electors, ballots cast, one candidate, invalid ballots or abstentions) for one voting district (투표구) or special ballot bucket of one city/county/district (구시군). 169,749 rows = 18,861 count units x 9 lines across 17 provinces.
+  columns_hint:
+    시도명: Province-level unit (17, e.g. '서울특별시', '경기도', '제주특별자치도').
+    구시군명: City / county / autonomous district (e.g. '종로구', '수원시장안구').
+    읍면동명: "Town / neighbourhood (읍면동), or a special ballot bucket with no voting district: '거소·선상투표' (absentee and ship), '관외사전투표' (out-of-district advance vote), '재외투표' (overseas), '잘못 투입·구분된 투표지' (misplaced ballots)."
+    투표구명: "Voting district name; '관내사전투표' is the in-district advance vote of that 읍면동; NULL on the special ballot bucket rows."
+    후보자: "Party and candidate name ('더불어민주당 이재명'), or a pseudo-candidate count line: '선거인수' (electors), '투표수' (ballots cast), '무효 투표수' (invalid ballots), '기권자수' (abstentions)."
+    득표수: Count for the line (BIGINT; upstream text, typed by the facade).
+  ask_for:
+  - province (시도명) and city/county/district (구시군명), or the national total
+  - one candidate, all candidates, or turnout lines (선거인수 / 투표수 / 기권자수 / 무효 투표수)
+  - whether to split election-day, in-district advance (관내사전투표), out-of-district advance (관외사전투표), absentee and overseas ballots
+  warnings:
+  - "Long format: electors, ballots cast, invalid ballots and abstentions are rows in 후보자, not columns. Never sum 득표수 across all 후보자 values; filter or GROUP BY 후보자 first."
+  - "Rows are mutually exclusive count units, so summing one 후보자 over the country gives the official national figure: 이재명 17,287,513; 김문수 14,395,639; 이준석 2,917,523; electors 44,391,871; ballots 35,236,497; invalid 255,881."
+  - "Out-of-district advance, absentee/ship, overseas and misplaced ballots are counted per 구시군 in 읍면동명 bucket rows with a NULL 투표구명; they cannot be attributed to a 읍면동 or voting district."
+  - "Column names and all labels are Korean; the facade keeps them as published. Quote them in SQL (\"후보자\")."
+  - "Read cost: data.go.kr sends no accept-ranges header, so every query downloads the full 13 MB CSV (roughly 10-50 s from outside Korea)."
+  - "The download URL is keyed on the data.go.kr attachment id FILE_000000003525373; NEC can re-upload a corrected file under a new id, which would break the facade until the registry is updated."
+  - "Earlier presidential elections (2022, 2017, 2012) are separate uploads on the same data.go.kr page and are not wired yet."
+  validations:
+  - id: odd.nec_kr.latest.president_2025_votes
+    description: Compare the 2025 presidential count lines summed over Seoul Jongno-gu through a direct read_csv and the ODD facade.
+    release: latest
+    source_release: '2025-06-03'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT "시도명", "구시군명", "후보자", sum(CAST("득표수" AS BIGINT)) AS votes
+      FROM read_csv('https://www.data.go.kr/cmm/cmm/fileDownload.do?atchFileId=FILE_000000003525373&fileDetailSn=1', header = true, all_varchar = true)
+      WHERE "시도명" = '서울특별시' AND "구시군명" = '종로구'
+      GROUP BY ALL
+      ORDER BY votes DESC, "후보자"
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "시도명", "구시군명", "후보자", sum("득표수") AS votes
+      FROM odd.nec_kr.latest.president_2025_votes
+      WHERE "시도명" = '서울특별시' AND "구시군명" = '종로구'
+      GROUP BY ALL
+      ORDER BY votes DESC, "후보자"
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - votes DESC
+    - 후보자
+    limit: 10
+- id: assembly_2024_constituency_votes
+  ref: odd.nec_kr.latest.assembly_2024_constituency_votes
+  rows_estimate: 126901
+  rows_as_of: '2026-12-24'
+  rows_basis: full
+  description: Official constituency (지역구) count of the 22nd National Assembly election of 10 April 2024, file 중앙선거관리위원회_국회의원선거 개표결과_20240410 on data.go.kr (dataset 15025527). One row is one count line (electors, ballots cast, one candidate, invalid ballots or abstentions) for one voting district or special ballot bucket of one of the 254 single-member constituencies. 126,901 rows.
+  columns_hint:
+    시도명: Province-level unit (17).
+    선거구명: "Constituency name ('종로구', '수원시갑'). 244 distinct names; names repeat across provinces ('중구', '동구'), so key on 시도명 + 선거구명 (254 constituencies)."
+    법정읍면동명: Legal town / neighbourhood (법정읍면동), or a special ballot bucket ('거소·선상투표', '관외사전투표', '재외투표', '잘못 투입·구분된 투표지').
+    투표구명: "Voting district name; '관내사전투표' is the in-district advance vote; NULL on the special ballot bucket rows."
+    후보자: "Party and candidate name ('더불어민주당 곽상언'), or a pseudo-candidate count line: '선거인수', '투표수', '무효 투표수', '기권자수'."
+    득표수: Count for the line (BIGINT; upstream text, typed by the facade).
+  ask_for:
+  - province (시도명) and constituency (선거구명), always both
+  - one candidate, all candidates, or turnout lines (선거인수 / 투표수 / 기권자수 / 무효 투표수)
+  - whether advance and special ballots should be split out
+  warnings:
+  - "Long format: electors, ballots cast, invalid ballots and abstentions are rows in 후보자. Never sum 득표수 across all 후보자 values."
+  - "Constituency names are not unique nationally ('북구갑' exists in Busan, Daegu and Gwangju; '중구' in Daejeon and Ulsan); always key on 시도명 + 선거구명."
+  - "Candidates are per constituency; 후보자 text carries the party prefix, so split on the first space to get party and name. Independents are '무소속 <name>'."
+  - "National sums (2024, all constituencies): electors 44,245,552; ballots 29,640,919; invalid 406,790; abstentions 14,604,633."
+  - "Encoding: the CSV is CP949 (EUC-KR); the facade reads it with encoding = 'cp949', which needs the core encodings extension (autoloaded on DuckDB 2.0.x). A plain read_csv without it fails with 'Invalid unicode'."
+  - "Read cost: no accept-ranges header, so every query downloads the full 7.6 MB CSV."
+  - "The download URL is keyed on the data.go.kr attachment id FILE_000000003172714; a corrected NEC re-upload gets a new id. Earlier Assembly elections (2020, 2016, 2012) are separate uploads and are not wired yet."
+  validations:
+  - id: odd.nec_kr.latest.assembly_2024_constituency_votes
+    description: Compare the 2024 Seoul Jongno-gu constituency count lines through a direct CP949 read_csv and the ODD facade.
+    release: latest
+    source_release: '2024-04-10'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL encodings; LOAD encodings;
+      SELECT "시도명", "선거구명", "후보자", sum(CAST("득표수" AS BIGINT)) AS votes
+      FROM read_csv('https://www.data.go.kr/cmm/cmm/fileDownload.do?atchFileId=FILE_000000003172714&fileDetailSn=1', header = true, all_varchar = true, encoding = 'cp949')
+      WHERE "시도명" = '서울특별시' AND "선거구명" = '종로구'
+      GROUP BY ALL
+      ORDER BY votes DESC, "후보자"
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "시도명", "선거구명", "후보자", sum("득표수") AS votes
+      FROM odd.nec_kr.latest.assembly_2024_constituency_votes
+      WHERE "시도명" = '서울특별시' AND "선거구명" = '종로구'
+      GROUP BY ALL
+      ORDER BY votes DESC, "후보자"
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - votes DESC
+    - 후보자
+    limit: 10
+- id: assembly_2024_list_votes
+  ref: odd.nec_kr.latest.assembly_2024_list_votes
+  rows_estimate: 790524
+  rows_as_of: '2026-12-24'
+  rows_basis: full
+  description: Official proportional (비례대표, party-list) count of the 22nd National Assembly election of 10 April 2024, file 중앙선거관리위원회_비례대표국회의원선거 개표결과_20240410 on data.go.kr (dataset 15144273). One row is one count line (electors, ballots cast, one of the 38 registered parties, invalid ballots or abstentions) for one voting district or special ballot bucket of one city/county/district. 790,524 rows.
+  columns_hint:
+    시도명: Province-level unit (17).
+    구시군명: City / county / autonomous district.
+    읍면동명: Town / neighbourhood, or a special ballot bucket ('거소·선상투표', '관외사전투표', '재외투표', '잘못 투입·구분된 투표지').
+    투표구명: "Voting district name; '관내사전투표' is the in-district advance vote; NULL on the special ballot bucket rows."
+    정당: "Party name ('국민의미래', '더불어민주연합', '조국혁신당'), or a pseudo-party count line: '선거인수', '투표수', '무효 투표수', '기권자수'."
+    득표수: Count for the line (BIGINT; upstream text, typed by the facade).
+  ask_for:
+  - province (시도명) and city/county/district (구시군명), or the national total
+  - one party, all parties, or turnout lines (선거인수 / 투표수 / 기권자수 / 무효 투표수)
+  - whether advance and special ballots should be split out
+  warnings:
+  - "Long format: electors, ballots cast, invalid ballots and abstentions are rows in 정당. Never sum 득표수 across all 정당 values."
+  - "National sums (2024): 국민의미래 10,395,264; 더불어민주연합 7,567,459; 조국혁신당 6,874,278; 개혁신당 1,025,775; invalid 1,309,931; ballots 29,654,450; electors 44,280,011. The party-list ballot has a different electorate and turnout than the constituency ballot (overseas voters vote only on the list)."
+  - "Geography is 구시군 (administrative district), not constituency; join to assembly_2024_constituency_votes on 시도명 + voting district only with care, because constituencies split and merge 구시군."
+  - "Encoding: the CSV is CP949 (EUC-KR); the facade reads it with encoding = 'cp949' through the core encodings extension (autoloaded on DuckDB 2.0.x)."
+  - "Read cost: no accept-ranges header, so every query downloads the full 42 MB CSV (roughly 15-60 s from outside Korea). Filter on 시도명 / 구시군명 and aggregate rather than SELECT *."
+  - "The download URL is keyed on the data.go.kr attachment id FILE_000000003182982; a corrected NEC re-upload gets a new id. Earlier list elections (2020, 2016, 2012) are separate uploads and are not wired yet."
+  validations:
+  - id: odd.nec_kr.latest.assembly_2024_list_votes
+    description: Compare the 2024 party-list count lines summed over Seoul Jongno-gu through a direct CP949 read_csv and the ODD facade.
+    release: latest
+    source_release: '2024-04-10'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL encodings; LOAD encodings;
+      SELECT "시도명", "구시군명", "정당", sum(CAST("득표수" AS BIGINT)) AS votes
+      FROM read_csv('https://www.data.go.kr/cmm/cmm/fileDownload.do?atchFileId=FILE_000000003182982&fileDetailSn=1', header = true, all_varchar = true, encoding = 'cp949')
+      WHERE "시도명" = '서울특별시' AND "구시군명" = '종로구'
+      GROUP BY ALL
+      ORDER BY votes DESC, "정당"
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "시도명", "구시군명", "정당", sum("득표수") AS votes
+      FROM odd.nec_kr.latest.assembly_2024_list_votes
+      WHERE "시도명" = '서울특별시' AND "구시군명" = '종로구'
+      GROUP BY ALL
+      ORDER BY votes DESC, "정당"
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - votes DESC
+    - 정당
+    limit: 10
+release:
+  latest:
+    method: static-url
+    url: https://www.data.go.kr/data/15025528/fileData.do
+    source_release: '2025-06-03'
+discovery:
+  namespace: odd.nec_kr.latest
+  # Each table is one CSV attachment on data.go.kr, pinned by its atchFileId
+  # (resolved by POSTing publicDataPk + publicDataDetailPk to
+  # /tcs/dss/selectFileDataDownload.do, as the portal's download button does).
+  # The presidential file is UTF-8 with a BOM; both Assembly files are CP949.
+  # Columns are pinned so 득표수 is typed BIGINT and every label stays VARCHAR.
+  discover_sql: |
+    WITH f AS (
+      SELECT 'https://www.data.go.kr/cmm/cmm/fileDownload.do?fileDetailSn=1&atchFileId=' AS base
+    )
+    SELECT 'president_2025_votes' AS name,
+           'read_csv' AS reader,
+           base || 'FILE_000000003525373' AS path,
+           NULL AS layer,
+           '{"header":true,"delim":",","quote":"\"","escape":"\"","columns":{"시도명":"VARCHAR","구시군명":"VARCHAR","읍면동명":"VARCHAR","투표구명":"VARCHAR","후보자":"VARCHAR","득표수":"BIGINT"}}' AS reader_options
+    FROM f
+    UNION ALL
+    SELECT 'assembly_2024_constituency_votes',
+           'read_csv',
+           base || 'FILE_000000003172714',
+           NULL,
+           '{"header":true,"delim":",","quote":"\"","escape":"\"","encoding":"cp949","columns":{"시도명":"VARCHAR","선거구명":"VARCHAR","법정읍면동명":"VARCHAR","투표구명":"VARCHAR","후보자":"VARCHAR","득표수":"BIGINT"}}'
+    FROM f
+    UNION ALL
+    SELECT 'assembly_2024_list_votes',
+           'read_csv',
+           base || 'FILE_000000003182982',
+           NULL,
+           '{"header":true,"delim":",","quote":"\"","escape":"\"","encoding":"cp949","columns":{"시도명":"VARCHAR","구시군명":"VARCHAR","읍면동명":"VARCHAR","투표구명":"VARCHAR","정당":"VARCHAR","득표수":"BIGINT"}}'
+    FROM f;
