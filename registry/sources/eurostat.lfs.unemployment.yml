@@ -1,0 +1,144 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: eurostat.lfs.unemployment
+name: Eurostat unemployment (une_rt_m monthly harmonised rate, lfst_r_lfu3rt NUTS-2 regional LFS rate)
+status: candidate
+source_type: other
+categories:
+- economy-labor
+authority: Eurostat / European Commission (ILO-definition unemployment from the EU Labour Force Survey under Regulation (EU) 2019/1700, transmitted by national statistical institutes)
+license_url: https://ec.europa.eu/eurostat/en/help/copyright-notice
+attribution: "Source: Eurostat, monthly unemployment by sex and age (une_rt_m) and regional unemployment rates by sex, age, educational attainment and NUTS 2 region (lfst_r_lfu3rt), reused under CC BY 4.0 per Commission Decision 2011/833/EU; cite the dataset code, selected dimensions, access date, and any changes made."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: unemployment_monthly
+  ref: odd.eurostat_unemployment.latest.unemployment_monthly
+  description: Eurostat SDMX-CSV fixed sample of the monthly harmonised unemployment rate (une_rt_m), the series behind Eurostat's headline euro-area unemployment release. One row is one monthly observation for one seasonal adjustment x age band x unit x sex x country or aggregate x month. The full dataset covers the EU, the euro area and 36 countries including the US and Japan, 1983-01 to 2026-11, about 762k values. The fixed sample is the seasonally adjusted rate in percent of the labour force (SA, PC_ACT, both sexes) for all ages 15-74 (TOTAL) and under 25 (Y_LT25) in the euro area (EA21), EU27_2020, Germany, Spain and France in 2026-10 (10 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:UNE_RT_M(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always M (monthly).
+    s_adj: Seasonal adjustment code; SA = seasonally adjusted, NSA = unadjusted, TC = trend cycle.
+    age: Age band code; TOTAL = 15-74, Y_LT25 = under 25, Y25-74 = 25 to 74.
+    unit: Unit code; PC_ACT = percent of the active population (labour force), THS_PER = thousand persons.
+    sex: Sex code; T = total, M = males, F = females. Kept VARCHAR because DuckDB sniffs T/F as BOOLEAN.
+    geo: Country or aggregate code (Greece is EL); EA21 = euro area in its current composition, EU27_2020 = European Union, US and JP for comparison.
+    time_period: Month as text (YYYY-MM).
+    obs_value: Observation value as DOUBLE; percent when unit is PC_ACT, thousand persons when unit is THS_PER.
+    obs_flag: Observation flag; p provisional, e estimated, b break in series, d definition differs, u low reliability, c confidential; empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - countries or aggregates (codes such as EA21, EU27_2020, DE, ES, FR, US, JP)
+  - age band (TOTAL for 15-74, Y_LT25 for youth, Y25-74)
+  - rate (PC_ACT) or level in thousand persons (THS_PER)
+  - seasonal adjustment (SA for headline figures, NSA for raw, TC for trend)
+  - month range as startPeriod / endPeriod (YYYY-MM, 1983-01 onward)
+  warnings:
+  - The SDMX key for une_rt_m is freq.s_adj.age.unit.sex.geo (for example M.SA.TOTAL.PC_ACT.T.EA21); join several codes in one slot with + and leave a slot empty for all values of that dimension.
+  - Rates and levels share obs_value. Always filter unit, s_adj, age and sex, and never sum percentages with thousand-person levels.
+  - The latest months for some countries are provisional or interpolated from quarterly data (for example IT, NL); values are revised in place.
+  - The euro area code follows the current composition (EA21 in 2026); retired codes such as EA20 return HTTP 400.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result. Too-broad keys return an XML 413 EXTRACTION_TOO_BIG fault (5M-cell limit).
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column VARCHAR (sex would otherwise sniff as BOOLEAN).
+  - The facade is a fixed sample (SA x TOTAL/Y_LT25 x PC_ACT x T x EA21/EU27_2020/DE/ES/FR, 2026-10) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 10 rows on 2026-12-24; 2026-10 unemployment rate total / under 25: EA21 6.6 / 15.7, EU27_2020 6.2 / 15.9, DE 4.1 / 7.6, ES 10.3 / 23.3, FR 8.3 / 21.5.'
+  validations:
+  - id: odd.eurostat_unemployment.latest.unemployment_monthly
+    description: Compare the fixed monthly unemployment-rate sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geo
+    - age
+    limit: 10
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, age, time_period, obs_value, obs_flag
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/une_rt_m/M.SA.TOTAL+Y_LT25.PC_ACT.T.EA21+EU27_2020+DE+FR+ES?startPeriod=2026-10&endPeriod=2026-10&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 's_adj': 'VARCHAR', 'age': 'VARCHAR', 'unit': 'VARCHAR', 'sex': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, age
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, age, time_period, obs_value, obs_flag
+      FROM odd.eurostat_unemployment.latest.unemployment_monthly
+      ORDER BY geo, age
+      LIMIT 10;
+- id: unemployment_regional
+  ref: odd.eurostat_unemployment.latest.unemployment_regional
+  description: Eurostat SDMX-CSV fixed sample of the annual Labour Force Survey unemployment rate by NUTS region (lfst_r_lfu3rt). One row is one annual rate for one educational attainment level x sex x age band x unit x NUTS 0-2 region x year. The full dataset covers 512 regions, 1999 to 2025, about 1.67M values. The fixed sample is the rate in percent for all education levels (TOTAL), both sexes, ages 15-74 in Berlin (DE30), Madrid (ES30), Ile-de-France (FR10), Lazio (ITI4) and Warszawski stoleczny (PL91) in 2025 (5 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:LFST_R_LFU3RT(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual).
+    isced11: Educational attainment code (ISCED 2011); TOTAL = all levels, ED0-2 = less than upper secondary, ED3_4 = upper secondary and post-secondary non-tertiary, ED5-8 = tertiary.
+    sex: Sex code; T = total, M = males, F = females. Kept VARCHAR because DuckDB sniffs T/F as BOOLEAN.
+    age: Age band code; for example Y15-74, Y15-24 (youth), Y20-64, Y25-64.
+    unit: Unit code; PC = percent of the labour force.
+    geo: NUTS region code; 2 characters = country (Greece is EL), 3 = NUTS-1, 4 = NUTS-2 (for example ES30 Madrid).
+    time_period: Year as text (YYYY).
+    obs_value: Unemployment rate in percent as DOUBLE; NULL when the value is suppressed for reliability.
+    obs_flag: Observation flag; u low reliability, d definition differs, b break in series, p provisional, e estimated, c confidential; empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - NUTS regions or a country (NUTS-2 codes such as ES61, DE21, or a country code such as IT)
+  - age band (Y15-74 overall, Y15-24 youth, Y25-64 prime age)
+  - educational attainment (TOTAL, ED0-2, ED3_4, ED5-8)
+  - sex (T for total, M for males, F for females)
+  - year range as startPeriod / endPeriod (YYYY, 1999 onward)
+  warnings:
+  - The SDMX key for lfst_r_lfu3rt is freq.isced11.sex.age.unit.geo (for example A.TOTAL.T.Y15-74.PC.ES30); the dataset page lists five dimensions but isced11 is the first key slot.
+  - Always filter isced11, sex and age; the rate for one region is repeated for every education x sex x age combination.
+  - Small-cell regional rates (often youth or low-education cells) are flagged u for low reliability, and some are suppressed as NULL obs_value with flag u.
+  - NUTS codes follow the current NUTS version; some older regions are recoded or split.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result. Too-broad keys return an XML 413 EXTRACTION_TOO_BIG fault (5M-cell limit).
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column VARCHAR (sex would otherwise sniff as BOOLEAN).
+  - The facade is a fixed sample (TOTAL x T x Y15-74 x PC x DE30/ES30/FR10/ITI4/PL91, 2025) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 5 rows on 2026-12-24; 2025 unemployment rate ages 15-74: DE30 Berlin 6.5, ES30 Madrid 8.0 d, FR10 Ile-de-France 8.8 d, ITI4 Lazio 5.5, PL91 Warszawski stoleczny 2.1.'
+  validations:
+  - id: odd.eurostat_unemployment.latest.unemployment_regional
+    description: Compare the fixed NUTS-2 regional unemployment-rate sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geo
+    limit: 5
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, age, time_period, obs_value, obs_flag
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/lfst_r_lfu3rt/A.TOTAL.T.Y15-74.PC.DE30+ES30+FR10+ITI4+PL91?startPeriod=2025&endPeriod=2025&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'isced11': 'VARCHAR', 'sex': 'VARCHAR', 'age': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, age, time_period, obs_value, obs_flag
+      FROM odd.eurostat_unemployment.latest.unemployment_regional
+      ORDER BY geo
+      LIMIT 5;
+release:
+  latest:
+    method: static-sdmx-api-csv-sample
+    url: https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/une_rt_m/M.SA.TOTAL+Y_LT25.PC_ACT.T.EA21+EU27_2020+DE+FR+ES?startPeriod=2026-10&endPeriod=2026-10&format=SDMX-CSV
+discovery:
+  namespace: odd.eurostat_unemployment.latest
+  discover_sql: |
+    SELECT 'unemployment_monthly' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/une_rt_m/M.SA.TOTAL+Y_LT25.PC_ACT.T.EA21+EU27_2020+DE+FR+ES?startPeriod=2026-10&endPeriod=2026-10&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","s_adj":"VARCHAR","age":"VARCHAR","unit":"VARCHAR","sex":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'unemployment_regional' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/lfst_r_lfu3rt/A.TOTAL.T.Y15-74.PC.DE30+ES30+FR10+ITI4+PL91?startPeriod=2025&endPeriod=2025&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","isced11":"VARCHAR","sex":"VARCHAR","age":"VARCHAR","unit":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options;
