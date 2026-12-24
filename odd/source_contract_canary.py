@@ -351,6 +351,10 @@ _TRANSIENT_ERROR_MARKERS = (
     # DuckDB httpfs aborts a read when the ETag differs between requests for the same file,
     # e.g. a CDN answering one request with W/"x" and the next with "x" (stac.overturemaps.org).
     "this likely means the remote file has changed",
+    # Newer httpfs sends If-Match with the ETag captured on open and reports the server's 412
+    # with this wording. Same class of failure as above, plus the case where a host redirects
+    # every URL to a maintenance/landing page (results.aec.gov.au over the holiday shutdown).
+    "changed after it was opened: the server rejected",
 )
 
 

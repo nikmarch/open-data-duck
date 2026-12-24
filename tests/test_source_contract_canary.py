@@ -528,6 +528,36 @@ def test_etag_change_mid_read_is_transient() -> None:
     assert canary.is_upstream_access_error(_ETAG_FLIP_ERROR)
 
 
+_ETAG_REJECTED_ERROR = (
+    'HTTP Error: ETag on reading file "https://results.aec.gov.au/31496/Website/Downloads/'
+    'HouseFirstPrefsByCandidateByVoteTypeDownload-31496.csv" changed after it was opened: '
+    'the server rejected "05f776a689dd1:0"\n\n'
+    "LINE 1: SELECT name, duckdb_type, nullable FROM open_data_schema(?)"
+)
+
+
+def test_etag_rejected_by_server_mid_read_is_transient() -> None:
+    """Newer httpfs words the same ETag race as a rejected If-Match (also seen when a host
+    redirects every URL to a maintenance page); it is not a schema change."""
+    assert canary.is_transient_upstream_error(_ETAG_REJECTED_ERROR)
+    assert canary.is_upstream_access_error(_ETAG_REJECTED_ERROR)
+
+
+def test_etag_rejected_by_server_reports_unreachable_not_breaking(monkeypatch: Any) -> None:
+    def rejected(sql: str, **kwargs: Any) -> list[SchemaColumn]:
+        raise RuntimeError(_ETAG_REJECTED_ERROR)
+
+    # Bypass the retry loop (its backoff is covered by the mid-read-flip test above); this
+    # checks only how check_table classifies the final error.
+    monkeypatch.setattr(canary, "inspect_table_schema_with_retries", rejected)
+
+    result = check_table(_unreachable_source(), _UNREACHABLE_TABLE, install_repository=None)
+
+    assert result.status == "unreachable"
+    assert not result.breaking
+    assert [issue.classification for issue in result.issues] == ["upstream-unreachable"]
+
+
 def test_etag_change_mid_read_is_retried_then_succeeds(monkeypatch: Any) -> None:
     calls = {"count": 0}
     sleeps: list[float] = []
