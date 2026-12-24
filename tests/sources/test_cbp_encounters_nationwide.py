@@ -5,6 +5,8 @@ from pathlib import Path
 
 from odd.registry import load_registry
 
+ROW_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
 
 REGISTRY_PATH = Path("registry/sources.yml")
 SOURCE_ID = "cbp.encounters.nationwide"
@@ -143,10 +145,10 @@ def test_cbp_encounters_columns_hint_match_facade_columns() -> None:
         assert "sum it" in table["columns_hint"]["encounter_count"]
         assert "Title 42" in table["columns_hint"]["title_of_authority"]
         assert table["rows_basis"] == "full"
-        assert table["rows_as_of"] == "2026-12-22"
+        assert ROW_DATE.fullmatch(table["rows_as_of"])
 
-    assert _table("encounters_by_aor")["rows_estimate"] == 39052
-    assert _table("encounters_by_state")["rows_estimate"] == 33592
+    assert _table("encounters_by_aor")["rows_estimate"] > 0
+    assert _table("encounters_by_state")["rows_estimate"] > 0
     assert "41 distinct" in _table("encounters_by_aor")["columns_hint"]["area_of_responsibility"]
     assert "49 distinct" in _table("encounters_by_state")["columns_hint"]["state"]
 

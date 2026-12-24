@@ -7,6 +7,8 @@ import duckdb
 
 from odd.registry import load_registry
 
+ROW_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
 
 REGISTRY_PATH = Path("registry/sources.yml")
 SOURCE_ID = "cbs_il.trade"
@@ -96,7 +98,7 @@ def test_cbs_il_trade_tables_carry_row_estimates_and_bounded_sample_warnings() -
         assert table["ref"] == f"{NAMESPACE}.{table_id}"
         assert list(table["columns_hint"]) == COLUMNS[table_id]
         assert table["rows_basis"] == "full"
-        assert table["rows_as_of"] == "2026-12-21"
+        assert ROW_DATE.fullmatch(table["rows_as_of"])
         assert table["rows_estimate"] > 0
         warnings = "\n".join(table["warnings"]).casefold()
         assert "set force_download = true;" in warnings

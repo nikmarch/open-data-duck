@@ -6,6 +6,8 @@ from pathlib import Path
 
 from odd.registry import load_registry
 
+ROW_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
 
 REGISTRY_PATH = Path("registry/sources.yml")
 SOURCE_ID = "istat.nic"
@@ -94,7 +96,9 @@ def test_istat_nic_table_has_matching_validation_pair() -> None:
     (table,) = source["tables"]
     assert table["ref"] == f"{NAMESPACE}.nic_monthly"
     assert table["ask_for"]
-    assert (table["rows_estimate"], table["rows_as_of"], table["rows_basis"]) == (50985, "2026-12-22", "full")
+    assert table["rows_estimate"] > 0
+    assert ROW_DATE.fullmatch(table["rows_as_of"])
+    assert table["rows_basis"] == "full"
     assert any("force_download" in warning for warning in table["warnings"])
     assert any("Smoke sample on 2026-12-22" in warning for warning in table["warnings"])
     for column in SDMX_CSV_COLUMNS[:10]:

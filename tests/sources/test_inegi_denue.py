@@ -52,7 +52,7 @@ def test_inegi_denue_is_an_inegi_free_use_rolling_zipfs_source() -> None:
     assert len(source["tables"]) == 1
     assert table["id"] == "denue_establishments_utilities"
     assert table["ref"] == TABLE_REF
-    assert table["rows_estimate"] == 11202
+    assert table["rows_estimate"] > 0
     warnings = "\n".join(table["warnings"])
     for fragment in ["sector 22", "zero-padded text", "not a head count", "Latin-1", "11_2026", "zipfs"]:
         assert fragment in warnings

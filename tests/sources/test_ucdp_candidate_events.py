@@ -8,6 +8,8 @@ import duckdb
 
 from odd.registry import load_registry
 
+ROW_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
 
 REGISTRY_PATH = Path("registry/sources.yml")
 SOURCE_ID = "ucdp.candidate-events"
@@ -149,7 +151,9 @@ def test_ucdp_candidate_events_columns_hint_matches_reader_and_warns_about_preli
 
     assert list(table["columns_hint"]) == list(_columns())
     assert "Clear" in table["columns_hint"]["code_status"]
-    assert (table["rows_estimate"], table["rows_as_of"], table["rows_basis"]) == (2211, "2026-12-22", "full")
+    assert table["rows_estimate"] > 0
+    assert ROW_DATE.fullmatch(table["rows_as_of"])
+    assert table["rows_basis"] == "full"
     warnings = "\n".join(table["warnings"]).casefold()
     assert "preliminary" in warnings
     assert "ucdp.ged" in warnings

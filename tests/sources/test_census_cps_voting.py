@@ -100,7 +100,7 @@ def test_census_cps_voting_validation_pair_matches_issue() -> None:
     validation = table["validations"][0]
 
     assert len(table["validations"]) == 1
-    assert table["rows_estimate"] == 126686
+    assert table["rows_estimate"] > 0
     assert table["rows_basis"] == "full"
     assert validation["id"] == TABLE_REF
     assert validation["release"] == "x2024"

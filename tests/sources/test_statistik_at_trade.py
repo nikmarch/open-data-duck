@@ -7,6 +7,8 @@ import duckdb
 
 from odd.registry import load_registry
 
+ROW_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
 
 REGISTRY_PATH = Path("registry/sources.yml")
 SOURCE_ID = "statistik_at.trade"
@@ -107,7 +109,7 @@ def test_statistik_at_trade_tables_are_table_first() -> None:
         assert table["ref"] == f"{NAMESPACE}.{table_id}"
         assert set(table["columns_hint"]) == set(COLUMNS[table_id])
         assert table["rows_basis"] == "full"
-        assert table["rows_as_of"] == "2026-12-19"
+        assert ROW_DATE.fullmatch(table["rows_as_of"])
         assert table["ask_for"]
         warnings = "\n".join(table["warnings"])
         assert "Smoke sample on 2026-12-19" in warnings

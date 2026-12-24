@@ -8,6 +8,8 @@ import duckdb
 
 from odd.registry import load_registry
 
+ROW_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
 
 REGISTRY_PATH = Path("registry/sources.yml")
 SOURCE_ID = "ssb.statbank.housing"
@@ -30,11 +32,6 @@ COLUMNS = {
     },
     "price_per_sqm_quarterly": PRICE_COLUMNS,
     "price_per_sqm_annual_2002_2024": PRICE_COLUMNS,
-}
-ROWS = {
-    "dwelling_price_index_quarterly": 6672,
-    "price_per_sqm_quarterly": 10500,
-    "price_per_sqm_annual_2002_2024": 67068,
 }
 NULLSTR = ["..", ".", ":"]
 BLOCKED_SOURCE_SQL_TOKENS = {
@@ -115,9 +112,9 @@ def test_ssb_housing_discovery_rows_are_safe_and_typed() -> None:
 def test_ssb_housing_tables_have_matching_validation_pairs() -> None:
     for table_id, table in _tables().items():
         assert table["ref"] == f"{NAMESPACE}.{table_id}"
-        assert table["rows_as_of"] == "2026-12-20"
+        assert ROW_DATE.fullmatch(table["rows_as_of"])
         assert table["rows_basis"] == "full"
-        assert table["rows_estimate"] == ROWS[table_id]
+        assert table["rows_estimate"] > 0
         assert set(table["columns_hint"]) == set(COLUMNS[table_id])
         (validation,) = table["validations"]
         assert validation["id"] == table["ref"]

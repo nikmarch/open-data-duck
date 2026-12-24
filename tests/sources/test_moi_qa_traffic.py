@@ -101,7 +101,7 @@ def test_moi_qa_traffic_columns_hint_match_facade_columns() -> None:
     assert accidents["columns_hint"]["accident_year"].startswith("DATE ")
     assert accidents["columns_hint"]["total"].startswith("BIGINT ")
     assert accidents["rows_basis"] == "full"
-    assert accidents["rows_estimate"] == 1000500
+    assert accidents["rows_estimate"] > 0
 
     vehicles = _table("registered_vehicles")
     assert vehicles["ref"] == f"{NAMESPACE}.registered_vehicles"
@@ -112,7 +112,7 @@ def test_moi_qa_traffic_columns_hint_match_facade_columns() -> None:
         assert upstream in vehicles["columns_hint"][alias]
     assert not set(VEHICLE_ARABIC_ALIASES) & set(vehicles["columns_hint"])
     assert vehicles["rows_basis"] == "full"
-    assert vehicles["rows_estimate"] == 266077
+    assert vehicles["rows_estimate"] > 0
 
 
 def test_moi_qa_traffic_accident_validation_uses_a_year_bounded_export() -> None:

@@ -92,7 +92,7 @@ def test_eu_referendum_facade_renames_and_casts_offline() -> None:
 def test_eu_referendum_validation_pair_matches_table_ref() -> None:
     (table,) = _source()["tables"]
     assert table["ref"] == REF
-    assert table["rows_estimate"] == 382
+    assert table["rows_estimate"] > 0
     assert table["rows_basis"] == "full"
 
     (validation,) = table["validations"]

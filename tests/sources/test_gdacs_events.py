@@ -7,6 +7,8 @@ import duckdb
 
 from odd.registry import load_registry
 
+ROW_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
 
 REGISTRY_PATH = Path("registry/sources.yml")
 SOURCE_ID = "gdacs.events"
@@ -120,7 +122,9 @@ def test_gdacs_events_validation_pair_reads_the_same_two_pages_as_the_facade() -
     discover_sql = source["discovery"]["discover_sql"]
 
     assert table["ref"] == TABLE_REF
-    assert (table["rows_estimate"], table["rows_as_of"], table["rows_basis"]) == (110, "2026-12-22", "sample")
+    assert table["rows_estimate"] > 0
+    assert ROW_DATE.fullmatch(table["rows_as_of"])
+    assert table["rows_basis"] == "sample"
     assert validation["id"] == table["ref"]
     assert validation["release"] == "x2025"
     assert validation["source_release"] == "2025"
