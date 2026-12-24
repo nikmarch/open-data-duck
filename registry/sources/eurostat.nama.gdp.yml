@@ -1,0 +1,198 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: eurostat.nama.gdp
+name: Eurostat national accounts GDP (namq_10_gdp quarterly, nama_10_gdp annual, nama_10r_3gdp NUTS-3 regional)
+status: candidate
+source_type: other
+categories:
+- economy-labor
+authority: Eurostat / European Commission (ESA 2010 national and regional accounts transmitted by national statistical institutes under EU regulations)
+license_url: https://ec.europa.eu/eurostat/en/help/copyright-notice
+attribution: "Source: Eurostat, GDP and main components (namq_10_gdp quarterly, nama_10_gdp annual) and regional GDP by NUTS 3 region (nama_10r_3gdp), ESA 2010, reused under CC BY 4.0 per Commission Decision 2011/833/EU; cite the dataset code, selected dimensions, access date, and any changes made."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: gdp_quarterly
+  ref: odd.eurostat_gdp.latest.gdp_quarterly
+  description: Eurostat SDMX-CSV fixed sample of quarterly GDP and main components (namq_10_gdp). One row is one quarterly national-accounts observation for one ESA aggregate (na_item) x unit x seasonal adjustment x country or aggregate x quarter. The full dataset covers 44 countries and aggregates, 1978-Q1 to 2026-Q3, about 8.47M values. The fixed sample is seasonally and calendar adjusted real GDP growth, quarter on quarter (CLV_PCH_PRE) and year on year (CLV_PCH_SM), for the euro area (EA21), EU27_2020, Germany, France and Italy in 2026-Q3 (10 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:NAMQ_10_GDP(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form (for example 23/12/26 11:00:00 is 23 December 2026); kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always Q (quarterly).
+    unit: Unit code; CLV_PCH_PRE = chain-linked volume % change on previous quarter, CLV_PCH_SM = % change on same quarter of previous year, CP_MEUR = current prices million euro, CLV10_MEUR = chain-linked volumes (2010) million euro.
+    s_adj: Seasonal adjustment code; SCA = seasonally and calendar adjusted, SA = seasonally adjusted, CA = calendar adjusted, NSA = unadjusted.
+    na_item: ESA 2010 aggregate code; B1GQ = GDP at market prices, P3 = final consumption expenditure, P51G = gross fixed capital formation, P6 = exports, P7 = imports.
+    geo: Country or aggregate code (Greece is EL); EA21 = euro area in its current composition, EU27_2020 = European Union.
+    time_period: Quarter as text (YYYY-Qn).
+    obs_value: Observation value as DOUBLE; a percentage when unit is a *_PCH_* code, million euro when unit is a *_MEUR code.
+    obs_flag: Observation flag; p provisional, e estimated, b break in series, d definition differs, u low reliability, c confidential; empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - countries or aggregates (codes such as EA21, EU27_2020, DE, FR, IT, PL)
+  - unit (growth CLV_PCH_PRE or CLV_PCH_SM, or a level such as CP_MEUR or CLV10_MEUR)
+  - seasonal adjustment (SCA for headline growth, NSA for raw)
+  - quarter range as startPeriod / endPeriod (YYYY-Qn)
+  warnings:
+  - The SDMX key for namq_10_gdp is freq.unit.s_adj.na_item.geo (for example Q.CLV_PCH_PRE.SCA.B1GQ.EA21); join several codes in one slot with + and leave a slot empty for all values of that dimension.
+  - Growth rates and levels share obs_value. Always filter unit, s_adj and na_item, and never sum percentages with million-euro levels.
+  - The euro area code follows the current composition (EA21 in 2026); retired codes such as EA20 return HTTP 400.
+  - Eurostat revises figures in place; provisional values (obs_flag p) change between releases.
+  - The full dataset is a 55 MB gzip bulk file with 8.47M rows; never read it unkeyed. Too-broad keys return an XML 413 EXTRACTION_TOO_BIG fault (5M-cell limit).
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result.
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column VARCHAR.
+  - The facade is a fixed sample (CLV_PCH_PRE/CLV_PCH_SM x SCA x B1GQ x EA21/EU27_2020/DE/FR/IT, 2026-Q3) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 10 rows on 2026-12-24; 2026-Q3 GDP growth q/q / y/y: EA21 0.4 / 1.3, EU27_2020 0.5 / 1.5, DE 0.1 / 1.1, FR -0.2 / -0.2, IT 0.1 / 0.9.'
+  validations:
+  - id: odd.eurostat_gdp.latest.gdp_quarterly
+    description: Compare the fixed quarterly GDP growth sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geo
+    - unit
+    limit: 10
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, unit, time_period, obs_value, obs_flag
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/namq_10_gdp/Q.CLV_PCH_PRE+CLV_PCH_SM.SCA.B1GQ.EA21+EU27_2020+DE+FR+IT?startPeriod=2026-Q3&endPeriod=2026-Q3&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'unit': 'VARCHAR', 's_adj': 'VARCHAR', 'na_item': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, unit
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, unit, time_period, obs_value, obs_flag
+      FROM odd.eurostat_gdp.latest.gdp_quarterly
+      ORDER BY geo, unit
+      LIMIT 10;
+- id: gdp_annual
+  ref: odd.eurostat_gdp.latest.gdp_annual
+  description: Eurostat SDMX-CSV fixed sample of annual GDP and main aggregates (nama_10_gdp). One row is one annual national-accounts observation for one ESA aggregate (na_item) x unit x country or aggregate x year. The full dataset covers 46 countries and aggregates, 1975 to 2025, about 1.09M values. The fixed sample is GDP at current prices in million euro (CP_MEUR, B1GQ) for EU27_2020, Germany, Spain, France, Italy and Poland in 2025 (6 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:NAMA_10_GDP(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual).
+    unit: Unit code; CP_MEUR = current prices million euro, CLV_PCH_PRE = chain-linked volume % change on previous year, PC_GDP = percentage of GDP, CP_EUR_HAB = current prices euro per inhabitant, CLV10_MEUR = chain-linked volumes (2010) million euro.
+    na_item: ESA 2010 aggregate code; B1GQ = GDP at market prices, P3 = final consumption expenditure, P51G = gross fixed capital formation, P6 = exports, P7 = imports.
+    geo: Country or aggregate code (Greece is EL); EA21 = euro area in its current composition, EU27_2020 = European Union.
+    time_period: Year as text (YYYY).
+    obs_value: Observation value as DOUBLE; its meaning depends on unit (million euro, percent, or euro per inhabitant).
+    obs_flag: Observation flag; p provisional, e estimated, b break in series, d definition differs, u low reliability, c confidential; empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - countries or aggregates (codes such as EU27_2020, EA21, DE, ES, PL)
+  - aggregate as na_item (B1GQ GDP, P3 consumption, P51G investment, P6 exports, P7 imports)
+  - unit (CP_MEUR level, CLV_PCH_PRE real growth, PC_GDP share, CP_EUR_HAB per head)
+  - year range as startPeriod / endPeriod (YYYY, 1975 onward)
+  warnings:
+  - The SDMX key for nama_10_gdp is freq.unit.na_item.geo (for example A.CP_MEUR.B1GQ.DE), without the s_adj slot that namq_10_gdp has.
+  - Levels, growth rates and shares share obs_value. Always filter unit and na_item, and never sum percentages with million-euro levels.
+  - Coverage differs by country; many series start in 1995, and missing combinations are absent rows, not zeros.
+  - Eurostat revises figures in place; provisional values (obs_flag p) change between releases.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result. Too-broad keys return an XML 413 EXTRACTION_TOO_BIG fault.
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column VARCHAR.
+  - The facade is a fixed sample (CP_MEUR x B1GQ x EU27_2020/DE/ES/FR/IT/PL, 2025) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 6 rows on 2026-12-24; 2025 GDP in million euro: EU27_2020 18885192.6, DE 4529710.0 p, FR 2991055.9 p, IT 2265002.5, ES 1690012.0 p, PL 923507.3.'
+  validations:
+  - id: odd.eurostat_gdp.latest.gdp_annual
+    description: Compare the fixed annual GDP level sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geo
+    limit: 6
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, unit, na_item, time_period, obs_value, obs_flag
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/nama_10_gdp/A.CP_MEUR.B1GQ.EU27_2020+DE+FR+IT+ES+PL?startPeriod=2025&endPeriod=2025&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'unit': 'VARCHAR', 'na_item': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, unit, na_item, time_period, obs_value, obs_flag
+      FROM odd.eurostat_gdp.latest.gdp_annual
+      ORDER BY geo
+      LIMIT 6;
+- id: gdp_nuts3
+  ref: odd.eurostat_gdp.latest.gdp_nuts3
+  description: Eurostat SDMX-CSV fixed sample of regional GDP at current market prices by NUTS region (nama_10r_3gdp). One row is one annual regional GDP observation for one unit x NUTS 0-3 region x year. The full dataset covers 1,814 regions, 2000 to 2024, about 296k values. The fixed sample is GDP in million euro (MIO_EUR) and euro per inhabitant (EUR_HAB) for Berlin (DE300), Madrid (ES300), Paris (FR101), Roma (ITI43) and Warszawa (PL911) in 2023 (10 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:NAMA_10R_3GDP(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual).
+    unit: Unit code; MIO_EUR = million euro, EUR_HAB = euro per inhabitant, MIO_PPS_EU27_2020 = million purchasing power standards, PPS_EU27_2020_HAB = PPS per inhabitant, PC_EU27_2020_HAB_MPPS = PPS per inhabitant as % of the EU average.
+    geo: NUTS region code; 2 characters = country (Greece is EL), 3 = NUTS-1, 4 = NUTS-2, 5 = NUTS-3 (for example FR101 Paris).
+    time_period: Year as text (YYYY).
+    obs_value: Observation value as DOUBLE; its meaning depends on unit (million euro, euro or PPS per inhabitant, or percent of the EU average).
+    obs_flag: Observation flag; p provisional, e estimated, b break in series, d definition differs, u low reliability, c confidential; empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - NUTS regions or a country (NUTS codes such as FR101, DE300, or a country code such as PL)
+  - unit (MIO_EUR total, EUR_HAB per head, or a PPS unit for cross-country comparison)
+  - year range as startPeriod / endPeriod (YYYY, 2000 onward)
+  warnings:
+  - The SDMX key for nama_10r_3gdp is freq.unit.geo (for example A.MIO_EUR.FR101); join several codes in one slot with + and leave a slot empty for all values of that dimension.
+  - Totals, per-head values and PPS values share obs_value. Always filter unit and never sum per-head values.
+  - Regional data lag national accounts by about 14 months, and the latest years are often provisional (obs_flag p).
+  - Per-inhabitant GDP in commuter-heavy cities such as Paris (FR101) is inflated because output is counted where people work and population where they live.
+  - NUTS codes follow the current NUTS version; some older regions are recoded.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result. Too-broad keys return an XML 413 EXTRACTION_TOO_BIG fault.
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column VARCHAR.
+  - The facade is a fixed sample (MIO_EUR/EUR_HAB x DE300/ES300/FR101/ITI43/PL911, 2023) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 10 rows on 2026-12-24; 2023 GDP million euro / euro per inhabitant: Paris 264481.2 / 125300, Madrid 295939 / 42600, Roma 201289.92 / 47600, Berlin 199564.58 / 54700, Warszawa 108750.97 / 55100.'
+  validations:
+  - id: odd.eurostat_gdp.latest.gdp_nuts3
+    description: Compare the fixed NUTS-3 regional GDP sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geo
+    - unit
+    limit: 10
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, unit, time_period, obs_value, obs_flag
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/nama_10r_3gdp/A.MIO_EUR+EUR_HAB.DE300+ES300+FR101+ITI43+PL911?startPeriod=2023&endPeriod=2023&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, unit
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, unit, time_period, obs_value, obs_flag
+      FROM odd.eurostat_gdp.latest.gdp_nuts3
+      ORDER BY geo, unit
+      LIMIT 10;
+release:
+  latest:
+    method: static-sdmx-api-csv-sample
+    url: https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/namq_10_gdp/Q.CLV_PCH_PRE+CLV_PCH_SM.SCA.B1GQ.EA21+EU27_2020+DE+FR+IT?startPeriod=2026-Q3&endPeriod=2026-Q3&format=SDMX-CSV
+discovery:
+  namespace: odd.eurostat_gdp.latest
+  discover_sql: |
+    SELECT 'gdp_quarterly' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/namq_10_gdp/Q.CLV_PCH_PRE+CLV_PCH_SM.SCA.B1GQ.EA21+EU27_2020+DE+FR+IT?startPeriod=2026-Q3&endPeriod=2026-Q3&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","unit":"VARCHAR","s_adj":"VARCHAR","na_item":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'gdp_annual' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/nama_10_gdp/A.CP_MEUR.B1GQ.EU27_2020+DE+FR+IT+ES+PL?startPeriod=2025&endPeriod=2025&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","unit":"VARCHAR","na_item":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'gdp_nuts3' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/nama_10r_3gdp/A.MIO_EUR+EUR_HAB.DE300+ES300+FR101+ITI43+PL911?startPeriod=2023&endPeriod=2023&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","unit":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options;
