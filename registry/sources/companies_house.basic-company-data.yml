@@ -1,0 +1,177 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: companies_house.basic-company-data
+name: UK Companies House Free Company Data Product (Basic Company Data)
+status: candidate
+source_type: other
+categories:
+- economy-labor
+authority: Companies House (UK Government executive agency of the Department for Business and Trade), statutory registrar of companies for England and Wales, Scotland and Northern Ireland
+license_url: https://www.gov.uk/government/publications/companies-house-accreditation-to-information-fair-traders-scheme/public-task-copyright-and-crown-copyright
+attribution: 'Source: Companies House, Free Company Data Product (Basic Company Data), snapshot <release>, https://download.companieshouse.gov.uk/en_output.html. Register information is made available under s.47 CDPA 1988 with no conditions on use; Companies House material is Crown copyright under the Open Government Licence v3.0. Do not reproduce the Crown insignia.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: companies
+  ref: odd.companies_house.latest.companies
+  description: Basic register of every live company in the United Kingdom from the monthly Companies House Free Company Data Product. One row is one company on the register (including companies in liquidation or administration; dissolved companies are excluded) with name, company number, registered office address, company category, status, country of origin, incorporation date, accounts and confirmation statement dates, mortgage charge counts, up to four SIC codes, limited partnership partner counts, and up to ten previous names. About 5.7 million rows.
+  columns_hint:
+    company_number: 8-character Companies House number, VARCHAR. Keep as text; leading zeros and prefixes such as SC (Scotland), NI (Northern Ireland), OC (LLP), LP, SL, RC and ZC are significant. Join key to GLEIF RegistrationAuthorityEntityID for UK entities.
+    company_name: Registered company name.
+    company_category: Company type, such as Private Limited Company, Public Limited Company, Limited Liability Partnership, Community Interest Company, or Charitable Incorporated Organisation.
+    company_status: Register status, such as Active, Active - Proposal to Strike off, Liquidation, In Administration, or Voluntary Arrangement.
+    country_of_origin: Country of origin; United Kingdom for UK-incorporated companies.
+    incorporation_date: Incorporation date as DATE; NULL when not recorded. Royal Charter bodies go back to the 14th century.
+    reg_address_post_town: Registered office post town.
+    reg_address_postcode: Registered office postcode.
+    reg_address_country: Registered office country, such as ENGLAND, WALES, SCOTLAND or UNITED KINGDOM.
+    accounts_category: Category of the last filed accounts, such as MICRO ENTITY, DORMANT, TOTAL EXEMPTION FULL, SMALL, or FULL.
+    accounts_next_due_date: Date the next accounts are due, as DATE.
+    conf_stmt_next_due_date: Date the next confirmation statement is due, as DATE.
+    mortgages_num_charges: Number of registered mortgage charges, as INTEGER.
+    mortgages_num_outstanding: Number of outstanding mortgage charges, as INTEGER.
+    sic_text_1: First SIC 2007 code with its description, such as "21100 - Manufacture of basic pharmaceutical products"; sic_text_2 to sic_text_4 hold further codes.
+    previous_name_1: Most recent previous company name; previous_name_1_change_date is the date of that change. The file repeats these pairs up to previous_name_10.
+    uri: Linked-data URI for the company on business.data.gov.uk.
+  ask_for:
+  - company number(s) or a company name fragment
+  - SIC code or 2-digit SIC division (prefix match on sic_text_1 to sic_text_4)
+  - registered office postcode, postcode area, or post town
+  - company status (for example Active only) and company category
+  - incorporation date range or cohort
+  - snapshot to pin, such as 2026-12-23, or latest
+  - limit
+  warnings:
+  - This is the live register only. Dissolved companies, officers, persons with significant control, and filing history are separate Companies House products and are not in this table.
+  - The snapshot is monthly, published within about five working days of month end. Only the newest snapshot stays on the download page, so a pinned release stops resolving once Companies House replaces it.
+  - The facade reads all 7 ZIP parts (about 70 MB each, about 490 MB total). Parts are split alphabetically by company name, so every query reads the whole register; a full cold scan takes about 45 to 60 seconds on a fast connection and needs several GB of memory to materialise. Filter and aggregate in the same query instead of selecting every column.
+  - Upstream rows are ragged (some rows omit trailing previous-name fields), so the facade reads the CSV with strict_mode = false and null_padding = true. Empty strings become NULL.
+  - Dates are cast from DD/MM/YYYY to DATE and counts to INTEGER. A small number of rows carry an empty company_number.
+  - Registered office addresses of small companies are often home addresses of directors. Publication is lawful, but downstream use of personal data is the user's responsibility under UK GDPR; prefer aggregates over listing individuals' companies.
+  validations:
+  - id: odd.companies_house.latest.companies
+    description: Look up three long-lived public companies (3i Group, AstraZeneca, Arm Holdings) in the latest Companies House snapshot through direct zipfs CSV SQL over all 7 parts and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - company_number
+    limit: 10
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE companies_house_snapshot = (
+        SELECT max(d)
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'BasicCompanyData-([0-9]{4}-[0-9]{2}-[0-9]{2})-part1_7[.]zip', 1)) AS d
+          FROM read_text('https://download.companieshouse.gov.uk/en_output.html')
+        )
+      );
+      SELECT CompanyNumber AS company_number,
+             CompanyName AS company_name,
+             CompanyCategory AS company_category,
+             CompanyStatus AS company_status,
+             strptime(IncorporationDate, '%d/%m/%Y')::DATE AS incorporation_date,
+             "SICCode.SicText_1" AS sic_text_1
+      FROM read_csv(list_transform(range(1, 8), lambda i: 'zip://https://download.companieshouse.gov.uk/BasicCompanyData-'
+                                                         || getvariable('companies_house_snapshot') || '-part' || i || '_7.zip/BasicCompanyData-'
+                                                         || getvariable('companies_house_snapshot') || '-part' || i || '_7.csv'),
+                    header = true, all_varchar = true, quote = '"', escape = '"', strict_mode = false, null_padding = true)
+      WHERE CompanyNumber IN ('01142830', '02723534', '11299879')
+      ORDER BY company_number
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT company_number, company_name, company_category, company_status, incorporation_date, sic_text_1
+      FROM odd.companies_house.latest.companies
+      WHERE company_number IN ('01142830', '02723534', '11299879')
+      ORDER BY company_number
+      LIMIT 10;
+release:
+  latest:
+    method: html-listing
+    url: https://download.companieshouse.gov.uk/en_output.html
+    # Part files are named BasicCompanyData-YYYY-MM-DD-partN_7.zip; ISO dates sort as text.
+    # The page lists every link twice, so max() also dedupes.
+    resolve_sql: |
+      SELECT max(d) AS release
+      FROM (
+        SELECT unnest(regexp_extract_all(content, 'BasicCompanyData-([0-9]{4}-[0-9]{2}-[0-9]{2})-part1_7[.]zip', 1)) AS d
+        FROM read_text('https://download.companieshouse.gov.uk/en_output.html')
+      );
+  pinned:
+    duckdb_setting: companies_house_release
+    example: '2026-12-23'
+discovery:
+  namespace: odd.companies_house.latest
+  # The register ships as 7 ZIP parts split alphabetically by company name, so the
+  # facade unions all parts. Rows are ragged (trailing previous-name fields missing),
+  # which needs strict_mode = false and null_padding = true. The SELECT trims, turns
+  # empty strings into NULL, casts DD/MM/YYYY dates and counts, and renames the dotted
+  # headers to snake_case.
+  discover_sql: |
+    SELECT 'companies' AS name,
+           'sql' AS reader,
+           'SELECT nullif(trim("CompanyName"), '''') AS company_name,
+                   nullif(trim("CompanyNumber"), '''') AS company_number,
+                   nullif(trim("RegAddress.CareOf"), '''') AS reg_address_care_of,
+                   nullif(trim("RegAddress.POBox"), '''') AS reg_address_po_box,
+                   nullif(trim("RegAddress.AddressLine1"), '''') AS reg_address_line_1,
+                   nullif(trim("RegAddress.AddressLine2"), '''') AS reg_address_line_2,
+                   nullif(trim("RegAddress.PostTown"), '''') AS reg_address_post_town,
+                   nullif(trim("RegAddress.County"), '''') AS reg_address_county,
+                   nullif(trim("RegAddress.Country"), '''') AS reg_address_country,
+                   nullif(trim("RegAddress.PostCode"), '''') AS reg_address_postcode,
+                   nullif(trim("CompanyCategory"), '''') AS company_category,
+                   nullif(trim("CompanyStatus"), '''') AS company_status,
+                   nullif(trim("CountryOfOrigin"), '''') AS country_of_origin,
+                   try_strptime(nullif(trim("DissolutionDate"), ''''), ''%d/%m/%Y'')::DATE AS dissolution_date,
+                   try_strptime(nullif(trim("IncorporationDate"), ''''), ''%d/%m/%Y'')::DATE AS incorporation_date,
+                   try_cast(nullif(trim("Accounts.AccountRefDay"), '''') AS INTEGER) AS accounts_ref_day,
+                   try_cast(nullif(trim("Accounts.AccountRefMonth"), '''') AS INTEGER) AS accounts_ref_month,
+                   try_strptime(nullif(trim("Accounts.NextDueDate"), ''''), ''%d/%m/%Y'')::DATE AS accounts_next_due_date,
+                   try_strptime(nullif(trim("Accounts.LastMadeUpDate"), ''''), ''%d/%m/%Y'')::DATE AS accounts_last_made_up_date,
+                   nullif(trim("Accounts.AccountCategory"), '''') AS accounts_category,
+                   try_strptime(nullif(trim("Returns.NextDueDate"), ''''), ''%d/%m/%Y'')::DATE AS returns_next_due_date,
+                   try_strptime(nullif(trim("Returns.LastMadeUpDate"), ''''), ''%d/%m/%Y'')::DATE AS returns_last_made_up_date,
+                   try_cast(nullif(trim("Mortgages.NumMortCharges"), '''') AS INTEGER) AS mortgages_num_charges,
+                   try_cast(nullif(trim("Mortgages.NumMortOutstanding"), '''') AS INTEGER) AS mortgages_num_outstanding,
+                   try_cast(nullif(trim("Mortgages.NumMortPartSatisfied"), '''') AS INTEGER) AS mortgages_num_part_satisfied,
+                   try_cast(nullif(trim("Mortgages.NumMortSatisfied"), '''') AS INTEGER) AS mortgages_num_satisfied,
+                   nullif(trim("SICCode.SicText_1"), '''') AS sic_text_1,
+                   nullif(trim("SICCode.SicText_2"), '''') AS sic_text_2,
+                   nullif(trim("SICCode.SicText_3"), '''') AS sic_text_3,
+                   nullif(trim("SICCode.SicText_4"), '''') AS sic_text_4,
+                   try_cast(nullif(trim("LimitedPartnerships.NumGenPartners"), '''') AS INTEGER) AS lp_num_general_partners,
+                   try_cast(nullif(trim("LimitedPartnerships.NumLimPartners"), '''') AS INTEGER) AS lp_num_limited_partners,
+                   nullif(trim("URI"), '''') AS uri,
+                   try_strptime(nullif(trim("PreviousName_1.CONDATE"), ''''), ''%d/%m/%Y'')::DATE AS previous_name_1_change_date,
+                   nullif(trim("PreviousName_1.CompanyName"), '''') AS previous_name_1,
+                   try_strptime(nullif(trim("PreviousName_2.CONDATE"), ''''), ''%d/%m/%Y'')::DATE AS previous_name_2_change_date,
+                   nullif(trim("PreviousName_2.CompanyName"), '''') AS previous_name_2,
+                   try_strptime(nullif(trim("PreviousName_3.CONDATE"), ''''), ''%d/%m/%Y'')::DATE AS previous_name_3_change_date,
+                   nullif(trim("PreviousName_3.CompanyName"), '''') AS previous_name_3,
+                   try_strptime(nullif(trim("PreviousName_4.CONDATE"), ''''), ''%d/%m/%Y'')::DATE AS previous_name_4_change_date,
+                   nullif(trim("PreviousName_4.CompanyName"), '''') AS previous_name_4,
+                   try_strptime(nullif(trim("PreviousName_5.CONDATE"), ''''), ''%d/%m/%Y'')::DATE AS previous_name_5_change_date,
+                   nullif(trim("PreviousName_5.CompanyName"), '''') AS previous_name_5,
+                   try_strptime(nullif(trim("PreviousName_6.CONDATE"), ''''), ''%d/%m/%Y'')::DATE AS previous_name_6_change_date,
+                   nullif(trim("PreviousName_6.CompanyName"), '''') AS previous_name_6,
+                   try_strptime(nullif(trim("PreviousName_7.CONDATE"), ''''), ''%d/%m/%Y'')::DATE AS previous_name_7_change_date,
+                   nullif(trim("PreviousName_7.CompanyName"), '''') AS previous_name_7,
+                   try_strptime(nullif(trim("PreviousName_8.CONDATE"), ''''), ''%d/%m/%Y'')::DATE AS previous_name_8_change_date,
+                   nullif(trim("PreviousName_8.CompanyName"), '''') AS previous_name_8,
+                   try_strptime(nullif(trim("PreviousName_9.CONDATE"), ''''), ''%d/%m/%Y'')::DATE AS previous_name_9_change_date,
+                   nullif(trim("PreviousName_9.CompanyName"), '''') AS previous_name_9,
+                   try_strptime(nullif(trim("PreviousName_10.CONDATE"), ''''), ''%d/%m/%Y'')::DATE AS previous_name_10_change_date,
+                   nullif(trim("PreviousName_10.CompanyName"), '''') AS previous_name_10,
+                   try_strptime(nullif(trim("ConfStmtNextDueDate"), ''''), ''%d/%m/%Y'')::DATE AS conf_stmt_next_due_date,
+                   try_strptime(nullif(trim("ConfStmtLastMadeUpDate"), ''''), ''%d/%m/%Y'')::DATE AS conf_stmt_last_made_up_date
+            FROM read_csv([''zip://https://download.companieshouse.gov.uk/BasicCompanyData-{release}-part1_7.zip/BasicCompanyData-{release}-part1_7.csv'', ''zip://https://download.companieshouse.gov.uk/BasicCompanyData-{release}-part2_7.zip/BasicCompanyData-{release}-part2_7.csv'', ''zip://https://download.companieshouse.gov.uk/BasicCompanyData-{release}-part3_7.zip/BasicCompanyData-{release}-part3_7.csv'', ''zip://https://download.companieshouse.gov.uk/BasicCompanyData-{release}-part4_7.zip/BasicCompanyData-{release}-part4_7.csv'', ''zip://https://download.companieshouse.gov.uk/BasicCompanyData-{release}-part5_7.zip/BasicCompanyData-{release}-part5_7.csv'', ''zip://https://download.companieshouse.gov.uk/BasicCompanyData-{release}-part6_7.zip/BasicCompanyData-{release}-part6_7.csv'', ''zip://https://download.companieshouse.gov.uk/BasicCompanyData-{release}-part7_7.zip/BasicCompanyData-{release}-part7_7.csv''],
+                          header = true, all_varchar = true, quote = ''"'', escape = ''"'', strict_mode = false, null_padding = true)' AS path
