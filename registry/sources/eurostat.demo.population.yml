@@ -1,0 +1,137 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: eurostat.demo.population
+name: Eurostat population and demographic balance (demo_gind national balance, demo_r_pjanaggr3 population by NUTS-3 region)
+status: candidate
+source_type: other
+categories:
+- demographics
+authority: Eurostat / European Commission (demographic statistics under Regulation (EU) No 1260/2013, transmitted by national statistical institutes)
+license_url: https://ec.europa.eu/eurostat/en/help/copyright-notice
+attribution: "Source: Eurostat, population change - demographic balance and crude rates at national level (demo_gind) and population on 1 January by broad age group, sex and NUTS 3 region (demo_r_pjanaggr3), reused under CC BY 4.0 per Commission Decision 2011/833/EU; cite the dataset code, selected dimensions, access date, and any changes made."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: demographic_balance
+  ref: odd.eurostat_population.latest.demographic_balance
+  description: Eurostat SDMX-CSV fixed sample of the national demographic balance (demo_gind). One row is one annual demographic indicator (indic_de) for one country or aggregate x year. The full dataset covers 59 countries and aggregates, 1960 to 2026, about 64,775 values. The fixed sample is population on 1 January (JAN), live births (LBIRTH), deaths (DEATH), natural change (NATGROW) and net migration plus statistical adjustment (CNMIGRAT) for Germany and France in 2025 (10 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:DEMO_GIND(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form (for example 27/10/26 23:00:00 is 27 October 2026); kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual).
+    indic_de: Demographic indicator code; JAN = population on 1 January, AVG = average population, LBIRTH = live births, DEATH = deaths, NATGROW = natural change (births minus deaths), CNMIGRAT = net migration plus statistical adjustment, GROW = total population change; codes ending in RT are crude rates per 1,000 inhabitants (for example GBIRTHRT, GDEATHRT, NATGROWRT, CNMIGRATRT, GROWRT).
+    geo: Country or aggregate code (Greece is EL); EU27_2020 = European Union.
+    time_period: Year as text (YYYY).
+    obs_value: Observation value as DOUBLE; a count of persons for JAN, AVG, LBIRTH, DEATH, NATGROW, CNMIGRAT and GROW, and a rate per 1,000 inhabitants for the *RT codes.
+    obs_flag: Observation flag; p provisional, e estimated, b break in series, d definition differs, u low reliability, c confidential; empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - countries or aggregates (codes such as DE, FR, IT, ES, PL, EU27_2020)
+  - indicators as indic_de (JAN, LBIRTH, DEATH, NATGROW, CNMIGRAT, GROW, or a crude rate such as GBIRTHRT)
+  - year range as startPeriod / endPeriod (YYYY, 1960 onward)
+  warnings:
+  - The SDMX key for demo_gind is freq.indic_de.geo (for example A.JAN+LBIRTH.DE+FR); join several codes in one slot with + and leave a slot empty for all values of that dimension.
+  - Counts and crude rates share obs_value. Always filter indic_de, and never sum rates per 1,000 with person counts.
+  - CNMIGRAT is a residual (total change minus natural change), so it includes the statistical adjustment and absorbs census revisions; it is not a count of migrants.
+  - JAN of year t+1 equals JAN of year t plus GROW of year t; JAN for the latest year is published before the births and deaths of that year.
+  - Eurostat revises figures in place; provisional values (obs_flag p) change between releases.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result. Too-broad keys return an XML 413 EXTRACTION_TOO_BIG fault (5M-cell limit).
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column VARCHAR.
+  - The facade is a fixed sample (JAN/LBIRTH/DEATH/NATGROW/CNMIGRAT x DE/FR, 2025) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 10 rows on 2026-12-24; 2025 DE JAN 83577140, LBIRTH 654241, DEATH 1006588, NATGROW -352347, CNMIGRAT 242324; FR JAN 68882600 p, NATGROW -3620.'
+  validations:
+  - id: odd.eurostat_population.latest.demographic_balance
+    description: Compare the fixed national demographic balance sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geo
+    - indic_de
+    limit: 10
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, indic_de, time_period, obs_value, obs_flag
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/demo_gind/A.JAN+LBIRTH+DEATH+NATGROW+CNMIGRAT.DE+FR?startPeriod=2025&endPeriod=2025&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'indic_de': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, indic_de
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, indic_de, time_period, obs_value, obs_flag
+      FROM odd.eurostat_population.latest.demographic_balance
+      ORDER BY geo, indic_de
+      LIMIT 10;
+- id: population_nuts3
+  ref: odd.eurostat_population.latest.population_nuts3
+  description: Eurostat SDMX-CSV fixed sample of population on 1 January by broad age group, sex and NUTS region (demo_r_pjanaggr3). One row is one population count for one sex x age band x NUTS 0-3 region x year. The full dataset covers 2,192 regions, 1990 to 2025, about 735,667 values. The fixed sample is the total population (sex T, age TOTAL) of Berlin (DE300), Madrid (ES300), Paris (FR101), Roma (ITI43) and Warszawa (PL911) on 1 January 2025 (5 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:DEMO_R_PJANAGGR3(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual).
+    unit: Unit code; always NR (number of persons).
+    sex: Sex code; T = total, M = males, F = females. Kept VARCHAR because DuckDB sniffs the T/F codes as BOOLEAN.
+    age: Age band code; TOTAL = all ages, Y_LT15 = under 15, Y15-64 = 15 to 64, Y_GE65 = 65 and over, UNK = unknown.
+    geo: NUTS region code; 2 characters = country (Greece is EL), 3 = NUTS-1, 4 = NUTS-2, 5 = NUTS-3 (for example FR101 Paris).
+    time_period: Year of the 1 January reference date as text (YYYY).
+    obs_value: Population count in persons as DOUBLE.
+    obs_flag: Observation flag; p provisional, e estimated, b break in series, d definition differs, u low reliability, c confidential; empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - NUTS regions or a country (NUTS codes such as FR101, DE300, or a country code such as PL)
+  - sex (T, M, F) and age band (TOTAL, Y_LT15, Y15-64, Y_GE65)
+  - year range as startPeriod / endPeriod (YYYY, 1990 onward)
+  warnings:
+  - The SDMX key for demo_r_pjanaggr3 is freq.unit.sex.age.geo (for example A.NR.T.TOTAL.FR101); join several codes in one slot with + and leave a slot empty for all values of that dimension.
+  - Rows for sex T and age TOTAL already contain the M/F and age-band rows, so always filter sex and age; never sum across them or across NUTS levels (a country row already includes its regions).
+  - NUTS codes follow the current NUTS version; regions recoded between NUTS versions have gaps in older years.
+  - Eurostat revises figures in place; provisional values (obs_flag p) change between releases.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result. Too-broad keys return an XML 413 EXTRACTION_TOO_BIG fault (5M-cell limit).
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column VARCHAR.
+  - The facade is a fixed sample (NR x T x TOTAL x DE300/ES300/FR101/ITI43/PL911, 2025) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 5 rows on 2026-12-24; population on 1 January 2025: Madrid 7113886, Roma 4222648, Berlin 3685265, Paris 2065560 p, Warszawa 1875287.'
+  validations:
+  - id: odd.eurostat_population.latest.population_nuts3
+    description: Compare the fixed NUTS-3 population sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geo
+    limit: 5
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, sex, age, time_period, obs_value, obs_flag
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/demo_r_pjanaggr3/A.NR.T.TOTAL.DE300+ES300+FR101+ITI43+PL911?startPeriod=2025&endPeriod=2025&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'unit': 'VARCHAR', 'sex': 'VARCHAR', 'age': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, sex, age, time_period, obs_value, obs_flag
+      FROM odd.eurostat_population.latest.population_nuts3
+      ORDER BY geo
+      LIMIT 5;
+release:
+  latest:
+    method: static-sdmx-api-csv-sample
+    url: https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/demo_gind/A.JAN+LBIRTH+DEATH+NATGROW+CNMIGRAT.DE+FR?startPeriod=2025&endPeriod=2025&format=SDMX-CSV
+discovery:
+  namespace: odd.eurostat_population.latest
+  discover_sql: |
+    SELECT 'demographic_balance' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/demo_gind/A.JAN+LBIRTH+DEATH+NATGROW+CNMIGRAT.DE+FR?startPeriod=2025&endPeriod=2025&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","indic_de":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'population_nuts3' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/demo_r_pjanaggr3/A.NR.T.TOTAL.DE300+ES300+FR101+ITI43+PL911?startPeriod=2025&endPeriod=2025&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","unit":"VARCHAR","sex":"VARCHAR","age":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options;
