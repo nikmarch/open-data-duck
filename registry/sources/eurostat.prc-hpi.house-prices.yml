@@ -1,0 +1,247 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: eurostat.prc-hpi.house-prices
+name: Eurostat House Price Index family (prc_hpi_q quarterly HPI, prc_hpi_a annual HPI, prc_hpi_hsna house sales, prc_hpi_ooq owner-occupied housing price index)
+status: candidate
+source_type: other
+categories:
+- property-housing
+authority: Eurostat / European Commission, harmonised House Price Index and Owner-Occupied Housing price statistics compiled by the national statistical institutes under Regulation (EU) 2016/792
+license_url: https://ec.europa.eu/eurostat/en/help/copyright-notice
+attribution: "Source: Eurostat, House price index (prc_hpi_q, prc_hpi_a), house sales (prc_hpi_hsna) and owner-occupied housing price index (prc_hpi_ooq), reused under CC BY 4.0 per Commission Decision 2011/833/EU; cite the dataset code, selected dimensions, access date, and any changes made."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: house_price_index_quarterly
+  ref: odd.eurostat_hpi.latest.house_price_index_quarterly
+  description: Eurostat harmonised House Price Index, quarterly (prc_hpi_q), the whole dataset read from the keyless SDMX-CSV API. One row is one country or aggregate x purchase type x unit x quarter. Covers 2005-Q1 to the latest quarter (2026-Q2 in the December 2026 smoke) for 38 geos, namely the EU27_2020, EU / EU28 and euro-area (EA, EA19, EA20, EA21) aggregates, 26 member states (Greece does not report), Iceland, Norway, Switzerland, Turkey and the United Kingdom until 2020; about 34k rows.
+  columns_hint:
+    dataflow: SDMX dataflow reference, ESTAT:PRC_HPI_Q(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form (for example 01/10/26 11:00:00 is 1 October 2026); kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always Q (quarterly).
+    purchase: Purchase type; TOTAL = all dwellings, DW_NEW = purchases of newly built dwellings, DW_EXST = purchases of existing dwellings.
+    unit: Unit code; I15_Q = index 2015=100, I25_Q = index 2025=100, RCH_Q = percentage change on the previous quarter, RCH_A = percentage change on the same quarter of the previous year.
+    geo: Country or aggregate code; EU27_2020 = European Union (current), EU and EU28 = older EU compositions, EA / EA19 / EA20 / EA21 = euro area compositions, two-letter country codes otherwise. Greece (EL) is not in this dataset.
+    time_period: Quarter as text in YYYY-Qn form, for example 2026-Q1.
+    obs_value: Observation value as DOUBLE; an index level for I15_Q / I25_Q, a percentage for RCH_Q / RCH_A. NULL for confidential or missing cells.
+    obs_flag: Observation flag; p = provisional, e = estimated, d = definition differs, b = break in time series, empty when none.
+    conf_status: Confidentiality status; N = not for publication (obs_value NULL), empty otherwise.
+  ask_for:
+  - country or aggregate as a geo code (EU27_2020, EA, DE, FR, ES, NL, PL ...)
+  - purchase type (TOTAL, DW_NEW newly built, DW_EXST existing dwellings)
+  - unit (I15_Q or I25_Q index level, RCH_Q quarter-on-quarter rate, RCH_A year-on-year rate)
+  - quarter range as YYYY-Qn text (2005-Q1 onward)
+  warnings:
+  - Always filter unit. Index levels (I15_Q, I25_Q) and percentage changes (RCH_Q, RCH_A) share obs_value, so never sum or average across units.
+  - Aggregates overlap (EU27_2020, EU, EU28, EA*) and contain the member states, so never sum geos.
+  - Two index bases live side by side (2015=100 and 2025=100); pick one base and do not compare levels across bases.
+  - Eurostat revises recent quarters every release; rows with obs_flag p are provisional and values move between releases.
+  - The facade reads the whole dataset (about 2.5 MB, a few seconds) on every query; filter in SQL. The SDMX key order is freq.purchase.unit.geo (for example Q.TOTAL.RCH_A.DE+FR) for direct keyed reads.
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column VARCHAR.
+  - Prefer the national HPI sources (statistik_at.housing, cbs.housing, ine.housing, hmlr.ukhpi ...) for sub-national detail; this table is the harmonised cross-country series.
+  - 'Smoke sample: 2026-Q1 TOTAL year-on-year rates on 2026-12-24: DE 1.2 p, ES 12.8, EU27_2020 5.1, FR 0.0, IT 5.1, NL 5.3, PL 5.9.'
+  validations:
+  - id: odd.eurostat_hpi.latest.house_price_index_quarterly
+    description: Compare 2026-Q1 year-on-year house price changes for six large member states and the EU through a keyed direct SDMX-CSV read and the whole-dataset ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - geo
+    limit: 7
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, purchase, unit, time_period, obs_value, obs_flag
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hpi_q/Q.TOTAL.RCH_A.DE+FR+IT+ES+NL+PL+EU27_2020?format=SDMX-CSV&startPeriod=2026-Q1&endPeriod=2026-Q1',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'purchase': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo
+      LIMIT 7;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, purchase, unit, time_period, obs_value, obs_flag
+      FROM odd.eurostat_hpi.latest.house_price_index_quarterly
+      WHERE purchase = 'TOTAL' AND unit = 'RCH_A' AND time_period = '2026-Q1'
+        AND geo IN ('DE', 'FR', 'IT', 'ES', 'NL', 'PL', 'EU27_2020')
+      ORDER BY geo
+      LIMIT 7;
+- id: house_price_index_annual
+  ref: odd.eurostat_hpi.latest.house_price_index_annual
+  description: Eurostat harmonised House Price Index, annual averages (prc_hpi_a), the whole dataset read from the keyless SDMX-CSV API. One row is one country or aggregate x purchase type x unit x year. Covers 2005 to the latest full year (2025 in the December 2026 smoke) for the same 38 geos as the quarterly table; about 6k rows.
+  columns_hint:
+    dataflow: SDMX dataflow reference, ESTAT:PRC_HPI_A(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual).
+    purchase: Purchase type; TOTAL = all dwellings, DW_NEW = newly built dwellings, DW_EXST = existing dwellings.
+    unit: Unit code; I15_A_AVG = annual average index 2015=100, I25_A_AVG = annual average index 2025=100, RCH_A_AVG = annual average rate of change in percent.
+    geo: Country or aggregate code; EU27_2020 = European Union (current), EU and EU28 = older EU compositions, EA* = euro area compositions, two-letter country codes otherwise. Greece (EL) is not in this dataset.
+    time_period: Year as text (YYYY); kept VARCHAR to match the other Eurostat facades.
+    obs_value: Observation value as DOUBLE; an index level for I15_A_AVG / I25_A_AVG, a percentage for RCH_A_AVG.
+    obs_flag: Observation flag; p = provisional, e = estimated, d = definition differs, b = break in time series, empty when none.
+    conf_status: Confidentiality status; N = not for publication (obs_value NULL), empty otherwise.
+  ask_for:
+  - country or aggregate as a geo code (EU27_2020, EA, DE, FR ...)
+  - purchase type (TOTAL, DW_NEW, DW_EXST)
+  - unit (I15_A_AVG or I25_A_AVG index level, RCH_A_AVG annual rate of change)
+  - year range as YYYY text (2005 onward)
+  warnings:
+  - Always filter unit. Index levels and percentage changes share obs_value, so never sum or average across units.
+  - Annual values are averages of the four quarters of prc_hpi_q, not end-of-year levels; use the quarterly table for the latest quarter.
+  - time_period is cast to VARCHAR here even though the raw annual CSV would sniff as BIGINT; compare it with text such as '2025'.
+  - The SDMX key order is freq.purchase.unit.geo (for example A.TOTAL.RCH_A_AVG.DE+FR) for direct keyed reads.
+  - 'Smoke sample: 2025 TOTAL annual average rates on 2026-12-24: DE 3.2, ES 12.7, EU27_2020 5.5, FR 0.7, IT 4.0, NL 8.5, PL 4.9.'
+  validations:
+  - id: odd.eurostat_hpi.latest.house_price_index_annual
+    description: Compare 2025 annual average house price changes for six large member states and the EU through a keyed direct SDMX-CSV read and the whole-dataset ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - geo
+    limit: 7
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, purchase, unit, time_period, obs_value, obs_flag
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hpi_a/A.TOTAL.RCH_A_AVG.DE+FR+IT+ES+NL+PL+EU27_2020?format=SDMX-CSV&startPeriod=2025&endPeriod=2025',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'purchase': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo
+      LIMIT 7;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, purchase, unit, time_period, obs_value, obs_flag
+      FROM odd.eurostat_hpi.latest.house_price_index_annual
+      WHERE purchase = 'TOTAL' AND unit = 'RCH_A_AVG' AND time_period = '2025'
+        AND geo IN ('DE', 'FR', 'IT', 'ES', 'NL', 'PL', 'EU27_2020')
+      ORDER BY geo
+      LIMIT 7;
+- id: house_sales_annual
+  ref: odd.eurostat_hpi.latest.house_sales_annual
+  description: Eurostat house sales (prc_hpi_hsna), the whole dataset read from the keyless SDMX-CSV API. One row is one country x purchase type x unit x year. Covers 2000 to 2025 for 21 countries (including the United Kingdom for earlier years); the dwelling transaction count (unit NR) is reported by 14 countries (AT BE BG DK FI FR HR HU IE LT NL NO PT SI); about 1.9k rows.
+  columns_hint:
+    dataflow: SDMX dataflow reference, ESTAT:PRC_HPI_HSNA(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual).
+    purchase: Purchase type; TOTAL = all dwellings, DW_NEW = newly built dwellings, DW_EXST = existing dwellings.
+    unit: Unit code; NR = number of dwellings sold, I25_A_AVG = index of the number of transactions 2025=100, RCH_A_AVG = annual rate of change in percent.
+    geo: Two-letter country code; no EU aggregate.
+    time_period: Year as text (YYYY); kept VARCHAR to match the other Eurostat facades.
+    obs_value: Observation value as DOUBLE; a count of dwellings when unit is NR, an index or percentage otherwise.
+    obs_flag: Observation flag; p = provisional, e = estimated, ep = estimated and provisional, d = definition differs, empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - country as a two-letter geo code (AT, BE, FR, NL, PT ...)
+  - unit (NR transaction count, I25_A_AVG index, RCH_A_AVG annual change)
+  - purchase type (TOTAL, DW_NEW, DW_EXST)
+  - year range as YYYY text (2000 onward)
+  warnings:
+  - Coverage is partial. DE, IT and ES do not report transaction counts here, and there is no EU aggregate; missing countries are absent rows, not zeros.
+  - Counts (NR), indices and rates share obs_value. Always filter unit and never sum counts with indices.
+  - National transaction definitions differ (flag d), so compare trends within a country rather than ranking countries on raw counts.
+  - The SDMX key order is freq.purchase.unit.geo. A fully dimensioned key with a + list of geos returned HTTP 400 for this dataset in the scout smoke; use a wildcard geo key such as A.TOTAL.NR. and filter geo in SQL.
+  - 'Smoke sample: 2024 TOTAL dwellings sold on 2026-12-24: AT 45069 p, BE 126302 d, BG 94844, DK 78676 d, FI 65766, FR 920238.'
+  validations:
+  - id: odd.eurostat_hpi.latest.house_sales_annual
+    description: Compare 2024 dwelling transaction counts for every reporting country through a wildcard-geo direct SDMX-CSV read and the whole-dataset ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - geo
+    limit: 14
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, purchase, unit, time_period, obs_value, obs_flag
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hpi_hsna/A.TOTAL.NR.?format=SDMX-CSV&startPeriod=2024&endPeriod=2024',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'purchase': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo
+      LIMIT 14;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, purchase, unit, time_period, obs_value, obs_flag
+      FROM odd.eurostat_hpi.latest.house_sales_annual
+      WHERE purchase = 'TOTAL' AND unit = 'NR' AND time_period = '2024'
+      ORDER BY geo
+      LIMIT 14;
+- id: owner_occupied_housing_quarterly
+  ref: odd.eurostat_hpi.latest.owner_occupied_housing_quarterly
+  description: Eurostat Owner-Occupied Housing (OOH) price index, quarterly (prc_hpi_ooq), the whole dataset read from the keyless SDMX-CSV API. One row is one country or aggregate x OOH expenditure category x unit x quarter. Covers 2005-Q1 to the latest quarter (2026-Q2 in the December 2026 smoke) for 36 geos (no Switzerland or Turkey); about 95k rows.
+  columns_hint:
+    dataflow: SDMX dataflow reference, ESTAT:PRC_HPI_OOQ(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always Q (quarterly).
+    expend: OOH expenditure category; TOTAL = all owner-occupied housing costs, DW_ACQ = acquisitions of dwellings (DW_ACQ_NEW new dwellings, split into DW_ACQ_NEWP purchases and DW_ACQ_NEWSB self-build; DW_ACQ_EXST existing dwellings new to households; DW_ACQ_OTH other acquisition services), DW_OWN = ownership of dwellings (DW_OWN_RMNT major repairs and maintenance, DW_OWN_INS insurance, DW_OWN_OTH other ownership services).
+    unit: Unit code; I15_Q = index 2015=100, I25_Q = index 2025=100, RCH_Q = percentage change on the previous quarter, RCH_A = percentage change on the same quarter of the previous year.
+    geo: Country or aggregate code; EU27_2020 = European Union (current), EU and EU28 = older EU compositions, EA* = euro area compositions, two-letter country codes otherwise. Greece (EL) is not in this dataset.
+    time_period: Quarter as text in YYYY-Qn form, for example 2026-Q1.
+    obs_value: Observation value as DOUBLE; an index level for I15_Q / I25_Q, a percentage for RCH_Q / RCH_A.
+    obs_flag: Observation flag; p = provisional, d = definition differs, b = break in time series, empty when none.
+    conf_status: Confidentiality status; N = not for publication (obs_value NULL), empty otherwise.
+  ask_for:
+  - OOH expenditure category (TOTAL, DW_ACQ, DW_ACQ_NEW, DW_ACQ_EXST, DW_OWN, DW_OWN_RMNT, DW_OWN_INS ...)
+  - unit (I15_Q or I25_Q index level, RCH_Q or RCH_A rate of change)
+  - country or aggregate as a geo code (EU27_2020, EA, DE, FR ...)
+  - quarter range as YYYY-Qn text (2005-Q1 onward)
+  warnings:
+  - This is the owner-occupied housing cost index considered for inclusion in the HICP, not a house price index; do not mix it with house_price_index_quarterly.
+  - Always filter both expend and unit. Index levels and percentage changes share obs_value, and categories nest (TOTAL includes DW_ACQ and DW_OWN), so never sum across them.
+  - The facade reads the whole dataset (about 7.5 MB, roughly 10 seconds) on every query; filter in SQL. The SDMX key order is freq.expend.unit.geo (for example Q.TOTAL+DW_ACQ.RCH_A.DE+FR) for faster direct keyed reads.
+  - 'Smoke sample: 2026-Q1 year-on-year rates on 2026-12-24: DE DW_ACQ 2.8, DE TOTAL 3.4, EU27_2020 DW_ACQ 4.2, EU27_2020 TOTAL 3.9, FR DW_ACQ 0.5 p, FR TOTAL 1.2 p.'
+  validations:
+  - id: odd.eurostat_hpi.latest.owner_occupied_housing_quarterly
+    description: Compare 2026-Q1 year-on-year OOH total and acquisitions rates for DE, FR and the EU through a keyed direct SDMX-CSV read and the whole-dataset ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - geo
+    - expend
+    limit: 6
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, expend, unit, time_period, obs_value, obs_flag
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hpi_ooq/Q.TOTAL+DW_ACQ.RCH_A.DE+FR+EU27_2020?format=SDMX-CSV&startPeriod=2026-Q1&endPeriod=2026-Q1',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'expend': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, expend
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, expend, unit, time_period, obs_value, obs_flag
+      FROM odd.eurostat_hpi.latest.owner_occupied_housing_quarterly
+      WHERE expend IN ('TOTAL', 'DW_ACQ') AND unit = 'RCH_A' AND time_period = '2026-Q1'
+        AND geo IN ('DE', 'FR', 'EU27_2020')
+      ORDER BY geo, expend
+      LIMIT 6;
+release:
+  latest:
+    method: static-sdmx-api-csv
+    url: https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hpi_q?format=SDMX-CSV
+discovery:
+  namespace: odd.eurostat_hpi.latest
+  discover_sql: |
+    SELECT 'house_price_index_quarterly' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hpi_q?format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","purchase":"VARCHAR","unit":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'house_price_index_annual' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hpi_a?format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","purchase":"VARCHAR","unit":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'house_sales_annual' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hpi_hsna?format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","purchase":"VARCHAR","unit":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'owner_occupied_housing_quarterly' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hpi_ooq?format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","expend":"VARCHAR","unit":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options;
