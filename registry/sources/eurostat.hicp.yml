@@ -1,0 +1,135 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: eurostat.hicp
+name: Eurostat Harmonised Index of Consumer Prices (HICP) - monthly indices and inflation rates by ECOICOP 2018 item (prc_hicp_minr) and annual item weights (prc_hicp_inw)
+status: candidate
+source_type: other
+categories:
+- economy-labor
+authority: Eurostat / European Commission, compiled from national statistical institutes under Regulation (EU) 2016/792; the HICP is the official comparable inflation measure for EU member states and the ECB price-stability target
+license_url: https://ec.europa.eu/eurostat/en/help/copyright-notice
+attribution: "Source: Eurostat, Harmonised Index of Consumer Prices (prc_hicp_minr, prc_hicp_inw), reused under CC BY 4.0 per Commission Decision 2011/833/EU; cite the dataset code, selected dimensions, access date, and any changes made."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: hicp_monthly
+  ref: odd.eurostat_hicp.latest.hicp_monthly
+  description: Eurostat SDMX-CSV fixed sample of the monthly HICP on the ECOICOP 2018 classification (prc_hicp_minr). One row is one unit (index or rate of change) x ECOICOP 2018 item x country or aggregate x month. The full dataset covers the EU, the euro area and 40+ countries with indices 2015=100 and 2025=100 and annual, monthly and 12-month-average rates. The fixed sample is the all-items annual rate (RCH_A) and index 2015=100 (I15) for the euro area (EA), the EU, Germany, France and Italy in December 2025 (10 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:PRC_HICP_MINR(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form (for example 17/12/26 11:00:00 is 17 December 2026); kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always M (monthly).
+    unit: Unit code; RCH_A = annual rate of change (%), RCH_M = monthly rate of change (%), RCH_MV12MAVR = 12-month moving average rate (%), I15 = index 2015=100, I25 = index 2025=100.
+    coicop18: ECOICOP 2018 item code; TOTAL = all-items HICP, CP01 food and non-alcoholic beverages, CP04 housing, water, electricity, gas and other fuels, CP045 electricity, gas and other fuels, CP07 transport, plus special aggregates and finer sub-items.
+    geo: Country or aggregate code; EA = euro area (changing composition), EU = European Union (changing composition), two-letter country codes (Greece is EL).
+    time_period: Month as text (YYYY-MM).
+    obs_value: Observation value as DOUBLE; a percentage when unit starts with RCH, an index level when unit is I15 or I25.
+    obs_flag: Observation flag; p provisional, e estimated, b break in series, d definition differs, u low reliability, c confidential; empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - countries or aggregates (EA euro area, EU, or country codes such as DE, FR, IT, ES, PL)
+  - ECOICOP 2018 item code (TOTAL all items, CP01 food, CP04 housing and energy, CP045 electricity and gas, CP07 transport)
+  - unit (RCH_A annual inflation rate, RCH_M monthly rate, I15 or I25 index level)
+  - month range as startPeriod / endPeriod (YYYY-MM)
+  warnings:
+  - The SDMX key for prc_hicp_minr is freq.unit.coicop18.geo (for example M.RCH_A.TOTAL.EA); join several codes in one slot with + and leave a slot empty for all values of that dimension.
+  - Rates and index levels share obs_value. Always filter unit and never average or sum an RCH rate with an I15 or I25 index.
+  - prc_hicp_minr uses the ECOICOP 2018 code list (coicop18 dimension). Older history on ECOICOP version 1 lives in the frozen prc_hicp_manr and prc_hicp_midx datasets (last observation 2025-12, coicop dimension); do not mix the two code lists.
+  - Unkeyed or very broad requests fail with an XML HTTP 413 EXTRACTION_TOO_BIG fault (5 million cell limit), so key at least unit and item; the full gzip bulk (about 108 MB, &compressed=true) needs SET force_download = true.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result.
+  - Flash estimates are published in separate prc_hicp_fl datasets and are not part of this table.
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column VARCHAR.
+  - The facade is a fixed sample (RCH_A/I15 x TOTAL x EA/EU/DE/FR/IT, 2025-12) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 10 rows on 2026-12-24; 2025-12 all-items annual rate EA 2.0, EU 2.3, DE 2.0, FR 0.7, IT 1.2; index 2015=100 EA 129.56. Latest month at smoke time was 2026-11 (EA 3.7).'
+  validations:
+  - id: odd.eurostat_hicp.latest.hicp_monthly
+    description: Compare the fixed all-items HICP sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - geo
+    - unit
+    limit: 10
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, unit, coicop18, time_period, obs_value
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hicp_minr/M.RCH_A+I15.TOTAL.EA+EU+DE+FR+IT?startPeriod=2025-12&endPeriod=2025-12&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'unit': 'VARCHAR', 'coicop18': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, unit
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, unit, coicop18, time_period, obs_value
+      FROM odd.eurostat_hicp.latest.hicp_monthly
+      ORDER BY geo, unit
+      LIMIT 10;
+- id: hicp_item_weights
+  ref: odd.eurostat_hicp.latest.hicp_item_weights
+  description: Eurostat SDMX-CSV fixed sample of annual HICP item weights (prc_hicp_inw). One row is one ECOICOP item x country or aggregate x year, in per mille of household final monetary consumption expenditure. The full dataset holds about 351k values for 45 geos, 1996-2025. The fixed sample is food (CP01), housing and energy (CP04) and transport (CP07) weights for Germany, France and Italy in 2025 (9 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:PRC_HICP_INW(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual).
+    coicop: ECOICOP version 1 item code; CP00 all items (1000), CP01 to CP12 divisions and finer groups and classes.
+    geo: Country or aggregate code; EA, EU or two-letter country codes (Greece is EL).
+    time_period: Year as text (YYYY).
+    obs_value: Item weight as DOUBLE, in per mille (parts per thousand) of the all-items basket.
+    obs_flag: Observation flag; p provisional, e estimated, b break in series, d definition differs, u low reliability, c confidential; empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - countries or aggregates (EA, EU, or country codes such as DE, FR, IT)
+  - ECOICOP item codes (CP00 all items, CP01 to CP12 divisions or finer items)
+  - year range as startPeriod / endPeriod (YYYY, 1996 onward)
+  warnings:
+  - The SDMX key for prc_hicp_inw is freq.coicop.geo (for example A.CP01.DE); join several codes in one slot with + and leave a slot empty for all values of that dimension.
+  - Weights are still on ECOICOP version 1 codes (coicop dimension), while hicp_monthly uses ECOICOP 2018 (coicop18). Map codes before weighting monthly rates; most division codes match, finer items do not always.
+  - Weights are per mille of the all-items basket and change every year; use the weight of the same year when decomposing inflation.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result, and very broad keys can hit the HTTP 413 EXTRACTION_TOO_BIG fault.
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column VARCHAR.
+  - The facade is a fixed sample (CP01/CP04/CP07 x DE/FR/IT, 2025) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 9 rows on 2026-12-24; 2025 weights per mille CP01 / CP04 / CP07: DE 130.88 / 163.99 / 171.39, FR 147.16 / 169.08 / 157.44, IT 181.43 / 126.0 / 160.89.'
+  validations:
+  - id: odd.eurostat_hicp.latest.hicp_item_weights
+    description: Compare the fixed 2025 item-weight sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - geo
+    - coicop
+    limit: 9
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, coicop, time_period, obs_value
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hicp_inw/A.CP01+CP04+CP07.DE+FR+IT?startPeriod=2025&endPeriod=2025&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'coicop': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, coicop
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, coicop, time_period, obs_value
+      FROM odd.eurostat_hicp.latest.hicp_item_weights
+      ORDER BY geo, coicop
+      LIMIT 9;
+release:
+  latest:
+    method: static-sdmx-api-csv-sample
+    url: https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hicp_minr/M.RCH_A+I15.TOTAL.EA+EU+DE+FR+IT?startPeriod=2025-12&endPeriod=2025-12&format=SDMX-CSV
+discovery:
+  namespace: odd.eurostat_hicp.latest
+  discover_sql: |
+    SELECT 'hicp_monthly' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hicp_minr/M.RCH_A+I15.TOTAL.EA+EU+DE+FR+IT?startPeriod=2025-12&endPeriod=2025-12&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","unit":"VARCHAR","coicop18":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'hicp_item_weights' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/prc_hicp_inw/A.CP01+CP04+CP07.DE+FR+IT?startPeriod=2025&endPeriod=2025&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","coicop":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options;
