@@ -528,6 +528,44 @@ def test_etag_change_mid_read_is_transient() -> None:
     assert canary.is_upstream_access_error(_ETAG_FLIP_ERROR)
 
 
+# DuckDB 2.0 httpfs wording: the ranged read sends If-Match with the ETag seen on open and the
+# server answers 412 Precondition Failed (results.aec.gov.au behind CloudFront, issue #1328).
+_ETAG_REJECTED_ERROR = (
+    'HTTP Error: ETag on reading file "https://results.aec.gov.au/31496/Website/Downloads/'
+    'HouseStateFirstPrefsByPollingPlaceDownload-31496-VIC.csv" changed after it was opened: '
+    'the server rejected "05f776a689dd1:0"\n\nLINE 1: SELECT name, duckdb_type, nullable FROM open_data_schema(?)'
+)
+
+
+def test_etag_rejected_by_server_mid_read_is_transient() -> None:
+    assert canary.is_transient_upstream_error(_ETAG_REJECTED_ERROR)
+    assert canary.is_upstream_access_error(_ETAG_REJECTED_ERROR)
+    assert not canary.is_access_refused_error(_ETAG_REJECTED_ERROR)
+
+
+def test_check_table_reports_etag_rejection_as_unreachable_not_breaking(monkeypatch: Any) -> None:
+    calls = {"count": 0}
+
+    def rejected(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        calls["count"] += 1
+        raise RuntimeError(_ETAG_REJECTED_ERROR)
+
+    original_retries = canary.inspect_table_schema_with_retries
+
+    def retries_without_pause(sql: str, **kwargs: Any) -> list[SchemaColumn]:
+        return original_retries(sql, sleep=lambda seconds: None, **kwargs)
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", rejected)
+    monkeypatch.setattr(canary, "inspect_table_schema_with_retries", retries_without_pause)
+
+    result = check_table(_unreachable_source(), _UNREACHABLE_TABLE, install_repository=None)
+
+    assert calls["count"] == canary.TRANSIENT_UPSTREAM_ATTEMPTS
+    assert result.status == "unreachable"
+    assert not result.breaking
+    assert [issue.classification for issue in result.issues] == ["upstream-unreachable"]
+
+
 def test_etag_change_mid_read_is_retried_then_succeeds(monkeypatch: Any) -> None:
     calls = {"count": 0}
     sleeps: list[float] = []
