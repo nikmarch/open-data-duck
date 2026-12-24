@@ -1,0 +1,150 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: unicef.data-warehouse.child-health
+name: UNICEF Data Warehouse child health (UN IGME child mortality and WHO/UNICEF WUENIC immunization coverage)
+status: candidate
+source_type: other
+categories:
+- health
+- demographics
+authority: UNICEF Division of Data, Analytics, Planning and Monitoring, UNICEF Indicator Data Warehouse (SDMX); child mortality estimates by the UN Inter-agency Group for Child Mortality Estimation (UN IGME) and immunization coverage by the WHO/UNICEF Estimates of National Immunization Coverage (WUENIC)
+license_url: https://data.unicef.org/data-for-action/unicef-indicators-on-the-state-of-children-and-women-now-100-percent-open-data-compliant/
+attribution: "UNICEF Data Warehouse, https://data.unicef.org (CC BY 3.0 IGO). Child mortality: UN Inter-agency Group for Child Mortality Estimation (UN IGME). Immunization: WHO/UNICEF Estimates of National Immunization Coverage (WUENIC), 2025 revision. Cite the dataflow (CME or IMMUNISATION), indicator codes, and access date."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: child_mortality
+  ref: odd.unicef.latest.child_mortality
+  description: UN IGME child mortality estimates from the UNICEF SDMX CME dataflow, limited to five indicators (under-5, infant and neonatal mortality rates, under-5 deaths, stillbirth rate). One row is one area x indicator x sex x wealth quintile x year estimate with its 90% uncertainty bounds. Covers 269 countries and aggregates from 1931 to 2024 (about 198k rows in the December 2026 smoke).
+  columns_hint:
+    REF_AREA: Area code; ISO 3166 alpha-3 for countries (NGA, IND, NOR) or a regional aggregate code such as WORLD, UNICEF_WCA, UNSDG_LDC, AU_AFRICA, AUREC_ECOWAS.
+    INDICATOR: Indicator code; CME_MRY0T4 = under-5 mortality rate, CME_MRY0 = infant mortality rate, CME_MRM0 = neonatal mortality rate, CME_TMY0T4 = number of under-5 deaths, CME_SBR = stillbirth rate.
+    SEX: Sex code; _T = total, F = female, M = male.
+    WEALTH_QUINTILE: Household wealth quintile; _T = total, Q1 (poorest) to Q5 (richest).
+    DATA_SOURCE: Estimating body; UN_IGME.
+    COUNTRY_NOTES: Free-text note on how the UN IGME estimate relates to official national statistics; NULL for most rows.
+    UNIT_MEASURE: Unit code; D_PER_1000_B = deaths per 1,000 live births, D = number of deaths, SB_PER_1000_B = stillbirths per 1,000 total births.
+    TIME_PERIOD: Reference year as BIGINT (1931 to 2024).
+    OBS_VALUE: Point estimate as DOUBLE.
+    REF_PERIOD: Reference period note; NULL in the December 2026 smoke.
+    LOWER_BOUND: Lower bound of the 90% uncertainty interval.
+    UPPER_BOUND: Upper bound of the 90% uncertainty interval.
+    OBS_STATUS: Observation status; A = normal value, NULL otherwise.
+  ask_for:
+  - indicator (CME_MRY0T4 under-5 rate, CME_MRY0 infant rate, CME_MRM0 neonatal rate, CME_TMY0T4 under-5 deaths, CME_SBR stillbirth rate)
+  - country as an ISO alpha-3 REF_AREA code, or an aggregate such as WORLD
+  - reference year or year range (TIME_PERIOD as an integer)
+  - whether to break down by SEX or WEALTH_QUINTILE (default SEX = '_T' AND WEALTH_QUINTILE = '_T')
+  warnings:
+  - Filter SEX = '_T' AND WEALTH_QUINTILE = '_T' for headline numbers. Otherwise one country-year returns up to 8 rows (total, female, male and five wealth quintiles).
+  - REF_AREA mixes countries with overlapping UNICEF, SDG, WHO and African Union aggregates. Use length(REF_AREA) = 3 for country rankings and never sum areas.
+  - CME_TMY0T4 is a count of deaths (UNIT_MEASURE D), not a rate. Never average it with the rate indicators.
+  - UN IGME re-estimates the full series every annual round, so past years move between releases and are not official national statistics (see COUNTRY_NOTES).
+  - The facade reads a keyed SDMX CSV (about 198k rows, 10 to 15 seconds) on every query; filter in SQL. The unfiltered CME dataflow has 34 indicators and about 860k rows.
+  - 'Smoke sample: 2023 under-5 mortality per 1,000 live births on 2026-12-24: NGA 116.8 (101.8 to 134.5), SOM 104.3, TCD 100.6, AFG 54.9, WORLD 38.3, IND 28.0, NOR 2.4.'
+  validations:
+  - id: odd.unicef.latest.child_mortality
+    description: Compare 2023 under-5 mortality rates with uncertainty bounds for six countries and the world through the direct SDMX CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - OBS_VALUE DESC
+    - REF_AREA
+    limit: 7
+    direct_sql: |
+      LOAD httpfs;
+      SELECT REF_AREA, TIME_PERIOD, round(OBS_VALUE, 1) AS u5mr, round(LOWER_BOUND, 1) AS lo, round(UPPER_BOUND, 1) AS hi
+      FROM read_csv_auto('https://sdmx.data.unicef.org/ws/public/sdmxapi/rest/data/UNICEF,CME,1.0/.CME_MRY0T4+CME_MRY0+CME_MRM0+CME_TMY0T4+CME_SBR.?format=csv', header = true)
+      WHERE INDICATOR = 'CME_MRY0T4' AND SEX = '_T' AND WEALTH_QUINTILE = '_T' AND TIME_PERIOD = 2023
+        AND REF_AREA IN ('NGA', 'SOM', 'TCD', 'AFG', 'IND', 'NOR', 'WORLD')
+      ORDER BY OBS_VALUE DESC, REF_AREA
+      LIMIT 7;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT REF_AREA, TIME_PERIOD, round(OBS_VALUE, 1) AS u5mr, round(LOWER_BOUND, 1) AS lo, round(UPPER_BOUND, 1) AS hi
+      FROM odd.unicef.latest.child_mortality
+      WHERE INDICATOR = 'CME_MRY0T4' AND SEX = '_T' AND WEALTH_QUINTILE = '_T' AND TIME_PERIOD = 2023
+        AND REF_AREA IN ('NGA', 'SOM', 'TCD', 'AFG', 'IND', 'NOR', 'WORLD')
+      ORDER BY OBS_VALUE DESC, REF_AREA
+      LIMIT 7;
+- id: immunization_coverage
+  ref: odd.unicef.latest.immunization_coverage
+  description: WHO/UNICEF Estimates of National Immunization Coverage (WUENIC) from the UNICEF SDMX IMMUNISATION dataflow, limited to DTP1, DTP3, MCV1 and MCV2. One row is one area x vaccine indicator x year national coverage estimate in percent of the target cohort. Covers 332 countries and aggregates from 1980 to 2025 (about 35k rows in the December 2026 smoke).
+  columns_hint:
+    REF_AREA: Area code; ISO 3166 alpha-3 for countries or a regional aggregate code.
+    INDICATOR: Indicator code; IM_DTP1 and IM_DTP3 = first and third dose of diphtheria-tetanus-pertussis vaccine, IM_MCV1 and IM_MCV2 = first and second dose of measles-containing vaccine.
+    VACCINE: Vaccine code; DTP1, DTP3, MCV1, MCV2.
+    AGE: Target cohort age; M12T23 = 12 to 23 months, Y02 to Y14 = country-specific MCV2 schedule age in years.
+    UNIT_MULTIPLIER: SDMX unit multiplier; 0 (values are not scaled).
+    UNIT_MEASURE: Unit code; PCNT = percent.
+    SOURCE_LINK: Source link; NULL in the December 2026 smoke.
+    SERIES_FOOTNOTE: Series footnote; NULL in the December 2026 smoke.
+    TIME_PERIOD: Reference year as BIGINT (1980 to 2025).
+    OBS_VALUE: Coverage estimate as a whole-number percent (BIGINT).
+    SOWC_FLAG_A: State of the World's Children flag; NULL in the December 2026 smoke.
+    OBS_STATUS: Observation status; E = estimated.
+    OBS_CONF: Confidentiality status; NULL in the December 2026 smoke.
+    DATA_SOURCE: Estimate round, for example WHO/UNICEF estimates of national immunization coverage, 2025 revision.
+    TIME_PERIOD_METHOD: Time period method; NULL in the December 2026 smoke.
+    COVERAGE_TIME: Coverage time; NULL in the December 2026 smoke.
+    FREQ_COLL: Collection frequency; NULL in the December 2026 smoke.
+    OBS_FOOTNOTE: Observation footnote; NULL in the December 2026 smoke.
+  ask_for:
+  - vaccine indicator (IM_DTP1, IM_DTP3, IM_MCV1, IM_MCV2)
+  - country as an ISO alpha-3 REF_AREA code, or a regional aggregate
+  - reference year or year range (TIME_PERIOD as an integer)
+  warnings:
+  - OBS_VALUE is a whole-number percent of the target cohort, not a count of children.
+  - DTP1 minus DTP3 is the standard drop-out rate, and 100 minus DTP1 approximates the share of zero-dose children.
+  - MCV2 is measured at a country-specific schedule age (AGE Y02 to Y14), so compare MCV2 across countries with care.
+  - REF_AREA mixes countries with overlapping regional aggregates. Use length(REF_AREA) = 3 for country rankings and never sum areas.
+  - WUENIC revises the whole series every July, so past years move between revisions (see DATA_SOURCE).
+  - 'Smoke sample: 2024 DTP3 coverage on 2026-12-24: AFG 63, NGA 63, SOM 70, IND 94, NOR 97.'
+  validations:
+  - id: odd.unicef.latest.immunization_coverage
+    description: Compare 2024 DTP1 and DTP3 coverage for five countries through the direct SDMX CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - REF_AREA
+    - INDICATOR
+    limit: 10
+    direct_sql: |
+      LOAD httpfs;
+      SELECT REF_AREA, INDICATOR, TIME_PERIOD, OBS_VALUE
+      FROM read_csv_auto('https://sdmx.data.unicef.org/ws/public/sdmxapi/rest/data/UNICEF,IMMUNISATION,1.0/.IM_DTP1+IM_DTP3+IM_MCV1+IM_MCV2.?format=csv', header = true)
+      WHERE INDICATOR IN ('IM_DTP1', 'IM_DTP3') AND TIME_PERIOD = 2024
+        AND REF_AREA IN ('AFG', 'NGA', 'SOM', 'IND', 'NOR')
+      ORDER BY REF_AREA, INDICATOR
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT REF_AREA, INDICATOR, TIME_PERIOD, OBS_VALUE
+      FROM odd.unicef.latest.immunization_coverage
+      WHERE INDICATOR IN ('IM_DTP1', 'IM_DTP3') AND TIME_PERIOD = 2024
+        AND REF_AREA IN ('AFG', 'NGA', 'SOM', 'IND', 'NOR')
+      ORDER BY REF_AREA, INDICATOR
+      LIMIT 10;
+release:
+  latest:
+    method: static-sdmx-api-csv
+    url: https://sdmx.data.unicef.org/ws/public/sdmxapi/rest/data/UNICEF,CME,1.0/.CME_MRY0T4+CME_MRY0+CME_MRM0+CME_TMY0T4+CME_SBR.?format=csv
+discovery:
+  namespace: odd.unicef.latest
+  discover_sql: |
+    SELECT 'child_mortality' AS name,
+           'read_csv_auto' AS reader,
+           'https://sdmx.data.unicef.org/ws/public/sdmxapi/rest/data/UNICEF,CME,1.0/.CME_MRY0T4+CME_MRY0+CME_MRM0+CME_TMY0T4+CME_SBR.?format=csv' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options
+    UNION ALL
+    SELECT 'immunization_coverage' AS name,
+           'read_csv_auto' AS reader,
+           'https://sdmx.data.unicef.org/ws/public/sdmxapi/rest/data/UNICEF,IMMUNISATION,1.0/.IM_DTP1+IM_DTP3+IM_MCV1+IM_MCV2.?format=csv' AS path,
+           NULL AS layer,
+           '{"header":true}' AS reader_options;
