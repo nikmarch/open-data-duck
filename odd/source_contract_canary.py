@@ -15,6 +15,7 @@ from pathlib import Path
 from queue import Empty
 from typing import Any, Callable, MutableMapping
 from urllib.parse import unquote, urlsplit
+from urllib.request import Request, urlopen
 
 from odd.registry_model import Source, load_sources, _mapping_list
 from odd.schema_manifest import SchemaColumn, canonical_type, split_sql_statements
@@ -26,7 +27,8 @@ DEFAULT_INSTALL_REPOSITORY = "https://nikmarch.github.io/open-data-duck/extensio
 HTTP_PROXY_ENV_VAR = "CANARY_HTTP_PROXY"
 CONTRACT_LABEL = "source-contract-broken"
 UNREACHABLE_LABEL = "upstream-unreachable"
-# Keeps repo-kanban workers off an unreachable-upstream issue until it escalates.
+# Keeps repo-kanban workers off an unreachable-upstream issue. A person removes it: an agent
+# cannot fix a server that is down.
 UNREACHABLE_HOLD_LABEL = "blocked"
 # An upstream that stays unreachable this many daily runs becomes a real contract issue.
 UNREACHABLE_ESCALATION_DAYS = 3
@@ -297,7 +299,11 @@ def check_table(
                 raise direct_exc from None
             via_proxy = True
     except Exception as exc:  # noqa: BLE001 - captured in machine-readable report
-        if is_upstream_access_error(exc):
+        error = str(exc)
+        web_page = None if is_upstream_access_error(exc) else redirected_web_page(exc)
+        if web_page:
+            error = f"upstream redirected the data file to a web page: {web_page}\n{error}"
+        if web_page or is_upstream_access_error(exc):
             return TableContractResult(
                 source_id=source.id,
                 table_id=table_id,
@@ -306,8 +312,8 @@ def check_table(
                 status="unreachable",
                 expected_columns=expected_columns,
                 current_columns=[],
-                issues=[ContractIssue("warning", UNREACHABLE_LABEL, f"upstream unreachable: {exc}")],
-                error=str(exc),
+                issues=[ContractIssue("warning", UNREACHABLE_LABEL, f"upstream unreachable: {error}")],
+                error=error,
             )
         return TableContractResult(
             source_id=source.id,
@@ -404,6 +410,28 @@ def is_upstream_access_error(error: Exception | str) -> bool:
     after `UNREACHABLE_ESCALATION_DAYS` consecutive daily runs.
     """
     return is_transient_upstream_error(error) or is_access_refused_error(error)
+
+
+def redirected_web_page(error: Exception | str) -> str | None:
+    """Return the final URL when the data file named in `error` now redirects to a web page.
+
+    During an outage some hosts (results.aec.gov.au) redirect every file to their home page. DuckDB
+    follows the redirect and then fails to parse HTML, which looks like a schema change. Errors that
+    carry an HTTP status already say what happened, so they are not probed.
+    """
+    message = str(error)
+    # DuckDB also quotes a truncated copy of the SQL; only a URL with its closing quote is complete.
+    match = re.search(r"""(["'])(https?://[^\s"']+)\1""", message)
+    if not match or re.search(r"\bHTTP \d{3}\b", message):
+        return None
+    url = match.group(2)
+    try:
+        with urlopen(Request(url, headers={"User-Agent": "open-data-duck-canary"}), timeout=30) as response:
+            final_url = response.geturl()
+            is_html = response.headers.get_content_type() == "text/html"
+    except (OSError, ValueError):
+        return None
+    return final_url if is_html and final_url != url else None
 
 
 def inspect_table_schema_with_retries(
@@ -729,11 +757,11 @@ def _sync_unreachable_provider(
     elif age_days is not None and age_days >= escalation_days - 1 - 0.25:
         actions.append(f"escalate #{number}: {title}")
         if not dry_run:
-            labels = ["--add-label", CONTRACT_LABEL, "--remove-label", UNREACHABLE_HOLD_LABEL]
-            _gh(["issue", "edit", number, *labels], repo=repo)
+            _gh(["issue", "edit", number, "--add-label", CONTRACT_LABEL], repo=repo)
         comment = (
             f"Upstream has been unreachable for {escalation_days} daily runs. Escalated to `{CONTRACT_LABEL}`: "
-            "check whether the URL moved, the source now blocks automated clients, or the facade needs a different endpoint."
+            "check whether the URL moved, the source now blocks automated clients, or the facade needs a different endpoint. "
+            f"Remove `{UNREACHABLE_HOLD_LABEL}` to let an agent work on it."
         )
     else:
         actions.append(f"update unreachable #{number}: {title}")

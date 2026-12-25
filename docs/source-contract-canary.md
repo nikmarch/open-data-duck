@@ -48,11 +48,13 @@ When every table of the source is green again, the workflow closes the issue.
 
 ## Unreachable upstreams and the proxy fallback
 
-Timeouts, 5xx responses, and HTTP 401/403 refusals are reported as `unreachable`, not `breaking`.
+Timeouts, 5xx responses, HTTP 401/403 refusals, and data files that redirect to a web page are
+reported as `unreachable`, not `breaking`.
 They open one held `upstream-unreachable` issue per provider, the second part of
 `odd.<provider>.<release>.<table>`, listing every affected table. For example, an ABS outage is one
 `abs` issue even though ABS has five registry sources. It escalates to `source-contract-broken` after
-three consecutive failing daily runs and closes when every table of the provider answers.
+three consecutive failing daily runs and closes when every table of the provider answers. The issue
+keeps its `blocked` label after escalation, so no agent picks it up until a person removes the label.
 
 A manual run with a single `source` input leaves an existing provider issue alone when it did not
 check all of that provider's sources. The next full run updates or closes it.

@@ -680,7 +680,8 @@ def test_sync_escalates_after_three_daily_runs(monkeypatch: Any) -> None:
     assert day3 == ["escalate #701: Source upstream unreachable: local"]
     edit = next(call for call in calls if call[:2] == ["issue", "edit"] and "--add-label" in call)
     assert edit[edit.index("--add-label") + 1] == "source-contract-broken"
-    assert edit[edit.index("--remove-label") + 1] == "blocked"
+    # An agent cannot fix a server that is down, so the hold stays until a person removes it.
+    assert not any("--remove-label" in call for call in calls)
 
 
 def test_sync_closes_unreachable_issue_when_upstream_recovers(monkeypatch: Any) -> None:
@@ -1046,3 +1047,54 @@ def test_build_report_marks_providers_with_unselected_sources(tmp_path: Any, mon
 
     assert partial([]) == []
     assert partial(["abs.cpi", "solo.x"]) == ["abs"]
+
+
+@pytest.fixture
+def upstream() -> Any:
+    """A host that redirects /moved.csv to its home page, and serves HTML at /page.csv directly."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            redirect = {"/moved.csv": "/", "/renamed.csv": "/data.csv"}.get(self.path)
+            self.send_response(302 if redirect else 200)
+            if redirect:
+                self.send_header("Location", redirect)
+            self.send_header("Content-Type", "text/csv" if self.path == "/data.csv" else "text/html; charset=utf-8")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+def test_redirected_web_page_only_matches_a_redirect_to_html(upstream: str) -> None:
+    def sniff_error(path: str) -> str:
+        return f'Error when sniffing file "{upstream}{path}".'
+
+    assert canary.redirected_web_page(sniff_error("/moved.csv")) == f"{upstream}/"
+    assert canary.redirected_web_page(sniff_error("/renamed.csv")) is None
+    assert canary.redirected_web_page(sniff_error("/page.csv")) is None
+    assert canary.redirected_web_page(f"HTTP 404 Not Found for '{upstream}/moved.csv'") is None
+    assert canary.redirected_web_page("Binder Error: column not found") is None
+
+
+def test_check_table_reports_redirect_to_web_page_as_unreachable(monkeypatch: Any, upstream: str) -> None:
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError(f'Error when sniffing file "{upstream}/moved.csv".')
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_retries", fail)
+    source = next(source for source in canary.load_sources(canary.Path("registry/sources.yml")) if source.id == "aec.federal-elections")
+
+    result = canary.check_table(source, source.tables[0], install_repository=None)
+
+    assert result.status == "unreachable"
+    assert not result.breaking
+    assert "redirected the data file to a web page" in str(result.error)
