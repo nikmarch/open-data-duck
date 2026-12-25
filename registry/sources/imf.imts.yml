@@ -1,0 +1,107 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: imf.imts
+name: IMF International Trade in Goods by partner country (IMTS, formerly Direction of Trade Statistics, DOTS)
+status: candidate
+source_type: other
+categories:
+- trade
+geography:
+- level: global
+authority: International Monetary Fund (IMF), Statistics Department, dataflow IMF.STA:IMTS version 1.0.0, compiled from country authorities
+license_url: https://www.imf.org/external/terms.htm
+attribution: "Source: International Monetary Fund, International Trade in Goods (by partner country) (IMTS), https://data.imf.org/en/datasets/IMF.STA:IMTS, accessed <date>. Used under the IMF Copyright and Usage terms, not an open licence."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: imts
+  ref: odd.imf.latest.imts
+  rows_estimate: 6
+  rows_as_of: '2026-12-25'
+  rows_basis: sample
+  description: "Goods trade between two economies in US dollars, from the IMF. One row is one reporter country x trade flow x partner country x frequency x period. A fixed sample of 6 rows: United States trade with China, exports and imports, monthly, January to March 2025. The IMF dataflow covers about 227 reporters and 244 partners (country groups included), annual from 1948 and monthly and quarterly from 1960; read other slices with a direct SDMX key (see warnings). No product detail."
+  columns_hint:
+    country: "Reporting economy as an IMF code; ISO-3 for countries (USA, CHN, DEU). Always 'USA' in this sample."
+    indicator: "Trade flow: XG_FOB_USD exports FOB, MG_CIF_USD imports CIF. The dataflow also has MG_FOB_USD imports FOB and TBG_USD trade balance."
+    counterpart_country: "Partner economy, same codes as country. Always 'CHN' in this sample. The code list also has groups, such as G001 World and G998 European Union."
+    frequency: "M monthly, Q quarterly, A annual. Always 'M' in this sample."
+    time_period: "Period as text: 2025-M01 for a month (note the M), 2025-Q1 for a quarter, 2025 for a year."
+    obs_value: "Trade value in US dollars as DOUBLE, not in millions. The API's CSV output has SCALE = 6, but values are already full dollars: 9901335394 is 9.9 billion."
+  ask_for:
+  - reporter country (ISO-3 code)
+  - partner country, or a short list of partners
+  - exports (FOB), imports (CIF or FOB) or trade balance
+  - monthly, quarterly or annual, and the period range
+  - whether the use is commercial, because the IMF asks for permission first
+  warnings:
+  - "Licence: IMF terms, not an open licence. The IMF asks for permission (copyright@imf.org) before any commercial reuse of its data. Credit the IMF, do not alter the data, and pass these terms on to anyone you share it with."
+  - "The IMF forbids automated bulk download without permission. Keep every read small: name the reporter, the partner and the period range. Do not loop over all countries."
+  - "Fixed sample: USA trade with China, January to March 2025, monthly. Filters on other countries or periods return no rows."
+  - "Run `SET force_download = true;` first. api.imf.org answers GET but returns HTTP 404 to DuckDB's HEAD request."
+  - "For another slice, run this table's direct_sql with a different URL. The key is COUNTRY.INDICATOR.COUNTERPART_COUNTRY.FREQUENCY; join codes with +, for example DEU.XG_FOB_USD.FRA+ITA.A. An empty slot returns no rows."
+  - "Write the period range as full dates, for example ge:2023-01-01%2Ble:2024-12-31; this works for A, Q and M. A year alone fails silently: ge:2023 on annual data returned the full history, and ge:2023%2Ble:2024 returned nothing."
+  - "The two sides of a trade pair do not match. For 2024 the USA reports 438.9 billion of imports from China, and China reports 525.2 billion of exports to the USA. Exports are FOB, imports are CIF (with freight and insurance), and timing and re-exports differ. Say which country reported the number."
+  - "Do not add partner groups to single countries, and do not mix frequencies in one sum: the same trade is counted again."
+  - "Recent months are revised, so values can change between reads."
+  - "Overlap: use cepii.baci for products (HS6, annual, from 1995). Use this source for monthly, quarterly or long-run totals between two countries."
+  - "Smoke sample on 2026-12-25: USA exports to China in 2025-M01 were 9901335394 and imports were 41639170750. The US Census Bureau shows 9,875.2 and 41,770.4 million for the same month."
+  validations:
+  - id: odd.imf.latest.imts
+    description: Compare United States exports to and imports from China, January to March 2025, through a direct SDMX-JSON read and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - indicator
+    - time_period
+    limit: 6
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT d.dims->>('$.series[0].values[' || split_part(s.key, ':', 1) || '].id') AS country,
+             d.dims->>('$.series[1].values[' || split_part(s.key, ':', 2) || '].id') AS indicator,
+             d.dims->>('$.series[2].values[' || split_part(s.key, ':', 3) || '].id') AS counterpart_country,
+             d.dims->>('$.series[3].values[' || split_part(s.key, ':', 4) || '].id') AS frequency,
+             d.dims->>('$.observation[0].values[' || o.key || '].value') AS time_period,
+             CAST(o.value->>'$[0]' AS DOUBLE) AS obs_value
+      FROM (
+        SELECT data->'$.dataSets[0].series' AS series,
+               data->'$.structures[0].dimensions' AS dims
+        FROM read_json('https://api.imf.org/external/sdmx/3.0/data/dataflow/IMF.STA/IMTS/1.0.0/USA.XG_FOB_USD+MG_CIF_USD.CHN.M?c%5BTIME_PERIOD%5D=ge:2025-M01%2Ble:2025-M03&attributes=none&measures=all', columns = {'data': 'JSON'})
+      ) d,
+      json_each(d.series) s,
+      json_each(s.value, '$.observations') o
+      ORDER BY indicator, time_period
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT country, indicator, counterpart_country, frequency, time_period, obs_value
+      FROM odd.imf.latest.imts
+      ORDER BY indicator, time_period
+      LIMIT 6;
+release:
+  latest:
+    method: static-sdmx-api-json-sample
+    url: https://api.imf.org/external/sdmx/3.0/data/dataflow/IMF.STA/IMTS/1.0.0/USA.XG_FOB_USD+MG_CIF_USD.CHN.M?c%5BTIME_PERIOD%5D=ge:2025-M01%2Ble:2025-M03&attributes=none&measures=all
+discovery:
+  namespace: odd.imf.latest
+  # SDMX-JSON: series keys such as "0:1:0:0" are positions in the dimension lists.
+  discover_sql: |
+    SELECT 'imts' AS name,
+           'sql' AS reader,
+           'SELECT d.dims->>(''$.series[0].values['' || split_part(s.key, '':'', 1) || ''].id'') AS country,
+                   d.dims->>(''$.series[1].values['' || split_part(s.key, '':'', 2) || ''].id'') AS indicator,
+                   d.dims->>(''$.series[2].values['' || split_part(s.key, '':'', 3) || ''].id'') AS counterpart_country,
+                   d.dims->>(''$.series[3].values['' || split_part(s.key, '':'', 4) || ''].id'') AS frequency,
+                   d.dims->>(''$.observation[0].values['' || o.key || ''].value'') AS time_period,
+                   CAST(o.value->>''$[0]'' AS DOUBLE) AS obs_value
+            FROM (
+              SELECT data->''$.dataSets[0].series'' AS series,
+                     data->''$.structures[0].dimensions'' AS dims
+              FROM read_json(''https://api.imf.org/external/sdmx/3.0/data/dataflow/IMF.STA/IMTS/1.0.0/USA.XG_FOB_USD+MG_CIF_USD.CHN.M?c%5BTIME_PERIOD%5D=ge:2025-M01%2Ble:2025-M03&attributes=none&measures=all'', columns = {''data'': ''JSON''})
+            ) d,
+            json_each(d.series) s,
+            json_each(s.value, ''$.observations'') o' AS path;
