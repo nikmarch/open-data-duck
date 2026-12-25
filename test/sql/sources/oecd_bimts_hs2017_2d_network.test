@@ -1,0 +1,68 @@
+# name: test/sql/sources/oecd_bimts_hs2017_2d_network.test
+# description: oecd.bimts.hs2017-2d source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query T
+SELECT table_reference
+FROM odd.tables
+WHERE source_id = 'oecd.bimts.hs2017-2d'
+  AND reader = 'read_csv'
+ORDER BY table_reference;
+----
+odd.oecd_bimts.latest.bilateral_totals
+odd.oecd_bimts.latest.usa_exports_hs2
+
+# One download per table for all data checks: the OECD API allows about 60 per hour.
+statement ok
+CREATE TEMP TABLE totals AS SELECT * FROM odd.oecd_bimts.latest.bilateral_totals;
+
+statement ok
+CREATE TEMP TABLE hs2 AS SELECT * FROM odd.oecd_bimts.latest.usa_exports_hs2;
+
+# A new year is added with each annual release, so only lower bounds are stable.
+query IIIII
+SELECT count(*) >= 120000, count(DISTINCT REF_AREA) >= 195, count(DISTINCT COUNTERPART_AREA) >= 195, min(TIME_PERIOD), count(*) FILTER (WHERE OBS_VALUE IS NULL)
+FROM totals;
+----
+true	true	true	2022	0
+
+query TTTTI
+SELECT DISTINCT TRADE_FLOW, PRODUCT_HS, UNIT_MEASURE, ADJUSTMENT, UNIT_MULT
+FROM totals;
+----
+X	_T	USD_EXC	B	6
+
+query I
+SELECT count(*)
+FROM (SELECT REF_AREA, COUNTERPART_AREA, TIME_PERIOD FROM totals GROUP BY ALL HAVING count(*) > 1);
+----
+0
+
+query TIIII
+SELECT DISTINCT REF_AREA, (SELECT count(*) >= 60000 FROM hs2), (SELECT count(DISTINCT PRODUCT_HS) FROM hs2), (SELECT min(TIME_PERIOD) FROM hs2), UNIT_MULT
+FROM hs2;
+----
+USA	true	98	2022	6
+
+# Both tables come from one cube, so the all-products rows must agree.
+query II
+SELECT count(*) > 700, max(abs(t.OBS_VALUE - h.OBS_VALUE)) < 0.001
+FROM totals t
+JOIN hs2 h USING (REF_AREA, COUNTERPART_AREA, TIME_PERIOD)
+WHERE h.PRODUCT_HS = '_T';
+----
+true	true
+
+# Revisions move values, so check the size of a known flow, not its decimals.
+query I
+SELECT OBS_VALUE BETWEEN 400000 AND 560000
+FROM totals
+WHERE REF_AREA = 'CHN' AND COUNTERPART_AREA = 'USA' AND TIME_PERIOD = 2024;
+----
+true
