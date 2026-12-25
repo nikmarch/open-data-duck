@@ -40,14 +40,14 @@ for `build.yml`. Open Data Duck's pre-community custom repository is still prove
 against DuckDB `v2.0.0`, so the upstream community PR is the required `v2.0.1`
 build proof before the install docs can move out of future tense.
 
-The first community descriptor keeps the same proven platform scope as the current
-pre-community release workflow: Linux x64 and macOS arm64. Other platforms stay
+The community descriptor keeps the same platform scope as the GitHub Pages
+repository: Linux x64, macOS arm64 and Windows x64. Other platforms stay
 excluded until their extension-distribution builds and smoke tests are proven.
 
 Excluded platforms in the descriptor:
 
 ```text
-linux_arm64;linux_amd64_musl;linux_arm64_musl;osx_amd64;windows_amd64;windows_arm64;windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads
+linux_arm64;linux_amd64_musl;linux_arm64_musl;osx_amd64;windows_arm64;windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads
 ```
 
 ## API and network readiness
