@@ -1,0 +1,225 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: msha.mines
+name: U.S. Mine Safety and Health Administration (MSHA) mines master file - every mine ever registered with MSHA, pipe-delimited TXT in a weekly ZIP via httpfs + community zipfs
+status: candidate
+source_type: other
+categories:
+- energy
+- economy-labor
+authority: U.S. Department of Labor, Mine Safety and Health Administration (MSHA), Open Government Data (arlweb.msha.gov/OpenGovernmentData)
+license_url: https://www.dol.gov/general/aboutdol/copyright
+attribution: "U.S. Department of Labor, Mine Safety and Health Administration, Open Government Data - Mines.zip (https://arlweb.msha.gov/OpenGovernmentData/DataSets/Mines.zip), accessed <date>. U.S. federal government work, public domain; do not imply DOL or MSHA endorsement. Changes: Open Data Duck replaces invalid UTF-8 bytes, strips the field quotes and casts dates and counts."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: mines
+  ref: odd.msha.latest.mines
+  rows_estimate: 92167
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  description: "MSHA mines master file (Mines.txt inside Mines.zip, refreshed weekly). One row is one mine ever registered with MSHA (mine_id), with its current name, coal or metal/non-metal flag, mine type (Surface, Underground, Facility), current status (Active, Intermittent, Abandoned, ...), current controller and operator, state and FIPS county, SIC commodity, shifts and employment, and latitude/longitude (92,167 mines, 6,672 active, in the 2026-12-25 file)."
+  columns_hint:
+    mine_id: "MSHA 7-digit mine id as VARCHAR with leading zeros (for example '4601437'); the first two digits are the BOM state code. Join key for MSHA accident, violation and inspection files."
+    coal_metal_ind: "'C' coal or 'M' metal/non-metal (includes sand, gravel, stone)."
+    current_mine_type: "Surface, Underground or Facility (preparation plant, mill); NULL on a few legacy rows."
+    current_mine_status: "Active, Intermittent, Temporarily Idled, NonProducing, New Mine, Abandoned or Abandoned and Sealed."
+    current_status_dt: "DATE the current status took effect."
+    state: "Two-letter postal state code of the mine."
+    fips_cnty_cd: "Three-digit county FIPS code as VARCHAR; combine with the state FIPS for a 5-digit county GEOID."
+    primary_sic: "Primary commodity SIC description, for example 'Coal (Bituminous)' or 'Crushed, Broken Limestone NEC'."
+    no_employees: "Employees reported for the mine as INTEGER; 0 for most abandoned mines."
+    latitude: "Decimal degrees as DOUBLE; NULL for about half the mines, mostly old abandoned ones."
+    longitude: "Decimal degrees as DOUBLE, negative in the western hemisphere; NULL where latitude is NULL."
+  ask_for:
+  - state (two-letter code) or county FIPS
+  - coal or metal/non-metal (coal_metal_ind 'C' or 'M')
+  - mine status, usually current_mine_status = 'Active'
+  - commodity (primary_sic) or mine type
+  - operator or controller name
+  warnings:
+  - "Each query downloads the whole 7.3 MB ZIP (39.5 MB of text) from arlweb.msha.gov through community zipfs and parses it in about 4 seconds; materialize the table before running several queries."
+  - "MSHA republishes Mines.zip in place every week and keeps no history, so counts and statuses change between runs. Compare against a direct read in the same run."
+  - "The file mixes UTF-8 and Windows-1252 bytes and quotes fields without escaping embedded quotes, so read_csv cannot parse it. The facade reads it as a blob, replaces invalid bytes with '?' (DuckDB decode 'replace'), splits on newlines and pipes, and strips the surrounding quotes and spaces. A few accented names (mostly Puerto Rico) show '?' in place of the bad byte."
+  - "Most rows are abandoned mines. Filter current_mine_status = 'Active' for the current industry; 'Intermittent' mines also produce part of the year."
+  - "mine_id, fips_cnty_cd, bom_state_cd and the SIC and canvass codes are VARCHAR codes with leading zeros. Never cast them to numbers."
+  - "Overlap: usgs.mrds.deposits lists mineral deposits and prospects, not regulated mines; use this source for mines under MSHA jurisdiction, employment and operators."
+  validations:
+  - id: odd.msha.latest.mines
+    description: Compare the five largest active West Virginia coal mines by employees through the direct zipfs blob reader and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT mine_id, current_mine_name, current_mine_type, current_operator_name, no_employees
+      FROM (
+        SELECT nullif(trim(trim(v[1], chr(34))), '') AS mine_id,
+               nullif(trim(trim(v[2], chr(34))), '') AS current_mine_name,
+               nullif(trim(trim(v[3], chr(34))), '') AS coal_metal_ind,
+               nullif(trim(trim(v[4], chr(34))), '') AS current_mine_type,
+               nullif(trim(trim(v[5], chr(34))), '') AS current_mine_status,
+               CAST(try_strptime(nullif(trim(trim(v[6], chr(34))), ''), '%m/%d/%Y') AS DATE) AS current_status_dt,
+               nullif(trim(trim(v[7], chr(34))), '') AS current_controller_id,
+               nullif(trim(trim(v[8], chr(34))), '') AS current_controller_name,
+               nullif(trim(trim(v[9], chr(34))), '') AS current_operator_id,
+               nullif(trim(trim(v[10], chr(34))), '') AS current_operator_name,
+               nullif(trim(trim(v[11], chr(34))), '') AS state,
+               nullif(trim(trim(v[12], chr(34))), '') AS bom_state_cd,
+               nullif(trim(trim(v[13], chr(34))), '') AS fips_cnty_cd,
+               nullif(trim(trim(v[14], chr(34))), '') AS fips_cnty_nm,
+               nullif(trim(trim(v[15], chr(34))), '') AS cong_dist_cd,
+               nullif(trim(trim(v[16], chr(34))), '') AS company_type,
+               CAST(try_strptime(nullif(trim(trim(v[17], chr(34))), ''), '%m/%d/%Y') AS DATE) AS current_controller_begin_dt,
+               nullif(trim(trim(v[18], chr(34))), '') AS district,
+               nullif(trim(trim(v[19], chr(34))), '') AS office_cd,
+               nullif(trim(trim(v[20], chr(34))), '') AS office_name,
+               nullif(trim(trim(v[21], chr(34))), '') AS assess_ctrl_no,
+               nullif(trim(trim(v[22], chr(34))), '') AS primary_sic_cd,
+               nullif(trim(trim(v[23], chr(34))), '') AS primary_sic,
+               nullif(trim(trim(v[24], chr(34))), '') AS primary_sic_cd_1,
+               nullif(trim(trim(v[25], chr(34))), '') AS primary_sic_cd_sfx,
+               nullif(trim(trim(v[26], chr(34))), '') AS secondary_sic_cd,
+               nullif(trim(trim(v[27], chr(34))), '') AS secondary_sic,
+               nullif(trim(trim(v[28], chr(34))), '') AS secondary_sic_cd_1,
+               nullif(trim(trim(v[29], chr(34))), '') AS secondary_sic_cd_sfx,
+               nullif(trim(trim(v[30], chr(34))), '') AS primary_canvass_cd,
+               nullif(trim(trim(v[31], chr(34))), '') AS primary_canvass,
+               nullif(trim(trim(v[32], chr(34))), '') AS secondary_canvass_cd,
+               nullif(trim(trim(v[33], chr(34))), '') AS secondary_canvass,
+               nullif(trim(trim(v[34], chr(34))), '') AS current_103i,
+               CAST(try_strptime(nullif(trim(trim(v[35], chr(34))), ''), '%m/%d/%Y') AS DATE) AS current_103i_dt,
+               nullif(trim(trim(v[36], chr(34))), '') AS portable_operation,
+               nullif(trim(trim(v[37], chr(34))), '') AS portable_fips_st_cd,
+               TRY_CAST(nullif(trim(trim(v[38], chr(34))), '') AS INTEGER) AS days_per_week,
+               TRY_CAST(nullif(trim(trim(v[39], chr(34))), '') AS INTEGER) AS hours_per_shift,
+               TRY_CAST(nullif(trim(trim(v[40], chr(34))), '') AS INTEGER) AS prod_shifts_per_day,
+               TRY_CAST(nullif(trim(trim(v[41], chr(34))), '') AS INTEGER) AS maint_shifts_per_day,
+               TRY_CAST(nullif(trim(trim(v[42], chr(34))), '') AS INTEGER) AS no_employees,
+               nullif(trim(trim(v[43], chr(34))), '') AS part48_training,
+               TRY_CAST(nullif(trim(trim(v[44], chr(34))), '') AS DOUBLE) AS longitude,
+               TRY_CAST(nullif(trim(trim(v[45], chr(34))), '') AS DOUBLE) AS latitude,
+               TRY_CAST(nullif(trim(trim(v[46], chr(34))), '') AS INTEGER) AS avg_mine_height,
+               nullif(trim(trim(v[47], chr(34))), '') AS mine_gas_category_cd,
+               TRY_CAST(nullif(trim(trim(v[48], chr(34))), '') AS DOUBLE) AS methane_liberation,
+               TRY_CAST(nullif(trim(trim(v[49], chr(34))), '') AS INTEGER) AS no_producing_pits,
+               TRY_CAST(nullif(trim(trim(v[50], chr(34))), '') AS INTEGER) AS no_nonproducing_pits,
+               TRY_CAST(nullif(trim(trim(v[51], chr(34))), '') AS INTEGER) AS no_tailing_ponds,
+               nullif(trim(trim(v[52], chr(34))), '') AS pillar_recovery_used,
+               nullif(trim(trim(v[53], chr(34))), '') AS highwall_miner_used,
+               nullif(trim(trim(v[54], chr(34))), '') AS multiple_pits,
+               nullif(trim(trim(v[55], chr(34))), '') AS miners_rep_ind,
+               nullif(trim(trim(v[56], chr(34))), '') AS safety_committee_ind,
+               TRY_CAST(nullif(trim(trim(v[57], chr(34))), '') AS INTEGER) AS miles_from_office,
+               nullif(trim(trim(v[58], chr(34))), '') AS directions_to_mine,
+               nullif(trim(trim(v[59], chr(34))), '') AS nearest_town
+        FROM (
+          SELECT string_split(line, chr(124)) AS v
+          FROM (
+            SELECT unnest(string_split(replace(decode(content, 'replace'), chr(13), ''), chr(10))) AS line
+            FROM read_blob('zip://https://arlweb.msha.gov/OpenGovernmentData/DataSets/Mines.zip/Mines.txt')
+          )
+          WHERE line <> ''
+        )
+        WHERE trim(v[1], chr(34)) <> 'MINE_ID'
+      )
+      WHERE state = 'WV' AND coal_metal_ind = 'C' AND current_mine_status = 'Active'
+      ORDER BY no_employees DESC NULLS LAST, mine_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT mine_id, current_mine_name, current_mine_type, current_operator_name, no_employees
+      FROM odd.msha.latest.mines
+      WHERE state = 'WV' AND coal_metal_ind = 'C' AND current_mine_status = 'Active'
+      ORDER BY no_employees DESC NULLS LAST, mine_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - no_employees DESC NULLS LAST
+    - mine_id
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://arlweb.msha.gov/OpenGovernmentData/DataSets/Mines.zip
+discovery:
+  namespace: odd.msha.latest
+  # Mines.txt mixes UTF-8 and Windows-1252 bytes and has unescaped quotes
+  # inside quoted fields, so read_csv rejects it. Read the member as one blob,
+  # decode with '?' replacement, split lines on chr(10) and fields on chr(124),
+  # strip the chr(34) quotes, then cast dates and counts explicitly.
+  discover_sql: |
+    SELECT 'mines' AS name,
+           'sql' AS reader,
+           'SELECT nullif(trim(trim(v[1], chr(34))), '''') AS mine_id,
+           nullif(trim(trim(v[2], chr(34))), '''') AS current_mine_name,
+           nullif(trim(trim(v[3], chr(34))), '''') AS coal_metal_ind,
+           nullif(trim(trim(v[4], chr(34))), '''') AS current_mine_type,
+           nullif(trim(trim(v[5], chr(34))), '''') AS current_mine_status,
+           CAST(try_strptime(nullif(trim(trim(v[6], chr(34))), ''''), ''%m/%d/%Y'') AS DATE) AS current_status_dt,
+           nullif(trim(trim(v[7], chr(34))), '''') AS current_controller_id,
+           nullif(trim(trim(v[8], chr(34))), '''') AS current_controller_name,
+           nullif(trim(trim(v[9], chr(34))), '''') AS current_operator_id,
+           nullif(trim(trim(v[10], chr(34))), '''') AS current_operator_name,
+           nullif(trim(trim(v[11], chr(34))), '''') AS state,
+           nullif(trim(trim(v[12], chr(34))), '''') AS bom_state_cd,
+           nullif(trim(trim(v[13], chr(34))), '''') AS fips_cnty_cd,
+           nullif(trim(trim(v[14], chr(34))), '''') AS fips_cnty_nm,
+           nullif(trim(trim(v[15], chr(34))), '''') AS cong_dist_cd,
+           nullif(trim(trim(v[16], chr(34))), '''') AS company_type,
+           CAST(try_strptime(nullif(trim(trim(v[17], chr(34))), ''''), ''%m/%d/%Y'') AS DATE) AS current_controller_begin_dt,
+           nullif(trim(trim(v[18], chr(34))), '''') AS district,
+           nullif(trim(trim(v[19], chr(34))), '''') AS office_cd,
+           nullif(trim(trim(v[20], chr(34))), '''') AS office_name,
+           nullif(trim(trim(v[21], chr(34))), '''') AS assess_ctrl_no,
+           nullif(trim(trim(v[22], chr(34))), '''') AS primary_sic_cd,
+           nullif(trim(trim(v[23], chr(34))), '''') AS primary_sic,
+           nullif(trim(trim(v[24], chr(34))), '''') AS primary_sic_cd_1,
+           nullif(trim(trim(v[25], chr(34))), '''') AS primary_sic_cd_sfx,
+           nullif(trim(trim(v[26], chr(34))), '''') AS secondary_sic_cd,
+           nullif(trim(trim(v[27], chr(34))), '''') AS secondary_sic,
+           nullif(trim(trim(v[28], chr(34))), '''') AS secondary_sic_cd_1,
+           nullif(trim(trim(v[29], chr(34))), '''') AS secondary_sic_cd_sfx,
+           nullif(trim(trim(v[30], chr(34))), '''') AS primary_canvass_cd,
+           nullif(trim(trim(v[31], chr(34))), '''') AS primary_canvass,
+           nullif(trim(trim(v[32], chr(34))), '''') AS secondary_canvass_cd,
+           nullif(trim(trim(v[33], chr(34))), '''') AS secondary_canvass,
+           nullif(trim(trim(v[34], chr(34))), '''') AS current_103i,
+           CAST(try_strptime(nullif(trim(trim(v[35], chr(34))), ''''), ''%m/%d/%Y'') AS DATE) AS current_103i_dt,
+           nullif(trim(trim(v[36], chr(34))), '''') AS portable_operation,
+           nullif(trim(trim(v[37], chr(34))), '''') AS portable_fips_st_cd,
+           TRY_CAST(nullif(trim(trim(v[38], chr(34))), '''') AS INTEGER) AS days_per_week,
+           TRY_CAST(nullif(trim(trim(v[39], chr(34))), '''') AS INTEGER) AS hours_per_shift,
+           TRY_CAST(nullif(trim(trim(v[40], chr(34))), '''') AS INTEGER) AS prod_shifts_per_day,
+           TRY_CAST(nullif(trim(trim(v[41], chr(34))), '''') AS INTEGER) AS maint_shifts_per_day,
+           TRY_CAST(nullif(trim(trim(v[42], chr(34))), '''') AS INTEGER) AS no_employees,
+           nullif(trim(trim(v[43], chr(34))), '''') AS part48_training,
+           TRY_CAST(nullif(trim(trim(v[44], chr(34))), '''') AS DOUBLE) AS longitude,
+           TRY_CAST(nullif(trim(trim(v[45], chr(34))), '''') AS DOUBLE) AS latitude,
+           TRY_CAST(nullif(trim(trim(v[46], chr(34))), '''') AS INTEGER) AS avg_mine_height,
+           nullif(trim(trim(v[47], chr(34))), '''') AS mine_gas_category_cd,
+           TRY_CAST(nullif(trim(trim(v[48], chr(34))), '''') AS DOUBLE) AS methane_liberation,
+           TRY_CAST(nullif(trim(trim(v[49], chr(34))), '''') AS INTEGER) AS no_producing_pits,
+           TRY_CAST(nullif(trim(trim(v[50], chr(34))), '''') AS INTEGER) AS no_nonproducing_pits,
+           TRY_CAST(nullif(trim(trim(v[51], chr(34))), '''') AS INTEGER) AS no_tailing_ponds,
+           nullif(trim(trim(v[52], chr(34))), '''') AS pillar_recovery_used,
+           nullif(trim(trim(v[53], chr(34))), '''') AS highwall_miner_used,
+           nullif(trim(trim(v[54], chr(34))), '''') AS multiple_pits,
+           nullif(trim(trim(v[55], chr(34))), '''') AS miners_rep_ind,
+           nullif(trim(trim(v[56], chr(34))), '''') AS safety_committee_ind,
+           TRY_CAST(nullif(trim(trim(v[57], chr(34))), '''') AS INTEGER) AS miles_from_office,
+           nullif(trim(trim(v[58], chr(34))), '''') AS directions_to_mine,
+           nullif(trim(trim(v[59], chr(34))), '''') AS nearest_town
+    FROM (
+      SELECT string_split(line, chr(124)) AS v
+      FROM (
+        SELECT unnest(string_split(replace(decode(content, ''replace''), chr(13), ''''), chr(10))) AS line
+        FROM read_blob(''zip://https://arlweb.msha.gov/OpenGovernmentData/DataSets/Mines.zip/Mines.txt'')
+      )
+      WHERE line <> ''''
+    )
+    WHERE trim(v[1], chr(34)) <> ''MINE_ID''' AS path;
