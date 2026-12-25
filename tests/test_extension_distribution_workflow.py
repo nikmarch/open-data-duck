@@ -35,6 +35,9 @@ def test_extension_distribution_workflow_smokes_downloaded_artifact() -> None:
     assert "SELECT open_data_duck_registry_source_count() > 0;" in workflow
     assert "SELECT count(*) > 0 FROM open_data_sources();" in workflow
     assert "SELECT open_data_sql('overture.maps.release') LIKE '%FROM odd.overturemaps.latest.place%';" in workflow
+    # Issue #1407: spatial facades must work with no certificate variables set.
+    assert "env -u CURL_CA_BUNDLE -u SSL_CERT_FILE -u GDAL_CURL_CA_BUNDLE" in workflow
+    assert "FROM odd.naturalearth_lakes.latest.lakes;" in workflow
 
 
 def test_pages_workflow_publishes_custom_extension_repository() -> None:
@@ -105,6 +108,9 @@ def test_windows_workflow_builds_and_smokes_only_windows_x64() -> None:
     # Ranged reads fail while the CDN serves two versions of the daily file.
     assert "SET force_download = true;" in smoke
     assert "FROM odd.ourairports.latest.airports;" in smoke
+    # Issue #1407: spatial facades must work with CURL_SSL_BACKEND unset.
+    assert "env -u CURL_SSL_BACKEND" in smoke
+    assert "FROM odd.naturalearth_lakes.latest.lakes;" in smoke
 
 
 def test_windows_workflow_runs_on_main_and_skips_source_only_pull_requests() -> None:

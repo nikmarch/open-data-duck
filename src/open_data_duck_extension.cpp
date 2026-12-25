@@ -62,6 +62,9 @@
 #include <limits>
 #include <mutex>
 #include <unordered_map>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 namespace duckdb {
 
@@ -428,6 +431,43 @@ static void EnsureSourceHttpIdentity(ClientContext &context, const OpenDataSourc
 static constexpr const char *SOURCE_EXTENSION_INSTALL_ERROR = "open_data_duck: could not install DuckDB extension";
 static constexpr const char *SOURCE_EXTENSION_LOAD_ERROR = "open_data_duck: could not load DuckDB extension";
 
+//! Issue #1407: the libcurl bundled in DuckDB's `spatial` extension does not find
+//! the system certificates on Windows and Debian/Ubuntu, so every `ST_Read` over
+//! `/vsicurl/https://` fails with a bare "Could not open GDAL dataset" (macOS is
+//! fine). GDAL reads these variables from the process environment on each
+//! request, so pointing them at the system store is enough. Only variables the
+//! user has NOT set are touched, and only when a source that needs `spatial`
+//! is about to be read, so a session that never queries a shapefile-backed
+//! table keeps its environment exactly as it started.
+//!   Windows: CURL_SSL_BACKEND=schannel selects the OS certificate store.
+//!            libcurl reads it at first use, so it has no effect if `spatial`
+//!            already made an HTTPS request before ODD ran.
+//!   Linux:   CURL_CA_BUNDLE=<first existing system bundle>.
+static void ConfigureSpatialTlsEnvironment() {
+	static std::mutex env_mutex;
+	std::lock_guard<std::mutex> guard(env_mutex);
+#ifdef _WIN32
+	if (!std::getenv("CURL_SSL_BACKEND")) {
+		_putenv_s("CURL_SSL_BACKEND", "schannel");
+	}
+#elif defined(__linux__)
+	for (const char *name : {"CURL_CA_BUNDLE", "SSL_CERT_FILE", "GDAL_CURL_CA_BUNDLE"}) {
+		if (std::getenv(name)) {
+			return;
+		}
+	}
+	// Same candidates as odd/source_contract_canary.py SYSTEM_CA_BUNDLE_CANDIDATES.
+	for (const char *candidate : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+	                              "/etc/ssl/ca-bundle.pem", "/etc/pki/tls/cacert.pem", "/etc/ssl/cert.pem",
+	                              "/usr/lib/ssl/cert.pem"}) {
+		if (access(candidate, R_OK) == 0) {
+			setenv("CURL_CA_BUNDLE", candidate, 0);
+			return;
+		}
+	}
+#endif
+}
+
 static void EnsureSourceExtensions(Connection &connection, const OpenDataSource &source) {
 	auto &db = DatabaseInstance::GetDatabase(*connection.context);
 	for (auto &extension : source.extensions) {
@@ -436,6 +476,9 @@ static void EnsureSourceExtensions(Connection &connection, const OpenDataSource 
 			continue;
 		}
 		SourceSqlPolicy::CheckExtension(source.id, extension_name);
+		if (StringUtil::Lower(extension_name) == "spatial") {
+			ConfigureSpatialTlsEnvironment();
+		}
 		// Already loaded: nothing to do. INSTALL touches the local file system
 		// even for an installed extension, which a sandboxed session
 		// (disabled_filesystems = 'LocalFileSystem') refuses.

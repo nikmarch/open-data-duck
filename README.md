@@ -144,6 +144,8 @@ SELECT source_id, discovery_error FROM odd.tables WHERE discovery_status = 'unre
 SET odd_strict_discovery = true;  -- the next odd.tables scan raises on the first unreachable source
 ```
 
+Shapefile-backed facades (`census.cartographic.*`, `naturalearth.*`, `usgs.gnis.*`) read over HTTPS through the `spatial` extension, whose bundled libcurl does not find the system certificates on Windows or Debian/Ubuntu. Before loading `spatial` for such a source the extension points it at the OS store itself: `CURL_SSL_BACKEND=schannel` on Windows and `CURL_CA_BUNDLE=<system bundle>` on Linux. Any of these variables you set yourself (`CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `GDAL_CURL_CA_BUNDLE`, `CURL_SSL_BACKEND`) are left untouched, and sessions that never read a spatial facade keep their environment unchanged.
+
 ## Inspect sources and generated SQL
 
 The extension still exposes registry metadata and SQL snippets for debugging, comparison, and release validation. Treat these as inspection surfaces; user-facing examples should prefer the ODD catalog facade above.
