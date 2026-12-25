@@ -1,0 +1,106 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: commoncrawl.web-graph.domain-ranks
+name: "Common Crawl Web Graph domain ranks: harmonic centrality and PageRank for about 126 million registered domains, one release per month"
+status: candidate
+source_type: other
+categories:
+- web-tech-security
+geography:
+- level: global
+authority: "Common Crawl Foundation, web graphs computed from its own monthly crawls and published on data.commoncrawl.org"
+license_url: https://commoncrawl.org/terms-of-use
+attribution: "Common Crawl Foundation, Web Graph release <release id>. Data and downloads: https://commoncrawl.org/web-graphs. Terms of Use: https://commoncrawl.org/terms-of-use. Generated with the WebGraph framework: https://webgraph.di.unimi.it/."
+requirements:
+  duckdb_extensions:
+  - httpfs
+release:
+  latest:
+    method: commoncrawl-graphinfo-json
+    url: https://index.commoncrawl.org/graphinfo.json
+    # graphinfo.json lists releases newest first. Release ids hold month names, so
+    # they do not sort as text; the newest crawl id (CC-MAIN-YYYY-WW) does.
+    resolve_sql: |
+      SELECT arg_max(id, list_max(crawls)) AS release
+      FROM read_json('https://index.commoncrawl.org/graphinfo.json', columns = {'id': 'VARCHAR', 'crawls': 'VARCHAR[]'});
+  pinned:
+    duckdb_setting: commoncrawl_web_graph_release
+    example: cc-main-2026-sep-oct-nov
+discovery:
+  namespace: odd.commoncrawl_web_graph.latest
+  # The upstream header names start with '#', and the domain is written in reverse
+  # (org.wikipedia), so the facade renames the columns and adds the usual spelling.
+  discover_sql: |
+    SELECT 'domain_ranks' AS name,
+           'sql' AS reader,
+           'SELECT harmonic_rank,
+                   array_to_string(list_reverse(string_split(domain_rev, ''.'')), ''.'') AS domain,
+                   domain_rev, harmonic_centrality, pagerank_rank, pagerank, n_hosts
+            FROM read_csv(''https://data.commoncrawl.org/projects/hyperlinkgraph/{release}/domain/{release}-domain-ranks.txt.gz'',
+                          delim = chr(9), quote = '''', escape = '''', header = true, auto_detect = false,
+                          columns = {''harmonic_rank'': ''BIGINT'', ''harmonic_centrality'': ''DOUBLE'', ''pagerank_rank'': ''BIGINT'', ''pagerank'': ''DOUBLE'', ''domain_rev'': ''VARCHAR'', ''n_hosts'': ''BIGINT''})' AS path;
+tables:
+- id: domain_ranks
+  ref: odd.commoncrawl_web_graph.latest.domain_ranks
+  rows_estimate: 126131366
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  description: "Rank of every registered domain in the Common Crawl web graph, by how other domains link to it. One row is one domain (for example wikipedia.org) in one release, with its harmonic centrality and PageRank. A release combines three crawls in a row; rows are stored from rank 1 down."
+  columns_hint:
+    harmonic_rank: "BIGINT position by harmonic centrality; 1 is the most central domain. Unique, and the file is sorted by it."
+    domain: "VARCHAR domain in the usual spelling, for example wikipedia.org or bbc.co.uk. Added by ODD from domain_rev. Lower case; international names are in xn-- form."
+    domain_rev: "VARCHAR domain in reverse order as published, for example org.wikipedia or uk.co.bbc. Handy for a top-level domain filter: domain_rev LIKE 'uz.%'."
+    harmonic_centrality: "DOUBLE harmonic centrality score; higher means fewer link steps from the other domains. 0 means that no domain in the graph links to it."
+    pagerank_rank: "BIGINT position by PageRank; 1 is the highest. Unique."
+    pagerank: "DOUBLE PageRank score; all rows of a release add up to about 1."
+    n_hosts: "BIGINT number of host names (such as en.wikipedia.org) counted under this domain."
+  ask_for:
+  - domain names to look up, or only the top N domains
+  - which rank to use, harmonic centrality (harmonic_rank) or PageRank (pagerank_rank)
+  - top-level domain, for example .uz
+  - release, when a result must be repeatable or two months are compared
+  warnings:
+  - "Terms: Common Crawl Terms of Use (https://commoncrawl.org/terms-of-use), not a standard open licence. Common Crawl allows this use of the web graph data with credit. Name the Common Crawl Foundation, link https://commoncrawl.org/web-graphs and the Terms of Use, and cite the WebGraph framework (https://webgraph.di.unimi.it/). ODD is not affiliated with Common Crawl."
+  - "Slow: each release is one gzip file of about 2.4 GB, and gzip cannot be read in parts. Any WHERE, count or ORDER BY reads the whole file, usually one to three minutes. For more than one question, run CREATE TABLE ... AS SELECT once and query the copy."
+  - "Fast path for top domains: rows are stored by harmonic_rank, so a plain LIMIT 1000 returns the top 1000 and stops early. WHERE harmonic_rank <= 1000 gives the same rows but reads the whole file. To filter inside the top N, put the LIMIT in a subquery."
+  - "Ranks describe links between domains. They do not measure visits, quality or trust, and link farms can raise them."
+  - "A missing domain is not proof that it does not exist: the graph only holds domains that the three crawls fetched or saw in a link."
+  - "Low ranks carry little information. In cc-main-2026-oct-nov-dec about 15.3 million domains have harmonic_centrality 0, and many millions share the same score, so their order is arbitrary."
+  - "Domains are cut at the public suffix (bbc.co.uk is one domain), but blog and hosting platforms count as one: all blogspot.com sites share a single row with 3.9 million hosts."
+  - "The latest table moves to a new release about once a month, and ranks and row counts change with it. Pin one with SET VARIABLE commoncrawl_web_graph_release = 'cc-main-2026-sep-oct-nov', or query odd.commoncrawl_web_graph.\"cc-main-2026-sep-oct-nov\".domain_ranks. Compare releases by rank, not by raw score."
+  - "Release ids are listed in https://index.commoncrawl.org/graphinfo.json. The three oldest ones, from 2017, have no file at this path."
+  - "Host-level ranks (en.wikipedia.org) are not in this table. They are in a separate file of about 4.6 GB per release, linked from https://commoncrawl.org/web-graphs."
+  - "Overlap: commoncrawl.web-crawl-archives finds the crawled copies of a URL. Use this table for how central a domain is."
+  validations:
+  - id: odd.commoncrawl_web_graph.latest.domain_ranks
+    description: Compare three known domains within the top 20,000 of the October to December 2026 release through direct read_csv and the ODD facade. The LIMIT keeps the check from downloading the whole 2.4 GB file.
+    release: latest
+    source_release: cc-main-2026-oct-nov-dec
+    compare: exact
+    order_by:
+    - harmonic_rank
+    limit: 10
+    direct_sql: |
+      LOAD httpfs;
+      SELECT harmonic_rank, domain_rev, harmonic_centrality, pagerank_rank, pagerank, n_hosts
+      FROM (
+        SELECT "#harmonicc_pos" AS harmonic_rank, "#host_rev" AS domain_rev, "#harmonicc_val" AS harmonic_centrality, "#pr_pos" AS pagerank_rank, "#pr_val" AS pagerank, "#n_hosts" AS n_hosts
+        FROM read_csv('https://data.commoncrawl.org/projects/hyperlinkgraph/cc-main-2026-oct-nov-dec/domain/cc-main-2026-oct-nov-dec-domain-ranks.txt.gz', delim = '\t', quote = '', header = true)
+        LIMIT 20000
+      )
+      WHERE domain_rev IN ('org.wikipedia', 'com.github', 'uz.gov')
+      ORDER BY harmonic_rank
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE commoncrawl_web_graph_release = 'cc-main-2026-oct-nov-dec';
+      SELECT harmonic_rank, domain_rev, harmonic_centrality, pagerank_rank, pagerank, n_hosts
+      FROM (
+        SELECT *
+        FROM odd.commoncrawl_web_graph.latest.domain_ranks
+        LIMIT 20000
+      )
+      WHERE domain_rev IN ('org.wikipedia', 'com.github', 'uz.gov')
+      ORDER BY harmonic_rank
+      LIMIT 10;
