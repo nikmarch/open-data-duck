@@ -1,0 +1,169 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: wsv.pegelonline
+name: "WSV PEGELONLINE: gauges on Germany's federal waterways, with the current water level, discharge, water temperature and other readings, keyless JSON API"
+status: candidate
+source_type: other
+categories:
+- environment
+- weather-climate-hazards
+geography:
+- level: country
+  code: DE
+authority: "German Federal Waterways and Shipping Administration (WSV, Wasserstraßen- und Schifffahrtsverwaltung des Bundes), PEGELONLINE, operated by ITZBund"
+license_url: https://www.pegelonline.wsv.de/gast/nutzungsbedingungen
+attribution: "Not required: the data is under Data licence Germany – Zero – Version 2.0 (DL-DE->Zero-2.0). Suggested credit: WSV, PEGELONLINE (https://www.pegelonline.wsv.de/)."
+requirements:
+  duckdb_extensions:
+  - httpfs
+release:
+  latest:
+    method: live-api-json
+    url: https://pegelonline.wsv.de/webservice/dokuRestapi
+discovery:
+  namespace: odd.wsv_pegelonline.latest
+  # Explicit types keep the schema fixed: the API leaves out empty fields.
+  # Readings carry a German UTC offset. Reading them as plain TIMESTAMP drops the
+  # offset, so read TIMESTAMPTZ and convert to a UTC TIMESTAMP (works without ICU).
+  discover_sql: |
+    SELECT 'stations' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_json(''https://www.pegelonline.wsv.de/webservices/rest-api/v2/stations.json'',
+                          format = ''array'',
+                          columns = {''uuid'': ''VARCHAR'', ''number'': ''VARCHAR'', ''shortname'': ''VARCHAR'', ''longname'': ''VARCHAR'', ''km'': ''DOUBLE'', ''agency'': ''VARCHAR'', ''longitude'': ''DOUBLE'', ''latitude'': ''DOUBLE'', ''water'': ''STRUCT(shortname VARCHAR, longname VARCHAR)''})' AS path
+    UNION ALL
+    SELECT 'current_measurements' AS name,
+           'sql' AS reader,
+           'SELECT uuid AS station_uuid,
+                   shortname AS station,
+                   water.longname AS water_name,
+                   ts.shortname AS parameter,
+                   ts.longname AS parameter_name,
+                   ts.unit AS unit,
+                   ts.currentMeasurement.value AS value,
+                   make_timestamp(epoch_us(ts.currentMeasurement.timestamp)) AS measured_at,
+                   ts.equidistance AS interval_minutes,
+                   ts.currentMeasurement.stateMnwMhw AS state_mnw_mhw,
+                   ts.currentMeasurement.stateNswHsw AS state_nsw_hsw,
+                   ts.gaugeZero.value AS gauge_zero,
+                   ts.gaugeZero.unit AS gauge_zero_unit,
+                   ts.gaugeZero.validFrom AS gauge_zero_valid_from,
+                   ts.comment.longDescription AS comment
+            FROM (
+              SELECT uuid, shortname, water, unnest(timeseries) AS ts
+              FROM read_json(''https://www.pegelonline.wsv.de/webservices/rest-api/v2/stations.json?includeTimeseries=true&includeCurrentMeasurement=true'',
+                             format = ''array'',
+                             columns = {''uuid'': ''VARCHAR'', ''shortname'': ''VARCHAR'', ''water'': ''STRUCT(shortname VARCHAR, longname VARCHAR)'', ''timeseries'': ''STRUCT(shortname VARCHAR, longname VARCHAR, unit VARCHAR, equidistance INTEGER, currentMeasurement STRUCT("timestamp" TIMESTAMPTZ, "value" DOUBLE, stateMnwMhw VARCHAR, stateNswHsw VARCHAR), gaugeZero STRUCT(unit VARCHAR, "value" DOUBLE, validFrom DATE), "comment" STRUCT(shortDescription VARCHAR, longDescription VARCHAR))[]''})
+            )' AS path;
+tables:
+- id: stations
+  ref: odd.wsv_pegelonline.latest.stations
+  rows_estimate: 788
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  key_columns: [uuid, number, shortname, longname, km, agency, longitude, latitude, water]
+  description: "Gauges published on PEGELONLINE: rivers, canals and coastal waters that are German federal waterways, plus some gauges of partner agencies. One row is one gauge."
+  columns_hint:
+    uuid: "VARCHAR gauge id, unique. Join key to current_measurements.station_uuid."
+    number: "VARCHAR official gauge number, unique. Keep it as text."
+    shortname: "VARCHAR gauge name, mostly in capitals, for example KAUB. Not unique: NEUSTADT is on the Leine and on the Baltic Sea."
+    longname: "VARCHAR full gauge name."
+    km: "DOUBLE position along the waterway in kilometres. Some values are negative."
+    agency: "VARCHAR office or partner agency that runs the gauge, for example STANDORT BINGEN."
+    longitude: "DOUBLE longitude in degrees."
+    latitude: "DOUBLE latitude in degrees."
+    water: "STRUCT(shortname, longname) river, canal or sea, in German capitals. Read it as water.longname, for example RHEIN, DONAU, OSTSEE."
+  ask_for:
+  - gauge name, or river, canal or sea
+  warnings:
+  - "Names are German and mostly in capitals: use RHEIN, not Rhine, and KÖLN, not Cologne. Search with ILIKE, because some names are in mixed case."
+  - "Not every gauge in Germany: rivers that are not federal waterways are measured by the federal states and are mostly missing."
+  - "Some gauges are run by partner agencies, a few of them outside Germany: Rijkswaterstaat (Netherlands), via donau (Austria), Povodí Labe (Czechia) and the Swiss BAFU. Filter on agency to leave them out."
+  - "Some gauges have no coordinates (57 of 788 on 2026-12-25), including Austrian and Dutch ones."
+  - "km counts along each waterway from its own starting point. Do not compare it between waterways."
+  - "The list is live and has no versions, so gauges can appear and disappear."
+  validations:
+  - id: odd.wsv_pegelonline.latest.stations
+    description: "Compare office, river and river kilometre of the gauges Kaub and Celle through direct read_json and the ODD facade."
+    release: latest
+    compare: exact
+    order_by:
+    - shortname
+    limit: 2
+    direct_sql: |
+      LOAD httpfs;
+      SELECT shortname, agency, water.shortname AS river, round(km, 1) AS km
+      FROM read_json('https://www.pegelonline.wsv.de/webservices/rest-api/v2/stations.json')
+      WHERE shortname IN ('KAUB', 'CELLE')
+      ORDER BY shortname
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT shortname, agency, water.shortname AS river, round(km, 1) AS km
+      FROM odd.wsv_pegelonline.latest.stations
+      WHERE shortname IN ('KAUB', 'CELLE')
+      ORDER BY shortname
+      LIMIT 2;
+- id: current_measurements
+  ref: odd.wsv_pegelonline.latest.current_measurements
+  rows_estimate: 1167
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  key_columns: [station_uuid, station, water_name, parameter, parameter_name, unit, value, measured_at, interval_minutes, state_mnw_mhw, state_nsw_hsw, gauge_zero, gauge_zero_unit, gauge_zero_valid_from]
+  description: "The newest reading of every time series at every gauge: water level, discharge, water temperature and others. One row is one gauge and one parameter."
+  columns_hint:
+    station_uuid: "VARCHAR gauge id. Join to stations.uuid for coordinates, river kilometre and agency."
+    station: "VARCHAR gauge name, for example KAUB. Not unique."
+    water_name: "VARCHAR river, canal or sea, in German capitals, for example RHEIN."
+    parameter: "VARCHAR parameter code: W water level, Q discharge, WT water temperature, LT air temperature, LF electrical conductivity, WG wind speed, WR wind direction, O2 oxygen, GRU groundwater, DFH clearance height under a bridge, and some rare ones."
+    parameter_name: "VARCHAR German name of the parameter. ROHDATEN means raw data."
+    unit: "VARCHAR unit of value, for example cm, m+NN, m³/s or °C."
+    value: "DOUBLE newest reading, in unit."
+    measured_at: "TIMESTAMP of the reading, in UTC."
+    interval_minutes: "INTEGER minutes between two readings of the series: 1, 5, 10, 15 or 60."
+    state_mnw_mhw: "VARCHAR water level against the mean low (MNW) and mean high (MHW) water level: low, normal, high, unknown (no reference values), commented (fault, see comment) or out-dated (older than 25 hours). NULL for other parameters."
+    state_nsw_hsw: "VARCHAR water level against the highest navigable water level (HSW): normal, high, unknown, commented or out-dated. NULL for other parameters."
+    gauge_zero: "DOUBLE height of the gauge zero, in gauge_zero_unit. NULL where not published."
+    gauge_zero_unit: "VARCHAR height reference of gauge_zero, mostly 'm. ü. NHN' (metres above the German height datum)."
+    gauge_zero_valid_from: "DATE from which this gauge zero applies."
+    comment: "VARCHAR German note about a fault or limit of the series. Mostly NULL."
+  ask_for:
+  - gauge name, or river, canal or sea
+  - "parameter: water level (W), discharge (Q) or another code"
+  warnings:
+  - "Always read unit with value. The same parameter comes in several units: water level is cm at most gauges, but m+NN or m+PNP at others."
+  - "A water level in cm is the height above the zero point of that gauge. It is not the depth of the river and not the height above sea level. Do not compare levels between gauges."
+  - "For the height above sea level of a level in cm, compute gauge_zero + value / 100. The height datum differs between gauges, see gauge_zero_unit."
+  - "The readings are raw and unchecked. Some are clearly wrong, for example a conductivity of 682 mS/cm at DORNBUSCH BRÜCKE on 2026-12-25."
+  - "Check measured_at before you call a reading current. On 2026-12-25, 19 of 1,167 readings were older than one day, the oldest from 2026-11-26."
+  - "The table holds the newest reading only and changes every few minutes. The API keeps about 31 days of history per gauge, which this table does not expose."
+  - "Discharge (Q) is published for few gauges: 94 series on 2026-12-25."
+  - "state_mnw_mhw is unknown for many gauges. Unknown does not mean normal."
+  validations:
+  - id: odd.wsv_pegelonline.latest.current_measurements
+    description: "Compare the time series and units at the gauges Kaub and Celle through direct read_json and the ODD facade. Values change every few minutes, so they are not compared."
+    release: latest
+    compare: exact
+    order_by:
+    - station
+    - parameter
+    limit: 5
+    direct_sql: |
+      LOAD httpfs;
+      SELECT station, ts.shortname AS parameter, ts.unit AS unit, ts.equidistance AS interval_minutes
+      FROM (
+        SELECT shortname AS station, unnest(timeseries) AS ts
+        FROM read_json('https://www.pegelonline.wsv.de/webservices/rest-api/v2/stations.json?includeTimeseries=true&includeCurrentMeasurement=true')
+      )
+      WHERE station IN ('KAUB', 'CELLE') AND ts.shortname IN ('W', 'Q')
+      ORDER BY station, parameter
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT station, parameter, unit, interval_minutes
+      FROM odd.wsv_pegelonline.latest.current_measurements
+      WHERE station IN ('KAUB', 'CELLE') AND parameter IN ('W', 'Q')
+      ORDER BY station, parameter
+      LIMIT 5;
