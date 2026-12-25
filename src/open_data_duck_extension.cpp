@@ -3,6 +3,7 @@
 #include "open_data_duck_extension.hpp"
 #include "open_data_duck_registry.generated.hpp"
 #include "source_sql_policy.hpp"
+#include "source_sql_sandbox.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/json_document.hpp"
@@ -468,8 +469,14 @@ static void ConfigureSpatialTlsEnvironment() {
 #endif
 }
 
-static void EnsureSourceExtensions(Connection &connection, const OpenDataSource &source) {
-	auto &db = DatabaseInstance::GetDatabase(*connection.context);
+//! Install (on the caller's instance) and load (into `target`) the DuckDB extensions a source
+//! declares. `install_connection` belongs to the caller's database: INSTALL writes the extension
+//! directory, which the isolated discovery instance may not touch. `target` is the connection the
+//! source SQL will run on - the caller's own database for a facade bind, the sandbox for
+//! release/discovery SQL - and LOAD only reads the installed `.duckdb_extension` file.
+static void EnsureSourceExtensions(Connection &install_connection, Connection &target, const OpenDataSource &source) {
+	auto &caller_db = DatabaseInstance::GetDatabase(*install_connection.context);
+	auto &target_db = DatabaseInstance::GetDatabase(*target.context);
 	for (auto &extension : source.extensions) {
 		auto extension_name = ValidateExtensionIdentifier(source.id, "name", extension.name);
 		if (extension_name.empty()) {
@@ -479,23 +486,26 @@ static void EnsureSourceExtensions(Connection &connection, const OpenDataSource 
 		if (StringUtil::Lower(extension_name) == "spatial") {
 			ConfigureSpatialTlsEnvironment();
 		}
-		// Already loaded: nothing to do. INSTALL touches the local file system
-		// even for an installed extension, which a sandboxed session
-		// (disabled_filesystems = 'LocalFileSystem') refuses.
-		if (db.ExtensionIsLoaded(extension_name)) {
+		if (target_db.ExtensionIsLoaded(extension_name)) {
 			continue;
 		}
-		auto repository_name = ValidateExtensionIdentifier(source.id, "repository", extension.repository);
-		string install_sql = "INSTALL " + extension_name;
-		if (!repository_name.empty()) {
-			install_sql += " FROM " + repository_name;
+		// INSTALL touches the local file system even for an installed extension, which
+		// a caller session with disabled_filesystems = 'LocalFileSystem' refuses. An
+		// extension the caller already loaded is installed (or statically linked, which
+		// the sandbox inherits through linked_extensions), so skip INSTALL for it.
+		if (!caller_db.ExtensionIsLoaded(extension_name)) {
+			auto repository_name = ValidateExtensionIdentifier(source.id, "repository", extension.repository);
+			string install_sql = "INSTALL " + extension_name;
+			if (!repository_name.empty()) {
+				install_sql += " FROM " + repository_name;
+			}
+			auto install_result = install_connection.Query(install_sql);
+			if (install_result->HasError()) {
+				throw InvalidInputException(string(SOURCE_EXTENSION_INSTALL_ERROR) + " '%s' for source '%s': %s",
+				                            ExtensionDisplayString(extension), source.id, install_result->GetError());
+			}
 		}
-		auto install_result = connection.Query(install_sql);
-		if (install_result->HasError()) {
-			throw InvalidInputException(string(SOURCE_EXTENSION_INSTALL_ERROR) + " '%s' for source '%s': %s",
-			                            ExtensionDisplayString(extension), source.id, install_result->GetError());
-		}
-		auto load_result = connection.Query("LOAD " + extension_name);
+		auto load_result = target.Query("LOAD " + extension_name);
 		if (load_result->HasError()) {
 			throw InvalidInputException(string(SOURCE_EXTENSION_LOAD_ERROR) + " '%s' for source '%s': %s",
 			                            extension_name, source.id, load_result->GetError());
@@ -505,16 +515,41 @@ static void EnsureSourceExtensions(Connection &connection, const OpenDataSource 
 
 static void EnsureSourceExtensions(ClientContext &context, const OpenDataSource &source) {
 	Connection connection(DatabaseInstance::GetDatabase(context));
-	EnsureSourceExtensions(connection, source);
+	EnsureSourceExtensions(connection, connection, source);
 	EnsureSourceHttpIdentity(context, source, SecretPersistType::TRANSACTION);
 }
 
+#ifdef ODD_TEST_HOOKS
+//! Test builds only (-DODD_TEST_HOOKS=ON): skip the statement guard and parsed-tree check so a
+//! test can prove the isolated instance alone keeps discovery SQL away from the caller's data.
+static constexpr const char *TEST_SKIP_SQL_POLICY_SETTING = "odd_test_skip_sql_policy";
+
+static bool TestSkipsSqlPolicy(ClientContext &caller) {
+	Value value;
+	return caller.TryGetCurrentSetting(Identifier(TEST_SKIP_SQL_POLICY_SETTING), value) && !value.IsNull() &&
+	       value.GetValue<bool>();
+}
+#else
+static bool TestSkipsSqlPolicy(ClientContext &) {
+	return false;
+}
+#endif
+
+//! Run `release.latest.resolve_sql` / `discovery.discover_sql` for `source`. The SQL runs in the
+//! isolated in-memory instance (SourceSqlSandbox), never on the caller's database: it cannot see
+//! the caller's tables, attached databases, variables, secrets or settings, and cannot read local
+//! files. The statement guard and parsed-tree check still run first; the isolation is the floor
+//! under them, not a replacement.
 static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, const OpenDataSource &source,
                                                      const string &purpose, const string &sql) {
-	Connection connection(DatabaseInstance::GetDatabase(context));
-	// Check against the connection that runs the SQL: it does not share the caller's search path.
-	connection.context->RunFunctionInTransaction(
-	    [&]() { ValidateSourceControlledSql(*connection.context, source.id, purpose, sql); });
+	auto &sandbox = SourceSqlSandbox::Get(context);
+	auto connection_ptr = sandbox.Connect();
+	auto &connection = *connection_ptr;
+	if (!TestSkipsSqlPolicy(context)) {
+		// Check against the connection that runs the SQL: it does not share the caller's search path.
+		connection.context->RunFunctionInTransaction(
+		    [&]() { ValidateSourceControlledSql(*connection.context, source.id, purpose, sql); });
+	}
 	// Release resolution and discovery SQL is often a constant SELECT that needs
 	// none of the source's reader extensions. Only surface an install/load failure
 	// when the SQL itself then fails, so offline catalog reads (open_data_release,
@@ -522,7 +557,8 @@ static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, co
 	// the extensions strictly at bind time.
 	string extension_error;
 	try {
-		EnsureSourceExtensions(connection, source);
+		Connection install_connection(DatabaseInstance::GetDatabase(context));
+		EnsureSourceExtensions(install_connection, connection, source);
 	} catch (InvalidInputException &ex) {
 		extension_error = ErrorData(ex).RawMessage();
 	}
@@ -530,9 +566,10 @@ static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, co
 	    [&]() { EnsureSourceHttpIdentity(*connection.context, source, SecretPersistType::TEMPORARY); });
 	if (source.discovery_force_download) {
 		// Some GET-only signer endpoints (FBI CDE) answer DuckDB's HTTP HEAD probe with
-		// 404. force_download is a LOCAL httpfs setting, so applying it on ODD's own
-		// discovery connection leaves the caller's session untouched. The guard above
-		// still rejects SET inside the source-controlled SQL itself.
+		// 404. force_download is a LOCAL httpfs setting and the one setting the sandbox's
+		// locked configuration still admits, so applying it on this connection leaves the
+		// caller's session untouched. The guard above still rejects SET inside the
+		// source-controlled SQL itself.
 		auto setting_result = connection.Query("SET force_download = true");
 		if (setting_result->HasError()) {
 			if (!extension_error.empty()) {
@@ -3836,6 +3873,14 @@ struct OpenDataDuckStorageExtension : StorageExtension {
 
 static void RegisterSourceAuthSettings(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
+#ifdef ODD_TEST_HOOKS
+	if (!config.HasExtensionOption(Identifier(TEST_SKIP_SQL_POLICY_SETTING))) {
+		config.AddExtensionOption(Identifier(TEST_SKIP_SQL_POLICY_SETTING),
+		                          "TEST BUILD ONLY: skip the source SQL statement guard and parsed-tree check so "
+		                          "tests can prove the isolated discovery instance by itself",
+		                          LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	}
+#endif
 	if (!config.HasExtensionOption(Identifier(STRICT_DISCOVERY_SETTING))) {
 		config.AddExtensionOption(Identifier(STRICT_DISCOVERY_SETTING),
 		                          "Fail odd.tables / open_data_tables() on the first source whose release "
