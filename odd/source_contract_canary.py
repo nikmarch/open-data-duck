@@ -563,31 +563,36 @@ def sync_github_issues(
     """Create/update/close canary issues. Escalation actions start with `escalate`."""
     actions: list[str] = []
     now = now or datetime.now(UTC)
-    for result in report.get("results", []):
-        if not isinstance(result, dict) or not result.get("table_ref"):
-            continue
+    results = [result for result in report.get("results", []) if isinstance(result, dict) and result.get("table_ref")]
+    by_source: dict[str, list[dict[str, Any]]] = {}
+    for result in results:
+        by_source.setdefault(str(result["source_id"]), []).append(result)
+    open_unreachable = _list_issues(repo=repo, label=UNREACHABLE_LABEL)
+    for source_id, source_results in by_source.items():
+        actions.extend(
+            _sync_unreachable_source(
+                source_id,
+                [result for result in source_results if result.get("status") == "unreachable"],
+                open_issues=open_unreachable,
+                generated_at=str(report.get("generated_at", "")),
+                repo=repo,
+                dry_run=dry_run,
+                now=now,
+                escalation_days=escalation_days,
+            )
+        )
+    for result in results:
         title = issue_title(result)
         existing = _find_issue(title, repo=repo)
-        unreachable_title = unreachable_issue_title(result)
-        unreachable = _find_issue(unreachable_title, repo=repo, label=UNREACHABLE_LABEL)
         if result.get("status") == "unreachable":
-            actions.extend(
-                _sync_unreachable(
-                    result,
-                    report=report,
-                    contract_issue=existing,
-                    unreachable_issue=unreachable,
-                    repo=repo,
-                    dry_run=dry_run,
-                    now=now,
-                    escalation_days=escalation_days,
-                )
-            )
+            if existing:
+                # An access failure is not evidence of a schema change. Reclassify it.
+                actions.append(f"reclassify #{existing['number']}: {title}")
+                if not dry_run:
+                    tracking = unreachable_issue_title(str(result["source_id"]))
+                    comment = f"Reclassified as an upstream access failure, not a contract change. Tracking in `{tracking}`."
+                    _gh(["issue", "close", str(existing["number"]), "--comment", comment], repo=repo)
             continue
-        if unreachable:
-            actions.append(f"close #{unreachable['number']}: {unreachable_title}")
-            if not dry_run:
-                _gh(["issue", "close", str(unreachable["number"]), "--comment", "Upstream is reachable again."], repo=repo)
         if _result_breaking(result):
             body = issue_body(result, report_generated_at=str(report.get("generated_at", "")))
             if existing:
@@ -621,108 +626,93 @@ def sync_github_issues(
     return actions
 
 
-def _sync_unreachable(
-    result: dict[str, Any],
+def _sync_unreachable_source(
+    source_id: str,
+    unreachable: list[dict[str, Any]],
     *,
-    report: dict[str, Any],
-    contract_issue: dict[str, Any] | None,
-    unreachable_issue: dict[str, Any] | None,
+    open_issues: list[dict[str, Any]],
+    generated_at: str,
     repo: str | None,
     dry_run: bool,
     now: datetime,
     escalation_days: int,
 ) -> list[str]:
+    """Keep one unreachable issue per source: an outage takes down the host, not one table."""
     actions: list[str] = []
-    title = unreachable_issue_title(result)
-    generated_at = str(report.get("generated_at", ""))
-    if contract_issue and not unreachable_issue:
-        # A contract issue opened for an access failure (before this classification existed,
-        # or after escalation was cleared) is not evidence of a schema change. Reclassify it.
-        actions.append(f"reclassify #{contract_issue['number']}: {issue_title(result)}")
-        if not dry_run:
-            _gh(
-                [
-                    "issue",
-                    "close",
-                    str(contract_issue["number"]),
-                    "--comment",
-                    f"Reclassified as an upstream access failure, not a contract change. Tracking in `{title}` until it stays unreachable for {escalation_days} days.",
-                ],
-                repo=repo,
-            )
-        contract_issue = None
-    if not unreachable_issue:
-        actions.append(f"create unreachable: {title}")
-        if not dry_run:
-            _gh(
-                [
-                    "issue",
-                    "create",
-                    "--title",
-                    title,
-                    "--body-file",
-                    "-",
-                    "--label",
-                    UNREACHABLE_LABEL,
-                    "--label",
-                    UNREACHABLE_HOLD_LABEL,
-                ],
-                repo=repo,
-                input_text=unreachable_issue_body(result, report_generated_at=generated_at, escalation_days=escalation_days),
-            )
+    title = unreachable_issue_title(source_id)
+    # `<title> / <table>` is the older one-issue-per-table shape; fold those into one issue.
+    tracked = sorted(
+        (issue for issue in open_issues if issue["title"] == title or issue["title"].startswith(f"{title} / ")),
+        key=lambda issue: issue["number"],
+    )
+    if not unreachable:
+        for issue in tracked:
+            actions.append(f"close #{issue['number']}: {issue['title']}")
+            if not dry_run:
+                _gh(["issue", "close", str(issue["number"]), "--comment", "Upstream is reachable again."], repo=repo)
         return actions
 
-    number = str(unreachable_issue["number"])
-    labels = set(unreachable_issue.get("labels", []))
-    age_days = _issue_age_days(unreachable_issue, now)
-    if CONTRACT_LABEL in labels:
-        actions.append(f"escalate (still unreachable) #{number}: {title}")
+    body = unreachable_issue_body(source_id, unreachable, report_generated_at=generated_at, escalation_days=escalation_days)
+    if not tracked:
+        actions.append(f"create unreachable: {title}")
         if not dry_run:
-            _gh(["issue", "comment", number, "--body", f"Still unreachable at `{generated_at}`."], repo=repo)
+            create = ["issue", "create", "--title", title, "--body-file", "-"]
+            create += ["--label", UNREACHABLE_LABEL, "--label", UNREACHABLE_HOLD_LABEL]
+            _gh(create, repo=repo, input_text=body)
         return actions
+
+    # The oldest issue survives, so its age still drives escalation.
+    issue, *duplicates = tracked
+    number = str(issue["number"])
+    for duplicate in duplicates:
+        actions.append(f"consolidate #{duplicate['number']} into #{number}: {duplicate['title']}")
+        if not dry_run:
+            comment = f"Unreachable upstreams are tracked once per source. Continuing in #{number}."
+            _gh(["issue", "close", str(duplicate["number"]), "--comment", comment], repo=repo)
+    if not dry_run:
+        _gh(["issue", "edit", number, "--title", title, "--body-file", "-"], repo=repo, input_text=body)
+
+    age_days = _issue_age_days(issue, now)
+    if CONTRACT_LABEL in issue["labels"]:
+        actions.append(f"escalate (still unreachable) #{number}: {title}")
+        comment = f"Still unreachable at `{generated_at}`."
     # Runs land at the same hour daily, so run N happens about N-1 days after the first.
-    if age_days is not None and age_days >= escalation_days - 1 - 0.25:
+    elif age_days is not None and age_days >= escalation_days - 1 - 0.25:
         actions.append(f"escalate #{number}: {title}")
         if not dry_run:
-            _gh(
-                ["issue", "edit", number, "--add-label", CONTRACT_LABEL, "--remove-label", UNREACHABLE_HOLD_LABEL],
-                repo=repo,
-            )
-            _gh(
-                [
-                    "issue",
-                    "comment",
-                    number,
-                    "--body",
-                    f"Upstream has been unreachable for {escalation_days} daily runs. Escalated to `{CONTRACT_LABEL}`: check whether the URL moved, the source now blocks automated clients, or the facade needs a different endpoint.",
-                ],
-                repo=repo,
-            )
-        return actions
-    actions.append(f"update unreachable #{number}: {title}")
+            labels = ["--add-label", CONTRACT_LABEL, "--remove-label", UNREACHABLE_HOLD_LABEL]
+            _gh(["issue", "edit", number, *labels], repo=repo)
+        comment = (
+            f"Upstream has been unreachable for {escalation_days} daily runs. Escalated to `{CONTRACT_LABEL}`: "
+            "check whether the URL moved, the source now blocks automated clients, or the facade needs a different endpoint."
+        )
+    else:
+        actions.append(f"update unreachable #{number}: {title}")
+        comment = f"Still unreachable at `{generated_at}`: {len(unreachable)} table(s), listed in the issue body."
     if not dry_run:
-        _gh(["issue", "comment", number, "--body", f"Still unreachable at `{generated_at}`: {result.get('error', '')}"], repo=repo)
+        _gh(["issue", "comment", number, "--body", comment], repo=repo)
     return actions
 
 
-def unreachable_issue_title(result: dict[str, Any]) -> str:
-    return f"Source upstream unreachable: {result['source_id']} / {result['table_id']}"
+def unreachable_issue_title(source_id: str) -> str:
+    return f"Source upstream unreachable: {source_id}"
 
 
-def unreachable_issue_body(result: dict[str, Any], *, report_generated_at: str, escalation_days: int) -> str:
+def unreachable_issue_body(
+    source_id: str, unreachable: list[dict[str, Any]], *, report_generated_at: str, escalation_days: int
+) -> str:
     lines = [
         "Daily source contract canary could not reach this source's upstream.",
         "",
-        "This is not a schema change. The canary keeps checking daily, closes this issue when the",
-        f"upstream answers again, and escalates it to `{CONTRACT_LABEL}` after {escalation_days} consecutive failing days.",
+        "This is not a schema change. The canary keeps checking daily, closes this issue when every table",
+        f"answers again, and escalates it to `{CONTRACT_LABEL}` after {escalation_days} consecutive failing days.",
         "",
-        f"- Source: `{result.get('source_id')}`",
-        f"- Table: `{result.get('table_id')}`",
-        f"- Ref: `{result.get('table_ref')}`",
-        f"- First seen: `{report_generated_at}`",
+        f"- Source: `{source_id}`",
+        f"- Last checked: `{report_generated_at}`",
+        f"- Unreachable tables: {len(unreachable)}",
     ]
-    if result.get("error"):
-        lines.extend(["", "Raw error:", "```", str(result["error"]), "```"])
+    for result in unreachable:
+        lines.extend(["", f"`{result.get('table_ref')}`", "```", str(result.get("error") or "no error text"), "```"])
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -897,15 +887,22 @@ def _primary_label(result: dict[str, Any]) -> str:
     return "schema-changed"
 
 
+def _list_issues(*, repo: str | None = None, label: str) -> list[dict[str, Any]]:
+    args = ["issue", "list", "--state", "open", "--label", label, "--json", "number,title,labels,createdAt", "--limit", "500"]
+    return [
+        {
+            "number": int(issue["number"]),
+            "title": str(issue.get("title", "")),
+            "labels": [item.get("name") for item in issue.get("labels", []) if isinstance(item, dict)],
+            "createdAt": issue.get("createdAt"),
+        }
+        for issue in json.loads(_gh(args, repo=repo) or "[]")
+        if isinstance(issue, dict)
+    ]
+
+
 def _find_issue(title: str, *, repo: str | None = None, label: str = CONTRACT_LABEL) -> dict[str, Any] | None:
-    args = ["issue", "list", "--state", "open", "--label", label, "--json", "number,title,labels,createdAt", "--limit", "100"]
-    output = _gh(args, repo=repo)
-    issues = json.loads(output or "[]")
-    for issue in issues:
-        if isinstance(issue, dict) and issue.get("title") == title:
-            labels = [label_item.get("name") for label_item in issue.get("labels", []) if isinstance(label_item, dict)]
-            return {"number": int(issue["number"]), "labels": labels, "createdAt": issue.get("createdAt")}
-    return None
+    return next((issue for issue in _list_issues(repo=repo, label=label) if issue["title"] == title), None)
 
 
 def _gh(args: list[str], *, repo: str | None = None, input_text: str | None = None) -> str:
