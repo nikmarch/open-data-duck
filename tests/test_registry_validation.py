@@ -2077,7 +2077,7 @@ def test_project_bts_transtats_on_time_performance_uses_zipfs_behind_facade() ->
     assert "u.s. dot web policies" in rendered_metadata
 
 
-def test_project_arcgis_census_tigerweb_state_county_uses_bounded_rest_json_facade() -> None:
+def test_project_arcgis_census_tigerweb_state_county_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "arcgis.census.tigerweb.state-county")
     table = source["tables"][0]
@@ -2112,19 +2112,16 @@ def test_project_arcgis_census_tigerweb_state_county_uses_bounded_rest_json_faca
     }
     assert source["discovery"]["namespace"] == "odd.census_tigerweb.latest"
     assert "'sql' AS reader" in source["discovery"]["discover_sql"]
-    assert "read_json(''https://tigerweb.geo.census.gov" in source["discovery"]["discover_sql"]
     assert table["id"] == "county_boundaries"
     assert table["ref"] == "odd.census_tigerweb.latest.county_boundaries"
     assert validation["id"] == table["ref"]
     assert "read_json('https://tigerweb.geo.census.gov" in validation["direct_sql"]
     assert "FROM odd.census_tigerweb.latest.county_boundaries" in validation["odd_sql"]
     assert "returngeometry=false" in rendered_metadata
-    assert "alaska county rows returned row_count=30" in rendered_metadata
-    assert "pagination and geometry handling" in rendered_metadata
     assert "generalized county polygons" in rendered_metadata
 
 
-def test_project_fema_nfhl_flood_hazard_zones_uses_bounded_arcgis_rest_facade() -> None:
+def test_project_fema_nfhl_flood_hazard_zones_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "arcgis.fema.nfhl.flood-hazard-zones")
     table = source["tables"][0]
@@ -2159,19 +2156,16 @@ def test_project_fema_nfhl_flood_hazard_zones_uses_bounded_arcgis_rest_facade() 
     }
     assert source["discovery"]["namespace"] == "odd.fema_nfhl.latest"
     assert "'sql' AS reader" in source["discovery"]["discover_sql"]
-    assert "read_json(''https://services8.arcgis.com/yZMpWjUY470LlO5I" in source["discovery"]["discover_sql"]
     assert table["id"] == "flood_hazard_zones"
     assert table["ref"] == "odd.fema_nfhl.latest.flood_hazard_zones"
     assert validation["id"] == table["ref"]
     assert "read_json('https://services8.arcgis.com/yZMpWjUY470LlO5I" in validation["direct_sql"]
     assert "FROM odd.fema_nfhl.latest.flood_hazard_zones" in validation["odd_sql"]
     assert "returngeometry=false" in rendered_metadata
-    assert "first 10 hosted nfhl rows returned row_count=10" in rendered_metadata
-    assert "pagination and geometry handling" in rendered_metadata
     assert "not a substitute for official fema flood determinations" in rendered_metadata
 
 
-def test_project_usgs_national_map_contours_uses_bounded_arcgis_rest_facade() -> None:
+def test_project_usgs_national_map_contours_facade() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "arcgis.usgs.national-map-contours")
     table = source["tables"][0]
@@ -2206,16 +2200,12 @@ def test_project_usgs_national_map_contours_uses_bounded_arcgis_rest_facade() ->
     }
     assert source["discovery"]["namespace"] == "odd.usgs_contours.latest"
     assert "'sql' AS reader" in source["discovery"]["discover_sql"]
-    assert "read_json(''https://carto.nationalmap.gov" in source["discovery"]["discover_sql"]
     assert table["id"] == "contours"
     assert table["ref"] == "odd.usgs_contours.latest.contours"
     assert validation["id"] == table["ref"]
     assert "read_json('https://carto.nationalmap.gov" in validation["direct_sql"]
     assert "FROM odd.usgs_contours.latest.contours" in validation["odd_sql"]
     assert "returngeometry=false" in rendered_metadata
-    assert "first 10 alaska contour rows returned row_count=10" in rendered_metadata
-    assert "pagination and geometry handling" in rendered_metadata
-    assert "elevation_ft=50" in rendered_metadata
 
 
 def test_project_openstreetmap_planet_extracts_uses_raw_element_facade() -> None:

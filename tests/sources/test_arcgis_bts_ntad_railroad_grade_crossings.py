@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import duckdb
 
 from odd.registry import load_registry
 
@@ -65,7 +64,7 @@ def _load_source() -> dict:
     return next(source for source in registry["sources"] if source["id"] == SOURCE_ID)
 
 
-def test_bts_ntad_railroad_grade_crossings_declares_bounded_arcgis_facade() -> None:
+def test_bts_ntad_railroad_grade_crossings_declares_arcgis_facade() -> None:
     source = _load_source()
     table = source["tables"][0]
     validation = table["validations"][0]
@@ -109,44 +108,9 @@ def test_bts_ntad_railroad_grade_crossings_declares_bounded_arcgis_facade() -> N
         "national highway-rail crossing inventory",
         "crossingid",
         "unrestricted public use",
-        "returngeometry=false",
-        "242,000",
         "self-reported",
     ]:
         assert fragment in metadata
-
-
-def test_bts_ntad_railroad_grade_crossings_discovery_is_sql_reader_with_escaped_url() -> None:
-    source = _load_source()
-    discover_sql = source["discovery"]["discover_sql"]
-    assert "'railroad_grade_crossings' AS name" in discover_sql
-    assert "'sql' AS reader" in discover_sql
-    assert f"read_json(''{SAMPLE_URL}'')" in discover_sql
-    assert "ORDER BY objectid' AS path" in discover_sql
-    assert ";" not in discover_sql.rstrip().rstrip(";")
-
-
-def test_bts_ntad_railroad_grade_crossings_discovery_path_parses_offline() -> None:
-    source = _load_source()
-    con = duckdb.connect()
-    rows = con.execute(source["discovery"]["discover_sql"]).fetchall()
-    assert len(rows) == 1
-    name, reader, path = rows[0]
-    assert name == "railroad_grade_crossings"
-    assert reader == "sql"
-    assert path.count("'") == 2
-    assert SAMPLE_URL in path
-    for column in FACADE_COLUMNS:
-        assert f" AS {column}" in path
-    # Replace the remote reader with a local literal so the SELECT shape parses without network access.
-    offline_path = path.replace(
-        f"read_json('{SAMPLE_URL}')",
-        "(SELECT [{'attributes': {"
-        + ", ".join(f"'{field}': NULL" for field in OUT_FIELDS)
-        + "}}] AS features)",
-    )
-    columns = [row[0] for row in con.execute(f"DESCRIBE {offline_path}").fetchall()]
-    assert columns == FACADE_COLUMNS
 
 
 def test_bts_ntad_railroad_grade_crossings_columns_hint_cover_facade_columns() -> None:

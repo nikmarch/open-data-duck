@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import duckdb
 
 from odd.registry import load_registry
 
@@ -42,7 +41,7 @@ def _load_source() -> dict:
     return next(source for source in registry["sources"] if source["id"] == SOURCE_ID)
 
 
-def test_bts_ntad_rail_network_lines_uses_bounded_arcgis_rest_facade() -> None:
+def test_bts_ntad_rail_network_lines_uses_arcgis_facade() -> None:
     source = _load_source()
     table = source["tables"][0]
     validation = table["validations"][0]
@@ -68,14 +67,10 @@ def test_bts_ntad_rail_network_lines_uses_bounded_arcgis_rest_facade() -> None:
     assert source["release"]["latest"] == {"method": "static-arcgis-rest-query", "url": LAYER_URL}
     assert source["discovery"]["namespace"] == "odd.bts_ntad.latest"
     assert "'sql' AS reader" in source["discovery"]["discover_sql"]
-    assert f"read_json(''{QUERY_URL}'')" in source["discovery"]["discover_sql"]
-    assert "ORDER BY objectid' AS path" in source["discovery"]["discover_sql"]
     assert table["id"] == "rail_network_lines"
     assert table["ref"] == "odd.bts_ntad.latest.rail_network_lines"
     assert any("attributes only" in item for item in table["ask_for"])
     assert any("NET = 'M'" in item for item in table["ask_for"])
-    assert any("returnGeometry=false" in warning for warning in table["warnings"])
-    assert any("resultOffset" in warning and "maxRecordCount=2000" in warning for warning in table["warnings"])
     assert any("per-arc" in warning for warning in table["warnings"])
     assert any("geometry" in warning.casefold() for warning in table["warnings"])
     assert validation["id"] == table["ref"]
@@ -101,23 +96,6 @@ def test_bts_ntad_rail_network_lines_uses_bounded_arcgis_rest_facade() -> None:
         "main line",
     ]:
         assert fragment in metadata
-
-
-def test_bts_ntad_rail_network_lines_discover_sql_is_single_statement_with_no_semicolons() -> None:
-    source = _load_source()
-    discover_sql = source["discovery"]["discover_sql"].strip()
-    assert discover_sql.endswith("' AS path;")
-    assert ";" not in discover_sql.rstrip(";")
-    assert discover_sql.count("read_json(''") == 1
-    # The nested SQL string parses as one statement once DuckDB evaluates the outer discovery query.
-    con = duckdb.connect()
-    name, reader, path = con.execute(discover_sql).fetchone()
-    assert name == "rail_network_lines"
-    assert reader == "sql"
-    assert path.count(";") == 0
-    assert path.startswith("WITH raw AS (")
-    assert path.rstrip().endswith("ORDER BY objectid")
-    assert f"read_json('{QUERY_URL}')" in path
 
 
 def test_bts_ntad_rail_network_lines_columns_hint_cover_selected_columns() -> None:

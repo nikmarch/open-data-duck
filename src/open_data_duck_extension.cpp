@@ -20,6 +20,7 @@
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/main/http/http_retry_budget.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
 #include "duckdb/main/http/http_util.hpp"
 
@@ -49,11 +50,14 @@
 #include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <deque>
+#include <future>
 #include <limits>
 #include <mutex>
 #include <unordered_map>
@@ -2042,6 +2046,417 @@ static void PxWebV1PostScan(ClientContext &context, TableFunctionInput &data_p, 
 }
 
 //===--------------------------------------------------------------------===//
+// Paged ArcGIS layer reader (issue #1393)
+//===--------------------------------------------------------------------===//
+// ArcGIS answers one query with at most maxRecordCount features, so a single
+// read_json() call silently returns a slice of the layer. This scan reads the
+// layer metadata at bind time and pages through the features at scan time, in
+// object-id order. It is the reader behind the `odd.*` ArcGIS facades, not a
+// documented user function. Attributes only: geometry is never requested.
+//
+// The read is complete or it fails: pages must continue the object-id order, and
+// the total is checked against the server's returnCountOnly count.
+
+static constexpr idx_t ARCGIS_MAX_PAGE_SIZE = 10000;
+static constexpr idx_t ARCGIS_MAX_READ_AHEAD = 8;
+//! Longest outFields list worth spelling out in a GET URL before asking for `*`.
+static constexpr idx_t ARCGIS_MAX_OUT_FIELDS_LENGTH = 1500;
+
+struct ArcgisLayerBindData : public TableFunctionData {
+	string layer_url;
+	string object_id_field;
+	idx_t page_size = 0;
+	vector<string> fields;
+	vector<LogicalType> types;
+};
+
+struct ArcgisPage {
+	unique_ptr<JSONDocument> document;
+	//! The `attributes` object of each feature; borrowed from `document`.
+	vector<JSONValue> rows;
+	bool exceeded_transfer_limit = false;
+};
+
+struct ArcgisPendingPage {
+	idx_t requested;
+	std::future<ArcgisPage> page;
+};
+
+struct ArcgisLayerGlobalState : public GlobalTableFunctionState {
+	~ArcgisLayerGlobalState() override {
+		// Destroying the futures joins the requests in flight; do not let them retry.
+		cancelled = true;
+	}
+
+	idx_t MaxThreads() const override {
+		return 1;
+	}
+
+	vector<column_t> column_ids;
+	string query_url;
+
+	ArcgisPage page;
+	idx_t page_offset = 0;
+
+	bool started = false;
+	bool finished = false;
+	idx_t page_size = 0;
+	idx_t read_ahead = 2;
+	//! Features received so far, which is also the offset of the next page to emit.
+	idx_t received = 0;
+	//! Offset of the next page to request.
+	idx_t next_offset = 0;
+	//! The server's own feature count, asked for once a read goes past the first page.
+	optional_idx expected;
+	bool has_last_object_id = false;
+	int64_t last_object_id = 0;
+
+	std::atomic<bool> cancelled {false};
+	//! Declared last: destroyed (and joined) before anything the requests use.
+	std::deque<ArcgisPendingPage> pending;
+};
+
+static string ArcgisLayerUrl(const string &raw_url) {
+	auto url = Stripped(raw_url);
+	while (!url.empty() && url.back() == '/') {
+		url.pop_back();
+	}
+	// Plain http only for a loopback server, which is how the paging tests run.
+	const bool allowed_scheme =
+	    StringUtil::StartsWith(url, "https://") || StringUtil::StartsWith(url, "http://127.0.0.1:");
+	const auto slash = url.rfind('/');
+	const auto layer_id = slash == string::npos ? string() : url.substr(slash + 1);
+	const auto service = slash == string::npos ? string() : url.substr(0, slash);
+	const bool numeric_layer =
+	    !layer_id.empty() && std::all_of(layer_id.begin(), layer_id.end(), [](char c) { return c >= '0' && c <= '9'; });
+	if (!allowed_scheme || !numeric_layer ||
+	    !(StringUtil::EndsWith(service, "/FeatureServer") || StringUtil::EndsWith(service, "/MapServer"))) {
+		throw InvalidInputException("open_data_duck: ArcGIS layer URL must look like "
+		                            "https://<host>/.../FeatureServer/<layer id> or .../MapServer/<layer id>, got '%s'",
+		                            raw_url);
+	}
+	return url;
+}
+
+//! GET one ArcGIS JSON document. ArcGIS reports many failures as HTTP 200 with an
+//! `error` object, so those are judged here: overload is retried within the same
+//! budget as HTTP 429/503, anything else raises.
+static unique_ptr<JSONDocument> ArcgisGetJson(ClientContext &context, const string &url,
+                                              const std::atomic<bool> *cancelled = nullptr) {
+	auto &transport_manager = DBConfig::GetConfig(context).GetHTTPTransportManager();
+	auto session = transport_manager.CreateSession(context, url);
+	HTTPHeaders headers;
+	headers.Insert("Accept", "application/json");
+	headers.Insert("User-Agent", OpenDataDuckUserAgent());
+
+	unique_ptr<JSONDocument> document;
+	string error;
+	HTTPRetryBudget budget(session.Parameters(), HTTPRetryOutcomeOwner::COORDINATOR);
+	budget.Run([&]() {
+		document.reset();
+		GetRequestInfo request(url, headers, session.Parameters(), nullptr, nullptr);
+		request.try_request = true;
+		request.retry_budget = budget;
+		auto response = session.Request(request);
+		if (!response->Success()) {
+			// The transport already retried what is worth retrying.
+			error = response->GetError();
+			return HTTPRetryDecision::Failure();
+		}
+		const bool may_retry = !cancelled || !*cancelled;
+		JSONParseError parse_error;
+		document = JSONDocument::TryParse(response->body.c_str(), response->body.size(), parse_error,
+		                                  JSONReadFlags::ALLOW_INF_AND_NAN);
+		if (!document || !document->GetRoot().IsObject()) {
+			document.reset();
+			error = "response is not a JSON object";
+			if (parse_error.HasError()) {
+				error += ": " + parse_error.message;
+			}
+			return may_retry ? HTTPRetryDecision::Retry() : HTTPRetryDecision::Failure();
+		}
+		auto error_value = document->GetRoot().GetMember("error");
+		if (!error_value.IsValid() || error_value.IsNull()) {
+			return HTTPRetryDecision::Success();
+		}
+		error = "server returned an error: " + error_value.ToString();
+		auto code_value = error_value.GetMember("code");
+		const auto code = code_value.IsValid() && code_value.IsNumber() ? int64_t(code_value.GetNumber()) : 0;
+		document.reset();
+		if (may_retry && (code == 429 || code == 503)) {
+			return HTTPRetryDecision::Throttled(
+			    response->HasHeader("Retry-After") ? response->GetHeaderValue("Retry-After") : string());
+		}
+		if (may_retry && (code == 500 || code == 502 || code == 504)) {
+			return HTTPRetryDecision::Retry();
+		}
+		return HTTPRetryDecision::Failure();
+	});
+	if (!document) {
+		throw IOException("open_data_duck: ArcGIS request failed for URL '%s': %s", url, error);
+	}
+	return document;
+}
+
+//! DuckDB type for an ArcGIS attribute field; INVALID for fields this reader skips.
+static LogicalType ArcgisFieldType(const string &esri_type) {
+	if (esri_type == "esriFieldTypeOID" || esri_type == "esriFieldTypeInteger" ||
+	    esri_type == "esriFieldTypeSmallInteger" || esri_type == "esriFieldTypeBigInteger") {
+		return LogicalType::BIGINT;
+	}
+	if (esri_type == "esriFieldTypeDouble" || esri_type == "esriFieldTypeSingle") {
+		return LogicalType::DOUBLE;
+	}
+	if (esri_type == "esriFieldTypeDate") {
+		return LogicalType::TIMESTAMP;
+	}
+	if (esri_type == "esriFieldTypeGeometry" || esri_type == "esriFieldTypeRaster" ||
+	    esri_type == "esriFieldTypeBlob") {
+		return LogicalType::INVALID;
+	}
+	return LogicalType::VARCHAR;
+}
+
+static unique_ptr<FunctionData> ArcgisLayerBind(ClientContext &context, TableFunctionBindInput &input,
+                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
+	if (input.inputs.empty() || input.inputs[0].IsNull()) {
+		throw BinderException("open_data_duck: open_data_arcgis_layer(layer_url) requires a non-NULL URL");
+	}
+	auto result = make_uniq<ArcgisLayerBindData>();
+	result->layer_url = ArcgisLayerUrl(StringValue::Get(input.inputs[0]));
+
+	auto document = ArcgisGetJson(context, result->layer_url + "?f=json");
+	auto root = document->GetRoot();
+	auto capabilities = root.GetMember("advancedQueryCapabilities");
+	if (!capabilities.IsValid() || !JsonBoolean(capabilities, "supportsPagination") ||
+	    !JsonBoolean(capabilities, "supportsOrderBy")) {
+		throw InvalidInputException("open_data_duck: ArcGIS layer '%s' does not support ordered paging",
+		                            result->layer_url);
+	}
+	const auto max_record_count = JsonNonNegativeInteger(root, "maxRecordCount", 0);
+	if (max_record_count <= 0) {
+		throw InvalidInputException("open_data_duck: ArcGIS layer '%s' declares no maxRecordCount", result->layer_url);
+	}
+	result->page_size = MinValue<idx_t>(idx_t(max_record_count), ARCGIS_MAX_PAGE_SIZE);
+
+	// MapServer layers may omit objectIdField and only mark the field by type.
+	result->object_id_field = JsonString(root, "objectIdField");
+	auto fields = root.GetMember("fields");
+	if (fields.IsValid() && fields.IsArray()) {
+		fields.IterateArray([&](JSONValue field) {
+			const auto name = JsonString(field, "name");
+			const auto esri_type = JsonString(field, "type");
+			const auto type = ArcgisFieldType(esri_type);
+			if (name.empty() || type.id() == LogicalTypeId::INVALID) {
+				return;
+			}
+			if (result->object_id_field.empty() && esri_type == "esriFieldTypeOID") {
+				result->object_id_field = name;
+			}
+			result->fields.push_back(name);
+			result->types.push_back(type);
+			names.emplace_back(name);
+			return_types.push_back(type);
+		});
+	}
+	if (result->object_id_field.empty() || result->fields.empty()) {
+		throw InvalidInputException("open_data_duck: ArcGIS layer '%s' has no object-id field to page by",
+		                            result->layer_url);
+	}
+	return std::move(result);
+}
+
+static unique_ptr<GlobalTableFunctionState> ArcgisLayerInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto &bind_data = input.bind_data->Cast<ArcgisLayerBindData>();
+	auto state = make_uniq<ArcgisLayerGlobalState>();
+	state->column_ids = input.column_ids;
+	state->page_size = bind_data.page_size;
+
+	// The object id is always requested: it proves pages neither overlap nor repeat.
+	string out_fields = bind_data.object_id_field;
+	unordered_set<string> requested {bind_data.object_id_field};
+	for (auto column_id : state->column_ids) {
+		if (!IsVirtualColumn(column_id) && requested.insert(bind_data.fields[column_id]).second) {
+			out_fields += "," + bind_data.fields[column_id];
+		}
+	}
+	out_fields = out_fields.size() > ARCGIS_MAX_OUT_FIELDS_LENGTH ? "*" : StringUtil::URLEncode(out_fields);
+	state->query_url = bind_data.layer_url + "/query?f=json&where=1%3D1&outFields=" + out_fields +
+	                   "&returnGeometry=false&orderByFields=" + StringUtil::URLEncode(bind_data.object_id_field);
+	return std::move(state);
+}
+
+static ArcgisPage ArcgisFetchPage(ClientContext &context, const string &url, const std::atomic<bool> &cancelled) {
+	ArcgisPage page;
+	page.document = ArcgisGetJson(context, url, &cancelled);
+	auto root = page.document->GetRoot();
+	auto features = root.GetMember("features");
+	if (!features.IsValid() || !features.IsArray()) {
+		throw IOException("open_data_duck: ArcGIS response for URL '%s' has no features array", url);
+	}
+	features.IterateArray([&](JSONValue feature) {
+		auto attributes = feature.GetMember("attributes");
+		if (!attributes.IsValid() || !attributes.IsObject()) {
+			throw IOException("open_data_duck: ArcGIS response for URL '%s' has a feature without attributes", url);
+		}
+		page.rows.push_back(attributes);
+	});
+	page.exceeded_transfer_limit = JsonBoolean(root, "exceededTransferLimit");
+	return page;
+}
+
+static void ArcgisRequestPage(ClientContext &context, ArcgisLayerGlobalState &state) {
+	auto url = state.query_url + "&resultOffset=" + to_string(state.next_offset) +
+	           "&resultRecordCount=" + to_string(state.page_size);
+	ArcgisPendingPage pending;
+	pending.requested = state.page_size;
+	pending.page = std::async(std::launch::async, [&context, &state, url]() {
+		return ArcgisFetchPage(context, url, state.cancelled);
+	});
+	state.pending.push_back(std::move(pending));
+	state.next_offset += state.page_size;
+}
+
+static idx_t ArcgisFeatureCount(ClientContext &context, const ArcgisLayerBindData &bind_data) {
+	auto document = ArcgisGetJson(context, bind_data.layer_url + "/query?f=json&where=1%3D1&returnCountOnly=true");
+	auto count = JsonNonNegativeInteger(document->GetRoot(), "count", -1);
+	if (count < 0) {
+		throw IOException("open_data_duck: ArcGIS layer '%s' did not return a feature count", bind_data.layer_url);
+	}
+	return idx_t(count);
+}
+
+static int64_t ArcgisInteger(const JSONValue &value) {
+	return value.GetType() == JSONValueType::UNSIGNED_INTEGER ? NumericCast<int64_t>(value.GetUnsignedInteger())
+	                                                          : value.GetSignedInteger();
+}
+
+//! Load the next page into `state.page`; false once the whole layer has been read.
+static bool ArcgisNextPage(ClientContext &context, const ArcgisLayerBindData &bind_data,
+                           ArcgisLayerGlobalState &state) {
+	if (state.finished) {
+		return false;
+	}
+	if (!state.started) {
+		// Alone, without read-ahead or a count: a LIMIT met here costs one data request.
+		ArcgisRequestPage(context, state);
+		state.started = true;
+	} else {
+		if (!state.expected.IsValid()) {
+			state.expected = ArcgisFeatureCount(context, bind_data);
+		}
+		const auto expected = state.expected.GetIndex();
+		if (state.received >= expected && !state.page.exceeded_transfer_limit) {
+			state.finished = true;
+			return false;
+		}
+		if (state.page.rows.empty()) {
+			throw IOException("open_data_duck: ArcGIS layer '%s' stopped after %llu of %llu features; refusing to return "
+			                  "a partial result",
+			                  bind_data.layer_url, state.received, expected);
+		}
+		while (state.pending.empty() || (state.pending.size() < state.read_ahead && state.next_offset < expected)) {
+			ArcgisRequestPage(context, state);
+		}
+		state.read_ahead = MinValue<idx_t>(state.read_ahead * 2, ARCGIS_MAX_READ_AHEAD);
+	}
+
+	auto &front = state.pending.front();
+	while (front.page.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+		if (context.IsInterrupted()) {
+			throw InterruptException();
+		}
+	}
+	const auto requested = front.requested;
+	state.page = front.page.get();
+	state.page_offset = 0;
+	state.pending.pop_front();
+
+	for (auto &row : state.page.rows) {
+		auto object_id = row.GetMember(bind_data.object_id_field);
+		if (!object_id.IsValid() || !object_id.IsInteger()) {
+			throw IOException("open_data_duck: ArcGIS layer '%s' returned a feature without an integer %s",
+			                  bind_data.layer_url, bind_data.object_id_field);
+		}
+		const auto id = ArcgisInteger(object_id);
+		if (state.has_last_object_id && id <= state.last_object_id) {
+			throw IOException("open_data_duck: ArcGIS layer '%s' returned %s %lld after %lld; pages overlap or are "
+			                  "unordered. The layer may have changed during the read; retry the query",
+			                  bind_data.layer_url, bind_data.object_id_field, id, state.last_object_id);
+		}
+		state.has_last_object_id = true;
+		state.last_object_id = id;
+	}
+
+	const auto row_count = state.page.rows.size();
+	state.received += row_count;
+	if (row_count != requested) {
+		// The server served another page size than asked for, so the offsets read
+		// ahead are wrong. Continue from the real one.
+		state.pending.clear();
+		state.next_offset = state.received;
+		if (row_count > 0 && row_count < requested && state.page.exceeded_transfer_limit) {
+			state.page_size = row_count;
+		}
+	}
+	return true;
+}
+
+static Value ArcgisValue(const ArcgisLayerBindData &bind_data, idx_t column, const JSONValue &row) {
+	auto &field = bind_data.fields[column];
+	auto &type = bind_data.types[column];
+	auto value = row.GetMember(field);
+	if (!value.IsValid()) {
+		throw IOException("open_data_duck: ArcGIS layer '%s' returned a feature without field '%s'",
+		                  bind_data.layer_url, field);
+	}
+	if (value.IsNull()) {
+		return Value(type);
+	}
+	if (type.id() == LogicalTypeId::TIMESTAMP && value.IsInteger()) {
+		return Value::TIMESTAMP(Timestamp::FromEpochMs(ArcgisInteger(value)));
+	}
+	Value raw;
+	if (value.IsString()) {
+		raw = Value(value.GetString());
+	} else if (value.IsInteger()) {
+		raw = Value::BIGINT(ArcgisInteger(value));
+	} else if (value.IsNumber()) {
+		raw = Value::DOUBLE(value.GetNumber());
+	} else {
+		raw = Value(value.ToString());
+	}
+	string error;
+	auto result = raw.DefaultTryCastAs(type, &error);
+	if (!result) {
+		throw IOException("open_data_duck: ArcGIS layer '%s' field '%s' has value %s, expected %s", bind_data.layer_url,
+		                  field, value.ToString(), type.ToString());
+	}
+	return std::move(*result);
+}
+
+static void ArcgisLayerScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &bind_data = data_p.bind_data->Cast<ArcgisLayerBindData>();
+	auto &state = data_p.global_state->Cast<ArcgisLayerGlobalState>();
+
+	while (state.page_offset >= state.page.rows.size()) {
+		if (!ArcgisNextPage(context, bind_data, state)) {
+			return;
+		}
+	}
+	const auto count = MinValue<idx_t>(state.page.rows.size() - state.page_offset, STANDARD_VECTOR_SIZE);
+	for (idx_t i = 0; i < count; i++) {
+		auto &row = state.page.rows[state.page_offset++];
+		for (idx_t col = 0; col < state.column_ids.size(); col++) {
+			const auto column_id = state.column_ids[col];
+			// count(*) projects a virtual column only; its value is never read.
+			output.data[col].Append(IsVirtualColumn(column_id) ? Value(output.data[col].GetType())
+			                                                   : ArcgisValue(bind_data, column_id, row));
+		}
+	}
+}
+
+//===--------------------------------------------------------------------===//
 // Parameterized series facades: BLS Public Data API v2 and FRED
 //===--------------------------------------------------------------------===//
 // Smoke-sample facades pin one series and one year, so they cannot answer live
@@ -3215,6 +3630,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 	TableFunction pxweb_v1_post("open_data_pxweb_v1_post", {LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                            PxWebV1PostScan, PxWebV1PostBind, PxWebV1PostInit);
 	loader.RegisterFunction(pxweb_v1_post);
+
+	TableFunction arcgis_layer("open_data_arcgis_layer", {LogicalType::VARCHAR}, ArcgisLayerScan, ArcgisLayerBind,
+	                           ArcgisLayerInit);
+	arcgis_layer.projection_pushdown = true;
+	loader.RegisterFunction(arcgis_layer);
 
 	// WHERE-clause parameterized series scans (issue #1044). The optimizer hands
 	// series_id / time filters to pushdown_complex_filter; init turns them into
