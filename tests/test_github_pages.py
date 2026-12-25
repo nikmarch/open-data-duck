@@ -103,7 +103,8 @@ def test_pages_plugin_api_direction_is_static() -> None:
     parser.feed(index)
 
     assert "id=\"plugin-api\"" in index
-    assert "Plugin API direction" in index
+    assert "Query public data by name, in DuckDB." in index
+    assert "FROM odd.census_popest.v2025.county_totals" in text
     assert "INSTALL open_data_duck FROM community;" in text
     assert "LOAD open_data_duck;" in text
     assert "SET s3_region" not in index
@@ -113,14 +114,14 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "alaska building" not in index
     assert "FROM odd.tables" in text
     assert "Search odd.index" in text
-    assert "Reader setup stays behind the plugin" in index
+    assert "then query them by name" in index
     assert "FROM odd.noaa.latest.storm_events_details" in text
     assert "JOIN odd.census.latest.county_500k" in text
     assert "sql-keyword" in index
     assert "sql-ref" in index
     assert "sql-string" in index
-    assert "Community install + facade query" in index
-    assert "Property risk direction" in index
+    assert "Install, search and join" in index
+    assert "Storm history for a property" in index
     assert "assets/demo/property-risk-example.sql" in parser.links
     assert "role=\"tablist\"" in index
     assert index.count('class="sql-tab-input"') == 2
@@ -142,7 +143,7 @@ def test_pages_plugin_api_direction_is_static() -> None:
     assert "Houston sample property" in text
     assert "sql-card" in index
     assert "sql-line" in index
-    assert index.count("data-copy-code") == 2
+    assert index.count("data-copy-code") == 3
     assert "Copy SQL" in index
     assert "copy-code.js?v=sql-tabs-2" in parser.scripts
     assert "Replay with recorded waits" not in index
@@ -165,7 +166,7 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     parser.feed(index)
 
     assert "id=\"real-work-demo\"" in index
-    assert "Real work demo" in index
+    assert "Find two publishers, then join their data." in index
     assert "assets/demo/odd-noaa-join.webm?v=main-page-sql-7" in index
     assert "autoplay muted loop playsinline controls preload=\"auto\"" in index
     assert "assets/demo/odd-noaa-join-poster.svg" in index
@@ -181,7 +182,7 @@ def test_pages_real_work_demo_is_static_and_uses_odd_facades() -> None:
     assert "joins storm events to county metadata by GEOID" in text
     assert "odd.noaa.latest.*" in index
     assert "odd.census.latest.*" in index
-    assert "source CSV and shapefile paths stay behind the plugin" in index
+    assert "with no file paths" in index
     assert "sql-keyword" in index
     assert "sql-ref" in index
     assert "sql-line" in index
@@ -238,8 +239,8 @@ def test_pages_sql_cards_have_copy_buttons_without_line_numbers() -> None:
     index = render_site_index_html(load_sources(Path("registry/sources.yml")))
     copier = Path("site/copy-code.js").read_text(encoding="utf-8")
 
-    assert index.count('class="copy-code"') == 2
-    assert index.count("data-copy-code") == 2
+    assert index.count('class="copy-code"') == 3
+    assert index.count("data-copy-code") == 3
     assert "aria-label=\"Copy SQL\"" in index
     assert "querySelectorAll(\".sql-code\")" in copier
     assert "navigator.clipboard.writeText" in copier

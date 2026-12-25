@@ -300,6 +300,28 @@ def _property_risk_example_sql() -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
+_BY_NAME_EXAMPLE_SQL = """-- Without Open Data Duck:
+--   SELECT count(*)
+--   FROM 'https://www2.census.gov/.../co-est2025-alldata.csv';
+--   CSV Error on Line: 1838 ... This file is not utf-8 encoded.
+
+-- With Open Data Duck:
+INSTALL open_data_duck FROM community;
+LOAD open_data_duck;
+ATTACH ':memory:' AS odd (TYPE open_data_duck);
+
+SELECT CTYNAME AS county, STNAME AS state,
+       POPESTIMATE2025 - ESTIMATESBASE2020 AS change
+FROM odd.census_popest.v2025.county_totals
+WHERE SUMLEV = '050'
+ORDER BY change DESC
+LIMIT 3;
+
+-- Harris County    Texas    314618
+-- Maricopa County  Arizona  264256
+-- Collin County    Texas    230978"""
+
+
 def render_site_index_html(sources: list[Source]) -> str:
     api_sql = _highlight_sql(_main_page_demo_sql())
     property_risk_sql = _highlight_sql(_property_risk_example_sql())
@@ -308,46 +330,57 @@ def render_site_index_html(sources: list[Source]) -> str:
 <head>
   <meta charset=\"utf-8\">
   <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
-  <title>Open Data Duck</title>
-  <meta name=\"description\" content=\"An open, DuckDB-friendly index of pluggable public data tables.\">
+  <title>Open Data Duck: query public data by name, in DuckDB</title>
+  <meta name=\"description\" content=\"Query public data by name, in DuckDB. No hunting for files or guessing formats. The data comes straight from the publisher.\">
   <link rel=\"canonical\" href=\"https://nikmarch.github.io/open-data-duck/\">
   <meta property=\"og:type\" content=\"website\">
   <meta property=\"og:site_name\" content=\"Open Data Duck\">
   <meta property=\"og:title\" content=\"Open Data Duck\">
-  <meta property=\"og:description\" content=\"An open, DuckDB-friendly index of pluggable public data tables.\">
+  <meta property=\"og:description\" content=\"Query public data by name, in DuckDB. No hunting for files or guessing formats. The data comes straight from the publisher.\">
   <meta property=\"og:url\" content=\"https://nikmarch.github.io/open-data-duck/\">
   <meta property=\"og:image\" content=\"https://nikmarch.github.io/open-data-duck/assets/brand/odd-wordmark.svg\">
   <meta property=\"og:image:type\" content=\"image/svg+xml\">
   <meta property=\"og:image:alt\" content=\"Open Data Duck logo\">
   <meta name=\"twitter:card\" content=\"summary_large_image\">
   <meta name=\"twitter:title\" content=\"Open Data Duck\">
-  <meta name=\"twitter:description\" content=\"An open, DuckDB-friendly index of pluggable public data tables.\">
+  <meta name=\"twitter:description\" content=\"Query public data by name, in DuckDB. No hunting for files or guessing formats. The data comes straight from the publisher.\">
   <meta name=\"twitter:image\" content=\"https://nikmarch.github.io/open-data-duck/assets/brand/odd-wordmark.svg\">
   <meta name=\"twitter:image:alt\" content=\"Open Data Duck logo\">
   <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"styles.css?v=source-stats\">
+  <link rel=\"stylesheet\" href=\"styles.css?v=by-name\">
   <script src="copy-code.js?v=sql-tabs-2" defer></script>
 </head>
 <body>
   <main>
     <section class=\"hero\" aria-labelledby=\"site-title\">
       <img class=\"wordmark\" src=\"assets/brand/odd-wordmark.svg\" alt=\"Open Data Duck\">
-      <p class=\"eyebrow\">DuckDB-friendly public data index</p>
-      <h1 id=\"site-title\">Find authoritative open data sources and query them safely with DuckDB.</h1>
-      <p class=\"lede\">Open Data Duck stores table metadata, licenses, attribution, and executable validation pairs so ODD facade queries can be checked against direct DuckDB controls.</p>
+      <p class=\"eyebrow\">Free DuckDB extension</p>
+      <h1 id=\"site-title\">Query public data by name, in DuckDB.</h1>
+      <p class=\"lede\">No hunting for files or guessing formats. The data comes straight from the publisher.</p>
       <div class=\"actions\" aria-label=\"Primary links\">
-        <a class="button primary" href="#real-work-demo">Watch real work demo</a>
-        <a class="button" href="#plugin-api">Plugin API direction</a>
+        <a class="button primary" href="#real-work-demo">Watch the demo</a>
+        <a class="button" href="#plugin-api">See the SQL</a>
         <a class="button" href="sources.html">Browse sources</a>
         <a class=\"button\" href=\"https://github.com/nikmarch/open-data-duck\">View the repository</a>
       </div>
     </section>
 
+    <section class="demo" id="by-name" aria-labelledby="by-name-title">
+      <div class="demo-copy">
+        <p class="eyebrow">Before and after</p>
+        <h2 id="by-name-title">You write the question. ODD finds and reads the file.</h2>
+        <p>DuckDB cannot open the Census county population file with its default settings. Open Data Duck knows where the file is and how to read it.</p>
+        <p>Every table is named <code>odd.&lt;publisher&gt;.&lt;release&gt;.&lt;table&gt;</code>, so you can join data from different publishers in ordinary SQL.</p>
+        <p>Every table comes with notes on its traps, and an automated job checks daily for sources that moved, changed or went down.</p>
+      </div>
+      {_render_sql_card("US counties that gained the most people since 2020", _highlight_sql(_BY_NAME_EXAMPLE_SQL))}
+    </section>
+
     <section class="demo" id="real-work-demo" aria-labelledby="real-work-demo-title">
       <div class="demo-copy">
-        <p class="eyebrow">Real work demo</p>
-        <h2 id="real-work-demo-title">Attach ODD, find two source families, then join NOAA events to Census counties.</h2>
-        <p>This recording is a checked-in transcript from a smoke query. It searches the attached catalog, discovers NOAA and Census facade tables, and joins storm events to county metadata by GEOID. The SQL reads <code>odd.noaa.latest.*</code> and <code>odd.census.latest.*</code> tables directly; the source CSV and shapefile paths stay behind the plugin.</p>
+        <p class="eyebrow">Demo</p>
+        <h2 id="real-work-demo-title">Find two publishers, then join their data.</h2>
+        <p>This demo searches the catalog, finds NOAA and Census tables, and joins storm events to county metadata by GEOID. The SQL uses <code>odd.noaa.latest.*</code> and <code>odd.census.latest.*</code> names, with no file paths.</p>
         <p>The video is generated from a checked-in terminal transcript. It is not a browser SQL runner.</p>
         <p><a href="assets/demo/main-page.sql">Open the demo SQL</a> or <a href="assets/demo/odd-noaa-join-transcript.txt">read the transcript</a>.</p>
       </div>
@@ -361,30 +394,30 @@ def render_site_index_html(sources: list[Source]) -> str:
 
     <section class="api-preview" id="plugin-api" aria-labelledby="plugin-api-title">
       <div class=\"api-copy\">
-        <p class=\"eyebrow\">Plugin API direction</p>
-        <h2 id=\"plugin-api-title\">Attach once. Search the catalog table. Query the facade table.</h2>
-        <p>Two examples, one surface. The tabs switch the description and SQL together so the plugin API story stays focused.</p>
+        <p class=\"eyebrow\">SQL examples</p>
+        <h2 id=\"plugin-api-title\">Attach once. Search. Query by name.</h2>
+        <p>Two complete examples you can copy.</p>
       </div>
       <div class=\"api-card\" aria-label=\"Open Data Duck plugin API example\">
         <div class="sql-tabs-shell">
           <input class="sql-tab-input" type="radio" name="api-sql-tab" id="api-tab-facade" checked>
           <input class="sql-tab-input" type="radio" name="api-sql-tab" id="api-tab-property-risk">
           <div class="sql-tabs" role="tablist" aria-label="SQL examples">
-            <label class="sql-tab" id="api-tab-facade-label" for="api-tab-facade" role="tab" aria-controls="sql-tab-facade">Facade query</label>
+            <label class="sql-tab" id="api-tab-facade-label" for="api-tab-facade" role="tab" aria-controls="sql-tab-facade">Storms by county</label>
             <label class="sql-tab" id="api-tab-property-risk-label" for="api-tab-property-risk" role="tab" aria-controls="sql-tab-property-risk">Property risk</label>
           </div>
           <div class="sql-panels">
             {_render_sql_panel(
-                "Community install + facade query",
-                "Search odd.index, discover queryable refs in odd.tables, then query odd.* facade tables directly. Reader setup stays behind the plugin.",
+                "Install, search and join",
+                "Search odd.index for a source, find its tables in odd.tables, then query them by name.",
                 "assets/demo/main-page.sql",
-                "Open the facade SQL",
+                "Open the SQL file",
                 api_sql,
                 panel_id="sql-tab-facade",
                 labelledby="api-tab-facade-label",
             )}
             {_render_sql_panel(
-                "Property risk direction",
+                "Storm history for a property",
                 "Start from a reviewed property point, match it to a Census county, then summarize NOAA storm history for that county. Overture remains the intended place/address lookup source once pruning is fast enough.",
                 "assets/demo/property-risk-example.sql",
                 "Open the property-risk SQL",
@@ -397,7 +430,7 @@ def render_site_index_html(sources: list[Source]) -> str:
       </div>
     </section>
     <section class=\"grid\" aria-label=\"Project documentation\">
-      <article><h2>Source index</h2><p>Human- and AI-friendly catalog entries for public data sources, licenses, table hints, and executable validation pairs.</p><a href=\"sources.html\">Browse sources</a></article>
+      <article><h2>Source index</h2><p>Every source with its tables, license, attribution and notes on what to watch for.</p><a href=\"sources.html\">Browse sources</a></article>
       <article><h2>Engine track</h2><p>Connector status for ArcGIS, CKAN/DCAT, Socrata, Overture, STAC, and public object-storage paths.</p><a href=\"https://github.com/nikmarch/open-data-duck/blob/main/docs/engine-maintenance.md\">See engine maintenance</a></article>
       <article><h2>Brand assets</h2><p>The project wordmark and icon are checked into the repo and reused here by the Pages build.</p><a href=\"https://github.com/nikmarch/open-data-duck/blob/main/docs/brand-assets.md\">View brand assets</a></article>
     </section>
