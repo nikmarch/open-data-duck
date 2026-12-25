@@ -1,0 +1,198 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: bcb.sgs
+name: Banco Central do Brasil SGS time series - IPCA monthly inflation, PTAX USD/BRL daily closing rate and Selic policy rate target, keyless CSV API, ODbL
+status: candidate
+source_type: other
+categories:
+- finance-fiscal
+- economy-labor
+authority: Banco Central do Brasil (BCB), Brazil's central bank - Sistema Gerenciador de Séries Temporais (SGS) open-data API (api.bcb.gov.br, catalogued at dadosabertos.bcb.gov.br). The IPCA series is produced by Instituto Brasileiro de Geografia e Estatística (IBGE) and republished by BCB.
+license_url: https://dadosabertos.bcb.gov.br/dataset/1-taxa-de-cambio---livre---dolar-americano-venda---diario
+attribution: 'Fonte: Banco Central do Brasil - Sistema Gerenciador de Séries Temporais (SGS), série <code> (433 IPCA, 1 PTAX, 432 Selic target). Licensed under the Open Data Commons Open Database License (ODbL) 1.0, https://opendatacommons.org/licenses/odbl/1-0/; derived databases that you publish must stay under ODbL. For IPCA also cite IBGE as the producer.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: sgs_ipca_monthly
+  ref: odd.bcb.latest.sgs_ipca_monthly
+  rows_estimate: 563
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  description: SGS series 433, IPCA (Índice Nacional de Preços ao Consumidor Amplo), Brazil's headline consumer inflation and the index of the official inflation target. One row is the percent change of the index in one month against the month before, from January 1980 to the latest published month.
+  columns_hint:
+    data: Reference month typed DATE, always the first day of the month (2024-01-01 is January 2024).
+    valor: Month-on-month change typed DOUBLE, in percent (0.42 means 0.42 percent). It is not an index level and not a 12-month rate.
+  ask_for:
+  - month or date range
+  - whether the monthly change or a 12-month accumulated rate is wanted
+  warnings:
+  - 'Licence: Open Data Commons Open Database License (ODbL) 1.0. Required attribution: "Fonte: Banco Central do Brasil - Sistema Gerenciador de Séries Temporais (SGS), série 433". Share-alike: a derived database that you publish must stay under ODbL 1.0.'
+  - 'Producer terms: IPCA is produced by IBGE, a Brazilian federal body, and BCB only republishes it. Decree 8.777/2016, art. 4, allows free use of data published by the federal executive; cite IBGE as the producer. BCB has no separate catalogue page for series 433, so the ODbL terms that BCB declares for its SGS datasets are applied here.'
+  - Monthly rates compound. For a 12-month rate multiply (1 + valor / 100) over 12 months; do not add the values.
+  - Values before mid-1994 are from the hyperinflation period, with monthly changes up to about 80 percent; do not average them with later years.
+  - "Direct reads need delim = ';', decimal_separator = ',' and dateformat = '%d/%m/%Y', and the slashes in dataInicial and dataFinal must be encoded as %2F."
+  - The facade is one fixed series. Any other SGS code needs a direct read of https://api.bcb.gov.br/dados/serie/bcdata.sgs.<code>/dados?formato=csv; check who produces that series first, because some SGS series belong to other bodies such as FGV (IGP-M) and are not covered by this entry.
+  - 'Overlap: ibge.sidra covers IBGE population and municipal GDP, not prices.'
+  - 'Smoke sample on 2026-12-25: 563 rows from 1980-01-01 (6.62) to 2026-11-01 (0.36).'
+  validations:
+  - id: odd.bcb.latest.sgs_ipca_monthly
+    description: Compare the first six months of 2024 through a direct windowed API read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT data, valor
+      FROM read_csv(
+        'https://api.bcb.gov.br/dados/serie/bcdata.sgs.433/dados?formato=csv&dataInicial=01%2F01%2F2024&dataFinal=31%2F12%2F2024',
+        header = true, delim = ';', decimal_separator = ',', dateformat = '%d/%m/%Y'
+      )
+      ORDER BY data
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT data, valor
+      FROM odd.bcb.latest.sgs_ipca_monthly
+      WHERE data BETWEEN DATE '2024-01-01' AND DATE '2024-12-31'
+      ORDER BY data
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - data
+    limit: 6
+- id: sgs_ptax_usd_daily
+  ref: odd.bcb.latest.sgs_ptax_usd_daily
+  rows_estimate: 10543
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  description: SGS series 1, US dollar selling rate, called PTAX closing rate since March 1992. One row is the rate for one Brazilian business day, in units of the Brazilian currency of that day per US dollar, from 1984-11-28 to the latest business day.
+  columns_hint:
+    data: Business day typed DATE.
+    valor: Selling rate typed DOUBLE, in Brazilian currency per 1 USD. It is BRL per USD only from 1994-07-01.
+  ask_for:
+  - date range
+  - whether daily closing, period-end or period-average rates are wanted
+  - selling rate (this table) or buying rate (series 10813, direct read)
+  warnings:
+  - 'Licence: Open Data Commons Open Database License (ODbL) 1.0. Required attribution: "Fonte: Banco Central do Brasil - Sistema Gerenciador de Séries Temporais (SGS), série 1". Share-alike: a derived database that you publish must stay under ODbL 1.0.'
+  - 'Producer: Banco Central do Brasil calculates this rate itself; no third-party producer terms apply.'
+  - 'Currency changes are not adjusted. Values before 1994-07-01 are in older currencies: 2750.0 on 1994-06-30 is cruzeiros reais, 1.0 on 1994-07-01 is the real. Filter data >= DATE ''1994-07-01'' for a BRL series.'
+  - Rates were fixed by the central bank until 1990-03-13 and are market averages after that date.
+  - Business days only; weekends and Brazilian holidays have no row. Use an ASOF join to match calendar dates.
+  - 'The API refuses daily-series requests longer than 10 years, so the facade joins fixed ten-year windows (5 requests, about 10 to 25 s in total). The last window ends on 2029-12-31; a new window is needed for later dates.'
+  - "Direct reads need delim = ';', decimal_separator = ',' and dateformat = '%d/%m/%Y', and the slashes in dataInicial and dataFinal must be encoded as %2F."
+  - The facade is one fixed series. Any other SGS code needs a direct read of https://api.bcb.gov.br/dados/serie/bcdata.sgs.<code>/dados?formato=csv; check who produces that series first, because some SGS series belong to other bodies such as FGV (IGP-M) and are not covered by this entry.
+  - 'Overlap: ecb.exr.exchange-rates quotes currencies against the euro; this is the official Brazilian USD/BRL rate from the issuing authority.'
+  - 'Smoke sample on 2026-12-25: 10,543 rows from 1984-11-28 to 2026-12-24 (5.6779).'
+  validations:
+  - id: odd.bcb.latest.sgs_ptax_usd_daily
+    description: Compare the seven business days from 2025-01-02 to 2025-01-10 through a direct windowed API read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT data, valor
+      FROM read_csv(
+        'https://api.bcb.gov.br/dados/serie/bcdata.sgs.1/dados?formato=csv&dataInicial=02%2F01%2F2025&dataFinal=10%2F01%2F2025',
+        header = true, delim = ';', decimal_separator = ',', dateformat = '%d/%m/%Y'
+      )
+      ORDER BY data
+      LIMIT 7;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT data, valor
+      FROM odd.bcb.latest.sgs_ptax_usd_daily
+      WHERE data BETWEEN DATE '2025-01-02' AND DATE '2025-01-10'
+      ORDER BY data
+      LIMIT 7;
+    compare: exact
+    order_by:
+    - data
+    limit: 7
+- id: sgs_selic_target_daily
+  ref: odd.bcb.latest.sgs_selic_target_daily
+  rows_estimate: 10191
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  description: SGS series 432, the target for the Selic rate, Brazil's policy interest rate, set by the central bank's monetary policy committee (Copom). One row is the target in force on one calendar day, from 1999-03-05 until the next scheduled Copom decision.
+  columns_hint:
+    data: Calendar day typed DATE, weekends and holidays included; it can be in the future.
+    valor: Selic target typed DOUBLE, in percent per year.
+  ask_for:
+  - date or date range
+  - whether the policy target (this table) or the effective market Selic rate is wanted (series 11 per day, series 1178 per year, direct read)
+  warnings:
+  - 'Licence: Open Data Commons Open Database License (ODbL) 1.0. Required attribution: "Fonte: Banco Central do Brasil - Sistema Gerenciador de Séries Temporais (SGS), série 432". Share-alike: a derived database that you publish must stay under ODbL 1.0.'
+  - 'Producer: Banco Central do Brasil (Copom) sets this rate itself; no third-party producer terms apply.'
+  - BCB fills the series forward to the next Copom meeting, so max(data) is in the future (2027-01-27 on 2026-12-25). Filter data <= current_date for the current rate.
+  - A new target starts the day after the Copom decision (10.75 decided on 2024-09-18 starts on 2024-09-19).
+  - Rows repeat the same value every day between decisions; use lag(valor) OVER (ORDER BY data) to find the changes.
+  - 'The API refuses daily-series requests longer than 10 years, so the facade joins fixed ten-year windows (4 requests, about 10 to 25 s in total). The last window ends on 2029-12-31; a new window is needed for later dates.'
+  - "Direct reads need delim = ';', decimal_separator = ',' and dateformat = '%d/%m/%Y', and the slashes in dataInicial and dataFinal must be encoded as %2F."
+  - The facade is one fixed series. Any other SGS code needs a direct read of https://api.bcb.gov.br/dados/serie/bcdata.sgs.<code>/dados?formato=csv; check who produces that series first, because some SGS series belong to other bodies such as FGV (IGP-M) and are not covered by this entry.
+  - 'Smoke sample on 2026-12-25: 10,191 rows from 1999-03-05 (45.0); 13.75 since 2026-09-17.'
+  validations:
+  - id: odd.bcb.latest.sgs_selic_target_daily
+    description: Compare the six days around the September 2024 Copom decision (10.50 to 10.75) through a direct windowed API read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT data, valor
+      FROM read_csv(
+        'https://api.bcb.gov.br/dados/serie/bcdata.sgs.432/dados?formato=csv&dataInicial=16%2F09%2F2024&dataFinal=21%2F09%2F2024',
+        header = true, delim = ';', decimal_separator = ',', dateformat = '%d/%m/%Y'
+      )
+      ORDER BY data
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT data, valor
+      FROM odd.bcb.latest.sgs_selic_target_daily
+      WHERE data BETWEEN DATE '2024-09-16' AND DATE '2024-09-21'
+      ORDER BY data
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - data
+    limit: 6
+release:
+  latest:
+    method: live-api-csv
+    url: https://api.bcb.gov.br/dados/serie/bcdata.sgs.433/dados?formato=csv
+discovery:
+  namespace: odd.bcb.latest
+  discover_sql: |
+    SELECT 'sgs_ipca_monthly' AS name,
+           'sql' AS reader,
+           'SELECT data, valor
+    FROM read_csv([
+      ''https://api.bcb.gov.br/dados/serie/bcdata.sgs.433/dados?formato=csv''
+    ], header = true, delim = chr(59), quote = ''"'', decimal_separator = '','', dateformat = ''%d/%m/%Y'', columns = {''data'': ''DATE'', ''valor'': ''DOUBLE''})' AS path
+    UNION ALL
+    SELECT 'sgs_ptax_usd_daily' AS name,
+           'sql' AS reader,
+           'SELECT data, valor
+    FROM read_csv([
+      ''https://api.bcb.gov.br/dados/serie/bcdata.sgs.1/dados?formato=csv&dataInicial=01%2F01%2F1980&dataFinal=31%2F12%2F1989'',
+      ''https://api.bcb.gov.br/dados/serie/bcdata.sgs.1/dados?formato=csv&dataInicial=01%2F01%2F1990&dataFinal=31%2F12%2F1999'',
+      ''https://api.bcb.gov.br/dados/serie/bcdata.sgs.1/dados?formato=csv&dataInicial=01%2F01%2F2000&dataFinal=31%2F12%2F2009'',
+      ''https://api.bcb.gov.br/dados/serie/bcdata.sgs.1/dados?formato=csv&dataInicial=01%2F01%2F2010&dataFinal=31%2F12%2F2019'',
+      ''https://api.bcb.gov.br/dados/serie/bcdata.sgs.1/dados?formato=csv&dataInicial=01%2F01%2F2020&dataFinal=31%2F12%2F2029''
+    ], header = true, delim = chr(59), quote = ''"'', decimal_separator = '','', dateformat = ''%d/%m/%Y'', columns = {''data'': ''DATE'', ''valor'': ''DOUBLE''})' AS path
+    UNION ALL
+    SELECT 'sgs_selic_target_daily' AS name,
+           'sql' AS reader,
+           'SELECT data, valor
+    FROM read_csv([
+      ''https://api.bcb.gov.br/dados/serie/bcdata.sgs.432/dados?formato=csv&dataInicial=01%2F01%2F1990&dataFinal=31%2F12%2F1999'',
+      ''https://api.bcb.gov.br/dados/serie/bcdata.sgs.432/dados?formato=csv&dataInicial=01%2F01%2F2000&dataFinal=31%2F12%2F2009'',
+      ''https://api.bcb.gov.br/dados/serie/bcdata.sgs.432/dados?formato=csv&dataInicial=01%2F01%2F2010&dataFinal=31%2F12%2F2019'',
+      ''https://api.bcb.gov.br/dados/serie/bcdata.sgs.432/dados?formato=csv&dataInicial=01%2F01%2F2020&dataFinal=31%2F12%2F2029''
+    ], header = true, delim = chr(59), quote = ''"'', decimal_separator = '','', dateformat = ''%d/%m/%Y'', columns = {''data'': ''DATE'', ''valor'': ''DOUBLE''})' AS path;
