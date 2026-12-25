@@ -2,7 +2,7 @@
 
 A source counts once in every country it covers. States and cities roll up to the
 country part of their ISO 3166-2 code (``US-CA`` -> ``US``). Global and regional
-sources are listed beside the map, because counting them in every country would
+sources are only in the Coverage list, because counting them in every country would
 shade the whole world the same.
 """
 
@@ -71,6 +71,11 @@ def _is_country(key: str) -> bool:
     return key != "GLOBAL" and key not in REGION_NAMES
 
 
+def country_total(sources: list[Source]) -> int:
+    """Number of countries with at least one source of their own."""
+    return sum(1 for key in count_places(sources) if _is_country(key))
+
+
 def _plural(count: int) -> str:
     return f"{count} source{'' if count == 1 else 's'}"
 
@@ -100,15 +105,9 @@ def render_source_map(sources: list[Source]) -> str:
             x, y = country["center"]
             dots.append(f'<circle {attributes} cx="{x}" cy="{y}" r="4">{title}</circle>')
     legend = "".join(f'<li><span class="shade-{index}"></span>{label}</li>' for index, (_, label) in enumerate(STEPS))
-    wide = sorted((key for key in counts if not _is_country(key)), key=lambda key: -counts[key])
-    buttons = "".join(
-        f'<button type="button" data-source-place="{key}">{html.escape(place_name(key))}: {counts[key]}</button>' for key in wide
-    )
-    country_total = sum(1 for key in counts if _is_country(key))
     return f"""      <figure class="source-map">
         <svg viewBox="0 0 {world['width']} {world['height']}" role="img" aria-label="World map of sources per country. The Coverage list below has the same counts.">{''.join(shapes)}{''.join(dots)}</svg>
         <figcaption>
           <ul class="source-map-legend" aria-label="Sources per country">{legend}</ul>
-          <p>{country_total} countries have their own sources. Click one to filter the list. Not on the map: {buttons}</p>
         </figcaption>
       </figure>"""

@@ -288,8 +288,6 @@ def test_pages_site_is_rendered_from_split_registry() -> None:
     index = render_site_index_html(sources)
     sources_page = render_site_sources_html(sources)
 
-    assert "Source and table metadata rendered from split registry files" not in index
-    assert "Source and table metadata rendered from split registry files" in sources_page
     assert "Public datasets you can query from DuckDB." in sources_page
     assert "odd.local.anchorage.building_permits" not in index
     assert "odd.local.anchorage.building_permits" not in sources_page
@@ -445,7 +443,7 @@ def test_pages_builder_writes_one_detail_page_per_source(tmp_path: Path) -> None
         detail = LinkAndAssetParser()
         detail.feed(page.read_text(encoding="utf-8"))
         assert "../sources.html" in detail.links
-        assert "../styles.css?v=source-sort-row" in detail.assets
+        assert "../styles.css?v=source-stats" in detail.assets
         for asset in {ref for ref in detail.assets | detail.scripts if not ref.startswith("https://")}:
             assert (page.parent / asset.split("?")[0]).resolve().exists(), asset
 

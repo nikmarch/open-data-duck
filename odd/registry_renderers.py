@@ -3,11 +3,12 @@ from __future__ import annotations
 import html
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from odd.registry_model import Source, load_sources, _mapping_list
-from odd.source_map import geography_label, place_keys, render_place_options, render_source_map
+from odd.source_map import country_total, geography_label, place_keys, render_place_options, render_source_map
 
 SITE_URL = "https://nikmarch.github.io/open-data-duck/"
 SITE_IMAGE = f"{SITE_URL}assets/brand/odd-wordmark.svg"
@@ -324,7 +325,7 @@ def render_site_index_html(sources: list[Source]) -> str:
   <meta name=\"twitter:image\" content=\"https://nikmarch.github.io/open-data-duck/assets/brand/odd-wordmark.svg\">
   <meta name=\"twitter:image:alt\" content=\"Open Data Duck logo\">
   <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"styles.css?v=source-sort-row\">
+  <link rel=\"stylesheet\" href=\"styles.css?v=source-stats\">
   <script src="copy-code.js?v=sql-tabs-2" defer></script>
 </head>
 <body>
@@ -418,11 +419,24 @@ def sort_sources_newest_first(sources: list[Source], added_dates: dict[str, str]
     return dated + undated
 
 
+def _render_site_sources_stats(sources: list[Source]) -> str:
+    totals = (
+        (len(sources), "sources"),
+        (sum(len(source.tables) for source in sources), "tables"),
+        (country_total(sources), "countries"),
+    )
+    tiles = "".join(f"<li><strong>{total:,}</strong> {label}</li>" for total, label in totals)
+    # Largest type first; the catch-all "other" goes last.
+    types = sorted(Counter(source.source_type for source in sources).items(), key=lambda item: (item[0] == "other", -item[1], item[0]))
+    badges = "".join(f"<li>{_html(name)} <strong>{total:,}</strong></li>" for name, total in types)
+    return f"""      <ul class=\"catalog-stats\" aria-label=\"Catalog totals\">{tiles}</ul>
+      <ul class=\"catalog-types\" aria-label=\"Sources per type\">{badges}</ul>"""
+
+
 def render_site_sources_html(sources: list[Source], added_dates: dict[str, str] | None = None) -> str:
     added_dates = added_dates or {}
     ordered_sources = sort_sources_newest_first(sources, added_dates) if added_dates else list(sources)
     source_cards = "\n".join(_render_site_source_card(source, added_dates.get(source.id)) for source in ordered_sources)
-    source_type_counts = ", ".join(f"{_html(source_type)} ({sum(1 for source in sources if source.source_type == source_type)})" for source_type in sorted({source.source_type for source in sources}))
     return f"""<!doctype html>
 <html lang=\"en\">
 <head>
@@ -441,16 +455,23 @@ def render_site_sources_html(sources: list[Source], added_dates: dict[str, str] 
     <section class=\"catalog sources-page\" id=\"source-catalog\" aria-labelledby=\"source-catalog-title\">
       <p class=\"eyebrow\">Generated catalog</p>
       <h1 id=\"source-catalog-title\">Public datasets you can query from DuckDB.</h1>
-      <p class=\"catalog-summary\">{len(sources)} sources and {sum(len(source.tables) for source in sources)} tables across {source_type_counts}. Each source page lists its tables, licenses, attribution, column hints, and validation SQL. Source and table metadata rendered from split registry files.</p>
+{_render_site_sources_stats(sources)}
+      <p class=\"catalog-summary\">Each source page lists its tables, licenses, attribution, column hints, and validation SQL.</p>
       <p><a class=\"button\" href=\"index.html\">Back to overview</a></p>
 {render_source_map(sources)}
       <div class=\"source-search\" role=\"search\" aria-label=\"Search and sort sources\">
         <label for=\"source-search-input\">Search sources</label>
         <div class=\"source-search-row\">
-          <input id=\"source-search-input\" type=\"search\" placeholder=\"Search by source, table, authority, status, or warning\" autocomplete=\"off\" data-source-search-input>
+          <div class=\"source-search-field source-search-query\">
+            <input id=\"source-search-input\" type=\"search\" placeholder=\"Search by source, table, authority, status, or warning\" autocomplete=\"off\" data-source-search-input>
+            <p class=\"source-search-status\" data-source-search-count aria-live=\"polite\">Showing {len(sources)} of {len(sources)} sources</p>
+          </div>
           <div class=\"source-sort\">
             <label for=\"source-place-select\">Coverage</label>
-            <select id=\"source-place-select\" data-source-place-select>{render_place_options(sources)}</select>
+            <div class=\"source-search-field\">
+              <select id=\"source-place-select\" data-source-place-select>{render_place_options(sources)}</select>
+              <p class=\"source-search-status\">{country_total(sources)} countries in total</p>
+            </div>
           </div>
           <div class=\"source-sort\">
             <label for=\"source-sort-select\">Sort by</label>
@@ -462,7 +483,6 @@ def render_site_sources_html(sources: list[Source], added_dates: dict[str, str] 
             </select>
           </div>
         </div>
-        <p class=\"source-search-status\" data-source-search-count aria-live=\"polite\">Showing {len(sources)} of {len(sources)} sources</p>
       </div>
       <p class=\"source-search-empty\" data-source-search-empty hidden>No sources match that search.</p>
       <div class=\"catalog-grid\" data-source-grid>
@@ -615,7 +635,7 @@ def _render_seo_head(*, title: str, description: str, url: str, asset_prefix: st
   <meta name=\"twitter:description\" content=\"{description_html}\">
   <meta name=\"twitter:image\" content=\"{_html(SITE_IMAGE)}\">
   <link rel=\"icon\" href=\"{asset_prefix}assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"{asset_prefix}styles.css?v=source-sort-row\">
+  <link rel=\"stylesheet\" href=\"{asset_prefix}styles.css?v=source-stats\">
 {json_ld_html}"""
 
 
