@@ -1,0 +1,177 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: elexon.bmrs
+name: "Elexon BMRS — Great Britain electricity: half-hourly generation by fuel type and interconnector flows, seven settlement days per release, keyless JSON API"
+status: candidate
+source_type: other
+categories:
+- energy
+geography:
+- level: country
+  code: GB
+authority: "Elexon Limited, the Balancing and Settlement Code Company for Great Britain, Balancing Mechanism Reporting Service (BMRS), Insights Solution API"
+license_url: https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/
+attribution: "Contains BMRS data © Elexon Limited copyright and database right [year]. Replace [year] with the year of the data and link to the licence where possible (https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/). Commercial use, adaptation and redistribution are allowed; sub-licences must carry the same attribution. Do not suggest that Elexon endorses you or your use."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: generation_by_fuel
+  ref: odd.elexon.latest.generation_by_fuel
+  rows_estimate: 6720
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  description: "Average generation in MW by fuel type for Great Britain (Elexon dataset FUELHH). One row is one half-hour settlement period and one fuel type. One release is the seven settlement days that end on the release date; `latest` ends on the last complete day."
+  columns_hint:
+    dataset: "Elexon dataset code, always FUELHH."
+    publishTime: "Time Elexon published the row, in UTC (TIMESTAMP)."
+    startTime: "Start of the half hour in UTC (TIMESTAMP). Use it to align with other markets."
+    settlementDate: "Settlement day in UK local time (DATE)."
+    settlementPeriod: "Half hour of the settlement day, 1 to 48 (1 starts at 00:00 UK local time). Clock-change days have 46 or 50."
+    fuelType: "Fuel or interconnector code: BIOMASS, CCGT and OCGT (gas), COAL, NPSHYD (hydro without pumped storage), NUCLEAR, OIL, OTHER, PS (pumped storage), WIND, and the INT* interconnector codes."
+    generation: "Average power over the half hour in MW (INTEGER). Negative for pumped-storage pumping and interconnector exports."
+  key_columns: [publishTime, startTime, settlementDate, settlementPeriod, fuelType, generation]
+  ask_for:
+  - "settlement dates; for days outside the latest seven, the last day of the seven-day window (elexon_release)"
+  - "fuel type(s), and whether interconnectors (INT* codes) count as supply"
+  - whether to use UTC (startTime) or UK local time (settlementDate and settlementPeriod)
+  warnings:
+  - "Run `SET force_download = true;` before you query this table. The API answers DuckDB's HTTP HEAD request with 404."
+  - "The table holds seven settlement days only, because the API rejects longer date ranges with HTTP 400. A filter on an earlier date returns zero rows, not an error."
+  - "For other dates, pin the last day of the window with `SET VARIABLE elexon_release = '2026-12-01';` (reads 2026-11-25 to 2026-12-01) or read `odd.elexon.\"2026-12-01\".generation_by_fuel`. The API has data from 2016-01-01."
+  - "Settlement dates are UK local time. The spring clock-change day has 46 periods and the autumn one has 50."
+  - "INT* codes are interconnectors, not GB generation. Exclude them with `fuelType NOT LIKE 'INT%'` for a domestic total. interconnector_flows has the same values with readable names."
+  - "Values are MW, not MWh. Multiply by 0.5 to get MWh for a half hour."
+  - "The data comes from operational metering on the transmission system. Embedded generation and wind farms without operational meters are missing, so wind is understated, and there is no solar code."
+  - "The list of codes grows over time: 13 in June 2016, 20 in December 2026."
+  - "Overlap: ember.electricity has monthly and yearly generation by country, including solar. energinet.eds.production-consumption-settlement is the hourly equivalent for Denmark."
+  - "Smoke sample on 2026-12-25: 2026-12-01 period 1 has CCGT 4399, NUCLEAR 4128, WIND 17005; seven days have 6,720 rows (48 periods x 20 codes x 7 days)."
+  validations:
+  - id: odd.elexon.latest.generation_by_fuel
+    description: "Compare gas, nuclear and wind generation in the first settlement period of 2026-12-01 through a direct one-day API read and the ODD facade pinned to the window that ends that day."
+    release: latest
+    source_release: '2026-12-01'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT settlementDate, settlementPeriod, fuelType, generation
+      FROM (
+        SELECT unnest(data, recursive := true)
+        FROM read_json('https://data.elexon.co.uk/bmrs/api/v1/datasets/FUELHH?format=json&settlementDateFrom=2026-12-01&settlementDateTo=2026-12-01')
+      )
+      WHERE settlementDate = DATE '2026-12-01' AND settlementPeriod = 1
+        AND fuelType IN ('CCGT', 'NUCLEAR', 'WIND')
+      ORDER BY fuelType
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SET VARIABLE elexon_release = '2026-12-01';
+      SELECT settlementDate, settlementPeriod, fuelType, generation
+      FROM odd.elexon.latest.generation_by_fuel
+      WHERE settlementDate = DATE '2026-12-01' AND settlementPeriod = 1
+        AND fuelType IN ('CCGT', 'NUCLEAR', 'WIND')
+      ORDER BY fuelType
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - fuelType
+    limit: 3
+- id: interconnector_flows
+  ref: odd.elexon.latest.interconnector_flows
+  rows_estimate: 3360
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  description: "Average flow in MW on each electricity interconnector between Great Britain and its neighbours. One row is one half-hour settlement period and one interconnector. Positive is import into Great Britain, negative is export. One release is the seven settlement days that end on the release date; `latest` ends on the last complete day."
+  columns_hint:
+    dataset: "Elexon dataset code, always INTOUTHH."
+    publishTime: "Time Elexon published the row, in UTC (TIMESTAMP)."
+    startTime: "Start of the half hour in UTC (TIMESTAMP). Use it to align with other markets."
+    settlementDate: "Settlement day in UK local time (DATE)."
+    settlementDateTimezone: "Time zone of settlementDate, always Europe/London."
+    settlementPeriod: "Half hour of the settlement day, 1 to 48 (1 starts at 00:00 UK local time). Clock-change days have 46 or 50."
+    interconnectorName: "Interconnector name as published, for example 'France(IFA)', 'IFA2 (INTIFA2)', 'Netherlands(BritNed)' or 'Denmark (Viking link)'. Spacing before the bracket varies."
+    generation: "Average flow over the half hour in MW (INTEGER). Positive is import into Great Britain, negative is export."
+  key_columns: [publishTime, startTime, settlementDate, settlementPeriod, interconnectorName, generation]
+  ask_for:
+  - "settlement dates; for days outside the latest seven, the last day of the seven-day window (elexon_release)"
+  - "interconnector(s) or neighbouring country; France has three (IFA, IFA2 and Eleclink)"
+  - whether to report net flow, or imports and exports separately
+  warnings:
+  - "Run `SET force_download = true;` before you query this table. The API answers DuckDB's HTTP HEAD request with 404."
+  - "The table holds seven settlement days only, because the API rejects longer date ranges with HTTP 400. A filter on an earlier date returns zero rows, not an error."
+  - "For other dates, pin the last day of the window with `SET VARIABLE elexon_release = '2026-12-01';` (reads 2026-11-25 to 2026-12-01) or read `odd.elexon.\"2026-12-01\".interconnector_flows`. The API has data from 2016-01-01."
+  - "Settlement dates are UK local time. The spring clock-change day has 46 periods and the autumn one has 50."
+  - "The column is called generation upstream, but it is a net flow. Values are MW, not MWh; multiply by 0.5 to get MWh for a half hour."
+  - "These are the INT* rows of generation_by_fuel under readable names. Do not add the two tables together."
+  - "Eleclink links Great Britain to France, but its name does not say so. Moyle and the two Ireland links reach the island of Ireland."
+  - "Interconnectors appear when they start operating: 4 in June 2016, 10 in December 2026."
+  - "Smoke sample on 2026-12-25: 2026-12-01 period 1 has France(IFA) -708, Netherlands(BritNed) 716, Denmark (Viking link) 1082; seven days have 3,360 rows (48 periods x 10 interconnectors x 7 days)."
+  validations:
+  - id: odd.elexon.latest.interconnector_flows
+    description: "Compare every interconnector flow in the first settlement period of 2026-12-01 through a direct one-day API read and the ODD facade pinned to the window that ends that day."
+    release: latest
+    source_release: '2026-12-01'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT settlementDate, settlementPeriod, interconnectorName, generation
+      FROM (
+        SELECT unnest(data, recursive := true)
+        FROM read_json('https://data.elexon.co.uk/bmrs/api/v1/generation/outturn/interconnectors?format=json&settlementDateFrom=2026-12-01&settlementDateTo=2026-12-01')
+      )
+      WHERE settlementDate = DATE '2026-12-01' AND settlementPeriod = 1
+      ORDER BY interconnectorName
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SET VARIABLE elexon_release = '2026-12-01';
+      SELECT settlementDate, settlementPeriod, interconnectorName, generation
+      FROM odd.elexon.latest.interconnector_flows
+      WHERE settlementDate = DATE '2026-12-01' AND settlementPeriod = 1
+      ORDER BY interconnectorName
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - interconnectorName
+    limit: 20
+release:
+  latest:
+    method: elexon-newest-settlement-date
+    url: https://data.elexon.co.uk/bmrs/api/v1/generation/outturn/interconnectors?format=json
+    # Without dates this endpoint returns the current settlement day and the two
+    # before it. The newest day is still filling in, so the release is the day before.
+    resolve_sql: |
+      SELECT CAST(max(d.settlementDate) - 1 AS VARCHAR) AS release
+      FROM (
+        SELECT unnest(data) AS d
+        FROM read_json('https://data.elexon.co.uk/bmrs/api/v1/generation/outturn/interconnectors?format=json',
+                       columns = {data: 'STRUCT(settlementDate DATE)[]'})
+      );
+  pinned:
+    duckdb_setting: elexon_release
+    example: '2026-12-01'
+discovery:
+  namespace: odd.elexon.latest
+  # The API answers HEAD with 404, so discovery needs force_download too.
+  force_download: true
+  # The release is the last settlement day of a seven-day window, the longest range
+  # the API accepts. Rows sit in a `data` array; explicit types keep the schema fixed.
+  discover_sql: |
+    SELECT name,
+           'sql' AS reader,
+           'SELECT unnest(data, recursive := true) FROM read_json(''https://data.elexon.co.uk/bmrs/api/v1/' || endpoint
+           || '?format=json&settlementDateFrom=' || CAST(CAST('{release}' AS DATE) - 6 AS VARCHAR)
+           || '&settlementDateTo=' || CAST(CAST('{release}' AS DATE) AS VARCHAR)
+           || ''', columns = {data: ''STRUCT(' || fields || ')[]''})' AS path
+    FROM (VALUES
+      ('generation_by_fuel', 'datasets/FUELHH',
+       'dataset VARCHAR, publishTime TIMESTAMP, startTime TIMESTAMP, settlementDate DATE, settlementPeriod INTEGER, fuelType VARCHAR, generation INTEGER'),
+      ('interconnector_flows', 'generation/outturn/interconnectors',
+       'dataset VARCHAR, publishTime TIMESTAMP, startTime TIMESTAMP, settlementDate DATE, settlementDateTimezone VARCHAR, settlementPeriod INTEGER, interconnectorName VARCHAR, generation INTEGER')
+    ) AS t(name, endpoint, fields);
