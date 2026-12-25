@@ -1,0 +1,72 @@
+# name: test/sql/sources/nve_reservoirs_network.test
+# description: nve.reservoirs source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE source_id = 'nve.reservoirs'
+ORDER BY table_reference;
+----
+odd.nve.latest.reservoir_filling	sql
+odd.nve.latest.reservoir_filling_ranges	sql
+
+statement ok
+CREATE TEMP TABLE filling AS SELECT * FROM odd.nve.latest.reservoir_filling;
+
+statement ok
+CREATE TEMP TABLE ranges AS SELECT * FROM odd.nve.latest.reservoir_filling_ranges;
+
+# One row per area and week; a new week is added every Wednesday.
+query IIT
+SELECT count(*) >= 15012, count(*) = count(DISTINCT (omrType, omrnr, dato_Id)), min(dato_Id) FROM filling;
+----
+true	true	1995-01-08
+
+query II
+SELECT count(*), count(DISTINCT (omrType, omrnr, iso_uke)) FROM ranges;
+----
+477	477
+
+query TI
+SELECT DISTINCT omrType, omrnr FROM filling ORDER BY ALL;
+----
+EL	1
+EL	2
+EL	3
+EL	4
+EL	5
+NO	0
+VASS	1
+VASS	2
+VASS	3
+
+# Filling is a fraction, and the stored energy follows from it.
+query II
+SELECT count(*) FILTER (WHERE fyllingsgrad NOT BETWEEN 0 AND 1.1),
+       count(*) FILTER (WHERE abs(fylling_TWh - fyllingsgrad * kapasitet_TWh) > 0.001)
+FROM filling;
+----
+0	0
+
+query I
+SELECT count(*) FROM ranges
+WHERE NOT (minFyllingsgrad <= medianFyllingsGrad AND medianFyllingsGrad <= maxFyllingsgrad);
+----
+0
+
+# Each area type covers the whole country.
+query I
+SELECT count(*) FROM (
+  SELECT omrType, dato_Id, sum(kapasitet_TWh) AS capacity FROM filling GROUP BY ALL
+) AS areas
+JOIN filling AS country ON country.omrType = 'NO' AND country.dato_Id = areas.dato_Id
+WHERE abs(areas.capacity - country.kapasitet_TWh) > 0.01;
+----
+0

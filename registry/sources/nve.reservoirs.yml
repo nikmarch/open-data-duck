@@ -1,0 +1,143 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: nve.reservoirs
+name: "NVE reservoir statistics (Magasinstatistikk): weekly filling of Norway's hydropower reservoirs, for the whole country, by electricity price area and by watercourse area, since 1995"
+status: candidate
+source_type: other
+categories:
+- energy
+geography:
+- level: country
+  code: 'NO'
+authority: "Norwegian Water Resources and Energy Directorate (NVE, Norges vassdrags- og energidirektorat), which collects water levels from about 490 reservoirs every week"
+license_url: https://api.nve.no/doc/magasinstatistikk/
+attribution: "Contains data under the Norwegian Licence for Open Government Data (NLOD) distributed by the Norwegian Water Resources and Energy Directorate (NVE), Magasinstatistikk, https://api.nve.no/doc/magasinstatistikk/, accessed <date>."
+requirements:
+  duckdb_extensions:
+  - httpfs
+release:
+  latest:
+    method: static-json
+    url: https://biapi.nve.no/magasinstatistikk/api/Magasinstatistikk/HentOffentligData
+discovery:
+  namespace: odd.nve.latest
+  # Column names are the publisher's own, including their mixed upper and lower case.
+  discover_sql: |
+    SELECT 'reservoir_filling' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_json(''https://biapi.nve.no/magasinstatistikk/api/Magasinstatistikk/HentOffentligData'',
+                          format = ''array'',
+                          columns = {''dato_Id'': ''DATE'', ''omrType'': ''VARCHAR'', ''omrnr'': ''BIGINT'', ''iso_aar'': ''BIGINT'', ''iso_uke'': ''BIGINT'', ''fyllingsgrad'': ''DOUBLE'', ''kapasitet_TWh'': ''DOUBLE'', ''fylling_TWh'': ''DOUBLE'', ''neste_Publiseringsdato'': ''TIMESTAMP'', ''fyllingsgrad_forrige_uke'': ''DOUBLE'', ''endring_fyllingsgrad'': ''DOUBLE''})' AS path
+    UNION ALL
+    SELECT 'reservoir_filling_ranges' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_json(''https://biapi.nve.no/magasinstatistikk/api/Magasinstatistikk/HentOffentligDataMinMaxMedian'',
+                          format = ''array'',
+                          columns = {''omrType'': ''VARCHAR'', ''omrnr'': ''BIGINT'', ''iso_uke'': ''BIGINT'', ''minFyllingsgrad'': ''DOUBLE'', ''minFyllingTWH'': ''DOUBLE'', ''medianFyllingsGrad'': ''DOUBLE'', ''medianFylling_TWH'': ''DOUBLE'', ''maxFyllingsgrad'': ''DOUBLE'', ''maxFyllingTWH'': ''DOUBLE''})' AS path;
+tables:
+- id: reservoir_filling
+  ref: odd.nve.latest.reservoir_filling
+  rows_estimate: 15012
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  key_columns: [dato_Id, omrType, omrnr, iso_aar, iso_uke, fyllingsgrad, kapasitet_TWh, fylling_TWh]
+  description: "Energy stored in Norway's hydropower reservoirs at the end of each week, since January 1995. One row is one area in one ISO week. There are nine areas: the whole country, five electricity price areas and three watercourse areas."
+  columns_hint:
+    dato_Id: "DATE of the measurement, always the Sunday that ends the ISO week."
+    omrType: "VARCHAR area type: NO (whole country), EL (electricity price area, elspotområde) or VASS (watercourse area, vassdragsområde)."
+    omrnr: "BIGINT area number within omrType: 0 for NO; 1 to 5 for EL, which are the price areas NO1 to NO5; 1 to 3 for VASS."
+    iso_aar: "BIGINT ISO year of the week. Can differ from the calendar year around New Year."
+    iso_uke: "BIGINT ISO week number, 1 to 53."
+    fyllingsgrad: "DOUBLE filling as a fraction of capacity: 0.59 means 59 percent."
+    kapasitet_TWh: "DOUBLE energy in the area's reservoirs when full, in TWh."
+    fylling_TWh: "DOUBLE energy stored, in TWh. Equals fyllingsgrad times kapasitet_TWh."
+    neste_Publiseringsdato: "TIMESTAMP when the next week's figures were due, Norwegian time. 0001-01-01 means not recorded."
+    fyllingsgrad_forrige_uke: "DOUBLE filling one week earlier, as a fraction."
+    endring_fyllingsgrad: "DOUBLE change in filling since the week before, as a fraction: 0.01 is one percentage point."
+  ask_for:
+  - whole country, a price area (NO1 to NO5) or a watercourse area
+  - date range or ISO weeks
+  - filling in percent or stored energy in TWh
+  warnings:
+  - "Always filter on one omrType. NO, EL and VASS each cover the whole country, so a sum over all rows counts the same water three times."
+  - "For a national figure use omrType = 'NO', not a sum of areas: the sum of fylling_TWh over EL or VASS differs from the NO row by up to about 0.5 TWh. Never average fyllingsgrad over areas, because their capacities differ."
+  - "fyllingsgrad and endring_fyllingsgrad are fractions, not percent. Multiply by 100 for percent."
+  - "omrType = 'NO' is Norway, while omrType = 'EL' AND omrnr = 1 is the price area called NO1 (NO 1 in NVE's texts)."
+  - "kapasitet_TWh is the same in every week since 1995 for each area: NVE applies today's capacity to the whole history. Do not use it to study how capacity grew."
+  - "fyllingsgrad can be slightly above 1: price area 1 has three such weeks, with a maximum of 1.02."
+  - "neste_Publiseringsdato is 0001-01-01 for all weeks before 2019-02-17. Treat that value as missing."
+  - "fyllingsgrad_forrige_uke does not always equal the row of the week before: 20 rows differ by more than 0.0005 (2026-12-25). For price area 5 on 2024-06-02 it is 0.3898, but the row for 2024-05-26 has 0.3866. Use lag() over fyllingsgrad if the series must be consistent."
+  - "NVE's area list also names watercourse area 4 (Northern Norway), but the data has no rows for it. Areas 1 to 3 already add up to the full national capacity."
+  - "Published every Wednesday at 13:00 Norwegian time for the week that ended on Sunday. NVE supplies the data as is and without guarantee."
+  validations:
+  - id: odd.nve.latest.reservoir_filling
+    description: "Compare the national filling in the first three ISO weeks of 2024 through direct read_json and the ODD facade."
+    release: latest
+    compare: exact
+    order_by:
+    - dato_Id
+    limit: 3
+    direct_sql: |
+      LOAD httpfs;
+      SELECT dato_Id, round(fyllingsgrad, 4) AS filling, round(fylling_TWh, 2) AS twh
+      FROM read_json('https://biapi.nve.no/magasinstatistikk/api/Magasinstatistikk/HentOffentligData')
+      WHERE omrType = 'NO' AND iso_aar = 2024 AND iso_uke <= 3
+      ORDER BY dato_Id
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT dato_Id, round(fyllingsgrad, 4) AS filling, round(fylling_TWh, 2) AS twh
+      FROM odd.nve.latest.reservoir_filling
+      WHERE omrType = 'NO' AND iso_aar = 2024 AND iso_uke <= 3
+      ORDER BY dato_Id
+      LIMIT 3;
+- id: reservoir_filling_ranges
+  ref: odd.nve.latest.reservoir_filling_ranges
+  rows_estimate: 477
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  key_columns: [omrType, omrnr, iso_uke, minFyllingsgrad, medianFyllingsGrad, maxFyllingsgrad]
+  description: "The normal range of reservoir filling by time of year: lowest, median and highest filling over the last 20 full years. One row is one area and one ISO week number, with no year. Join to reservoir_filling on omrType, omrnr and iso_uke to see whether a week is high or low for the season."
+  columns_hint:
+    omrType: "VARCHAR area type: NO (whole country), EL (electricity price area) or VASS (watercourse area)."
+    omrnr: "BIGINT area number within omrType, as in reservoir_filling."
+    iso_uke: "BIGINT ISO week number, 1 to 53."
+    minFyllingsgrad: "DOUBLE lowest filling in this week, as a fraction of capacity."
+    minFyllingTWH: "DOUBLE lowest stored energy in this week, in TWh."
+    medianFyllingsGrad: "DOUBLE median filling in this week, as a fraction. Note the capital G."
+    medianFylling_TWH: "DOUBLE median stored energy in this week, in TWh."
+    maxFyllingsgrad: "DOUBLE highest filling in this week, as a fraction."
+    maxFyllingTWH: "DOUBLE highest stored energy in this week, in TWh."
+  ask_for:
+  - whole country, a price area (NO1 to NO5) or a watercourse area
+  - ISO week numbers
+  warnings:
+  - "The range covers the last 20 full years only, 2006 to 2025 on 2026-12-25, and not the full series since 1995. A record low or high in this table is not an all-time record: compute those from reservoir_filling."
+  - "The 20-year window moves forward, so these values change over time. The table does not say which years it covers."
+  - "Always filter on one omrType. NO, EL and VASS each cover the whole country, so never sum across them."
+  - "Do not add minimum, median or maximum values over areas: each area reached them in a different year. Use omrType = 'NO' for the country."
+  - "Week 53 exists only in some years, so its range rests on few values."
+  validations:
+  - id: odd.nve.latest.reservoir_filling_ranges
+    description: "Compare the national minimum, median and maximum filling of ISO weeks 1 to 5 through direct read_json and the ODD facade."
+    release: latest
+    compare: exact
+    order_by:
+    - iso_uke
+    limit: 5
+    direct_sql: |
+      LOAD httpfs;
+      SELECT iso_uke, minFyllingsgrad, medianFyllingsGrad, maxFyllingsgrad, medianFylling_TWH
+      FROM read_json('https://biapi.nve.no/magasinstatistikk/api/Magasinstatistikk/HentOffentligDataMinMaxMedian')
+      WHERE omrType = 'NO' AND iso_uke <= 5
+      ORDER BY iso_uke
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT iso_uke, minFyllingsgrad, medianFyllingsGrad, maxFyllingsgrad, medianFylling_TWH
+      FROM odd.nve.latest.reservoir_filling_ranges
+      WHERE omrType = 'NO' AND iso_uke <= 5
+      ORDER BY iso_uke
+      LIMIT 5;
