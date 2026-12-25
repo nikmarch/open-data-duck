@@ -546,9 +546,13 @@ static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, co
 	auto connection_ptr = sandbox.Connect();
 	auto &connection = *connection_ptr;
 	if (!TestSkipsSqlPolicy(context)) {
-		// Check against the connection that runs the SQL: it does not share the caller's search path.
-		connection.context->RunFunctionInTransaction(
-		    [&]() { ValidateSourceControlledSql(*connection.context, source.id, purpose, sql); });
+		// Check against the caller's catalog: that is where a macro the SQL could name would live.
+		// The sandbox has no user objects at all, so a check there could not see one.
+		if (context.HasActiveTransaction()) {
+			ValidateSourceControlledSql(context, source.id, purpose, sql);
+		} else {
+			context.RunFunctionInTransaction([&]() { ValidateSourceControlledSql(context, source.id, purpose, sql); });
+		}
 	}
 	// Release resolution and discovery SQL is often a constant SELECT that needs
 	// none of the source's reader extensions. Only surface an install/load failure

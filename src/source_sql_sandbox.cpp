@@ -2,6 +2,8 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/local_file_system.hpp"
+#include "duckdb/common/memory_mapped_file.hpp"
+#include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/config.hpp"
@@ -177,11 +179,10 @@ static void CarrySetting(ClientContext &caller, DBConfig &config, const char *na
 
 SourceSqlSandbox::SourceSqlSandbox(ClientContext &caller) {
 	DBConfig config;
-	config.options.load_extensions = false;
 	config.options.use_temporary_directory = false;
 	config.options.maximum_threads = 1;
-	// The caller's statically linked extensions, so a build that links httpfs/json/parquet does
-	// not have to load them from disk.
+	// The caller's statically linked extensions (core_functions, json, parquet, and httpfs when
+	// the binary links it) load from memory at startup; nothing is read from disk for them.
 	config.linked_extensions = DBConfig::GetConfig(caller).linked_extensions;
 	config.file_system = make_uniq<VirtualFileSystem>(make_uniq<SandboxLocalFileSystem>(ReadableLocalFiles(caller)));
 	config.SetOptionByName("autoload_known_extensions", Value::BOOLEAN(false));
