@@ -1,0 +1,208 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ofac.sdn
+name: "OFAC Specially Designated Nationals (SDN) sanctions list: people, companies, vessels and aircraft blocked by the United States, with aliases and addresses"
+status: candidate
+source_type: other
+categories:
+- trade
+- finance-fiscal
+geography:
+- level: global
+authority: "U.S. Department of the Treasury, Office of Foreign Assets Control (OFAC), which maintains the list and publishes it through its Sanctions List Service"
+license_url: https://www.usa.gov/government-works
+attribution: "U.S. Department of the Treasury, Office of Foreign Assets Control, SDN List, accessed <date>. https://ofac.treasury.gov/sanctions-list-service. U.S. Government work (17 U.S.C. 105)."
+requirements:
+  duckdb_extensions:
+  - httpfs
+release:
+  latest:
+    method: static-csv
+    url: https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV
+discovery:
+  namespace: odd.ofac.latest
+  # The files have no header row, so the column names come from OFAC's data
+  # specification (https://ofac.treasury.gov/system/files/126/dat_spec.txt).
+  # Missing values are written as -0-, often with a trailing space. Each file ends
+  # with a 0x1A end-of-file byte; comment = chr(26) skips it.
+  discover_sql: |
+    SELECT 'sdn' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_csv(''https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV'',
+                          delim = '','', quote = ''"'', escape = ''"'', header = false, auto_detect = false,
+                          comment = chr(26), nullstr = [''-0-'', ''-0- ''],
+                          columns = {''ent_num'': ''BIGINT'', ''sdn_name'': ''VARCHAR'', ''sdn_type'': ''VARCHAR'', ''program'': ''VARCHAR'', ''title'': ''VARCHAR'', ''call_sign'': ''VARCHAR'', ''vess_type'': ''VARCHAR'', ''tonnage'': ''VARCHAR'', ''grt'': ''VARCHAR'', ''vess_flag'': ''VARCHAR'', ''vess_owner'': ''VARCHAR'', ''remarks'': ''VARCHAR''})' AS path
+    UNION ALL
+    SELECT 'alt_names' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_csv(''https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/ALT.CSV'',
+                          delim = '','', quote = ''"'', escape = ''"'', header = false, auto_detect = false,
+                          comment = chr(26), nullstr = [''-0-'', ''-0- ''],
+                          columns = {''ent_num'': ''BIGINT'', ''alt_num'': ''BIGINT'', ''alt_type'': ''VARCHAR'', ''alt_name'': ''VARCHAR'', ''alt_remarks'': ''VARCHAR''})' AS path
+    UNION ALL
+    SELECT 'addresses' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_csv(''https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/ADD.CSV'',
+                          delim = '','', quote = ''"'', escape = ''"'', header = false, auto_detect = false,
+                          comment = chr(26), nullstr = [''-0-'', ''-0- ''],
+                          columns = {''ent_num'': ''BIGINT'', ''add_num'': ''BIGINT'', ''address'': ''VARCHAR'', ''city'': ''VARCHAR'', ''country'': ''VARCHAR'', ''add_remarks'': ''VARCHAR''})' AS path;
+tables:
+- id: sdn
+  ref: odd.ofac.latest.sdn
+  rows_estimate: 19635
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  key_columns: [ent_num, sdn_name, sdn_type, program, title, call_sign, vess_type, vess_flag, remarks]
+  description: "The SDN list: everyone and everything whose property is blocked by OFAC. One row is one listed person, organisation, vessel or aircraft, with its primary name and sanctions programs. Aliases are in alt_names and addresses in addresses; join both on ent_num."
+  columns_hint:
+    ent_num: "BIGINT OFAC number of the entry. Unique here; the join key to alt_names and addresses."
+    sdn_name: "VARCHAR primary name in Latin letters without accents. People are written 'LAST NAME, First name'; aircraft are listed by registration, for example EP-GOL."
+    sdn_type: "VARCHAR individual, vessel or aircraft. NULL means an organisation, such as a company, bank or armed group."
+    program: "VARCHAR sanctions program tags, for example CUBA or RUSSIA-EO14024. Several tags are joined with '] [', for example 'NPWMD] [IFSR'."
+    title: "VARCHAR position or title of a person; NULL for most people and for all other types."
+    call_sign: "VARCHAR radio call sign; vessels only."
+    vess_type: "VARCHAR vessel type, for example Crude Oil Tanker or General Cargo; vessels only."
+    tonnage: "VARCHAR vessel tonnage as text, sometimes with a thousands comma, for example 99,144. Mostly NULL."
+    grt: "VARCHAR gross registered tonnage as text, sometimes with a thousands comma. Mostly NULL."
+    vess_flag: "VARCHAR flag country of the vessel, in English."
+    vess_owner: "VARCHAR vessel owner; filled for only a few vessels."
+    remarks: "VARCHAR other details in one text, separated by '; ': date and place of birth, passport and tax numbers, IMO number of a vessel, 'Linked To' names and weak aliases. Cut at 1,000 characters."
+  ask_for:
+  - name to look up, and whether aliases should be searched too
+  - sanctions program, for example RUSSIA-EO14024 or SDGT
+  - entry type (individual, organisation, vessel or aircraft)
+  warnings:
+  - "Not a compliance check. A name match does not prove that it is the same person or company, and no match does not prove that a party is free of sanctions. Confirm on https://sanctionssearch.ofac.treas.gov/ and in the Federal Register, which governs if the two differ."
+  - "Organisations have sdn_type NULL (10,133 of 19,635 rows on 2026-12-25). Use sdn_type IS NULL to select them; sdn_type <> 'individual' silently drops them."
+  - "An entry can carry several programs. program = 'SDGT' found 2,201 rows on 2026-12-25, but 3,417 entries have that tag. Use list_contains(string_split(program, '] ['), 'SDGT')."
+  - "Search names with ILIKE and also search alt_names. Broad 'weak' aliases are not in alt_names: they are only in remarks, in single quotes, for example a.k.a. 'BNC'."
+  - "Names are not unique: different vessels or companies can share one. Use ent_num to identify an entry."
+  - "Only the current list is published. OFAC adds and removes entries without a fixed schedule, so counts change and removed entries disappear. There is no listing date column. Save a copy if a result must be repeatable."
+  - "Only the SDN list is covered. OFAC's other lists, such as the Sectoral Sanctions Identifications List, are not here. Companies owned 50 percent or more by blocked persons are blocked too, even when they are not listed."
+  - "remarks is cut at 1,000 characters for 36 entries (2026-12-25), such as those with many crypto wallet addresses. OFAC publishes the rest in SDN_COMMENTS.CSV, which is not included."
+  - "Contains personal data of real people, including birth dates and identity document numbers. Handle it under the privacy law that applies to you."
+  - "Rights: a U.S. Government work, not protected by copyright in the United States (17 U.S.C. 105). OFAC states no separate licence. ODD is not affiliated with OFAC or the Treasury."
+  validations:
+  - id: odd.ofac.latest.sdn
+    description: "Compare the ten lowest-numbered entries of the Cuba program through direct read_csv and the ODD facade."
+    release: latest
+    compare: exact
+    order_by:
+    - ent_num
+    limit: 10
+    direct_sql: |
+      LOAD httpfs;
+      SELECT ent_num, sdn_name, sdn_type, program, vess_type, vess_flag, remarks
+      FROM (
+        SELECT CAST(column00 AS BIGINT) AS ent_num, column01 AS sdn_name, column02 AS sdn_type, column03 AS program, column04 AS title, column05 AS call_sign, column06 AS vess_type, column07 AS tonnage, column08 AS grt, column09 AS vess_flag, column10 AS vess_owner, column11 AS remarks
+        FROM read_csv('https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV',
+                      header = false, all_varchar = true, quote = '"', delim = ',', comment = chr(26), nullstr = ['-0-', '-0- '])
+      )
+      WHERE program = 'CUBA'
+      ORDER BY ent_num
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ent_num, sdn_name, sdn_type, program, vess_type, vess_flag, remarks
+      FROM odd.ofac.latest.sdn
+      WHERE program = 'CUBA'
+      ORDER BY ent_num
+      LIMIT 10;
+- id: alt_names
+  ref: odd.ofac.latest.alt_names
+  rows_estimate: 20245
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  key_columns: [ent_num, alt_num, alt_type, alt_name]
+  description: "Other names of SDN list entries. One row is one alias, former name or new name of one entry. Fewer than half of the entries have a row here."
+  columns_hint:
+    ent_num: "BIGINT OFAC number of the entry; joins to sdn.ent_num. Repeats when an entry has several aliases."
+    alt_num: "BIGINT number of the alias; unique."
+    alt_type: "VARCHAR aka (also known as), fka (formerly known as) or nka (now known as)."
+    alt_name: "VARCHAR the other name, written like sdn_name."
+    alt_remarks: "VARCHAR remarks on the alias; NULL in every row on 2026-12-25."
+  ask_for:
+  - name to look up
+  - alias type (aka, fka or nka), if it matters
+  warnings:
+  - "Use a LEFT JOIN from sdn: only 8,894 of 19,635 entries had an alias on 2026-12-25. The join repeats an entry once per alias, so count DISTINCT ent_num."
+  - "Weak aliases, which OFAC marks as too broad for name screening, are not here. They are in sdn.remarks, in single quotes."
+  - "Not a compliance check: an alias match does not prove identity. See the warnings of odd.ofac.latest.sdn, which also apply here."
+  validations:
+  - id: odd.ofac.latest.alt_names
+    description: "Compare the first aliases of low-numbered entries through direct read_csv and the ODD facade."
+    release: latest
+    compare: exact
+    order_by:
+    - alt_num
+    limit: 5
+    direct_sql: |
+      LOAD httpfs;
+      SELECT ent_num, alt_num, alt_type, alt_name, alt_remarks
+      FROM (
+        SELECT CAST(column0 AS BIGINT) AS ent_num, CAST(column1 AS BIGINT) AS alt_num, column2 AS alt_type, column3 AS alt_name, column4 AS alt_remarks
+        FROM read_csv('https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/ALT.CSV',
+                      header = false, all_varchar = true, quote = '"', delim = ',', comment = chr(26), nullstr = ['-0-', '-0- '])
+      )
+      WHERE ent_num < 1000
+      ORDER BY alt_num
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ent_num, alt_num, alt_type, alt_name, alt_remarks
+      FROM odd.ofac.latest.alt_names
+      WHERE ent_num < 1000
+      ORDER BY alt_num
+      LIMIT 5;
+- id: addresses
+  ref: odd.ofac.latest.addresses
+  rows_estimate: 25284
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  key_columns: [ent_num, add_num, address, city, country]
+  description: "Known addresses of SDN list entries. One row is one address of one entry. An entry without a known address still has one row, with address, city and country all NULL."
+  columns_hint:
+    ent_num: "BIGINT OFAC number of the entry; joins to sdn.ent_num. Repeats when an entry has several addresses."
+    add_num: "BIGINT number of the address; unique."
+    address: "VARCHAR street address; NULL when unknown."
+    city: "VARCHAR city, state or province and postal code in one text, for example London EC3N 1DY."
+    country: "VARCHAR country name in English, for example Russia, Korea, North or Congo, Republic of the. Some rows name an area instead, for example 'Region: Crimea'."
+    add_remarks: "VARCHAR remarks on the address; NULL in every row on 2026-12-25."
+  ask_for:
+  - country or city
+  - entry type or sanctions program, through a join to sdn
+  warnings:
+  - "A row does not mean a known address: 3,206 of 25,284 rows had no address, city or country on 2026-12-25. Filter country IS NOT NULL before counting places."
+  - "Entries can have addresses in several countries, so count DISTINCT ent_num per country and do not add the countries up."
+  - "An address is not a nationality and does not mean that the country is sanctioned."
+  - "Country names differ from sdn.vess_flag: North Korea is 'Korea, North' here and 'Democratic People's Republic of Korea' there."
+  - "Not a compliance check, and contains personal data. See the warnings of odd.ofac.latest.sdn, which also apply here."
+  validations:
+  - id: odd.ofac.latest.addresses
+    description: "Compare the first five addresses in Cuba through direct read_csv and the ODD facade."
+    release: latest
+    compare: exact
+    order_by:
+    - add_num
+    limit: 5
+    direct_sql: |
+      LOAD httpfs;
+      SELECT ent_num, add_num, address, city, country, add_remarks
+      FROM (
+        SELECT CAST(column0 AS BIGINT) AS ent_num, CAST(column1 AS BIGINT) AS add_num, column2 AS address, column3 AS city, column4 AS country, column5 AS add_remarks
+        FROM read_csv('https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/ADD.CSV',
+                      header = false, all_varchar = true, quote = '"', delim = ',', comment = chr(26), nullstr = ['-0-', '-0- '])
+      )
+      WHERE country = 'Cuba'
+      ORDER BY add_num
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ent_num, add_num, address, city, country, add_remarks
+      FROM odd.ofac.latest.addresses
+      WHERE country = 'Cuba'
+      ORDER BY add_num
+      LIMIT 5;
