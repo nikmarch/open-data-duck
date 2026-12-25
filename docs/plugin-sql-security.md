@@ -37,6 +37,7 @@ DuckDB then parses the query, and `SourceSqlPolicy` (`src/source_sql_policy.cpp`
 - **Reader URLs.** The first argument of a reader must start with a literal remote host. `'https://example.com/' || year || '.csv'` is accepted. `'https://' || host` is refused, because the host is not literal.
 - **Reader options.** Only listed options are allowed. For example, `store_rejects` is refused because it creates tables in the caller's session.
 - **Scalar functions.** Functions that read session state, such as `getvariable`, are refused. So are schema-qualified calls.
+- **User macros.** A function name that resolves in one of the user's databases is refused, because a macro can read private tables. This also applies when a user macro has the same name as a built-in function. Only the extension can check this; `odd validate` cannot see the user's macros.
 
 ### Paths returned by discovery
 

@@ -311,8 +311,7 @@ static void ValidateSourceControlledSql(ClientContext &context, const string &so
 	}
 
 	// The words above catch obvious misuse early. The parsed tree decides what the query may read.
-	auto node = Parser(context).ParseSelectNode(stripped);
-	SourceSqlPolicy::CheckQuery(source_id, purpose, *node);
+	SourceSqlPolicy::ParseQuery(context, source_id, purpose, stripped);
 }
 
 static string ValidateExtensionIdentifier(const string &source_id, const string &kind, const string &value) {
@@ -469,8 +468,10 @@ static void EnsureSourceExtensions(ClientContext &context, const OpenDataSource 
 
 static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, const OpenDataSource &source,
                                                      const string &purpose, const string &sql) {
-	ValidateSourceControlledSql(context, source.id, purpose, sql);
 	Connection connection(DatabaseInstance::GetDatabase(context));
+	// Check against the connection that runs the SQL: it does not share the caller's search path.
+	connection.context->RunFunctionInTransaction(
+	    [&]() { ValidateSourceControlledSql(*connection.context, source.id, purpose, sql); });
 	// Release resolution and discovery SQL is often a constant SELECT that needs
 	// none of the source's reader extensions. Only surface an install/load failure
 	// when the SQL itself then fails, so offline catalog reads (open_data_release,
@@ -3153,9 +3154,9 @@ static unique_ptr<TableRef> SqlQueryReplacement(ClientContext &context, const Op
 	ValidateSourceControlledSql(context, source.id, "table", table.path);
 	EnsureSourceExtensions(context, source);
 	auto statement = make_uniq<SelectStatement>();
-	statement->node = Parser(context).ParseSelectNode(ResolveAuthenticatedSql(context, source, table.path));
 	// Check again with the user's key filled in: this is the query that gets bound.
-	SourceSqlPolicy::CheckQuery(source.id, "table", *statement->node);
+	statement->node =
+	    SourceSqlPolicy::ParseQuery(context, source.id, "table", ResolveAuthenticatedSql(context, source, table.path));
 	return make_uniq<SubqueryRef>(std::move(statement), Identifier(table.name));
 }
 

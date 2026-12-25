@@ -194,7 +194,7 @@ def test_native_discovery_honours_force_download_and_cache_ttl() -> None:
     # The SET runs on the discovery Connection, after the source SQL guard, not on `context`.
     run_source_sql = cpp[cpp.index("static unique_ptr<QueryResult> RunSourceControlledSql") :]
     run_source_sql = run_source_sql[: run_source_sql.index("\n}\n")]
-    assert "ValidateSourceControlledSql(context, source.id, purpose, sql);" in run_source_sql
+    assert "ValidateSourceControlledSql(*connection.context, source.id, purpose, sql);" in run_source_sql
     assert "Connection connection(DatabaseInstance::GetDatabase(context));" in run_source_sql
     assert 'connection.Query("SET force_download = true")' in run_source_sql
     assert "context.Query" not in run_source_sql

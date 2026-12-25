@@ -1,6 +1,7 @@
 """What source-controlled SQL may read. Mirrors src/source_sql_policy.cpp.
 
-The checks run on DuckDB's own parse tree, never on words. tests/test_source_sql_policy.py
+The checks run on DuckDB's own parse tree, never on words. The extension also refuses functions
+that resolve to the user's own macros, which only it can see. tests/test_source_sql_policy.py
 keeps the lists here and in C++ identical.
 """
 
@@ -85,13 +86,27 @@ READER_OPTIONS = frozenset(
 #: Scalar functions that see the caller's session, or change state.
 BLOCKED_FUNCTIONS = frozenset(
     {
+        "current_catalog",
+        "current_connection_id",
+        "current_database",
         "current_query",
+        "current_query_id",
+        "current_schema",
+        "current_schemas",
         "current_setting",
+        "current_transaction_id",
         "currval",
+        "format_type",
+        "get_block_size",
         "getenv",
         "getvariable",
+        "in_search_path",
         "nextval",
+        "pg_get_constraintdef",
+        "pg_get_expr",
+        "pg_get_viewdef",
         "setval",
+        "txid_current",
         "write_log",
     }
 )

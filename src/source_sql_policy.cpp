@@ -1,10 +1,15 @@
 #include "source_sql_policy.hpp"
 
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/parser/expression/list.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/query_node/set_operation_node.hpp"
@@ -48,8 +53,11 @@ static const unordered_set<string> READER_OPTIONS = {
     "strict_mode",     "timestampformat",   "types",         "union_by_name"};
 
 //! Scalar functions that see the caller's session, or change state.
-static const unordered_set<string> BLOCKED_FUNCTIONS = {"current_query", "current_setting", "currval", "getenv",
-                                                        "getvariable",   "nextval",         "setval",  "write_log"};
+static const unordered_set<string> BLOCKED_FUNCTIONS = {
+    "current_catalog", "current_connection_id", "current_database", "current_query", "current_query_id",
+    "current_schema", "current_schemas", "current_setting", "current_transaction_id", "currval", "format_type",
+    "get_block_size", "getenv", "getvariable", "in_search_path", "nextval", "pg_get_constraintdef", "pg_get_expr",
+    "pg_get_viewdef", "setval", "txid_current", "write_log"};
 
 //! DuckDB extensions a source may declare.
 static const unordered_set<string> ALLOWED_EXTENSIONS = {"encodings", "excel",   "httpfs", "parquet",
@@ -171,7 +179,8 @@ static bool IsRemoteUrlExpression(const string &source_id, const ParsedExpressio
 //! Walks a parsed query. Query nodes and table references it does not recognise are refused.
 class SourceSqlWalker {
 public:
-	SourceSqlWalker(const string &source_id, const string &purpose) : source_id(source_id), purpose(purpose) {
+	SourceSqlWalker(ClientContext &context, const string &source_id, const string &purpose)
+	    : context(context), source_id(source_id), purpose(purpose) {
 	}
 
 	void WalkQuery(QueryNode &node, identifier_set_t scope) {
@@ -221,6 +230,7 @@ public:
 	}
 
 private:
+	ClientContext &context;
 	const string &source_id;
 	const string &purpose;
 
@@ -240,14 +250,28 @@ private:
 		}
 	}
 
-	void CheckFunctionName(const QualifiedName &name) const {
+	void CheckFunctionName(const QualifiedName &name, CatalogType type) const {
 		if (!name.Catalog().empty() || !name.Schema().empty()) {
 			Refuse("may not call schema-qualified function '" + name.Name().GetIdentifierName() + "'");
+		}
+		// Built-in and extension functions live in the system catalog. A match anywhere else is a macro
+		// of the user, which may read the user's tables. Catalog::GetEntry would autoload extensions, so
+		// walk the search path instead.
+		for (auto &path : ClientData::Get(context).catalog_search_path->Get()) {
+			auto catalog = Catalog::GetCatalogEntry(context, path.GetCatalog());
+			if (!catalog || catalog->IsSystemCatalog()) {
+				continue;
+			}
+			auto schema = catalog->GetSchema(context, path.GetSchema(), OnEntryNotFound::RETURN_NULL);
+			if (schema && schema->LookupEntry(catalog->GetCatalogTransaction(context),
+			                                  EntryLookupInfo(type, QualifiedName(name.Name())))) {
+				Refuse("may not call user-defined function '" + name.Name().GetIdentifierName() + "'");
+			}
 		}
 	}
 
 	void CheckScalarFunction(const QualifiedName &name) const {
-		CheckFunctionName(name);
+		CheckFunctionName(name, CatalogType::SCALAR_FUNCTION_ENTRY);
 		auto function_name = StringUtil::Lower(name.Name().GetIdentifierName());
 		if (BLOCKED_FUNCTIONS.count(function_name)) {
 			Refuse("may not call '" + function_name + "'");
@@ -342,7 +366,7 @@ private:
 			Refuse("uses an unsupported table expression");
 		}
 		auto &function = ref.function->Cast<FunctionExpression>();
-		CheckFunctionName(function.GetQualifiedName());
+		CheckFunctionName(function.GetQualifiedName(), CatalogType::TABLE_FUNCTION_ENTRY);
 		auto name = StringUtil::Lower(function.FunctionName().GetIdentifierName());
 		if (REMOTE_READERS.count(name)) {
 			CheckReaderArguments(name, function);
@@ -389,8 +413,17 @@ private:
 	}
 };
 
-void SourceSqlPolicy::CheckQuery(const string &source_id, const string &purpose, QueryNode &node) {
-	SourceSqlWalker(source_id, purpose).WalkQuery(node, identifier_set_t());
+unique_ptr<QueryNode> SourceSqlPolicy::ParseQuery(ClientContext &context, const string &source_id,
+                                                  const string &purpose, const string &sql) {
+	Parser parser(context);
+	parser.ParseQuery(sql);
+	if (parser.statements.size() != 1 || parser.statements[0]->type != StatementType::SELECT_STATEMENT) {
+		throw InvalidInputException("open_data_duck: source '%s' %s SQL must be a single SELECT query", source_id,
+		                            purpose);
+	}
+	auto node = std::move(parser.statements[0]->Cast<SelectStatement>().node);
+	SourceSqlWalker(context, source_id, purpose).WalkQuery(*node, identifier_set_t());
+	return node;
 }
 
 void SourceSqlPolicy::CheckTable(const string &source_id, const string &table_name, const string &reader,

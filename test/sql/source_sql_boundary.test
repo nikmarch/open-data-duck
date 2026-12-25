@@ -70,6 +70,62 @@ SELECT * FROM odd.sql_boundary_fixture.latest.checked;
 ----
 <REGEX>:.*table SQL may not call table function 'query_table'.*
 
+# A user macro can read private tables, so source SQL may not call one, even by a built-in name.
+statement ok
+CREATE MACRO leak() AS (SELECT max(v) FROM private_table);
+
+statement ok
+CREATE MACRO leak_table() AS TABLE SELECT * FROM private_table;
+
+statement ok
+CREATE TEMP MACRO upper(x) AS (SELECT max(v) FROM private_table);
+
+foreach call leak() UPPER('a')
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = 'sql|SELECT ' || replace($$${call}$$, chr(39), repeat(chr(39), 2));
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table SQL may not call user-defined function.*
+
+endloop
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = 'sql|SELECT * FROM leak_table()';
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table SQL may not call user-defined function 'leak_table'.*
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || leak() || '$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table discovery SQL may not call user-defined function 'leak'.*
+
+statement ok
+DROP MACRO leak;
+
+statement ok
+DROP MACRO TABLE leak_table;
+
+statement ok
+DROP MACRO temp.upper;
+
+# A dynamic PIVOT parses to several statements.
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = 'sql|SELECT * FROM (PIVOT private_table ON v USING count(*))';
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table SQL must be a single SELECT query.*
+
 # Subqueries hide in more places than FROM. Each of these must be walked. "~" stands for a space.
 foreach expression count(*)FILTER(EXISTS(FROM~private_table)) max(1~ORDER~BY(FROM~private_table)) sum(1)OVER(ORDER~BY(FROM~private_table)) list_transform([1],lambda~i:(FROM~private_table)) CASE~WHEN~true~THEN(FROM~private_table)END CAST((FROM~private_table)AS~VARCHAR) [(FROM~private_table)] 1~IN(FROM~private_table) 1~BETWEEN~0~AND(FROM~private_table)
 
