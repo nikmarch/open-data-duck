@@ -104,7 +104,36 @@ Pipeline against the `open_data_duck` binary built from the PR itself:
 - every table-level validation pair is executed: `direct_sql` and `odd_sql` must return the same
   rows (`compare: exact | set | count`; zero rows on both sides is a failure, not a pass);
 - the canary schema probe (`SELECT * FROM <table ref> LIMIT 0` vs `columns_hint`) must report no
-  breaking issue for the changed sources.
+  breaking issue for the changed sources;
+- tables that declare `key_columns` or `pushed_filter` must pass the value checks below.
+
+### Value checks
+
+Both checks are optional, per table, and off by default. The daily canary does not run them.
+
+`key_columns` lists columns that must have at least one non-NULL value in the first 10,000 rows.
+It catches a field renamed inside upstream JSON: the column still exists, but every value is NULL.
+Leave sparse columns out.
+
+`pushed_filter` is for facades that send `WHERE` filters to an API. `narrow` must select a non-empty
+strict subset of `wide`:
+
+```yaml
+key_columns: [year, period, value]
+pushed_filter:
+  wide: series_id IN ('LNS14000000', 'CES0000000001') AND year BETWEEN 2023 AND 2024
+  narrow: series_id = 'LNS14000000' AND year = 2024
+```
+
+DuckDB applies the `WHERE` clause again after the scan, so the query result hides an ignored filter.
+The gate reads the scan's row count from `EXPLAIN ANALYZE` instead. Every row the API returned for
+`narrow` must match it, and there must be fewer of them than for `wide`.
+
+FRED responses do not name their series; ODD fills `series_id` from the request. The FRED check
+therefore covers the date filter only.
+
+An all-NULL key column or an ignored filter is reported as `breaking`. Zero rows is reported as
+`empty`. Either one fails the gate.
 
 Only sources whose `registry/sources/<id>.yml` changed in the PR are gated; `metadata-only`,
 `connector-blocked`, and auth-required sources without a key are skipped. A PR that touches no

@@ -612,6 +612,20 @@ def test_validate_registry_rejects_quoted_release_metadata(tmp_path: Path) -> No
     assert any("raw upstream release string" in error.message for error in errors)
 
 
+def test_validate_registry_rejects_key_columns_missing_from_columns_hint(tmp_path: Path) -> None:
+    registry = copy.deepcopy(VALID_REGISTRY)
+    table = registry["sources"][0]["tables"][0]
+    table["columns_hint"] = {"id": "Row id."}
+    table["key_columns"] = ["id"]
+    registry_path, schema_path = write_registry(tmp_path, registry)
+    assert validate_registry(registry_path, schema_path) == []
+
+    table["key_columns"] = ["id", "nmae"]
+    registry_path, schema_path = write_registry(tmp_path, registry)
+    messages = [error.format() for error in validate_registry(registry_path, schema_path)]
+    assert any("key_columns: nmae is not in columns_hint" in message for message in messages)
+
+
 def test_validate_registry_reports_schema_errors(tmp_path: Path) -> None:
     registry = yaml.safe_load(yaml.safe_dump(VALID_REGISTRY))
     del registry["sources"][0]["name"]

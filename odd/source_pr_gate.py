@@ -4,7 +4,9 @@ A source PR is merge-worthy when, against the extension binary *built from the P
 
 1. every table-level validation pair agrees — ``direct_sql`` (plain DuckDB reader)
    and ``odd_sql`` (``FROM odd.<provider>.<release>.<table>``) return the same rows;
-2. the daily canary's schema probe (``SELECT * FROM <table ref> LIMIT 0`` compared
+2. every column in a table's optional ``key_columns`` has a non-NULL value, and the API
+   behind an optional ``pushed_filter`` applies the filter instead of ignoring it;
+3. the daily canary's schema probe (``SELECT * FROM <table ref> LIMIT 0`` compared
    against ``columns_hint``) reports zero breaking issues.
 
 The daily canary only runs after merge, against the published Pages artifact. This
@@ -46,7 +48,7 @@ class ValidationOutcome:
     source_id: str
     table_id: str
     validation_id: str
-    status: str  # ok | mismatch | error | skipped
+    status: str  # ok | mismatch | breaking | empty | error | skipped
     detail: str = ""
     direct_rows: int | None = None
     odd_rows: int | None = None
@@ -71,7 +73,7 @@ class GateReport:
 
     @property
     def validation_failures(self) -> list[ValidationOutcome]:
-        return [outcome for outcome in self.validations if outcome.status in {"mismatch", "error"}]
+        return [outcome for outcome in self.validations if outcome.status not in {"ok", "skipped"}]
 
     @property
     def canary_breaking(self) -> list[dict[str, Any]]:
@@ -236,7 +238,110 @@ def run_source_validations(
                     timeout_seconds=timeout_seconds,
                 )
             )
+        for check in (check_key_columns, check_pushed_filter):
+            outcome = check(source, table, install_repository=install_repository, timeout_seconds=timeout_seconds)
+            if outcome is not None:
+                outcomes.append(outcome)
     return outcomes
+
+
+# Rows read to look for a non-NULL key value. Bounded so the check never scans a huge table.
+KEY_COLUMN_SAMPLE_ROWS = 10_000
+
+
+def check_key_columns(
+    source: Source, table: dict[str, Any], *, install_repository: str | None, timeout_seconds: int
+) -> ValidationOutcome | None:
+    """Fail when a declared key column is NULL in every sampled row, e.g. after an upstream JSON rename.
+
+    Returns None when the table declares no ``key_columns``.
+    """
+    columns = [str(column) for column in table.get("key_columns") or []]
+    if not columns:
+        return None
+    table_id = str(table.get("id", ""))
+    check_id = f"{table.get('ref')} key_columns"
+    quoted = ['"' + column.replace('"', '""') + '"' for column in columns]
+    pushed_filter = table.get("pushed_filter")
+    # Parameterized facades refuse to run without their filter.
+    where = f" WHERE {pushed_filter['narrow']}" if pushed_filter else ""
+    query = (
+        f"SELECT count(*), {', '.join(f'count({column})' for column in quoted)} "
+        f"FROM (SELECT {', '.join(quoted)} FROM {table.get('ref')}{where} LIMIT {KEY_COLUMN_SAMPLE_ROWS})"
+    )
+    try:
+        rows = _rows_with_timeout(
+            _facade_sql(source, table, query), install_repository=install_repository, timeout_seconds=timeout_seconds
+        )
+    except Exception as exc:  # noqa: BLE001 - reported, not raised
+        return ValidationOutcome(source.id, table_id, check_id, "error", f"key column query failed: {exc}")
+    total, *non_null = rows[0]
+    if total == 0:
+        return ValidationOutcome(source.id, table_id, check_id, "empty", "table returned zero rows")
+    all_null = [column for column, count in zip(columns, non_null) if count == 0]
+    if all_null:
+        detail = f"key column is NULL in all {total} sampled rows: {', '.join(all_null)}"
+        return ValidationOutcome(source.id, table_id, check_id, "breaking", detail)
+    return ValidationOutcome(source.id, table_id, check_id, "ok")
+
+
+def check_pushed_filter(
+    source: Source, table: dict[str, Any], *, install_repository: str | None, timeout_seconds: int
+) -> ValidationOutcome | None:
+    """Fail when the API behind a parameterized facade ignores the filter ODD sends it.
+
+    DuckDB applies the WHERE clause again after the scan, so the query result looks right even
+    when the API returned everything. The query plan's scan row count shows what the API sent.
+    Returns None when the table declares no ``pushed_filter``.
+    """
+    pushed_filter = table.get("pushed_filter")
+    if not pushed_filter:
+        return None
+    table_id = str(table.get("id", ""))
+    check_id = f"{table.get('ref')} pushed_filter"
+    counts: dict[str, tuple[int, int]] = {}
+    for name in ("wide", "narrow"):
+        query = f"EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM {table.get('ref')} WHERE {pushed_filter[name]}"
+        try:
+            rows = _rows_with_timeout(
+                _facade_sql(source, table, query), install_repository=install_repository, timeout_seconds=timeout_seconds
+            )
+            counts[name] = scanned_and_matching_rows(rows[0][1])
+        except Exception as exc:  # noqa: BLE001 - reported, not raised
+            return ValidationOutcome(source.id, table_id, check_id, "error", f"{name} filter query failed: {exc}")
+    wide_scanned, _ = counts["wide"]
+    scanned, matching = counts["narrow"]
+    if scanned == 0:
+        status, detail = "empty", f"API returned zero rows for: {pushed_filter['narrow']}"
+    elif matching < scanned:
+        status = "breaking"
+        detail = f"API ignored the filter: {scanned - matching} of {scanned} returned rows do not match: {pushed_filter['narrow']}"
+    elif scanned >= wide_scanned:
+        status = "breaking"
+        detail = f"filter did not narrow the API result: narrow={scanned} rows, wide={wide_scanned} rows"
+    else:
+        status, detail = "ok", f"API returned narrow={scanned} rows, wide={wide_scanned} rows"
+    return ValidationOutcome(source.id, table_id, check_id, status, detail)
+
+
+def scanned_and_matching_rows(plan_json: str) -> tuple[int, int]:
+    """Read (rows the scan produced, rows left after DuckDB's own filter) from an EXPLAIN ANALYZE plan."""
+    node = json.loads(plan_json)["operator"][0]
+    while node["type"] in {"RESULT_COLLECTOR", "EXPLAIN_ANALYZE"}:
+        node = node["children"][0]
+    matching = node["intermediate_rows"]
+    while node.get("children"):
+        if len(node["children"]) != 1:
+            raise ValueError(f"expected a plan with one scan, found {node['type']} with {len(node['children'])} inputs")
+        node = node["children"][0]
+    return node["intermediate_rows"], matching
+
+
+def _facade_sql(source: Source, table: dict[str, Any], query: str) -> str:
+    """Prefix ``query`` with the setup statements (SET ...) of the table's first validation pair."""
+    validations = _mapping_list(table.get("validations"))
+    setup = split_sql_statements(str(validations[0].get("odd_sql", "")))[:-1] if validations else []
+    return normalize_odd_sql(";\n".join([*setup, query]), auth_setting=source.auth.get("duckdb_setting"))
 
 
 def compare_validation_pair(
@@ -482,9 +587,10 @@ def _result_breaking(result: dict[str, Any]) -> bool:
 def format_report(report: GateReport) -> str:
     lines = [f"Source PR gate: {'PASS' if report.passed else 'FAIL'} for {', '.join(report.source_ids) or '(no sources)'}"]
     for outcome in report.validations:
-        marker = {"ok": "ok ", "skipped": "-- ", "mismatch": "XX ", "error": "XX "}[outcome.status]
+        marker = {"ok": "ok ", "skipped": "-- "}.get(outcome.status, "XX ")
+        status = f" [{outcome.status}]" if outcome.status in {"breaking", "empty"} else ""
         rows = "" if outcome.direct_rows is None else f" rows direct={outcome.direct_rows} odd={outcome.odd_rows}"
-        lines.append(f"  {marker}validation {outcome.validation_id}{rows} {outcome.detail}".rstrip())
+        lines.append(f"  {marker}validation {outcome.validation_id}{status}{rows} {outcome.detail}".rstrip())
     for result in report.canary:
         marker = "XX " if _result_breaking(result) else "ok "
         issues = "; ".join(str(issue.get("message", "")) for issue in result.get("issues", []) if isinstance(issue, dict))
