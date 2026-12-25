@@ -17,7 +17,7 @@ The report counts sources by domain and geography. It prints the wanted topics t
 3. Otherwise pick from the first domain in `Scout next`. Start with the named candidates in `source-coverage.yml`.
 4. Skip closed families unless the candidate adds a new grain, geography, or time range. Wanted topics are exempt.
 5. In every new issue, name the closest existing ODD source and say what the new source adds. If it adds nothing, don't file the issue.
-6. Every source carries `categories` (1-3, primary first) from the domain list in `source-coverage.yml`; the report counts the primary one. If the source id does not match a geography prefix in `classify`, add the prefix in the same PR as the source.
+6. Every source carries `categories` (1-3, primary first) from the domain list in `source-coverage.yml`; the report counts the primary one. Every source also carries `geography`, the places its data covers as ISO 3166 codes; it feeds the map on the sources page, and its rules are in `schema/source.schema.json`. If the source id does not match a geography prefix in `classify`, add the prefix in the same PR as the source.
 
 ## Wanted topics
 

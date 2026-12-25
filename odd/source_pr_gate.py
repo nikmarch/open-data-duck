@@ -119,7 +119,7 @@ def changed_source_ids(changed_paths: list[str], registry_path: Path) -> list[st
 
 # Registry keys that describe a source but never change how its data is read.
 # A PR that only touches these does not need a network probe of the source.
-DESCRIPTIVE_KEYS = frozenset({"categories"})
+DESCRIPTIVE_KEYS = frozenset({"categories", "geography"})
 
 
 def descriptive_only_change(base_text: str | None, head_text: str | None) -> bool:

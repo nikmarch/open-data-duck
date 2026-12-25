@@ -85,7 +85,7 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
 
     sources_parser = LinkAndAssetParser()
     sources_parser.feed((output_dir / "sources.html").read_text(encoding="utf-8"))
-    assert sources_parser.scripts == {"source-search.js?v=sort-1"}
+    assert sources_parser.scripts == {"source-search.js?v=map-1"}
 
     assert "#real-work-demo" in parser.links
     assert "#plugin-api" in parser.links
@@ -312,7 +312,7 @@ def test_pages_sources_catalog_has_client_side_search() -> None:
     script = Path("site/source-search.js").read_text(encoding="utf-8")
     styles = Path("site/styles.css").read_text(encoding="utf-8")
 
-    assert parser.scripts == {"source-search.js?v=sort-1"}
+    assert parser.scripts == {"source-search.js?v=map-1"}
     assert "data-source-search-input" in index
     assert "data-source-search-count" in index
     assert "Showing " in index

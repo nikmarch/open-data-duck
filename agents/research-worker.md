@@ -6,7 +6,7 @@ Hard rules:
 
 - Create GitHub issues only. Do not auto-merge sources.
 - Do not add private, paid, key-gated, or gray-area scraped sources.
-- Every candidate must include publisher, authority URL, license/terms URL, attribution requirement, source type, 1-3 `categories` from the vocabulary in `schema/source.schema.json` (primary first), at least one proposed table, and a proposed DuckDB query path.
+- Every candidate must include publisher, authority URL, license/terms URL, attribution requirement, source type, 1-3 `categories` from the vocabulary in `schema/source.schema.json` (primary first), `geography` (ISO 3166 codes, rules in the same schema), at least one proposed table, and a proposed DuckDB query path.
 - If the source is only legal/table metadata for future work, use `metadata-only` and do not include `ref` or validation SQL.
 - Use `candidate` only after there is a real queryable ODD facade with table refs and validation SQL.
 - Prefer official catalog/API endpoints over blog posts or mirrors.

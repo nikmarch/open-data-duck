@@ -55,7 +55,7 @@ def test_embedded_registry_round_trips_every_source_with_required_fields() -> No
 
     redundant = {"description", "homepage", "tags", "topics", "coverage", "cadence", "ai", "duckdb"}
     for record in embedded["sources"]:
-        for field in ("id", "name", "source_type", "status", "categories", "attribution", "tables"):
+        for field in ("id", "name", "source_type", "status", "categories", "geography", "attribution", "tables"):
             assert field in record, f"{record['id']} missing {field}"
         assert not redundant & set(record), record["id"]
         assert 1 <= len(record["categories"]) <= 3, record["id"]
