@@ -1,0 +1,127 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cvm.cia-aberta-cadastro
+name: CVM Brazil public-company registry (Cias Abertas - Informação Cadastral) - every publicly held company registered with the Brazilian securities regulator, one daily CSV, keyless, ODbL
+status: candidate
+source_type: other
+categories:
+- finance-fiscal
+- economy-labor
+geography:
+- level: country
+  code: BR
+authority: Comissão de Valores Mobiliários (CVM), Brazil's federal securities regulator, Portal de Dados Abertos, dataset cia_aberta-cad (https://dados.cvm.gov.br/dataset/cia_aberta-cad)
+# CKAN license_id odc-odbl. Share-alike was accepted for ODD facades on 2026-12-25
+# (issue #821), on condition that every table warns about it and shows no contact data.
+license_url: https://opendatacommons.org/licenses/odbl/1-0/
+attribution: "Fonte: CVM - Portal de Dados Abertos (dados.cvm.gov.br), Cias Abertas - Informação Cadastral. Licensed under the Open Data Commons Open Database License (ODbL) 1.0. Changes: Open Data Duck drops the phone, fax, e-mail and investor-relations officer columns, casts dates and cd_cvm, and pads cep to 8 digits."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: public_companies
+  ref: odd.cvm.latest.public_companies
+  rows_estimate: 2683
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  description: "Registry of publicly held companies (companhias abertas) at Brazil's securities regulator CVM, active and cancelled, refreshed daily. One row is one CVM registration (cd_cvm) x one market type (tp_merc), so a company traded both on the exchange and over the counter has two or three rows (2,683 rows, 2,572 companies, 652 of them active, in the 2026-12-25 file)."
+  columns_hint:
+    cnpj_cia: "Company tax id (CNPJ) as formatted VARCHAR, for example '33.592.510/0001-54'. 35 CNPJs carry more than one cd_cvm."
+    denom_social: "Registered company name, for example 'VALE S.A.'."
+    denom_comerc: "Trade name."
+    dt_reg: "DATE of registration with CVM."
+    dt_const: "DATE the company was founded."
+    dt_cancel: "DATE the registration was cancelled; NULL while registered."
+    motivo_cancel: "Reason for cancellation, in Portuguese."
+    sit: "Registration status: ATIVO, CANCELADA or SUSPENSO(A) - DECISÃO ADM."
+    cd_cvm: "CVM company code (INTEGER), the company key in CVM datasets."
+    setor_ativ: "Activity sector in Portuguese, for example 'Bancos', 'Energia Elétrica', 'Petróleo e Gás'."
+    tp_merc: "Market: BOLSA (exchange), BALCÃO ORGANIZADO (organized over-the-counter) or BALCÃO NÃO ORGANIZADO; NULL on most cancelled companies."
+    categ_reg: "Registration category: 'Categoria A' (any security, including shares) or 'Categoria B' (no shares); NULL on many cancelled companies."
+    sit_emissor: "Issuer condition, for example FASE OPERACIONAL or EM RECUPERAÇÃO JUDICIAL OU EQUIVALENTE; NULL on about half the rows."
+    controle_acionario: "Control: PRIVADO, ESTATAL (state) or ESTRANGEIRO (foreign), each also with a HOLDING variant."
+    mun: "Head-office municipality name."
+    uf: "Head-office state, two letters, for example SP."
+    cep: "Head-office postal code as 8-digit VARCHAR."
+    cnpj_auditor: "CNPJ of the independent auditor, formatted VARCHAR."
+    auditor: "Name of the independent auditor."
+  ask_for:
+  - company name, cd_cvm or CNPJ
+  - "status, usually sit = 'ATIVO'"
+  - sector (setor_ativ), state (uf) or control type
+  - "whether to count companies (distinct cd_cvm) or company x market rows"
+  warnings:
+  - "License ODbL 1.0 (Open Data Commons Open Database License), attribution and share-alike. Credit 'Fonte: CVM - Portal de Dados Abertos (dados.cvm.gov.br), Cias Abertas - Informação Cadastral'. A derived database you publish from this table must stay under ODbL."
+  - "Count companies with count(DISTINCT cd_cvm), not count(*): 107 companies repeat once per market type (tp_merc), with every other column equal."
+  - "The facade leaves out the 20 upstream contact columns (company phone, fax and e-mail, and the investor-relations officer's name, address, phone and e-mail)."
+  - "Most rows are cancelled registrations. Filter sit = 'ATIVO' for companies registered today."
+  - "CVM overwrites the file daily with the state of the last business day and keeps no history, so counts change between runs."
+  - "Text is Portuguese with accents, as published; match names with ILIKE or strip_accents(). A few values are wrong upstream, for example pais = 'EGITO' (Egypt) for some Brazilian banks."
+  - "Each query downloads the whole 1.5 MB CSV (Latin-1), about 1 second."
+  - "Overlap: gleif.golden-copy gives LEIs for legal entities worldwide but not the Brazilian registration status, sector or auditor."
+  validations:
+  - id: odd.cvm.latest.public_companies
+    description: Compare the registry rows of Vale, Petrobras and Itaú Unibanco through a direct read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT cd_cvm, denom_social, sit, setor_ativ, uf, tp_merc
+      FROM read_csv('https://dados.cvm.gov.br/dados/CIA_ABERTA/CAD/DADOS/cad_cia_aberta.csv', delim = ';', quote = '', header = true, encoding = 'latin-1')
+      WHERE cd_cvm IN (4170, 9512, 19348)
+      ORDER BY cd_cvm, tp_merc
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT cd_cvm, denom_social, sit, setor_ativ, uf, tp_merc
+      FROM odd.cvm.latest.public_companies
+      WHERE cd_cvm IN (4170, 9512, 19348)
+      ORDER BY cd_cvm, tp_merc
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - cd_cvm
+    - tp_merc
+    limit: 10
+release:
+  latest:
+    method: static-url
+    url: https://dados.cvm.gov.br/dados/CIA_ABERTA/CAD/DADOS/cad_cia_aberta.csv
+discovery:
+  namespace: odd.cvm.latest
+  # Semicolon CSV in Latin-1 with literal double quotes inside addresses, hence quote = ''.
+  # Native validation rejects any semicolon, hence delim = chr(59). The column list is
+  # explicit so that upstream phone, fax, e-mail and officer columns stay out.
+  discover_sql: |
+    SELECT 'public_companies' AS name,
+           'sql' AS reader,
+           'SELECT CNPJ_CIA AS cnpj_cia,
+                   DENOM_SOCIAL AS denom_social,
+                   DENOM_COMERC AS denom_comerc,
+                   CAST(DT_REG AS DATE) AS dt_reg,
+                   CAST(DT_CONST AS DATE) AS dt_const,
+                   CAST(DT_CANCEL AS DATE) AS dt_cancel,
+                   MOTIVO_CANCEL AS motivo_cancel,
+                   SIT AS sit,
+                   CAST(DT_INI_SIT AS DATE) AS dt_ini_sit,
+                   CAST(CD_CVM AS INTEGER) AS cd_cvm,
+                   SETOR_ATIV AS setor_ativ,
+                   TP_MERC AS tp_merc,
+                   CATEG_REG AS categ_reg,
+                   CAST(DT_INI_CATEG AS DATE) AS dt_ini_categ,
+                   SIT_EMISSOR AS sit_emissor,
+                   CAST(DT_INI_SIT_EMISSOR AS DATE) AS dt_ini_sit_emissor,
+                   CONTROLE_ACIONARIO AS controle_acionario,
+                   TP_ENDER AS tp_ender,
+                   LOGRADOURO AS logradouro,
+                   COMPL AS compl,
+                   BAIRRO AS bairro,
+                   MUN AS mun,
+                   UF AS uf,
+                   PAIS AS pais,
+                   lpad(CEP, 8, ''0'') AS cep,
+                   CNPJ_AUDITOR AS cnpj_auditor,
+                   AUDITOR AS auditor
+            FROM read_csv(''https://dados.cvm.gov.br/dados/CIA_ABERTA/CAD/DADOS/cad_cia_aberta.csv'',
+                          delim = chr(59), quote = '''', header = true, encoding = ''latin-1'', all_varchar = true)' AS path;
