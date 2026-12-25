@@ -1,0 +1,98 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: tesouro.tesouro-direto.precos-taxas
+name: "Tesouro Nacional Tesouro Direto daily bond prices and yields - Brazilian federal retail bonds by type and maturity since 2004-12-31, keyless CSV, ODbL"
+status: candidate
+source_type: other
+categories:
+- finance-fiscal
+geography:
+- level: country
+  code: BR
+authority: "Secretaria do Tesouro Nacional (STN), Ministério da Fazenda, Brazil - Coordenação-Geral de Operações da Dívida Pública (CODIP), published on the Tesouro Transparente CKAN portal (tesourotransparente.gov.br/ckan/dataset/taxas-dos-titulos-ofertados-pelo-tesouro-direto)"
+license_url: https://opendatacommons.org/licenses/odbl/1-0/
+attribution: "Fonte: Tesouro Nacional - Tesouro Transparente, Taxas dos Títulos Ofertados pelo Tesouro Direto. Licensed under the Open Data Commons Open Database License (ODbL) 1.0, https://opendatacommons.org/licenses/odbl/1-0/; derived databases that you publish must stay under ODbL."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: bond_prices_daily
+  ref: odd.tesouro.latest.bond_prices_daily
+  rows_estimate: 180160
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  description: "Daily morning yields and unit prices of the bonds in Tesouro Direto, Brazil's federal bond programme for individual investors. One row is one bond (type and maturity date) on one business day, from 2004-12-31 to the latest published business day."
+  columns_hint:
+    Tipo Titulo: "Bond type typed VARCHAR, one of 8 names: Tesouro Selic, Tesouro Prefixado, Tesouro Prefixado com Juros Semestrais, Tesouro IPCA+, Tesouro IPCA+ com Juros Semestrais, Tesouro IGPM+ com Juros Semestrais, Tesouro Renda+ Aposentadoria Extra, Tesouro Educa+."
+    Data Vencimento: "Maturity date typed DATE. With Tipo Titulo it identifies the bond."
+    Data Base: "Business day of the quote typed DATE; the natural date filter."
+    Taxa Compra Manha: "Morning yield at which the investor buys, typed DOUBLE, in percent per year (7.9 means 7.9 percent). The meaning depends on the bond type; see warnings."
+    Taxa Venda Manha: "Morning yield at which the investor sells back to the Treasury, typed DOUBLE, in percent per year."
+    PU Compra Manha: "Unit price in BRL at the buy yield, settled the next business day (D+1), typed DOUBLE."
+    PU Venda Manha: "Unit price in BRL at the sell yield, settled the next business day (D+1), typed DOUBLE."
+    PU Base Manha: "Unit price in BRL at the sell yield, settled the same day (D0), typed DOUBLE. The Treasury uses it to mark holdings to market."
+  ask_for:
+  - bond type (Tipo Titulo) and maturity date (Data Vencimento)
+  - quote date or date range (Data Base)
+  - whether yields or unit prices are wanted, and the buy or the sell side
+  warnings:
+  - 'Licence: Open Data Commons Open Database License (ODbL) 1.0. Required attribution: "Fonte: Tesouro Nacional - Tesouro Transparente, Taxas dos Títulos Ofertados pelo Tesouro Direto". Share-alike: a derived database that you publish must stay under ODbL 1.0.'
+  - "Run `SET force_download = true;` before you read this table. The server answers HTTP range requests with the whole file, and without the setting DuckDB fails after about 40 s with `Server sent back more data than expected`."
+  - "Every query downloads the full 15 MB CSV and takes about 30 s; filters do not make it faster. For repeated work, copy the rows into a local table first."
+  - "Column names contain spaces and must be double-quoted in SQL."
+  - "Yields are not comparable across bond types. Prefixado yields are nominal; IPCA+, Renda+ and Educa+ yields are real rates on top of IPCA inflation; IGPM+ yields are on top of IGP-M; Tesouro Selic yields are a small spread over the Selic rate, not the Selic rate itself."
+  - "Zero and negative yields occur. Most zero buy yields are Tesouro Selic rows with normal prices, so do not treat them as missing."
+  - "A unit price of 0 means no price: 49 rows have PU Compra Manha = 0, some in the last days before maturity and some in early 2010. Exclude these rows from price calculations. On 14 of them the buy yield is 0 too."
+  - "A row does not prove that the bond was on sale that day. The Treasury says Tesouro IGPM+ com Juros Semestrais is no longer sold, but it still has daily quotes."
+  - "Quotes are morning values for the Tesouro Direto programme, not closing prices of the institutional secondary market."
+  - "The Treasury replaces the file in place on business days and says that past values can be revised."
+  - "Overlap: bcb.sgs has the Selic policy target and monthly IPCA inflation, not bond prices. The treasury.fiscaldata sources are for the United States."
+  - "Smoke sample on 2026-12-25: 180,160 rows, 8 bond types, Data Base 2004-12-31 to 2026-12-23, no duplicate type, maturity and quote-date keys."
+  validations:
+  - id: odd.tesouro.latest.bond_prices_daily
+    description: Compare all Tesouro Prefixado and Tesouro Selic quotes of 2025-01-02 through a direct read of the CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT "Tipo Titulo", "Data Vencimento", "Data Base", "Taxa Compra Manha", "Taxa Venda Manha", "PU Compra Manha", "PU Venda Manha", "PU Base Manha"
+      FROM read_csv(
+        'https://www.tesourotransparente.gov.br/ckan/dataset/df56aa42-484a-4a59-8184-7676580c81e3/resource/796d2059-14e9-44e3-80c9-2d9e30b405c1/download/precotaxatesourodireto.csv',
+        header = true, delim = ';', decimal_separator = ',', dateformat = '%d/%m/%Y'
+      )
+      WHERE "Data Base" = DATE '2025-01-02'
+        AND "Tipo Titulo" IN ('Tesouro Prefixado', 'Tesouro Selic')
+      ORDER BY "Tipo Titulo", "Data Vencimento"
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT "Tipo Titulo", "Data Vencimento", "Data Base", "Taxa Compra Manha", "Taxa Venda Manha", "PU Compra Manha", "PU Venda Manha", "PU Base Manha"
+      FROM odd.tesouro.latest.bond_prices_daily
+      WHERE "Data Base" = DATE '2025-01-02'
+        AND "Tipo Titulo" IN ('Tesouro Prefixado', 'Tesouro Selic')
+      ORDER BY "Tipo Titulo", "Data Vencimento"
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - Tipo Titulo
+    - Data Vencimento
+    limit: 10
+release:
+  latest:
+    method: static-url
+    url: https://www.tesourotransparente.gov.br/ckan/dataset/df56aa42-484a-4a59-8184-7676580c81e3/resource/796d2059-14e9-44e3-80c9-2d9e30b405c1/download/precotaxatesourodireto.csv
+discovery:
+  namespace: odd.tesouro.latest
+  discover_sql: |
+    SELECT 'bond_prices_daily' AS name,
+           'sql' AS reader,
+           'SELECT *
+    FROM read_csv(
+      ''https://www.tesourotransparente.gov.br/ckan/dataset/df56aa42-484a-4a59-8184-7676580c81e3/resource/796d2059-14e9-44e3-80c9-2d9e30b405c1/download/precotaxatesourodireto.csv'',
+      header = true, delim = chr(59), decimal_separator = '','', dateformat = ''%d/%m/%Y'',
+      types = {''Tipo Titulo'': ''VARCHAR'', ''Data Vencimento'': ''DATE'', ''Data Base'': ''DATE'', ''Taxa Compra Manha'': ''DOUBLE'', ''Taxa Venda Manha'': ''DOUBLE'', ''PU Compra Manha'': ''DOUBLE'', ''PU Venda Manha'': ''DOUBLE'', ''PU Base Manha'': ''DOUBLE''}
+    )' AS path;
