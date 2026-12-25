@@ -1,0 +1,109 @@
+# name: test/sql/sources/bazg_trade_network.test
+# description: bazg.trade source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.bazg_trade.latest.%'
+ORDER BY table_reference;
+----
+odd.bazg_trade.latest.country_codes	sql
+odd.bazg_trade.latest.gold_imports	sql
+odd.bazg_trade.latest.sa_country	sql
+odd.bazg_trade.latest.sa_cpa	sql
+
+statement ok
+CREATE TEMP TABLE country AS SELECT * FROM odd.bazg_trade.latest.sa_country;
+
+statement ok
+CREATE TEMP TABLE cpa AS SELECT * FROM odd.bazg_trade.latest.sa_cpa;
+
+statement ok
+CREATE TEMP TABLE gold AS SELECT * FROM odd.bazg_trade.latest.gold_imports;
+
+statement ok
+CREATE TEMP TABLE codes AS SELECT * FROM odd.bazg_trade.latest.country_codes;
+
+# The files grow every month and are revised, so only bounds and structure are stable.
+query TIIII
+SELECT Traffic_direction, count(*) >= 29000, count(DISTINCT country) >= 58, min(year), max(year) >= 2026
+FROM country
+GROUP BY Traffic_direction
+ORDER BY Traffic_direction;
+----
+E	true	true	1995	true
+I	true	true	1995	true
+
+query TIIII
+SELECT Traffic_direction, count(*) >= 14000, count(DISTINCT Commodity_Group_CPA) >= 62, min(year), count(*) FILTER (WHERE Commodity_Group_CPA = '01') > 0
+FROM cpa
+GROUP BY Traffic_direction
+ORDER BY Traffic_direction;
+----
+E	true	true	2012	true
+I	true	true	2012	true
+
+query IIIT
+SELECT count(*) >= 7000, count(DISTINCT Country_isoAlpha2) >= 98, min(year), string_agg(DISTINCT Tariffnumber8, ',')
+FROM gold;
+----
+true	true	2021	7108.1200
+
+# Months and quarters share one table, and a quarter is the sum of its months.
+query T
+SELECT array_to_string(list_sort(list(DISTINCT period)), ',') FROM country;
+----
+1,2,3,4,5,6,7,8,9,10,11,12,24,25,26,27
+
+query I
+SELECT count(*)
+FROM (
+  SELECT Traffic_direction, country, year, 23 + ceil(period / 3)::INTEGER AS period, sum(Nominal_Value) AS months
+  FROM country WHERE period <= 12 GROUP BY ALL
+) AS m
+JOIN country AS q USING (Traffic_direction, country, year, period)
+WHERE m.months <> q.Nominal_Value;
+----
+0
+
+query III
+SELECT
+  (SELECT count(*) FROM (SELECT 1 FROM country GROUP BY Traffic_direction, country, year, period HAVING count(*) > 1)),
+  (SELECT count(*) FROM (SELECT 1 FROM cpa GROUP BY Traffic_direction, Commodity_Group_CPA, year, period HAVING count(*) > 1)),
+  (SELECT count(*) FROM (SELECT 1 FROM gold GROUP BY year, month, Country_num, Control_code HAVING count(*) > 1));
+----
+0	0	0
+
+# The continents of sa_country add up to the total row of sa_cpa.
+query I
+SELECT max(abs(c.total / p.total - 1)) < 0.005
+FROM (
+  SELECT Traffic_direction, year, sum(Nominal_Value) AS total FROM country
+  WHERE period <= 12 AND country IN (100800, 100810, 100820, 100844, 100857, 100870) GROUP BY ALL
+) AS c
+JOIN (
+  SELECT Traffic_direction, year, sum(Nominal_Value) AS total FROM cpa
+  WHERE period <= 12 AND Commodity_Group_CPA = '0' GROUP BY ALL
+) AS p USING (Traffic_direction, year);
+----
+true
+
+# The documented filter gives one row per country and translates every partner.
+query II
+WITH current_codes AS (
+  SELECT countrynumber FROM codes
+  WHERE countrygroup_groupnumber = '200000' AND validto = DATE '2999-12-31'
+)
+SELECT count(*) = count(DISTINCT countrynumber),
+       (SELECT count(*) FROM (SELECT DISTINCT country FROM country WHERE country < 1000)
+        WHERE country NOT IN (SELECT countrynumber FROM current_codes))
+FROM current_codes;
+----
+true	0
