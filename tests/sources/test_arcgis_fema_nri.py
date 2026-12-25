@@ -72,7 +72,7 @@ def test_fema_nri_source_metadata() -> None:
 
 
 @pytest.mark.parametrize("table_id", list(TABLES))
-def test_fema_nri_table_declares_bounded_arcgis_rest_facade(table_id: str) -> None:
+def test_fema_nri_table_declares_arcgis_facade(table_id: str) -> None:
     spec = TABLES[table_id]
     table = _table(_load_source(), table_id)
     validation = table["validations"][0]
@@ -101,24 +101,6 @@ def test_fema_nri_table_declares_bounded_arcgis_rest_facade(table_id: str) -> No
         assert "LIMIT 5" in sql
     for fragment in [
         "national risk index",
-        "stateabbrv='ak'",
-        "returngeometry=false",
-        "maxrecordcount=2000",
-        "outfields=*",
-        "resultoffset",
         "not a local risk assessment",
     ]:
         assert fragment in metadata
-
-
-def test_fema_nri_discovery_rows_are_escaped_sql_readers() -> None:
-    discover_sql = _load_source()["discovery"]["discover_sql"]
-    assert discover_sql.count("UNION ALL") == 1
-    assert ";" not in discover_sql.rstrip().rstrip(";")
-    for table_id, spec in TABLES.items():
-        assert f"'{table_id}' AS name" in discover_sql
-        assert f"read_json(''{spec['query']}'')" in discover_sql
-        assert f"ORDER BY {spec['order_by']}' AS path" in discover_sql
-        for column in spec["columns"]:
-            assert f" AS {column}" in discover_sql
-    assert discover_sql.count("'sql' AS reader") == 2

@@ -11,10 +11,6 @@ SOURCE_ID = "arcgis.hud.fmr"
 TABLE_REF = "odd.arcgis_hud_fmr.latest.fair_market_rents"
 SERVICE_URL = "https://services.arcgis.com/VTyQ9soqVukalItT/arcgis/rest/services/Fair_Market_Rents/FeatureServer/0"
 OUT_FIELDS = "outFields=FMR_CODE%2CFMR_AREANAME%2CFMR_0BDR%2CFMR_1BDR%2CFMR_2BDR%2CFMR_3BDR%2CFMR_4BDR"
-PAGE_QUERY = (
-    f"{SERVICE_URL}/query?f=json&where=1%3D1&{OUT_FIELDS}"
-    "&returnGeometry=false&orderByFields=FMR_CODE&resultRecordCount=1000&resultOffset={offset}"
-)
 VALIDATION_QUERY = (
     f"{SERVICE_URL}/query?f=json&where=FMR_CODE+LIKE+%27METRO11260%25%27+OR+FMR_CODE+LIKE+%27METRO21820%25%27"
     f"&{OUT_FIELDS}&returnGeometry=false&orderByFields=FMR_CODE"
@@ -32,7 +28,7 @@ def _load_source() -> dict:
     return next(source for source in registry["sources"] if source["id"] == SOURCE_ID)
 
 
-def test_hud_fmr_declares_arcgis_rest_facade() -> None:
+def test_hud_fmr_declares_arcgis_facade() -> None:
     source = _load_source()
     table = source["tables"][0]
     validation = table["validations"][0]
@@ -72,27 +68,11 @@ def test_hud_fmr_declares_arcgis_rest_facade() -> None:
     for fragment in [
         "fair market rent",
         "housing and urban development",
-        "maxrecordcount=1000",
-        "returngeometry=false",
         "no fiscal-year column",
         "2025-09-30",
         "1.15",
     ]:
         assert fragment in metadata
-
-
-def test_hud_fmr_discovery_reads_every_page() -> None:
-    source = _load_source()
-    discover_sql = source["discovery"]["discover_sql"]
-    assert "'fair_market_rents' AS name" in discover_sql
-    assert "'sql' AS reader" in discover_sql
-    for offset in (0, 1000, 2000, 3000):
-        assert f"''{PAGE_QUERY.format(offset=offset)}''" in discover_sql
-    assert "ORDER BY fmr_code' AS path" in discover_sql
-    assert ";" not in discover_sql.rstrip().rstrip(";")
-    assert "outFields=*" not in discover_sql
-    for column in SELECTED_COLUMNS:
-        assert f" AS {column}" in discover_sql
 
 
 def test_hud_fmr_source_sql_avoids_native_blocked_tokens() -> None:

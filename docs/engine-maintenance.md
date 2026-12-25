@@ -37,7 +37,7 @@ A CKAN/DCAT registry entry can move to `verified` only after the direct resource
 ArcGIS FeatureServer and MapServer layers remain the first engine-maintenance target. The current path is:
 
 1. Keep ArcGIS registry entries `connector-blocked` while `duckdb-arcgis` is unsigned, version-pinned, and unavailable from DuckDB community extensions.
-2. Build the wrapper/macro/REST pagination path first, so Open Data Duck can count records and page with `resultOffset` / `resultRecordCount` instead of treating truncated responses as complete.
+2. Read layers through the internal `open_data_arcgis_layer(layer_url)` reader, attributes only. It pages with `resultOffset` / `resultRecordCount` in object-id order, checks the total against `returnCountOnly`, and raises an error instead of returning part of a layer. Put it in the source's `discover_sql` without `ORDER BY` or `LIMIT`, so a user's `LIMIT` can stop the read early.
 3. Add public-source smoke coverage for paginated layers.
 4. Pursue upstream or community-extension packaging after the REST path is proven.
 5. Fork native extension work only if the upstream/community path stalls.

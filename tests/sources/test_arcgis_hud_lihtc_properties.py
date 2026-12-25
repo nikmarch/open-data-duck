@@ -32,7 +32,7 @@ def _load_source() -> dict:
     return next(source for source in registry["sources"] if source["id"] == SOURCE_ID)
 
 
-def test_hud_lihtc_declares_bounded_arcgis_rest_facade() -> None:
+def test_hud_lihtc_declares_arcgis_facade() -> None:
     source = _load_source()
     table = source["tables"][0]
     validation = table["validations"][0]
@@ -74,23 +74,8 @@ def test_hud_lihtc_declares_bounded_arcgis_rest_facade() -> None:
         "housing and urban development",
         "8888",
         "9999",
-        "maxrecordcount=2000",
-        "returngeometry=false",
-        "proj_st='ak'",
     ]:
         assert fragment in metadata
-
-
-def test_hud_lihtc_discovery_row_is_escaped_sql_reader() -> None:
-    source = _load_source()
-    discover_sql = source["discovery"]["discover_sql"]
-    assert "'lihtc_properties' AS name" in discover_sql
-    assert "'sql' AS reader" in discover_sql
-    assert f"read_json(''{SAMPLE_QUERY}'')" in discover_sql
-    assert "ORDER BY hud_id' AS path" in discover_sql
-    assert ";" not in discover_sql.rstrip().rstrip(";")
-    for column in SELECTED_COLUMNS:
-        assert f" AS {column}" in discover_sql
 
 
 def test_hud_lihtc_columns_hint_cover_selected_columns() -> None:

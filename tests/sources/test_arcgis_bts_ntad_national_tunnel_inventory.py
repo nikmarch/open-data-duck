@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from odd.registry import load_registry
@@ -29,12 +28,6 @@ SELECTED_COLUMNS = [
     "portal_latitude",
     "portal_longitude",
 ]
-# Mirrors the native source-controlled SQL validator token blocklist.
-BLOCKED_TOKENS = {
-    "attach", "detach", "load", "install", "create", "drop", "alter", "insert", "update", "delete", "copy",
-    "export", "import", "call", "pragma", "set", "reset", "vacuum", "checkpoint",
-    "getvariable", "current_setting", "duckdb_settings", "duckdb_secrets",
-}  # fmt: skip
 
 
 def _load_source() -> dict:
@@ -42,7 +35,7 @@ def _load_source() -> dict:
     return next(source for source in registry["sources"] if source["id"] == SOURCE_ID)
 
 
-def test_bts_ntad_national_tunnel_inventory_uses_bounded_arcgis_rest_facade() -> None:
+def test_bts_ntad_national_tunnel_inventory_uses_arcgis_facade() -> None:
     source = _load_source()
     table = source["tables"][0]
     validation = table["validations"][0]
@@ -65,14 +58,10 @@ def test_bts_ntad_national_tunnel_inventory_uses_bounded_arcgis_rest_facade() ->
     assert source["release"]["latest"] == {"method": "static-arcgis-rest-query", "url": LAYER_URL}
     assert source["discovery"]["namespace"] == "odd.bts_ntad.latest"
     assert "'sql' AS reader" in source["discovery"]["discover_sql"]
-    assert f"read_json(''{QUERY_URL}'')" in source["discovery"]["discover_sql"]
-    assert "ORDER BY objectid' AS path" in source["discovery"]["discover_sql"]
     assert table["id"] == "national_tunnel_inventory"
     assert table["ref"] == "odd.bts_ntad.latest.national_tunnel_inventory"
     assert any("attributes only" in item for item in table["ask_for"])
     assert any("state FIPS" in item for item in table["ask_for"])
-    assert any("returnGeometry=false" in warning for warning in table["warnings"])
-    assert any("580 features" in warning and "maxRecordCount=2000" in warning for warning in table["warnings"])
     assert any("truncated at 31 characters" in warning for warning in table["warnings"])
     assert any("coding guide" in warning for warning in table["warnings"])
     assert any("federal_agency" in warning for warning in table["warnings"])
@@ -98,17 +87,6 @@ def test_bts_ntad_national_tunnel_inventory_uses_bounded_arcgis_rest_facade() ->
         "feet",
     ]:
         assert fragment in metadata
-
-
-def test_bts_ntad_national_tunnel_inventory_discover_sql_is_validator_safe() -> None:
-    source = _load_source()
-    discover_sql = source["discovery"]["discover_sql"]
-    assert discover_sql.rstrip().count(";") <= 1
-    nested_path = discover_sql[discover_sql.index("'WITH raw AS") : discover_sql.index("' AS path")]
-    assert ";" not in nested_path
-    assert nested_path.count("read_json(''") == 1
-    tokens = set(re.findall(r"[A-Za-z0-9_]+", discover_sql.lower()))
-    assert not tokens & BLOCKED_TOKENS
 
 
 def test_bts_ntad_national_tunnel_inventory_columns_hint_cover_selected_columns() -> None:

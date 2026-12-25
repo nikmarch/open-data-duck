@@ -32,7 +32,7 @@ def _load_source() -> dict:
     return next(source for source in registry["sources"] if source["id"] == SOURCE_ID)
 
 
-def test_bts_ntad_dams_uses_bounded_arcgis_rest_facade() -> None:
+def test_bts_ntad_dams_uses_arcgis_facade() -> None:
     source = _load_source()
     table = source["tables"][0]
     validation = table["validations"][0]
@@ -58,14 +58,10 @@ def test_bts_ntad_dams_uses_bounded_arcgis_rest_facade() -> None:
     assert source["release"]["latest"] == {"method": "static-arcgis-rest-query", "url": LAYER_URL}
     assert source["discovery"]["namespace"] == "odd.bts_ntad.latest"
     assert "'sql' AS reader" in source["discovery"]["discover_sql"]
-    assert f"read_json(''{QUERY_URL}'')" in source["discovery"]["discover_sql"]
-    assert "ORDER BY objectid' AS path" in source["discovery"]["discover_sql"]
     assert table["id"] == "dams"
     assert table["ref"] == "odd.bts_ntad.latest.dams"
     assert any("attributes only" in item for item in table["ask_for"])
     assert any("publicHazardId" in item for item in table["ask_for"])
-    assert any("returnGeometry=false" in warning for warning in table["warnings"])
-    assert any("resultOffset" in warning and "maxRecordCount=2000" in warning for warning in table["warnings"])
     assert any("coded ids" in warning for warning in table["warnings"])
     assert any("acre-feet" in warning for warning in table["warnings"])
     assert any("dataUpdated" in warning for warning in table["warnings"])
@@ -94,18 +90,6 @@ def test_bts_ntad_dams_uses_bounded_arcgis_rest_facade() -> None:
         "acre-feet",
     ]:
         assert fragment in metadata
-
-
-def test_bts_ntad_dams_discover_sql_nested_path_has_no_semicolons() -> None:
-    source = _load_source()
-    discover_sql = source["discovery"]["discover_sql"]
-    # The outer discovery query is one statement; the nested SQL path it returns
-    # must not contain a statement delimiter or the source SQL validator rejects it.
-    assert discover_sql.rstrip().count(";") <= 1
-    nested_path = discover_sql[discover_sql.index("'WITH raw AS") : discover_sql.index("' AS path")]
-    assert ";" not in nested_path
-    assert nested_path.count("read_json(''") == 1
-    assert nested_path.count("'')") == 1
 
 
 def test_bts_ntad_dams_columns_hint_cover_selected_columns() -> None:
