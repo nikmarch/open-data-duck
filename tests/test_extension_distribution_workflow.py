@@ -1,7 +1,10 @@
 from pathlib import Path
 
+import yaml
+
 
 WORKFLOW = Path(".github/workflows/MainDistributionPipeline.yml")
+WINDOWS_WORKFLOW = Path(".github/workflows/windows-distribution.yml")
 PAGES_WORKFLOW = Path(".github/workflows/pages.yml")
 README = Path("README.md")
 
@@ -83,6 +86,29 @@ def test_sqllogictest_skips_source_only_pull_requests() -> None:
     assert '"!registry/sources/**"' in pull_request
     assert '"!test/sql/sources/**"' in pull_request
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in workflow
+
+
+def test_windows_workflow_builds_and_smokes_only_windows_x64() -> None:
+    workflow = yaml.safe_load(WINDOWS_WORKFLOW.read_text(encoding="utf-8"))
+    excluded = workflow["jobs"]["windows-build"]["with"]["exclude_archs"].split(";")
+    smoke = "\n".join(step.get("run", "") for step in workflow["jobs"]["windows-smoke"]["steps"])
+
+    assert "windows_amd64" not in excluded
+    assert {"linux_amd64", "osx_arm64", "windows_arm64", "windows_amd64_mingw"} <= set(excluded)
+    assert "SELECT open_data_duck_ping();" in smoke
+    assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in smoke
+    assert "FROM odd.index;" in smoke
+    assert "FROM odd.ourairports.latest.airports;" in smoke
+
+
+def test_windows_workflow_runs_on_main_and_skips_source_only_pull_requests() -> None:
+    # PyYAML reads the bare `on` key as the boolean True.
+    triggers = yaml.safe_load(WINDOWS_WORKFLOW.read_text(encoding="utf-8"))[True]
+    paths = triggers["pull_request"]["paths"]
+
+    assert triggers["push"] == {"branches": ["main"]}
+    assert {"src/**", "CMakeLists.txt", "Makefile", "extension_config.cmake"} <= set(paths)
+    assert not [path for path in paths if path.startswith(("registry", "test"))]
 
 
 def test_distribution_build_skips_disk_cleanup() -> None:
