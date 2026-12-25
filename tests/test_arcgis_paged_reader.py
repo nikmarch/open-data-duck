@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,7 +37,9 @@ class FakeLayer:
         self.object_id_field: str | None = "OBJECTID"
         # (offset, attempt) -> reply that replaces the normal page
         self.page_hook: Callable[[int, int], Reply | None] = lambda offset, attempt: None
+        self.standard_sql = True
         self.page_requests: list[dict[str, str]] = []
+        self.count_filters: list[str] = []
         self.count_requests = 0
         self.url = ""
         self._lock = threading.Lock()
@@ -51,7 +54,10 @@ class FakeLayer:
         if query.get("returnCountOnly") == "true":
             with self._lock:
                 self.count_requests += 1
-            return 200, {"count": self.reported_count}
+                self.count_filters.append(query["where"])
+            if query["where"] == "1=1":
+                return 200, {"count": self.reported_count}
+            return 200, {"count": len(self.matching(query["where"]))}
         offset = int(query["resultOffset"])
         with self._lock:
             self.page_requests.append(query)
@@ -61,6 +67,7 @@ class FakeLayer:
     def metadata(self) -> dict:
         metadata = {
             "maxRecordCount": self.declared_page_cap,
+            "useStandardizedQueries": self.standard_sql,
             "advancedQueryCapabilities": {"supportsPagination": True, "supportsOrderBy": True},
             "fields": [
                 {"name": "OBJECTID", "type": "esriFieldTypeOID"},
@@ -74,20 +81,34 @@ class FakeLayer:
             metadata["objectIdField"] = self.object_id_field
         return metadata
 
+    def row(self, index: int) -> dict:
+        return {
+            "OBJECTID": self.object_id(index),
+            "NAME": None if index == 1 else f"feature {index}",
+            "HEIGHT": index if index % 2 else index + 0.5,
+            "BUILT": 86_400_000 * index,
+        }
+
+    def matching(self, where: str) -> list[dict]:
+        """Rows that pass ``where``, ignoring letter case in text like hosted ArcGIS layers do."""
+        rows = [self.row(index) for index in range(self.total)]
+        if where == "1=1":
+            return rows
+        with sqlite3.connect(":memory:") as database:
+            database.execute("CREATE TABLE layer (OBJECTID INTEGER, NAME TEXT COLLATE NOCASE, position INTEGER)")
+            values = [(row["OBJECTID"], row["NAME"], position) for position, row in enumerate(rows)]
+            database.executemany("INSERT INTO layer VALUES (?, ?, ?)", values)
+            found = database.execute(f"SELECT position FROM layer WHERE {where} ORDER BY OBJECTID").fetchall()
+        return [rows[position] for (position,) in found]
+
     def page(self, offset: int, limit: int, query: dict[str, str]) -> dict:
-        end = min(offset + min(limit, self.page_cap), self.total)
-        wanted = query["outFields"].split(",")
-        features = []
-        for index in range(offset, end):
-            row = {
-                "OBJECTID": self.object_id(index),
-                "NAME": None if index == 1 else f"feature {index}",
-                "HEIGHT": index if index % 2 else index + 0.5,
-                "BUILT": 86_400_000 * index,
-            }
-            features.append({"attributes": {name: row[name] for name in wanted}})
-        payload: dict = {"features": features}
-        if end < self.total:
+        rows = self.matching(query["where"])
+        end = min(offset + min(limit, self.page_cap), len(rows))
+        wanted = list(rows[0]) if rows and query["outFields"] == "*" else query["outFields"].split(",")
+        payload: dict = {
+            "features": [{"attributes": {name: row[name] for name in wanted}} for row in rows[offset:end]]
+        }
+        if end < len(rows):
             payload["exceededTransferLimit"] = True
         return payload
 
@@ -238,6 +259,110 @@ def test_repeated_page_raises(connection, serve) -> None:
 
     with pytest.raises(duckdb.IOException, match="pages overlap"):
         scan(connection, serve(layer), "SELECT count(*) FROM {layer}")
+
+
+@pytest.mark.parametrize(
+    ("condition", "sent", "rows"),
+    [
+        ("NAME = 'feature 7'", "NAME = 'feature 7'", 1),
+        ("'feature 7' = NAME", "NAME = 'feature 7'", 1),
+        ("NAME IN ('feature 7', 'feature 9')", "NAME IN ('feature 7', 'feature 9')", 2),
+        ("NAME IS NULL", "NAME IS NULL", 1),
+        ("NAME IS NOT NULL", "NAME IS NOT NULL", 499),
+        ("OBJECTID = 15", "OBJECTID = 15", 1),
+        ("OBJECTID < 401", "OBJECTID < 401", 200),
+        ("401 > OBJECTID", "OBJECTID < 401", 200),
+        ("OBJECTID >= 401", "OBJECTID >= 401", 300),
+    ],
+)
+def test_filter_is_sent_with_pages_and_count(connection, serve, condition: str, sent: str, rows: int) -> None:
+    layer = serve(FakeLayer(500))
+
+    assert scan(connection, layer, f"SELECT count(*) FROM {{layer}} WHERE {condition}") == [(rows,)]
+    assert {request["where"] for request in layer.page_requests} == {sent}
+    assert layer.count_filters == [sent]
+    assert len(layer.page_requests) == max(1, -(-rows // 100))
+
+
+def test_filters_joined_with_and(connection, serve) -> None:
+    layer = serve(FakeLayer(500))
+    sql = "SELECT OBJECTID FROM {layer} WHERE OBJECTID BETWEEN 11 AND 15 AND NAME = 'feature 6' AND HEIGHT > 1"
+
+    assert scan(connection, layer, sql) == [(13,)]
+    sent = set(layer.page_requests[0]["where"].split(" AND "))
+    assert sent == {"OBJECTID >= 11", "OBJECTID <= 15", "NAME = 'feature 6'"}
+
+
+def test_letter_case_is_still_checked_by_duckdb(connection, serve) -> None:
+    layer = serve(FakeLayer(500))
+
+    assert scan(connection, layer, "SELECT count(*) FROM {layer} WHERE NAME = 'FEATURE 7'") == [(0,)]
+    assert layer.page_requests[0]["where"] == "NAME = 'FEATURE 7'"
+    assert len(layer.matching("NAME = 'FEATURE 7'")) == 1
+
+
+def test_quotes_in_values_stay_inside_the_literal(connection, serve) -> None:
+    layer = serve(FakeLayer(500))
+
+    assert scan(connection, layer, "SELECT count(*) FROM {layer} WHERE NAME = 'x'' OR 1=1 --'") == [(0,)]
+    assert layer.page_requests[0]["where"] == "NAME = 'x'' OR 1=1 --'"
+    assert layer.offsets() == [0]
+
+
+@pytest.mark.parametrize(
+    ("condition", "rows"),
+    [
+        ("NAME <> 'FEATURE 7'", 499),
+        ("NAME LIKE 'feature 7%'", 11),
+        ("NAME > 'feature 98'", 1),
+        ("lower(NAME) = 'feature 7'", 1),
+        ("NAME = 'feature 7' OR HEIGHT = 9", 2),
+        ("NAME = 'żółw'", 0),
+        ("NAME = ''", 0),
+        ("HEIGHT = 9", 1),
+        ("HEIGHT IS NULL", 0),
+        ("BUILT = TIMESTAMP '1970-01-08'", 1),
+        ("OBJECTID < 3000000000", 500),
+    ],
+)
+def test_unsafe_filters_stay_in_duckdb(connection, serve, condition: str, rows: int) -> None:
+    layer = serve(FakeLayer(500))
+
+    assert scan(connection, layer, f"SELECT count(*) FROM {{layer}} WHERE {condition}") == [(rows,)]
+    for request in layer.page_requests:
+        assert request["where"] in {"1=1", "NAME IS NOT NULL"}
+
+
+def test_long_in_list_stays_in_duckdb(connection, serve) -> None:
+    layer = serve(FakeLayer(500))
+    ids = ", ".join(str(index * 2 + 1) for index in range(400))
+
+    assert scan(connection, layer, f"SELECT count(*) FROM {{layer}} WHERE OBJECTID IN ({ids})") == [(400,)]
+    assert {request["where"] for request in layer.page_requests} == {"1=1"}
+
+
+def test_filters_need_standardized_queries(connection, serve) -> None:
+    layer = FakeLayer(500)
+    layer.standard_sql = False
+
+    assert scan(connection, serve(layer), "SELECT count(*) FROM {layer} WHERE NAME = 'feature 7'") == [(1,)]
+    assert {request["where"] for request in layer.page_requests} == {"1=1"}
+
+
+def test_each_scan_keeps_its_own_filter(connection, serve) -> None:
+    layer = serve(FakeLayer(500))
+    sql = "SELECT count(*) FROM {layer} a, {layer} b WHERE a.NAME = 'feature 7' AND b.OBJECTID < 21"
+
+    assert scan(connection, layer, sql) == [(10,)]
+    assert {request["where"] for request in layer.page_requests} == {"NAME = 'feature 7'", "OBJECTID < 21"}
+
+
+def test_prepared_statement_can_change_its_value(connection, serve) -> None:
+    layer = serve(FakeLayer(500))
+    sql = f"SELECT OBJECTID FROM open_data_arcgis_layer('{layer.url}') WHERE NAME = ?"
+
+    assert connection.execute(sql, ["feature 7"]).fetchall() == [(15,)]
+    assert connection.execute(sql, ["feature 8"]).fetchall() == [(17,)]
 
 
 @pytest.mark.parametrize(
