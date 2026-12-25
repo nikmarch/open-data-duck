@@ -83,19 +83,18 @@ def ring_path(ring: list[Point]) -> str:
 
 def build(geojson: dict) -> dict:
     rings: dict[str, list[list[Point]]] = {}
-    names: dict[str, str] = {}
+    names: dict[str, tuple[float, str]] = {}
     for feature in geojson["features"]:
         properties = feature["properties"]
         code = properties.get("ISO_A2_EH")
         if not code or code in ("-99", "AQ"):
             continue
-        # Several features can share a code (Australia and its reefs); the country itself wins the name.
-        if code not in names or properties["ADM0_A3"] == properties["SOV_A3"]:
-            names[code] = properties["NAME_EN"]
         geometry = feature["geometry"]
         polygons = geometry["coordinates"] if geometry["type"] == "MultiPolygon" else [geometry["coordinates"]]
-        for polygon in polygons:
-            rings.setdefault(code, []).extend([project(p[0], p[1]) for p in ring] for ring in polygon)
+        projected = [[project(p[0], p[1]) for p in ring] for polygon in polygons for ring in polygon]
+        rings.setdefault(code, []).extend(projected)
+        # Several features can share a code (Brazil and a disputed islet); the largest one names it.
+        names[code] = max(names.get(code, (0.0, "")), (max(map(ring_area, projected)), properties["NAME_EN"]))
 
     countries = {}
     for code in sorted(rings):
@@ -104,7 +103,7 @@ def build(geojson: dict) -> dict:
         xs, ys = [p[0] for p in largest], [p[1] for p in largest]
         kept = [ring for ring in ordered if ring is largest or ring_area(ring) >= MIN_AREA]
         countries[code] = {
-            "name": names[code],
+            "name": names[code][1],
             "path": "".join(ring_path(ring) for ring in kept),
             "center": [round((min(xs) + max(xs)) / 2, 1), round((min(ys) + max(ys)) / 2, 1)],
             "area": round(sum(ring_area(ring) for ring in kept), 1),

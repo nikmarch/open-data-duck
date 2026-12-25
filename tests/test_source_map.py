@@ -25,6 +25,7 @@ def test_geography_labels_are_readable() -> None:
     assert geography_label(SOURCES["socrata.chicago.crimes"]) == "Chicago (US-IL)"
     assert geography_label(SOURCES["ca_doj.openjustice"]) == "United States of America (US-CA)"
     assert geography_label(SOURCES["ssb.statbank.trade"]) == "Norway"
+    assert geography_label(SOURCES["ibge.sidra"]) == "Brazil"  # not the disputed islet that shares its code
     assert geography_label(SOURCES["worldbank.wdi.indicators"]) == "Global"
 
 
