@@ -1,0 +1,91 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ons_br.reservoirs
+name: "ONS Brazil stored hydro energy (EAR): daily reservoir energy, capacity and percent full for the four grid subsystems, 2000 to present"
+status: candidate
+source_type: parquet
+categories:
+- energy
+geography:
+- level: country
+  code: BR
+authority: "Operador Nacional do Sistema Elétrico (ONS), Brazil's national electricity grid operator, open data portal dados.ons.org.br"
+license_url: https://opendefinition.org/licenses/cc-by/
+attribution: "Operador Nacional do Sistema Elétrico (ONS), EAR Diário por Subsistema (https://dados.ons.org.br/dataset/ear-diario-por-subsistema), CC BY."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: stored_energy_by_subsystem
+  ref: odd.ons_br.latest.stored_energy_by_subsystem
+  rows_estimate: 39416
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  description: "Energy stored in Brazil's hydropower reservoirs (EAR, energia armazenada). One row is one grid subsystem on one day, from 2000-01-01, with the stored energy, the maximum the reservoirs can store and the percent full."
+  columns_hint:
+    id_subsistema: "Subsystem code as text, padded to two characters: 'N ' North, 'NE' Northeast, 'S ' South, 'SE' Southeast/Central-West. Compare trim(id_subsistema)."
+    nom_subsistema: "Subsystem name in Portuguese: NORTE, NORDESTE, SUL, SUDESTE."
+    ear_data: "Day of the measurement as text, YYYY-MM-DD. Text order is date order; for date functions use ear_data::DATE."
+    ear_max_subsistema: "Maximum storable energy of the subsystem in MWmonth (MWmês) as DOUBLE, the value if all reservoirs were full. It changes over the years."
+    ear_verif_subsistema_mwmes: "Stored energy on that day in MWmonth (MWmês) as DOUBLE."
+    ear_verif_subsistema_percentual: "Stored energy as a percent of ear_max_subsistema on the same row, as DOUBLE; 45.4 means 45.4%. It can be above 100."
+  key_columns:
+  - id_subsistema
+  - ear_data
+  - ear_max_subsistema
+  - ear_verif_subsistema_mwmes
+  - ear_verif_subsistema_percentual
+  ask_for:
+  - subsystem (N, NE, S, SE) or all of Brazil
+  - date range
+  - stored energy in MWmonth or percent full
+  warnings:
+  - "License: CC BY, as stated on the ONS dataset page, which gives no version number. Credit Operador Nacional do Sistema Elétrico (ONS) and say if you changed the data."
+  - "id_subsistema is padded with a space: id_subsistema = 'N' and id_subsistema = 'S' return no rows. Use trim(id_subsistema) = 'S'."
+  - "ear_data is text, not a DATE. Cast it before date arithmetic: ear_data::DATE."
+  - "For all of Brazil do not average the four percentages. Use 100 * sum(ear_verif_subsistema_mwmes) / sum(ear_max_subsistema) for each day; the Southeast holds about 70% of the capacity."
+  - "MWmonth (MWmês) is energy: one average megawatt for one month, about 730 MWh. It is a stock on that day, so do not sum it over days."
+  - "ONS checks the data again after publication, so values can be revised, mostly recent ones. Save a copy if you need to reproduce a result."
+  - "This is energy, not water volume, and not electricity generated. It counts the water of a reservoir at its own plant and at all plants downstream."
+  - "The subsystems are grid areas, not the official regions of Brazil: SE also covers the Central-West."
+  validations:
+  - id: odd.ons_br.latest.stored_energy_by_subsystem
+    description: Compare stored energy and percent full of the four subsystems on 2024-01-01 through the direct 2024 Parquet file and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - subsystem
+    limit: 4
+    direct_sql: |
+      LOAD httpfs;
+      SELECT trim(id_subsistema) AS subsystem,
+             round(ear_verif_subsistema_mwmes, 1) AS stored_mwmonth,
+             round(ear_verif_subsistema_percentual, 2) AS pct
+      FROM read_parquet('https://ons-aws-prod-opendata.s3.amazonaws.com/dataset/ear_subsistema_di/EAR_DIARIO_SUBSISTEMA_2024.parquet')
+      WHERE ear_data = '2024-01-01'
+      ORDER BY subsystem
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT trim(id_subsistema) AS subsystem,
+             round(ear_verif_subsistema_mwmes, 1) AS stored_mwmonth,
+             round(ear_verif_subsistema_percentual, 2) AS pct
+      FROM odd.ons_br.latest.stored_energy_by_subsystem
+      WHERE ear_data = '2024-01-01'
+      ORDER BY subsystem
+      LIMIT 4;
+release:
+  latest:
+    method: yearly-parquet-files
+    url: https://dados.ons.org.br/dataset/ear-diario-por-subsistema
+discovery:
+  namespace: odd.ons_br.latest
+  # One file per year. The glob picks up a new year without a registry change.
+  discover_sql: |
+    SELECT 'stored_energy_by_subsystem' AS name,
+           'read_parquet' AS reader,
+           's3://ons-aws-prod-opendata/dataset/ear_subsistema_di/EAR_DIARIO_SUBSISTEMA_*.parquet' AS path,
+           NULL AS layer,
+           NULL AS reader_options,
+           '{"s3_region":"us-west-2"}' AS table_options;
