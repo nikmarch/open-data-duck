@@ -31,12 +31,12 @@ Skipped by design:
 Breaking results upsert issues titled:
 
 ```text
-Source contract broken: <source_id> / <table_id>
+Source contract broken: <source_id>
 ```
 
-The issue body includes:
+There is one issue per source, however many of its tables broke. The issue body includes the source
+id and, for each broken table:
 
-- source id
 - table id
 - table ref
 - validation id
@@ -44,13 +44,18 @@ The issue body includes:
 - observed DuckDB schema when available
 - raw inspection error when schema binding fails
 
-When a source/table becomes green again, the workflow closes the matching open canary issue.
+When every table of the source is green again, the workflow closes the issue.
 
 ## Unreachable upstreams and the proxy fallback
 
 Timeouts, 5xx responses, and HTTP 401/403 refusals are reported as `unreachable`, not `breaking`.
-They open one held `upstream-unreachable` issue per source, listing every affected table, that only escalates to `source-contract-broken`
-after three consecutive failing daily runs.
+They open one held `upstream-unreachable` issue per provider, the second part of
+`odd.<provider>.<release>.<table>`, listing every affected table. For example, an ABS outage is one
+`abs` issue even though ABS has five registry sources. It escalates to `source-contract-broken` after
+three consecutive failing daily runs and closes when every table of the provider answers.
+
+A manual run with a single `source` input leaves an existing provider issue alone when it did not
+check all of that provider's sources. The next full run updates or closes it.
 
 Some upstreams (for example `results.aec.gov.au`) answer HTTP 403 to a subset of GitHub Actions
 runner IP ranges while serving everyone else. For those, the canary has an optional proxy fallback:
