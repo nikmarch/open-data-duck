@@ -59,13 +59,23 @@ Exceptions, listed by source:
 
 A source may only declare these DuckDB extensions: `encodings`, `excel`, `httpfs`, `parquet`, `rdf`, `spatial`, `stac`, `zipfs`.
 
-### Separate connection
+### Isolated instance
 
-Release and discovery SQL runs through a separate DuckDB connection and loads only the source's declared DuckDB extensions into that discovery path.
+Release and discovery SQL runs in its own in-memory DuckDB instance, not on the caller's database. The instance is created on first use, one per caller database, and lives in the caller's object cache so it goes away with the caller. It cannot see the caller's tables, attached databases, variables, secrets or settings, and the caller never sees anything it does.
 
-The only session setting Open Data Duck changes there on a source's behalf is `force_download`, and only when the source declares `discovery.force_download: true` (for GET-only endpoints that answer DuckDB's HTTP `HEAD` probe with an error). The extension runs `SET force_download = true` itself on the separate discovery connection, after the guard has accepted the source SQL; the source SQL still cannot contain `SET`, and the caller's session keeps its own value because `force_download` is session-local.
+Inside that instance:
 
-Together these rules mean source-controlled SQL cannot attach new databases, mutate caller state, load arbitrary extensions, or call the known DuckDB session/secret inspection APIs.
+- The local file system is closed. The only read-only exceptions are the `.duckdb_extension` files `LOAD` reads and the system CA bundles `httpfs` needs for TLS. Every write, directory listing and glob is refused.
+- The configuration is locked (`lock_configuration`). The one setting still admitted is `force_download`, and only Open Data Duck itself sets it, after the guard has accepted the source SQL, for sources that declare `discovery.force_download: true` (GET-only endpoints that answer DuckDB's HTTP `HEAD` probe with an error). The source SQL still cannot contain `SET`.
+- Extensions do not autoload or autoinstall. `INSTALL` for a source's declared extensions runs on the caller's database, which is the one allowed to write the extension directory; only `LOAD` runs in the isolated instance, and only for the allowlisted names above.
+- Persistent secrets are off. The `http.identify` User-Agent secret is created as a temporary secret in the instance, never on the caller.
+- It runs single-threaded and has no temporary directory to spill to.
+
+To reach the same hosts the caller can, the instance starts with a copy of the caller's extension directory, extension-signing settings and HTTP transport settings (`ca_cert_file`, `enable_server_cert_verification`, `http_proxy*`). Nothing about the caller's data is copied.
+
+Table SQL (`reader: sql`) still binds on the caller's connection: it is what the caller's `SELECT` reads, and it is checked by the parsed-tree rules above plus the hostname and reader allowlists.
+
+The isolation is the floor under the statement guard and the parsed-tree check, not a replacement for them. Together these rules mean source-controlled SQL cannot attach new databases, mutate caller state, load arbitrary extensions, or call the known DuckDB session/secret inspection APIs. `test/sql/source_sql_sandbox.test` proves the floor on its own: in a test build (`-DODD_TEST_HOOKS=ON`) the setting `odd_test_skip_sql_policy` turns the guard and tree check off, and injected discovery SQL still cannot read the caller's tables, variables, secrets or settings, or any local file, and leaves the caller's catalog unchanged.
 
 ## The same rules in CI
 
@@ -75,7 +85,6 @@ Together these rules mean source-controlled SQL cannot attach new databases, mut
 
 ## Limitations
 
-- The separate connection still opens the caller's database instance. The parsed-tree check is what stops discovery SQL from naming a user table. Running discovery in its own in-memory instance is the remaining part of issue #1409.
 - The boundary limits what SQL can read. It does not judge whether a remote host is trustworthy; source review does that.
 - A source's API key is sent wherever that source's own URLs point.
 - This is not a complete sandbox for arbitrary plugins. If future sources need more powerful plugin code, they should get a separate reviewed capability model instead of widening these rules.
