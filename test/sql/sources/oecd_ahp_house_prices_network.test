@@ -1,0 +1,72 @@
+# name: test/sql/sources/oecd_ahp_house_prices_network.test
+# description: oecd.ahp.house-prices source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.oecd_ahp.latest.%'
+ORDER BY table_reference;
+----
+odd.oecd_ahp.latest.house_price_indicators_annual	read_csv
+odd.oecd_ahp.latest.house_price_indicators_quarterly	read_csv
+
+# One download per table for all data checks: the OECD API allows about 60 per hour.
+statement ok
+CREATE TEMP TABLE quarterly AS SELECT * FROM odd.oecd_ahp.latest.house_price_indicators_quarterly;
+
+statement ok
+CREATE TEMP TABLE annual AS SELECT * FROM odd.oecd_ahp.latest.house_price_indicators_annual;
+
+# The tables grow at each update, so only lower bounds are stable.
+query TIIIII
+SELECT FREQ, count(*) >= 47000, count(DISTINCT REF_AREA) >= 50, count(DISTINCT MEASURE), min(TIME_PERIOD) = '1956-Q1', count(*) FILTER (WHERE OBS_VALUE IS NULL)
+FROM quarterly
+GROUP BY FREQ;
+----
+Q	true	true	7	true	0
+
+query TIIIII
+SELECT FREQ, count(*) >= 11500, count(DISTINCT REF_AREA) >= 50, count(DISTINCT MEASURE), min(TIME_PERIOD), count(*) FILTER (WHERE OBS_VALUE IS NULL)
+FROM annual
+GROUP BY FREQ;
+----
+A	true	true	7	1956	0
+
+query I
+SELECT count(*)
+FROM (SELECT REF_AREA, MEASURE, TIME_PERIOD FROM quarterly GROUP BY ALL HAVING count(*) > 1);
+----
+0
+
+# MEASURE decides the unit and whether there is a base year.
+query TTI
+SELECT DISTINCT UNIT_MEASURE, BASE_PER, MEASURE LIKE '%_AVG'
+FROM quarterly
+ORDER BY UNIT_MEASURE;
+----
+IX	2015	false
+PT_AVG_L_TERM	NULL	true
+
+# The base year and the annual average hold through revisions.
+query I
+SELECT bool_and(abs(OBS_VALUE - 100) < 0.01)
+FROM annual
+WHERE UNIT_MEASURE = 'IX' AND TIME_PERIOD = 2015;
+----
+true
+
+query I
+SELECT max(abs(q.v - a.OBS_VALUE)) < 0.01
+FROM annual AS a
+JOIN (SELECT MEASURE, left(TIME_PERIOD, 4)::INTEGER AS y, avg(OBS_VALUE) AS v FROM quarterly WHERE REF_AREA = 'USA' GROUP BY ALL) AS q
+  ON q.MEASURE = a.MEASURE AND q.y = a.TIME_PERIOD
+WHERE a.REF_AREA = 'USA';
+----
+true
