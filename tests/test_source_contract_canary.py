@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import dataclasses
 import pytest
 
 from odd.registry_model import Source
@@ -431,7 +432,7 @@ def test_inspect_table_schema_with_timeout_reports_worker_errors() -> None:
         raise AssertionError("expected a RuntimeError from the inspection worker")
 
 
-def test_issue_title_and_body_are_source_table_scoped() -> None:
+def test_issue_title_is_per_source_and_body_lists_tables() -> None:
     result = {
         "source_id": "local.contract",
         "table_id": "rows",
@@ -443,8 +444,8 @@ def test_issue_title_and_body_are_source_table_scoped() -> None:
         "error": "missing_table",
     }
 
-    assert issue_title(result) == "Source contract broken: local.contract / rows"
-    body = issue_body(result, report_generated_at="2026-01-01T00:00:00Z")
+    assert issue_title("local.contract") == "Source contract broken: local.contract"
+    body = issue_body("local.contract", [result], report_generated_at="2026-01-01T00:00:00Z")
     assert "`odd.local.latest.rows`" in body
     assert "missing_table" in body
 
@@ -640,7 +641,7 @@ def test_sync_opens_held_unreachable_issue_instead_of_contract_issue(monkeypatch
 
     actions = canary.sync_github_issues({"generated_at": "2026-12-14T10:17:00Z", "results": [_unreachable_result()]})
 
-    assert actions == ["create unreachable: Source upstream unreachable: local.contract"]
+    assert actions == ["create unreachable: Source upstream unreachable: local"]
     create = next(call for call in calls if call[:2] == ["issue", "create"])
     assert "upstream-unreachable" in create and "blocked" in create
     assert "source-contract-broken" not in create
@@ -654,7 +655,7 @@ def test_sync_reclassifies_existing_contract_issue_for_access_failure(monkeypatc
     actions = canary.sync_github_issues({"generated_at": "2026-12-14T10:17:00Z", "results": [_unreachable_result()]})
 
     assert actions == [
-        "create unreachable: Source upstream unreachable: local.contract",
+        "create unreachable: Source upstream unreachable: local",
         "reclassify #660: Source contract broken: local.contract / rows",
     ]
 
@@ -665,7 +666,7 @@ def test_sync_escalates_after_three_daily_runs(monkeypatch: Any) -> None:
     calls: list[list[str]] = []
     held = {
         "number": 701,
-        "title": "Source upstream unreachable: local.contract",
+        "title": "Source upstream unreachable: local",
         "labels": [{"name": "upstream-unreachable"}, {"name": "blocked"}],
         "createdAt": "2026-12-14T10:40:00Z",
     }
@@ -675,8 +676,8 @@ def test_sync_escalates_after_three_daily_runs(monkeypatch: Any) -> None:
     day2 = canary.sync_github_issues(report, now=datetime(2026, 12, 15, 10, 38, tzinfo=UTC))
     day3 = canary.sync_github_issues(report, now=datetime(2026, 12, 16, 10, 35, tzinfo=UTC))
 
-    assert day2 == ["update unreachable #701: Source upstream unreachable: local.contract"]
-    assert day3 == ["escalate #701: Source upstream unreachable: local.contract"]
+    assert day2 == ["update unreachable #701: Source upstream unreachable: local"]
+    assert day3 == ["escalate #701: Source upstream unreachable: local"]
     edit = next(call for call in calls if call[:2] == ["issue", "edit"] and "--add-label" in call)
     assert edit[edit.index("--add-label") + 1] == "source-contract-broken"
     assert edit[edit.index("--remove-label") + 1] == "blocked"
@@ -684,13 +685,13 @@ def test_sync_escalates_after_three_daily_runs(monkeypatch: Any) -> None:
 
 def test_sync_closes_unreachable_issue_when_upstream_recovers(monkeypatch: Any) -> None:
     calls: list[list[str]] = []
-    held = {"number": 701, "title": "Source upstream unreachable: local.contract", "labels": [], "createdAt": "2026-12-14T10:40:00Z"}
+    held = {"number": 701, "title": "Source upstream unreachable: local", "labels": [], "createdAt": "2026-12-14T10:40:00Z"}
     monkeypatch.setattr(canary, "_gh", _fake_gh({"upstream-unreachable": [held]}, calls))
     ok = {"source_id": "local.contract", "table_id": "rows", "table_ref": "odd.local.latest.rows", "status": "ok", "issues": []}
 
     actions = canary.sync_github_issues({"generated_at": "x", "results": [ok]})
 
-    assert actions == ["close #701: Source upstream unreachable: local.contract"]
+    assert actions == ["close #701: Source upstream unreachable: local"]
 
 
 def _held(number: int, title: str) -> dict[str, Any]:
@@ -704,9 +705,9 @@ def test_sync_opens_one_unreachable_issue_per_source(monkeypatch: Any) -> None:
 
     actions = canary.sync_github_issues({"generated_at": "x", "results": [_unreachable_result(), other]})
 
-    assert actions == ["create unreachable: Source upstream unreachable: local.contract"]
+    assert actions == ["create unreachable: Source upstream unreachable: local"]
     body = canary.unreachable_issue_body(
-        "local.contract", [_unreachable_result(), other], report_generated_at="x", escalation_days=3
+        "local", [_unreachable_result(), other], report_generated_at="x", escalation_days=3
     )
     assert "odd.local.latest.rows" in body and "odd.local.latest.more" in body
 
@@ -715,7 +716,7 @@ def test_sync_folds_per_table_issues_into_the_oldest(monkeypatch: Any) -> None:
     from datetime import UTC, datetime
 
     calls: list[list[str]] = []
-    title = "Source upstream unreachable: local.contract"
+    title = "Source upstream unreachable: local"
     # `local.contract2` shares the prefix but is another source and must stay untouched.
     held = [_held(703, f"{title} / more"), _held(701, f"{title} / rows"), _held(702, f"{title}2 / rows")]
     monkeypatch.setattr(canary, "_gh", _fake_gh({"upstream-unreachable": held}, calls))
@@ -734,7 +735,7 @@ def test_sync_keeps_unreachable_issue_until_every_table_recovers(monkeypatch: An
     from datetime import UTC, datetime
 
     calls: list[list[str]] = []
-    held = _held(701, "Source upstream unreachable: local.contract")
+    held = _held(701, "Source upstream unreachable: local")
     monkeypatch.setattr(canary, "_gh", _fake_gh({"upstream-unreachable": [held]}, calls))
     ok = {**_unreachable_result(), "table_id": "more", "table_ref": "odd.local.latest.more", "status": "ok", "issues": []}
 
@@ -742,7 +743,7 @@ def test_sync_keeps_unreachable_issue_until_every_table_recovers(monkeypatch: An
         {"generated_at": "x", "results": [ok, _unreachable_result()]}, now=datetime(2026, 12, 15, 10, 38, tzinfo=UTC)
     )
 
-    assert actions == ["update unreachable #701: Source upstream unreachable: local.contract"]
+    assert actions == ["update unreachable #701: Source upstream unreachable: local"]
 
 
 def test_build_report_checks_tables_in_parallel_and_keeps_registry_order(tmp_path: Any, monkeypatch: Any) -> None:
@@ -954,3 +955,94 @@ def test_drop_auth_setting_statements_only_drops_that_setting() -> None:
 
     assert canary.drop_auth_setting_statements(statements, "odd_fred_api_key") == ["SET VARIABLE a = 1", "SET odd_bls_api_key = 'k'"]
     assert canary.drop_auth_setting_statements(statements, None) == statements
+
+
+def _result(source_id: str, table: str, status: str, provider: str = "local") -> dict[str, Any]:
+    issues = []
+    if status == "breaking":
+        issues = [{"severity": "breaking", "classification": "schema-changed", "message": f"{table} lost a column"}]
+    ref = f"odd.{provider}.latest.{table}"
+    return {"source_id": source_id, "table_id": table, "table_ref": ref, "status": status, "issues": issues}
+
+
+def test_sync_groups_unreachable_sources_by_provider(monkeypatch: Any) -> None:
+    from datetime import UTC, datetime
+
+    calls: list[list[str]] = []
+    title = "Source upstream unreachable: "
+    held = [_held(12, f"{title}abs.data-api.erp"), _held(11, f"{title}abs.data-api.cpi"), _held(13, f"{title}dst.trade")]
+    monkeypatch.setattr(canary, "_gh", _fake_gh({"upstream-unreachable": held}, calls))
+    results = [
+        _result("abs.data-api.cpi", "cpi", "unreachable", "abs"),
+        _result("abs.data-api.erp", "erp", "unreachable", "abs"),
+    ]
+
+    actions = canary.sync_github_issues(
+        {"generated_at": "x", "results": results}, now=datetime(2026, 12, 15, 10, 38, tzinfo=UTC)
+    )
+
+    assert actions == [f"consolidate #12 into #11: {title}abs.data-api.erp", f"update unreachable #11: {title}abs"]
+    assert [call[2] for call in calls if call[:2] == ["issue", "close"]] == ["12"]
+
+
+def test_partial_run_never_closes_or_rewrites_a_provider_issue(monkeypatch: Any) -> None:
+    calls: list[list[str]] = []
+    held = _held(11, "Source upstream unreachable: abs")
+    monkeypatch.setattr(canary, "_gh", _fake_gh({"upstream-unreachable": [held]}, calls))
+
+    for status in ("ok", "unreachable"):
+        report = {
+            "generated_at": "x",
+            "partial_providers": ["abs"],
+            "results": [_result("abs.data-api.cpi", "cpi", status, "abs")],
+        }
+        assert canary.sync_github_issues(report) == ["keep #11 (partial run): Source upstream unreachable: abs"]
+    assert all(call[:2] == ["issue", "list"] for call in calls)
+
+
+def test_sync_files_one_contract_issue_per_source(monkeypatch: Any) -> None:
+    results = [_result("a.one", "x", "breaking"), _result("a.one", "y", "breaking"), _result("a.one", "z", "ok")]
+    report = {"generated_at": "x", "results": results}
+    title = "Source contract broken: a.one"
+    calls: list[list[str]] = []
+    monkeypatch.setattr(canary, "_gh", _fake_gh({}, calls))
+    assert canary.sync_github_issues(report) == [f"create: {title}"]
+    body = canary.issue_body("a.one", results[:2], report_generated_at="x")
+    assert "x lost a column" in body and "y lost a column" in body
+
+    old = [_held(22, f"{title} / y"), _held(21, f"{title} / x"), _held(23, "Source contract broken: a.one2 / x")]
+    monkeypatch.setattr(canary, "_gh", _fake_gh({"source-contract-broken": old}, calls))
+    assert canary.sync_github_issues(report) == [f"consolidate #22 into #21: {title} / y", f"update #21: {title}"]
+
+
+def test_contract_issue_stays_open_until_every_table_is_fixed(monkeypatch: Any) -> None:
+    title = "Source contract broken: a.one"
+    monkeypatch.setattr(canary, "_gh", _fake_gh({"source-contract-broken": [_held(21, title)]}, []))
+    ok, broken = _result("a.one", "x", "ok"), _result("a.one", "y", "breaking")
+    assert canary.sync_github_issues({"results": [ok, broken]}) == [f"update #21: {title}"]
+    assert canary.sync_github_issues({"results": [ok]}) == [f"close #21: {title}"]
+
+
+def test_build_report_marks_providers_with_unselected_sources(tmp_path: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(
+        canary, "inspect_table_schema_with_timeout", lambda sql, **kwargs: [SchemaColumn("id", "INTEGER", nullable=True)]
+    )
+    refs = {"abs.cpi": "odd.abs.latest.cpi", "abs.erp": "odd.abs.latest.erp", "solo.x": "odd.solo.latest.x"}
+    monkeypatch.setattr(
+        canary,
+        "load_sources",
+        lambda path: [
+            dataclasses.replace(
+                _unreachable_source(),
+                id=source_id,
+                tables=[{**_UNREACHABLE_TABLE, "ref": ref, "validations": [{"id": ref, "odd_sql": f"SELECT 1 FROM {ref};"}]}],
+            )
+            for source_id, ref in refs.items()
+        ],
+    )
+
+    def partial(ids: list[str]) -> list[str]:
+        return canary.build_report(tmp_path, source_ids=ids, install_repository=None)["partial_providers"]
+
+    assert partial([]) == []
+    assert partial(["abs.cpi", "solo.x"]) == ["abs"]

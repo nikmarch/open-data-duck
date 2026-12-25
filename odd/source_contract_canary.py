@@ -149,7 +149,8 @@ def build_report(
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Check every table; `progress` gets one line up front and one per table as it completes."""
-    sources = _selected_sources(load_sources(registry_path), source_ids or [])
+    all_sources = load_sources(registry_path)
+    sources = _selected_sources(all_sources, source_ids or [])
     work = [
         (source, table)
         for source in sources
@@ -191,9 +192,18 @@ def build_report(
     }
     if http_proxy is not None:
         summary["via_proxy"] = sum(1 for result in results if result.via_proxy)
+    selected = {source.id for source in sources}
+    unchecked = {
+        provider_of(str(table["ref"]))
+        for source in all_sources
+        if source.id not in selected and should_check_source(source)
+        for table in source.tables
+        if table.get("ref")
+    }
     return {
         "generated_at": _utc_now(),
         "summary": summary,
+        "partial_providers": sorted(unchecked & {provider_of(str(table["ref"])) for _, table in work}),
         "results": [result.to_dict() for result in results],
     }
 
@@ -563,73 +573,114 @@ def sync_github_issues(
     """Create/update/close canary issues. Escalation actions start with `escalate`."""
     actions: list[str] = []
     now = now or datetime.now(UTC)
+    generated_at = str(report.get("generated_at", ""))
     results = [result for result in report.get("results", []) if isinstance(result, dict) and result.get("table_ref")]
+    by_provider: dict[str, list[dict[str, Any]]] = {}
     by_source: dict[str, list[dict[str, Any]]] = {}
     for result in results:
+        by_provider.setdefault(provider_of(str(result["table_ref"])), []).append(result)
         by_source.setdefault(str(result["source_id"]), []).append(result)
+    partial = set(report.get("partial_providers", []))
     open_unreachable = _list_issues(repo=repo, label=UNREACHABLE_LABEL)
-    for source_id, source_results in by_source.items():
+    for provider, provider_results in by_provider.items():
         actions.extend(
-            _sync_unreachable_source(
-                source_id,
-                [result for result in source_results if result.get("status") == "unreachable"],
+            _sync_unreachable_provider(
+                provider,
+                provider_results,
+                partial=provider in partial,
                 open_issues=open_unreachable,
-                generated_at=str(report.get("generated_at", "")),
+                generated_at=generated_at,
                 repo=repo,
                 dry_run=dry_run,
                 now=now,
                 escalation_days=escalation_days,
             )
         )
-    for result in results:
-        title = issue_title(result)
-        existing = _find_issue(title, repo=repo)
-        if result.get("status") == "unreachable":
-            if existing:
-                # An access failure is not evidence of a schema change. Reclassify it.
-                actions.append(f"reclassify #{existing['number']}: {title}")
-                if not dry_run:
-                    tracking = unreachable_issue_title(str(result["source_id"]))
-                    comment = f"Reclassified as an upstream access failure, not a contract change. Tracking in `{tracking}`."
-                    _gh(["issue", "close", str(existing["number"]), "--comment", comment], repo=repo)
-            continue
-        if _result_breaking(result):
-            body = issue_body(result, report_generated_at=str(report.get("generated_at", "")))
-            if existing:
-                actions.append(f"update #{existing['number']}: {title}")
-                if not dry_run:
-                    _gh(["issue", "edit", str(existing["number"]), "--body-file", "-"], repo=repo, input_text=body)
-                    _gh(["issue", "comment", str(existing["number"]), "--body", "Source contract is still failing; issue body updated with the latest canary output."], repo=repo)
-            else:
-                actions.append(f"create: {title}")
-                if not dry_run:
-                    _gh(
-                        [
-                            "issue",
-                            "create",
-                            "--title",
-                            title,
-                            "--body-file",
-                            "-",
-                            "--label",
-                            CONTRACT_LABEL,
-                            "--label",
-                            _primary_label(result),
-                        ],
-                        repo=repo,
-                        input_text=body,
-                    )
-        elif existing:
-            actions.append(f"close #{existing['number']}: {title}")
-            if not dry_run:
-                _gh(["issue", "close", str(existing["number"]), "--comment", "Source contract canary is green again."], repo=repo)
+    open_broken = _list_issues(repo=repo, label=CONTRACT_LABEL)
+    for source_id, source_results in by_source.items():
+        actions.extend(
+            _sync_broken_source(
+                source_id, source_results, open_issues=open_broken, generated_at=generated_at, repo=repo, dry_run=dry_run
+            )
+        )
     return actions
 
 
-def _sync_unreachable_source(
+def provider_of(table_ref: str) -> str:
+    """`odd.<provider>.<release>.<table>` -> `<provider>`."""
+    parts = table_ref.split(".")
+    return parts[1] if len(parts) > 1 else table_ref
+
+
+def _tracked_issues(open_issues: list[dict[str, Any]], titles: set[str]) -> list[dict[str, Any]]:
+    """Issues with one of `titles`, or the older per-table `<title> / <table>` shape, oldest first."""
+    return sorted(
+        (issue for issue in open_issues if issue["title"].split(" / ")[0] in titles), key=lambda issue: issue["number"]
+    )
+
+
+def _consolidate(
+    issue: dict[str, Any], duplicates: list[dict[str, Any]], *, scope: str, repo: str | None, dry_run: bool
+) -> list[str]:
+    actions: list[str] = []
+    for duplicate in duplicates:
+        actions.append(f"consolidate #{duplicate['number']} into #{issue['number']}: {duplicate['title']}")
+        if not dry_run:
+            comment = f"Tracked once per {scope}. Continuing in #{issue['number']}."
+            _gh(["issue", "close", str(duplicate["number"]), "--comment", comment], repo=repo)
+    return actions
+
+
+def _sync_broken_source(
     source_id: str,
-    unreachable: list[dict[str, Any]],
+    results: list[dict[str, Any]],
     *,
+    open_issues: list[dict[str, Any]],
+    generated_at: str,
+    repo: str | None,
+    dry_run: bool,
+) -> list[str]:
+    """Keep one contract issue per source: its tables share one registry file, so one fix."""
+    title = issue_title(source_id)
+    tracked = _tracked_issues(open_issues, {title})
+    breaking = [result for result in results if result.get("status") != "unreachable" and _result_breaking(result)]
+    if not breaking:
+        # An access failure is not evidence of a schema change. Reclassify it.
+        unreachable = next((result for result in results if result.get("status") == "unreachable"), None)
+        verb, comment = "close", "Source contract canary is green again."
+        if unreachable:
+            tracking = unreachable_issue_title(provider_of(str(unreachable["table_ref"])))
+            verb = "reclassify"
+            comment = f"Reclassified as an upstream access failure, not a contract change. Tracking in `{tracking}`."
+        for issue in tracked:
+            if not dry_run:
+                _gh(["issue", "close", str(issue["number"]), "--comment", comment], repo=repo)
+        return [f"{verb} #{issue['number']}: {issue['title']}" for issue in tracked]
+
+    body = issue_body(source_id, breaking, report_generated_at=generated_at)
+    if not tracked:
+        if not dry_run:
+            create = ["issue", "create", "--title", title, "--body-file", "-", "--label", CONTRACT_LABEL]
+            for label in sorted({_primary_label(result) for result in breaking}):
+                create += ["--label", label]
+            _gh(create, repo=repo, input_text=body)
+        return [f"create: {title}"]
+
+    issue, *duplicates = tracked
+    number = str(issue["number"])
+    actions = _consolidate(issue, duplicates, scope="source", repo=repo, dry_run=dry_run)
+    if not dry_run:
+        _gh(["issue", "edit", number, "--title", title, "--body-file", "-"], repo=repo, input_text=body)
+        comment = "Source contract is still failing; issue body updated with the latest canary output."
+        _gh(["issue", "comment", number, "--body", comment], repo=repo)
+    return [*actions, f"update #{number}: {title}"]
+
+
+def _sync_unreachable_provider(
+    provider: str,
+    results: list[dict[str, Any]],
+    *,
+    partial: bool,
     open_issues: list[dict[str, Any]],
     generated_at: str,
     repo: str | None,
@@ -637,14 +688,16 @@ def _sync_unreachable_source(
     now: datetime,
     escalation_days: int,
 ) -> list[str]:
-    """Keep one unreachable issue per source: an outage takes down the host, not one table."""
+    """Keep one unreachable issue per provider: an outage takes down the host, not one table."""
+    title = unreachable_issue_title(provider)
+    # Older issues were filed per source id; fold those into the provider issue.
+    titles = {title, *(unreachable_issue_title(str(result["source_id"])) for result in results)}
+    tracked = _tracked_issues(open_issues, titles)
+    unreachable = [result for result in results if result.get("status") == "unreachable"]
+    if partial and tracked:
+        # A `--source` run did not see the provider's other sources, so it cannot close or rewrite this.
+        return [f"keep #{issue['number']} (partial run): {issue['title']}" for issue in tracked]
     actions: list[str] = []
-    title = unreachable_issue_title(source_id)
-    # `<title> / <table>` is the older one-issue-per-table shape; fold those into one issue.
-    tracked = sorted(
-        (issue for issue in open_issues if issue["title"] == title or issue["title"].startswith(f"{title} / ")),
-        key=lambda issue: issue["number"],
-    )
     if not unreachable:
         for issue in tracked:
             actions.append(f"close #{issue['number']}: {issue['title']}")
@@ -652,7 +705,7 @@ def _sync_unreachable_source(
                 _gh(["issue", "close", str(issue["number"]), "--comment", "Upstream is reachable again."], repo=repo)
         return actions
 
-    body = unreachable_issue_body(source_id, unreachable, report_generated_at=generated_at, escalation_days=escalation_days)
+    body = unreachable_issue_body(provider, unreachable, report_generated_at=generated_at, escalation_days=escalation_days)
     if not tracked:
         actions.append(f"create unreachable: {title}")
         if not dry_run:
@@ -664,11 +717,7 @@ def _sync_unreachable_source(
     # The oldest issue survives, so its age still drives escalation.
     issue, *duplicates = tracked
     number = str(issue["number"])
-    for duplicate in duplicates:
-        actions.append(f"consolidate #{duplicate['number']} into #{number}: {duplicate['title']}")
-        if not dry_run:
-            comment = f"Unreachable upstreams are tracked once per source. Continuing in #{number}."
-            _gh(["issue", "close", str(duplicate["number"]), "--comment", comment], repo=repo)
+    actions.extend(_consolidate(issue, duplicates, scope="provider", repo=repo, dry_run=dry_run))
     if not dry_run:
         _gh(["issue", "edit", number, "--title", title, "--body-file", "-"], repo=repo, input_text=body)
 
@@ -694,26 +743,26 @@ def _sync_unreachable_source(
     return actions
 
 
-def unreachable_issue_title(source_id: str) -> str:
-    return f"Source upstream unreachable: {source_id}"
+def unreachable_issue_title(provider: str) -> str:
+    return f"Source upstream unreachable: {provider}"
 
 
 def unreachable_issue_body(
-    source_id: str, unreachable: list[dict[str, Any]], *, report_generated_at: str, escalation_days: int
+    provider: str, unreachable: list[dict[str, Any]], *, report_generated_at: str, escalation_days: int
 ) -> str:
     lines = [
-        "Daily source contract canary could not reach this source's upstream.",
+        "Daily source contract canary could not reach this provider's upstream.",
         "",
         "This is not a schema change. The canary keeps checking daily, closes this issue when every table",
         f"answers again, and escalates it to `{CONTRACT_LABEL}` after {escalation_days} consecutive failing days.",
         "",
-        f"- Source: `{source_id}`",
+        f"- Provider: `{provider}`",
         f"- Last checked: `{report_generated_at}`",
         f"- Unreachable tables: {len(unreachable)}",
     ]
     for result in unreachable:
-        lines.extend(["", f"`{result.get('table_ref')}`", "```", str(result.get("error") or "no error text"), "```"])
-    return "\n".join(lines).rstrip() + "\n"
+        lines.extend(["", f"`{result.get('table_ref')}` (source `{result.get('source_id')}`)", "```", str(result.get("error") or "no error text"), "```"])
+    return _fit_issue_body("\n".join(lines))
 
 
 def _issue_age_days(issue: dict[str, Any], now: datetime) -> float | None:
@@ -724,11 +773,34 @@ def _issue_age_days(issue: dict[str, Any], now: datetime) -> float | None:
     return (now - created_at).total_seconds() / 86400
 
 
-def issue_title(result: dict[str, Any]) -> str:
-    return f"Source contract broken: {result['source_id']} / {result['table_id']}"
+def issue_title(source_id: str) -> str:
+    return f"Source contract broken: {source_id}"
 
 
-def issue_body(result: dict[str, Any], *, report_generated_at: str) -> str:
+def issue_body(source_id: str, results: list[dict[str, Any]], *, report_generated_at: str) -> str:
+    lines = [
+        "Daily source contract canary found a breaking source contract.",
+        "",
+        f"- Source: `{source_id}`",
+        f"- Broken tables: {len(results)}",
+        f"- Report generated: `{report_generated_at}`",
+        "",
+        "Next step:",
+        "- If upstream changed intentionally, update the registry columns/schema and facade SQL.",
+        "- If ODD broke, fix the facade/reader plumbing.",
+    ]
+    for result in results:
+        lines.extend(["", *_broken_table_lines(result)])
+    return _fit_issue_body("\n".join(lines))
+
+
+def _fit_issue_body(body: str) -> str:
+    """GitHub rejects issue bodies over 65,536 characters."""
+    body = body.rstrip()
+    return (body if len(body) <= 60_000 else body[:60_000] + "\n\n[truncated, see the canary report]") + "\n"
+
+
+def _broken_table_lines(result: dict[str, Any]) -> list[str]:
     issues = result.get("issues", []) if isinstance(result.get("issues"), list) else []
     issue_lines = [f"- {issue.get('severity', 'unknown')}: {issue.get('message', '')}" for issue in issues if isinstance(issue, dict)]
     expected = result.get("expected_columns", []) if isinstance(result.get("expected_columns"), list) else []
@@ -739,13 +811,10 @@ def issue_body(result: dict[str, Any], *, report_generated_at: str) -> str:
         if isinstance(column, dict)
     ]
     body = [
-        "Daily source contract canary found a breaking source/table contract.",
+        f"## `{result.get('table_ref')}`",
         "",
-        f"- Source: `{result.get('source_id')}`",
         f"- Table: `{result.get('table_id')}`",
-        f"- Ref: `{result.get('table_ref')}`",
         f"- Validation: `{result.get('validation_id', '')}`",
-        f"- Report generated: `{report_generated_at}`",
         "",
         "Issues:",
         *(issue_lines or ["- schema inspection failed without structured issue output"]),
@@ -755,14 +824,10 @@ def issue_body(result: dict[str, Any], *, report_generated_at: str) -> str:
         "",
         "Observed schema:",
         *(current_lines or ["- unavailable"]),
-        "",
-        "Next step:",
-        "- If upstream changed intentionally, update the registry columns/schema and facade SQL.",
-        "- If ODD broke, fix the facade/reader plumbing.",
     ]
     if result.get("error"):
         body.extend(["", "Raw error:", "```", str(result["error"]), "```"])
-    return "\n".join(body).rstrip() + "\n"
+    return body
 
 
 def _selected_sources(sources: list[Source], source_ids: list[str]) -> list[Source]:
@@ -899,10 +964,6 @@ def _list_issues(*, repo: str | None = None, label: str) -> list[dict[str, Any]]
         for issue in json.loads(_gh(args, repo=repo) or "[]")
         if isinstance(issue, dict)
     ]
-
-
-def _find_issue(title: str, *, repo: str | None = None, label: str = CONTRACT_LABEL) -> dict[str, Any] | None:
-    return next((issue for issue in _list_issues(repo=repo, label=label) if issue["title"] == title), None)
 
 
 def _gh(args: list[str], *, repo: str | None = None, input_text: str | None = None) -> str:
