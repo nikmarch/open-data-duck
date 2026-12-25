@@ -211,6 +211,7 @@ If the community build lags behind the repository, GitHub Pages publishes the la
 ```text
 https://nikmarch.github.io/open-data-duck/extensions/v2.0.0/linux_amd64/open_data_duck.duckdb_extension.gz
 https://nikmarch.github.io/open-data-duck/extensions/v2.0.0/osx_arm64/open_data_duck.duckdb_extension.gz
+https://nikmarch.github.io/open-data-duck/extensions/v2.0.0/windows_amd64/open_data_duck.duckdb_extension.gz
 ```
 
 ```sql

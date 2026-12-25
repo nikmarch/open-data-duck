@@ -51,12 +51,12 @@ def test_community_extension_descriptor_documents_current_platform_scope() -> No
 
     assert "linux_amd64" not in excluded
     assert "osx_arm64" not in excluded
+    assert "windows_amd64" not in excluded
     assert {
         "linux_arm64",
         "linux_amd64_musl",
         "linux_arm64_musl",
         "osx_amd64",
-        "windows_amd64",
         "windows_arm64",
         "windows_amd64_mingw",
         "wasm_mvp",

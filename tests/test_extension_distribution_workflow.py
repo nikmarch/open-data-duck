@@ -44,7 +44,10 @@ def test_pages_workflow_publishes_custom_extension_repository() -> None:
     assert "duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera" in workflow
     assert "actions/download-artifact@v4" in workflow
     assert "open_data_duck-v2.0.0-extension-*" in workflow
-    assert "EXTENSION_PLATFORMS: linux_amd64 osx_arm64" in workflow
+    published = yaml.safe_load(workflow)["env"]["EXTENSION_PLATFORMS"].split()
+    excluded = yaml.safe_load(workflow)["jobs"]["duckdb-stable-build"]["with"]["exclude_archs"].split(";")
+    assert published == ["linux_amd64", "osx_arm64", "windows_amd64"]
+    assert not set(published) & set(excluded)
     assert "_site/${CUSTOM_EXTENSION_REPO_PATH}/${DUCKDB_VERSION}/${platform}" in workflow
     assert "${EXTENSION_NAME}.duckdb_extension.gz" in workflow
     assert "extensions enabled before installing from this repository URL" in workflow
@@ -61,6 +64,7 @@ def test_readme_describes_unsigned_extension_artifacts() -> None:
     assert "not signed community" in readme
     assert "https://nikmarch.github.io/open-data-duck/extensions" in readme
     assert "v2.0.0/osx_arm64/open_data_duck.duckdb_extension.gz" in readme
+    assert "v2.0.0/windows_amd64/open_data_duck.duckdb_extension.gz" in readme
     assert "open_data_duck.duckdb_extension.gz" in readme
     assert "FORCE INSTALL open_data_duck FROM 'https://nikmarch.github.io/open-data-duck/extensions';" in readme
     assert "latest repository build instead of the community build" in readme
