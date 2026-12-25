@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -371,6 +372,117 @@ def test_changed_paths_skip_sources_whose_only_change_is_descriptive(monkeypatch
     monkeypatch.setattr(gate, "_git_show", lambda base_ref, path, repo_root: base.get(path))
     monkeypatch.setattr(gate, "_read_head", lambda path, repo_root: head.get(path))
     assert gate.changed_paths_from_git("origin/main") == ["registry/sources/b.yml", "odd/cli.py"]
+
+
+def _api_response(path: Path, rows: list[dict[str, Any]]) -> str:
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    return f"read_json('{path}')"
+
+
+def _run_locally(monkeypatch: pytest.MonkeyPatch, responses: dict[str, str]) -> list[str]:
+    """Run gate SQL in plain DuckDB, reading the fixture response whose key appears in the query."""
+    executed: list[str] = []
+
+    def fake(sql: str, *, install_repository: str | None, timeout_seconds: int) -> list[tuple[Any, ...]]:
+        query = sql.split(";\n")[-1]
+        executed.append(query)
+        response = next(relation for needle, relation in responses.items() if needle in query)
+        return gate.fetch_rows(query.replace("odd.local.latest.rows", response), install_repository=None)
+
+    monkeypatch.setattr(gate, "_rows_with_timeout", fake)
+    return executed
+
+
+def _gate_table(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **table_fields: Any) -> gate.GateReport:
+    source = _source()
+    source.tables[0].update(table_fields, validations=[])
+    monkeypatch.setattr(gate, "load_sources", lambda path: [source])
+    return run_gate(tmp_path / "sources.yml", ["local.gate"], skip_canary=True)
+
+
+def test_gate_fails_on_an_all_null_key_column_and_names_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    rows = [{"id": 1, "name": None}, {"id": None, "name": None}]
+    _run_locally(monkeypatch, {"odd.local": _api_response(tmp_path / "rows.json", rows)})
+    report = _gate_table(monkeypatch, tmp_path, key_columns=["id", "name"])
+    assert not report.passed
+    assert "[breaking] key column is NULL in all 2 sampled rows: name" in format_report(report)
+
+
+def test_gate_passes_when_each_key_column_has_a_value(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    rows = [{"id": 1, "name": None}, {"id": None, "name": "b"}]
+    _run_locally(monkeypatch, {"odd.local": _api_response(tmp_path / "rows.json", rows)})
+    report = _gate_table(monkeypatch, tmp_path, key_columns=["id", "name"])
+    assert [v.status for v in report.validations] == ["ok"]
+    assert report.passed
+
+
+def test_gate_reports_an_empty_table_separately_from_null_columns(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _run_locally(monkeypatch, {"odd.local": "(SELECT 'a' AS name WHERE false)"})
+    report = _gate_table(monkeypatch, tmp_path, key_columns=["name"])
+    assert [(v.status, v.detail) for v in report.validations] == [("empty", "table returned zero rows")]
+    assert not report.passed
+
+
+def test_gate_runs_no_value_checks_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    executed = _run_locally(monkeypatch, {})
+    assert _gate_table(monkeypatch, tmp_path).passed
+    assert executed == []
+
+
+API_ROWS = [{"id": series, "year": year} for series in ("a", "b") for year in (2023, 2024)]
+WIDE = "year BETWEEN 2023 AND 2024"
+NARROW = "id = 'a' AND year = 2024"
+
+
+@pytest.mark.parametrize(
+    ("narrow_response", "status", "detail"),
+    [
+        ([{"id": "a", "year": 2024}], "ok", "API returned narrow=1 rows, wide=4 rows"),
+        (API_ROWS, "breaking", f"API ignored the filter: 3 of 4 returned rows do not match: {NARROW}"),
+        # The API applied `id` but ignored `year`: fewer rows than wide, but not all of them match.
+        (API_ROWS[:2], "breaking", f"API ignored the filter: 1 of 2 returned rows do not match: {NARROW}"),
+        ([{"id": "a", "year": 2024}] * 4, "breaking", "filter did not narrow the API result: narrow=4 rows, wide=4 rows"),
+    ],
+)
+def test_gate_catches_an_api_that_ignores_its_filter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, narrow_response: list[dict[str, Any]], status: str, detail: str
+) -> None:
+    responses = {
+        WIDE: _api_response(tmp_path / "wide.json", API_ROWS),
+        NARROW: _api_response(tmp_path / "narrow.json", narrow_response),
+    }
+    _run_locally(monkeypatch, responses)
+    report = _gate_table(monkeypatch, tmp_path, pushed_filter={"wide": WIDE, "narrow": NARROW})
+    assert [(v.status, v.detail) for v in report.validations] == [(status, detail)]
+    assert report.passed is (status == "ok")
+
+
+def test_gate_reports_an_empty_filtered_api_result_separately(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    empty = "(SELECT 'a' AS id, year::INTEGER AS year FROM range(0) AS t(year))"
+    _run_locally(monkeypatch, {WIDE: _api_response(tmp_path / "wide.json", API_ROWS), NARROW: empty})
+    report = _gate_table(monkeypatch, tmp_path, pushed_filter={"wide": WIDE, "narrow": NARROW})
+    assert [v.status for v in report.validations] == ["empty"]
+    assert not report.passed
+
+
+def test_key_column_check_sends_the_filter_a_parameterized_table_needs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    executed = _run_locally(monkeypatch, {"odd.local": _api_response(tmp_path / "rows.json", API_ROWS)})
+    _gate_table(monkeypatch, tmp_path, key_columns=["id"], pushed_filter={"wide": WIDE, "narrow": NARROW})
+    assert f"WHERE {NARROW} LIMIT" in executed[0]
+
+
+def test_value_checks_keep_validation_setup_but_not_the_placeholder_key() -> None:
+    source = _source(auth={"duckdb_setting": "odd_x_api_key"})
+    table = {"validations": [{"odd_sql": "SET odd_x_api_key = '<your key>'; SET VARIABLE y = 2; SELECT 1 FROM odd.a.latest.b"}]}
+    statements = [s.strip() for s in gate._facade_sql(source, table, "SELECT 2").split(";\n")]
+    assert statements == [*gate.ODD_CATALOG_SETUP, "SET VARIABLE y = 2", "SELECT 2"]
+
+
+def test_bls_and_fred_series_declare_value_checks() -> None:
+    tables = {table.get("ref"): table for source in gate.load_sources(REGISTRY) for table in source.tables}
+    for ref in ("odd.bls.latest.series", "odd.fred.latest.series"):
+        assert "value" in tables[ref]["key_columns"]
+        assert set(tables[ref]["pushed_filter"]) == {"wide", "narrow"}
 
 
 def test_canary_and_gate_pass_keyed_source_secrets_into_their_step_env() -> None:

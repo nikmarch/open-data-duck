@@ -166,6 +166,7 @@ def _validate_tables(source: dict[str, Any], source_path: str) -> list[Validatio
         if not isinstance(description, str) or not description.strip():
             errors.append(ValidationError(f"{table_path}.description", "must be present and non-blank"))
         errors.extend(_validate_row_estimate(table, table_path))
+        errors.extend(_validate_value_checks(table, table_path))
         table_ref = table.get("ref")
         validations = _mapping_list(table.get("validations"))
         if isinstance(table_ref, str) and table_ref.startswith("odd.") and not validations:
@@ -198,6 +199,22 @@ def _validate_row_estimate(table: dict[str, Any], table_path: str) -> list[Valid
     as_of = table.get("rows_as_of")
     if as_of is not None and not isinstance(as_of, str):
         errors.append(ValidationError(f"{table_path}.rows_as_of", "must be a quoted YYYY-MM-DD string, e.g. '2026-12-13'"))
+    return errors
+
+
+def _validate_value_checks(table: dict[str, Any], table_path: str) -> list[ValidationError]:
+    """key_columns and pushed_filter query the facade, so they need a ref and known columns."""
+    errors = [
+        ValidationError(f"{table_path}.{field}", "requires a table ref")
+        for field in ("key_columns", "pushed_filter")
+        if table.get(field) and not table.get("ref")
+    ]
+    key_columns = table.get("key_columns")
+    columns_hint = table.get("columns_hint")
+    known = columns_hint if isinstance(columns_hint, dict) else {}
+    for column in key_columns if isinstance(key_columns, list) else []:
+        if column not in known:
+            errors.append(ValidationError(f"{table_path}.key_columns", f"{column} is not in columns_hint"))
     return errors
 
 
