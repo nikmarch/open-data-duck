@@ -56,6 +56,13 @@ FROM odd.index
 WHERE list_contains(categories, 'property-housing')
    OR name ILIKE '%building%';
 
+-- Sources per country. States and cities roll up: US-CA and US-IL count as US.
+SELECT split_part(place.code, '-', 1) AS country, count(DISTINCT id) AS sources
+FROM (SELECT id, unnest(geography) AS place FROM odd.index)
+WHERE place.level IN ('country', 'state', 'city')
+GROUP BY country
+ORDER BY sources DESC;
+
 -- Whole-word search: 'rent' matches "rents" but not "current"; every term must match.
 SELECT id, name FROM open_data_search('rent france');
 

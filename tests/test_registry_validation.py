@@ -75,6 +75,7 @@ VALID_REGISTRY = {
             "status": "candidate",
             "source_type": "parquet",
             "categories": ["science-culture"],
+            "geography": [{"level": "global"}],
             "authority": "Example Authority",
             "license_url": "https://example.com/license",
             "attribution": "Credit Example Authority.",
@@ -144,6 +145,7 @@ MINIMAL_REGISTRY = {
             "status": "candidate",
             "source_type": "parquet",
             "categories": ["science-culture"],
+            "geography": [{"level": "global"}],
             "authority": "Minimal Authority",
             "license_url": "https://example.com/license",
             "attribution": "Credit Minimal Authority.",
@@ -214,6 +216,7 @@ def test_schema_source_required_fields_are_small_core_without_duckdb() -> None:
         "status",
         "source_type",
         "categories",
+        "geography",
         "authority",
         "license_url",
         "attribution",
@@ -3071,3 +3074,31 @@ def test_categories_are_required_from_a_fixed_list(tmp_path: Path) -> None:
 
     registry_path, schema_path = write_registry(tmp_path, MINIMAL_REGISTRY)
     assert validate_registry(registry_path, schema_path) == []
+
+
+@pytest.mark.parametrize(
+    ("place", "valid"),
+    [
+        ({"level": "global"}, True),
+        ({"level": "country", "code": "DK"}, True),
+        ({"level": "state", "code": "GB-SCT"}, True),
+        ({"level": "city", "code": "US-IL", "name": "Chicago", "wikidata": "Q1297"}, True),
+        ({"level": "country", "code": False}, False),  # what YAML makes of an unquoted NO
+        ({"level": "country", "code": "US-CA"}, False),
+        ({"level": "country"}, False),
+        ({"level": "global", "code": "US"}, False),
+        ({"level": "region", "code": "ASIA"}, False),
+        ({"level": "city", "code": "US-IL", "name": "Chicago"}, False),
+    ],
+)
+def test_geography_places_follow_their_level(tmp_path: Path, place: dict, valid: bool) -> None:
+    registry = copy.deepcopy(MINIMAL_REGISTRY)
+    registry["sources"][0]["geography"] = [place]
+    errors = validate_registry(*write_registry(tmp_path, registry))
+    assert (errors == []) is valid
+
+
+def test_geography_is_required(tmp_path: Path) -> None:
+    registry = copy.deepcopy(MINIMAL_REGISTRY)
+    del registry["sources"][0]["geography"]
+    assert any("geography" in error.message for error in validate_registry(*write_registry(tmp_path, registry)))

@@ -74,6 +74,14 @@ struct OpenDataStaticTable {
 	string name;
 };
 
+//! One place a source covers. code is ISO 3166-1 (country) or 3166-2 (state, city); empty when global.
+struct SourcePlace {
+	string level;
+	string code;
+	string name;
+	string wikidata;
+};
+
 struct OpenDataSource {
 
 	string id;
@@ -85,6 +93,7 @@ struct OpenDataSource {
 	string attribution;
 	//! Topic categories from the registry's fixed vocabulary; the first is primary.
 	vector<string> categories;
+	vector<SourcePlace> geography;
 	//! Every string under tables[] (descriptions, column hints, warnings, ...), searchable but not a column.
 	vector<string> table_text;
 	vector<DuckDBExtensionRequirement> extensions;
@@ -695,6 +704,13 @@ static vector<OpenDataSource> ParseEmbeddedRegistry() {
 		source.license_url = JsonString(item, "license_url");
 		source.attribution = JsonString(item, "attribution");
 		source.categories = JsonStringArray(item, "categories");
+		auto geography_value = item.GetMember("geography");
+		if (geography_value.IsValid() && geography_value.IsArray()) {
+			geography_value.IterateArray([&](JSONValue place) {
+				source.geography.push_back({JsonString(place, "level"), JsonString(place, "code"),
+				                            JsonString(place, "name"), JsonString(place, "wikidata")});
+			});
+		}
 		auto tables_value = item.GetMember("tables");
 		if (tables_value.IsValid()) {
 			CollectJsonText(tables_value, source.table_text);
@@ -1201,6 +1217,14 @@ struct OpenDataSourcesGlobalState : public GlobalTableFunctionState {
 	}
 };
 
+static LogicalType PlaceType() {
+	child_list_t<LogicalType> fields;
+	for (auto field : {"level", "code", "name", "wikidata"}) {
+		fields.emplace_back(field, LogicalType::VARCHAR);
+	}
+	return LogicalType::STRUCT(std::move(fields));
+}
+
 static void DefineSourceColumns(vector<LogicalType> &return_types, vector<Identifier> &names) {
 	const char *varchar_columns[] = {"id",       "name",        "source_type", "status",
 	                                 "authority", "license_url", "attribution"};
@@ -1216,6 +1240,8 @@ static void DefineSourceColumns(vector<LogicalType> &return_types, vector<Identi
 	return_types.emplace_back(LogicalType::BOOLEAN);
 	names.emplace_back("categories");
 	return_types.emplace_back(LogicalType::LIST(LogicalType::VARCHAR));
+	names.emplace_back("geography");
+	return_types.emplace_back(LogicalType::LIST(PlaceType()));
 }
 
 static unique_ptr<FunctionData> OpenDataSourcesBind(ClientContext &context, TableFunctionBindInput &input,
@@ -1267,6 +1293,23 @@ static Value StringListValue(const vector<string> &items) {
 	return Value::LIST(LogicalType::VARCHAR, std::move(values));
 }
 
+static Value PlaceListValue(const vector<SourcePlace> &places) {
+	auto text = [](const string &value) {
+		return value.empty() ? Value(LogicalType::VARCHAR) : Value(value);
+	};
+	vector<Value> values;
+	values.reserve(places.size());
+	for (auto &place : places) {
+		child_list_t<Value> fields;
+		fields.emplace_back("level", text(place.level));
+		fields.emplace_back("code", text(place.code));
+		fields.emplace_back("name", text(place.name));
+		fields.emplace_back("wikidata", text(place.wikidata));
+		values.push_back(Value::STRUCT(std::move(fields)));
+	}
+	return Value::LIST(PlaceType(), std::move(values));
+}
+
 static void OpenDataSourcesScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind_data = data_p.bind_data->Cast<OpenDataSourcesBindData>();
 	auto &state = data_p.global_state->Cast<OpenDataSourcesGlobalState>();
@@ -1288,6 +1331,7 @@ static void OpenDataSourcesScan(ClientContext &context, TableFunctionInput &data
 		output.data[col++].Append(Value(source.tables_namespace));
 		output.data[col++].Append(Value::BOOLEAN(!source.tables_namespace.empty()));
 		output.data[col++].Append(StringListValue(source.categories));
+		output.data[col++].Append(PlaceListValue(source.geography));
 		count++;
 	}
 }

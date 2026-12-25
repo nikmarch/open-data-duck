@@ -46,6 +46,8 @@ class Source:
     http: dict[str, Any] = field(default_factory=dict)
     # Topic categories from the fixed vocabulary in schema/source.schema.json; the first is primary.
     categories: list[str] = field(default_factory=list)
+    # Places the data covers: {level, code, name, wikidata}; see "geography" in schema/source.schema.json.
+    geography: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def queryable(self) -> bool:
@@ -68,6 +70,7 @@ class Source:
             release=dict(source.get("release", {})),
             discovery=dict(source.get("discovery", {})),
             categories=[str(category) for category in source.get("categories", [])],
+            geography=_mapping_list(source.get("geography")),
         )
 
     def search_text(self) -> str:
@@ -111,6 +114,7 @@ class Source:
             "queryable": self.queryable,
             "source_type": self.source_type,
             "categories": list(self.categories),
+            "geography": [dict(place) for place in self.geography],
             "authority": self.authority,
             "license_url": self.license_url,
             "attribution": self.attribution,

@@ -31,6 +31,8 @@ status: candidate
 source_type: other
 categories:
 - other
+geography:
+- level: global
 authority: Local
 license_url: https://example.com/license
 attribution: Local.

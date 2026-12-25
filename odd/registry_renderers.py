@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from odd.registry_model import Source, load_sources, _mapping_list
+from odd.source_map import geography_label, place_keys, render_place_options, render_source_map
 
 SITE_URL = "https://nikmarch.github.io/open-data-duck/"
 SITE_IMAGE = f"{SITE_URL}assets/brand/odd-wordmark.svg"
@@ -120,6 +121,7 @@ def render_source_detail(source: Source) -> str:
         ("Queryable", "yes" if source.queryable else "no"),
         ("Type", source.source_type),
         ("Categories", ", ".join(source.categories)),
+        ("Geography", geography_label(source)),
         ("Authority", source.authority),
         ("License", source.license_url),
         ("Attribution", source.attribution),
@@ -441,10 +443,15 @@ def render_site_sources_html(sources: list[Source], added_dates: dict[str, str] 
       <h1 id=\"source-catalog-title\">Public datasets you can query from DuckDB.</h1>
       <p class=\"catalog-summary\">{len(sources)} sources and {sum(len(source.tables) for source in sources)} tables across {source_type_counts}. Each source page lists its tables, licenses, attribution, column hints, and validation SQL. Source and table metadata rendered from split registry files.</p>
       <p><a class=\"button\" href=\"index.html\">Back to overview</a></p>
+{render_source_map(sources)}
       <div class=\"source-search\" role=\"search\" aria-label=\"Search and sort sources\">
         <label for=\"source-search-input\">Search sources</label>
         <div class=\"source-search-row\">
           <input id=\"source-search-input\" type=\"search\" placeholder=\"Search by source, table, authority, status, or warning\" autocomplete=\"off\" data-source-search-input>
+          <div class=\"source-sort\">
+            <label for=\"source-place-select\">Coverage</label>
+            <select id=\"source-place-select\" data-source-place-select>{render_place_options(sources)}</select>
+          </div>
           <div class=\"source-sort\">
             <label for=\"source-sort-select\">Sort by</label>
             <select id=\"source-sort-select\" data-source-sort-select>
@@ -463,7 +470,7 @@ def render_site_sources_html(sources: list[Source], added_dates: dict[str, str] 
       </div>
     </section>
   </main>
-  <script src=\"source-search.js?v=sort-1\"></script>
+  <script src=\"source-search.js?v=map-1\"></script>
 </body>
 </html>
 """
@@ -480,11 +487,11 @@ def _render_site_source_card(source: Source, added: str | None = None) -> str:
     queryable_label = "Queryable facade" if source.queryable else "Metadata only"
     added_attr = f" data-source-added=\"{_html(added)}\"" if added else ""
     added_item = f"<dt>Added</dt><dd><time datetime=\"{_html(added)}\">{_html(added)}</time></dd>" if added else ""
-    return f"""        <article class=\"source-card\" data-source-card data-source-id=\"{_html(source.id)}\" data-source-tables=\"{len(source.tables)}\"{added_attr} data-source-search-text=\"{_html(search_text)}\">
+    return f"""        <article class=\"source-card\" data-source-card data-source-id=\"{_html(source.id)}\" data-source-tables=\"{len(source.tables)}\" data-source-places=\"{' '.join(place_keys(source))}\"{added_attr} data-source-search-text=\"{_html(search_text)}\">
           <div class=\"source-card-header\"><span class=\"status\">{_html(source.status)}</span><span>{queryable_label}</span><span>{_html(source.source_type)}</span></div>
           <h3><a href=\"{_html(site_source_page_path(source))}\"><code>{_html(source.id)}</code></a></h3>
           <p>{_html(source.name)}</p>
-          <dl><dt>Authority</dt><dd>{_html(source.authority)}</dd><dt>License</dt><dd><a href=\"{_html(source.license_url)}\">Terms</a></dd>{added_item}</dl>
+          <dl><dt>Coverage</dt><dd>{_html(geography_label(source))}</dd><dt>Authority</dt><dd>{_html(source.authority)}</dd><dt>License</dt><dd><a href=\"{_html(source.license_url)}\">Terms</a></dd>{added_item}</dl>
           <ul class=\"table-list\">{table_items}</ul>
         </article>"""
 
@@ -529,6 +536,7 @@ def render_site_source_page_html(source: Source) -> str:
         ("Status", _html(source.status)),
         ("Access", queryable_label),
         ("Source type", _html(source.source_type)),
+        ("Coverage", _html(geography_label(source))),
         ("Authority", _html(source.authority)),
         ("License", f'<a href="{_html(source.license_url)}">{_html(source.license_url)}</a>'),
         ("Attribution", _html(source.attribution)),

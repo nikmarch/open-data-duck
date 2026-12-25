@@ -1,6 +1,8 @@
 (() => {
   const input = document.querySelector("[data-source-search-input]");
   const sortSelect = document.querySelector("[data-source-sort-select]");
+  const placeSelect = document.querySelector("[data-source-place-select]");
+  const placeMarks = Array.from(document.querySelectorAll("[data-source-place]"));
   const count = document.querySelector("[data-source-search-count]");
   const empty = document.querySelector("[data-source-search-empty]");
   const grid = document.querySelector("[data-source-grid]");
@@ -52,20 +54,34 @@
 
   function filter() {
     const queryTerms = terms(input.value || "");
+    const place = placeSelect ? placeSelect.value : "";
     let visible = 0;
 
     cards.forEach((card) => {
       const haystack = (card.getAttribute("data-source-search-text") || "").toLocaleLowerCase();
-      const matches = queryTerms.every((term) => haystack.includes(term));
+      const places = (card.getAttribute("data-source-places") || "").split(" ");
+      const matches = (!place || places.includes(place)) && queryTerms.every((term) => haystack.includes(term));
       card.hidden = !matches;
       if (matches) visible += 1;
     });
 
     count.textContent = `Showing ${visible} of ${cards.length} sources`;
     if (empty) empty.hidden = visible !== 0;
+    placeMarks.forEach((mark) => mark.classList.toggle("selected", mark.getAttribute("data-source-place") === place));
   }
 
   input.addEventListener("input", filter);
+  if (placeSelect) {
+    placeSelect.addEventListener("change", filter);
+    placeMarks.forEach((mark) =>
+      mark.addEventListener("click", () => {
+        const place = mark.getAttribute("data-source-place");
+        // A second click on the same place clears the filter.
+        placeSelect.value = placeSelect.value === place ? "" : place;
+        filter();
+      }),
+    );
+  }
   if (sortSelect) sortSelect.addEventListener("change", sort);
   sort();
   filter();
