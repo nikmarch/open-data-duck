@@ -4,9 +4,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import jsonschema
 
 from odd.registry_model import ValidationError, load_json, load_registry, _mapping_list
+from odd.source_sql_policy import ALLOWED_EXTENSIONS, SourceSqlError, check_source_sql, is_allowed_table
 
 REQUIRED_TEXT_FIELDS = (("authority",), ("license_url",), ("attribution",))
 
@@ -45,6 +47,8 @@ def _validate_hygiene(registry: dict[str, Any]) -> list[ValidationError]:
         errors.extend(_validate_auth(source, source_path))
         errors.extend(_validate_http(source, source_path))
         errors.extend(_validate_discovery(source, source_path))
+        errors.extend(_validate_extensions(source, source_path))
+        errors.extend(_validate_source_sql(source, source_path))
         errors.extend(_validate_tables(source, source_path))
         errors.extend(_validate_queryable_contract(source, source_path))
         for table_index, table in enumerate(_mapping_list(source.get("tables"))):
@@ -120,6 +124,62 @@ def _validate_discovery(source: dict[str, Any], source_path: str) -> list[Valida
     force_download = discovery.get("force_download")
     if force_download is not None and force_download is not True:
         errors.append(ValidationError(f"{source_path}.discovery.force_download", "must be true when present; ODD only ever enables it on its own discovery connection"))
+    return errors
+
+
+def _validate_extensions(source: dict[str, Any], source_path: str) -> list[ValidationError]:
+    extensions = _nested_get(source, ("requirements", "duckdb_extensions"))
+    if not isinstance(extensions, list):
+        return []
+    errors: list[ValidationError] = []
+    for index, extension in enumerate(extensions):
+        name = extension.get("name") if isinstance(extension, dict) else extension
+        if name not in ALLOWED_EXTENSIONS:
+            errors.append(
+                ValidationError(
+                    f"{source_path}.requirements.duckdb_extensions[{index}]",
+                    f"must be one of {', '.join(sorted(ALLOWED_EXTENSIONS))}",
+                )
+            )
+    return errors
+
+
+def _validate_source_sql(source: dict[str, Any], source_path: str) -> list[ValidationError]:
+    """Apply the extension's source SQL boundary, including returned rows when discovery needs no network."""
+    source_id = str(source.get("id", ""))
+    errors: list[ValidationError] = []
+    resolve_sql = _nested_get(source, ("release", "latest", "resolve_sql"))
+    if isinstance(resolve_sql, str) and resolve_sql.strip():
+        try:
+            check_source_sql(source_id, resolve_sql)
+        except SourceSqlError as error:
+            errors.append(ValidationError(f"{source_path}.release.latest.resolve_sql", str(error)))
+
+    discover_sql = _nested_get(source, ("discovery", "discover_sql"))
+    if not isinstance(discover_sql, str) or not discover_sql.strip():
+        return errors
+    discover_path = f"{source_path}.discovery.discover_sql"
+    release = _nested_get(source, ("release", "pinned", "example")) or "2025"
+    discover_sql = discover_sql.replace("{release}", str(release))
+    try:
+        if check_source_sql(source_id, discover_sql):
+            return errors  # Needs the network; the extension checks the returned rows at run time.
+        with duckdb.connect(config={"enable_external_access": "false"}) as connection:
+            rows = connection.execute(discover_sql).fetchall()
+    except (SourceSqlError, duckdb.Error) as error:
+        return [*errors, ValidationError(discover_path, str(error))]
+    for row in rows:
+        if len(row) < 3 or row[0] is None or row[2] is None:
+            continue
+        name, reader, path = row[0], row[1] or "read_parquet", row[2]
+        table_path = f"{discover_path}({name})"
+        if reader.lower() == "sql":
+            try:
+                check_source_sql(source_id, path)
+            except SourceSqlError as error:
+                errors.append(ValidationError(table_path, f"table SQL {error}"))
+        elif not is_allowed_table(source_id, reader, path):
+            errors.append(ValidationError(table_path, f"must pair a listed reader with a remote URL, not {reader} on '{path}'"))
     return errors
 
 

@@ -2,6 +2,7 @@
 
 #include "open_data_duck_extension.hpp"
 #include "open_data_duck_registry.generated.hpp"
+#include "source_sql_policy.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/json_document.hpp"
@@ -272,7 +273,8 @@ static bool SourceSqlHasToken(const vector<string> &tokens, const string &needle
 	return false;
 }
 
-static void ValidateSourceControlledSql(const string &source_id, const string &purpose, const string &sql) {
+static void ValidateSourceControlledSql(ClientContext &context, const string &source_id, const string &purpose,
+                                        const string &sql) {
 	auto stripped = Stripped(sql);
 	while (!stripped.empty() && stripped.back() == ';') {
 		stripped.pop_back();
@@ -307,6 +309,9 @@ static void ValidateSourceControlledSql(const string &source_id, const string &p
 			                            source_id, purpose, token);
 		}
 	}
+
+	// The words above catch obvious misuse early. The parsed tree decides what the query may read.
+	SourceSqlPolicy::ParseQuery(context, source_id, purpose, stripped);
 }
 
 static string ValidateExtensionIdentifier(const string &source_id, const string &kind, const string &value) {
@@ -430,6 +435,7 @@ static void EnsureSourceExtensions(Connection &connection, const OpenDataSource 
 		if (extension_name.empty()) {
 			continue;
 		}
+		SourceSqlPolicy::CheckExtension(source.id, extension_name);
 		// Already loaded: nothing to do. INSTALL touches the local file system
 		// even for an installed extension, which a sandboxed session
 		// (disabled_filesystems = 'LocalFileSystem') refuses.
@@ -462,8 +468,10 @@ static void EnsureSourceExtensions(ClientContext &context, const OpenDataSource 
 
 static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, const OpenDataSource &source,
                                                      const string &purpose, const string &sql) {
-	ValidateSourceControlledSql(source.id, purpose, sql);
 	Connection connection(DatabaseInstance::GetDatabase(context));
+	// Check against the connection that runs the SQL: it does not share the caller's search path.
+	connection.context->RunFunctionInTransaction(
+	    [&]() { ValidateSourceControlledSql(*connection.context, source.id, purpose, sql); });
 	// Release resolution and discovery SQL is often a constant SELECT that needs
 	// none of the source's reader extensions. Only surface an install/load failure
 	// when the SQL itself then fails, so offline catalog reads (open_data_release,
@@ -1105,6 +1113,10 @@ static DiscoveredTables DiscoverTables(ClientContext &context, const OpenDataSou
 		}
 		if (table.reader.empty()) {
 			table.reader = "read_parquet";
+		}
+		// Table SQL is checked when it is bound; a plain path must be remote before it is cached or listed.
+		if (StringUtil::Lower(table.reader) != "sql") {
+			SourceSqlPolicy::CheckTable(source.id, table.name, table.reader, table.path);
 		}
 		result.tables.push_back(std::move(table));
 	}
@@ -3358,11 +3370,12 @@ static unique_ptr<TableFunctionRef> TableFunctionReplacement(const string &funct
 
 static unique_ptr<TableRef> SqlQueryReplacement(ClientContext &context, const OpenDataSource &source,
                                                const OpenDataTable &table) {
-	ValidateSourceControlledSql(source.id, "table SQL", table.path);
+	ValidateSourceControlledSql(context, source.id, "table", table.path);
 	EnsureSourceExtensions(context, source);
-	auto parser = Parser(context);
 	auto statement = make_uniq<SelectStatement>();
-	statement->node = parser.ParseSelectNode(ResolveAuthenticatedSql(context, source, table.path));
+	// Check again with the user's key filled in: this is the query that gets bound.
+	statement->node =
+	    SourceSqlPolicy::ParseQuery(context, source.id, "table", ResolveAuthenticatedSql(context, source, table.path));
 	return make_uniq<SubqueryRef>(std::move(statement), Identifier(table.name));
 }
 

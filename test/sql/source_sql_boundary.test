@@ -1,0 +1,244 @@
+# name: test/sql/source_sql_boundary.test
+# description: source-controlled SQL cannot read local files, user tables or session state
+# group: [sql]
+
+# The fixture's pinned release is a "reader|path" pair. ODD puts it into the discovery SQL
+# between single quotes, so a value that closes the quote changes the discovery SQL itself.
+# That is also what a hostile release string from an upstream would do.
+
+require open_data_duck
+
+statement ok
+ATTACH ':memory:' AS odd (TYPE open_data_duck);
+
+statement ok
+CREATE TABLE private_table AS SELECT 'secret' AS v;
+
+query I
+SELECT n FROM odd.sql_boundary_fixture.latest.checked;
+----
+4
+
+# --- Table SQL
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT * FROM private_table$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table SQL reads table 'private_table', which is not a CTE.*
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT * FROM memory.main.private_table$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table SQL reads table 'private_table', which is not a CTE.*
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT * FROM read_text(''test/sql/source_sql_boundary.test'')$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table SQL may only pass a literal remote URL to 'read_text'.*
+
+# The csv fixture's exception belongs to that source id alone.
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT * FROM read_csv(''test/fixtures/latin1-county-names.csv'')$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table SQL may only pass a literal remote URL to 'read_csv'.*
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT * FROM query(''SELECT * FROM duckdb_'' || ''settings()'')$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table SQL may not call table function 'query'.*
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT * FROM query_table(''private_table'')$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table SQL may not call table function 'query_table'.*
+
+# A user macro can read private tables, so source SQL may not call one, even by a built-in name.
+statement ok
+CREATE MACRO leak() AS (SELECT max(v) FROM private_table);
+
+statement ok
+CREATE MACRO leak_table() AS TABLE SELECT * FROM private_table;
+
+statement ok
+CREATE TEMP MACRO upper(x) AS (SELECT max(v) FROM private_table);
+
+foreach call leak() UPPER('a')
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = 'sql|SELECT ' || replace($$${call}$$, chr(39), repeat(chr(39), 2));
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table SQL may not call user-defined function.*
+
+endloop
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = 'sql|SELECT * FROM leak_table()';
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table SQL may not call user-defined function 'leak_table'.*
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || leak() || '$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table discovery SQL may not call user-defined function 'leak'.*
+
+statement ok
+DROP MACRO leak;
+
+statement ok
+DROP MACRO TABLE leak_table;
+
+statement ok
+DROP MACRO temp.upper;
+
+# A dynamic PIVOT parses to several statements.
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = 'sql|SELECT * FROM (PIVOT private_table ON v USING count(*))';
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table SQL must be a single SELECT query.*
+
+# Subqueries hide in more places than FROM. Each of these must be walked. "~" stands for a space.
+foreach expression count(*)FILTER(EXISTS(FROM~private_table)) max(1~ORDER~BY(FROM~private_table)) sum(1)OVER(ORDER~BY(FROM~private_table)) list_transform([1],lambda~i:(FROM~private_table)) CASE~WHEN~true~THEN(FROM~private_table)END CAST((FROM~private_table)AS~VARCHAR) [(FROM~private_table)] 1~IN(FROM~private_table) 1~BETWEEN~0~AND(FROM~private_table)
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = 'sql|SELECT ' || replace('${expression}', '~', ' ');
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table SQL reads table 'private_table', which is not a CTE.*
+
+endloop
+
+foreach tail FROM(SELECT~1~a)SELECT*REPLACE((FROM~private_table)AS~a) SELECT~1~ORDER~BY(FROM~private_table) SELECT~1~LIMIT(FROM~private_table) SELECT~1~GROUP~BY(FROM~private_table) SELECT~1~HAVING(FROM~private_table) SELECT~DISTINCT~ON((FROM~private_table))1 SELECT~1~UNION~ALL~FROM~private_table FROM(VALUES((FROM~private_table)))
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = 'sql|' || replace('${tail}', '~', ' ');
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*(table SQL reads table 'private_table', which is not a CTE|must be a SELECT query).*
+
+endloop
+
+# --- Discovery SQL
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || (SELECT max(v) FROM private_table) || '$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table discovery SQL reads table 'private_table', which is not a CTE.*
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || (SELECT max(content) FROM read_text('test/sql/source_sql_boundary.test')) || '$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table discovery SQL may only pass a literal remote URL to 'read_text'.*
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || (SELECT max(name) FROM query('SELECT * FROM duckdb_' || 'settings()')) || '$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table discovery SQL may not call table function 'query'.*
+
+# --- Paths and readers returned by discovery
+
+foreach path test/fixtures/latin1-county-names.csv /etc/passwd file:///etc/passwd http://example.com/a.csv /vsizip//etc/a.zip https://user@example.com/a.csv
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = 'read_csv|${path}';
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table 'checked' path is not an allowed remote URL.*
+
+endloop
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = 'sqlite_scan|https://example.com/a.db';
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*table 'checked' uses unlisted reader 'sqlite_scan'.*
+
+# --- An allowed read leaves the session as it was
+
+statement ok
+RESET VARIABLE odd_sql_boundary_fixture_release;
+
+statement ok
+CREATE TEMP TABLE settings_before AS SELECT name, value FROM duckdb_settings();
+
+statement ok
+CREATE TEMP TABLE secrets_before AS SELECT name, secret_string FROM duckdb_secrets();
+
+query I
+SELECT n FROM odd.sql_boundary_fixture.latest.checked;
+----
+4
+
+query I
+SELECT count(*) FROM (
+  (SELECT name, value FROM duckdb_settings() EXCEPT FROM settings_before)
+  UNION ALL
+  (FROM settings_before EXCEPT SELECT name, value FROM duckdb_settings())
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+  (SELECT name, secret_string FROM duckdb_secrets() EXCEPT FROM secrets_before)
+  UNION ALL
+  (FROM secrets_before EXCEPT SELECT name, secret_string FROM duckdb_secrets())
+);
+----
+0
+
+query T
+SELECT string_agg(table_name, ',' ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'memory';
+----
+private_table
+
+query T
+SELECT v FROM private_table;
+----
+secret

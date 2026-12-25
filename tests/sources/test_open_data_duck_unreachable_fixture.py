@@ -32,7 +32,7 @@ def test_unreachable_fixture_sorts_before_every_real_source() -> None:
     # odd.tables scans sources in registry order; the fixture must be hit before any real
     # source so a scan that died on it would surface as an empty or failing catalog.
     assert ids[0].startswith("aaa.")
-    assert SOURCE_ID in ids[:4]
+    assert SOURCE_ID in ids[:5]
 
 
 def test_unreachable_fixture_contract_validation_pins_the_release() -> None:

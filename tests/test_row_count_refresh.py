@@ -61,7 +61,7 @@ tables:
     odd_sql: SELECT * FROM odd.local.latest.second;
 discovery:
   namespace: odd.local.latest
-  discover_sql: SELECT 'first' AS name, 'read_parquet' AS reader, 'x.parquet' AS path
+  discover_sql: SELECT 'first' AS name, 'read_parquet' AS reader, 'https://example.com/x.parquet' AS path
 """
 
 
