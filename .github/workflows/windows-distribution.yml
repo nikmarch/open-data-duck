@@ -1,0 +1,98 @@
+name: Windows x64 extension
+
+# Separate from MainDistributionPipeline.yml so source-only PRs, which cannot
+# affect Windows portability, do not wait for a Windows build.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-distribution.yml
+      - .gitmodules
+      - CMakeLists.txt
+      - Makefile
+      - duckdb
+      - extension-ci-tools
+      - extension_config.cmake
+      - odd/extension_registry.py
+      - src/**
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows-build:
+    name: Build Windows x64 extension
+    permissions:
+      contents: read
+    uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera
+    with:
+      duckdb_version: v2.0.0
+      ci_tools_version: v2.0-cyanoptera
+      extension_name: open_data_duck
+      use_merged_vcpkg_manifest: "1"
+      exclude_archs: linux_amd64;linux_arm64;linux_amd64_musl;linux_arm64_musl;osx_amd64;osx_arm64;windows_arm64;windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads
+
+  windows-smoke:
+    name: Smoke-test Windows x64 artifact
+    runs-on: windows-latest
+    needs: windows-build
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Download Windows x64 extension artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: open_data_duck-v2.0.0-extension-windows_amd64
+          path: extension-artifact
+
+      - name: Install DuckDB CLI
+        run: |
+          curl --fail --location --show-error \
+            --output duckdb-cli-windows-amd64.tar.gz \
+            https://github.com/duckdb/duckdb/releases/download/v2.0.0/duckdb-cli-windows-amd64.tar.gz
+          tar -xzf duckdb-cli-windows-amd64.tar.gz
+          test -f duckdb.exe
+
+      - name: Stage custom extension repository
+        run: |
+          test -f extension-artifact/open_data_duck.duckdb_extension
+          mkdir -p custom-extension-repository/v2.0.0/windows_amd64
+          gzip -c extension-artifact/open_data_duck.duckdb_extension \
+            > custom-extension-repository/v2.0.0/windows_amd64/open_data_duck.duckdb_extension.gz
+
+      - name: Load, ping, attach, and query the index
+        run: |
+          ./duckdb.exe -unsigned -noheader -csv :memory: > smoke.raw <<'SQL'
+          FORCE INSTALL open_data_duck FROM './custom-extension-repository';
+          LOAD open_data_duck;
+          SELECT open_data_duck_ping();
+          SELECT open_data_duck_registry_source_count() > 0;
+          SELECT json_array_length(open_data_duck_registry_json(), '$.sources') = open_data_duck_registry_source_count();
+          ATTACH ':memory:' AS odd (TYPE open_data_duck);
+          SELECT count(*) = open_data_duck_registry_source_count() FROM odd.index;
+          SQL
+          tr -d '\r' < smoke.raw > smoke.out
+          cat smoke.out
+          grep -Fx 'open_data_duck: pong' smoke.out
+          test "$(grep -c '^true$' smoke.out)" -eq 3
+
+      - name: Query one network-backed table
+        run: |
+          ./duckdb.exe -unsigned -noheader -csv :memory: > network.raw <<'SQL'
+          INSTALL httpfs; LOAD httpfs;
+          LOAD open_data_duck;
+          ATTACH ':memory:' AS odd (TYPE open_data_duck);
+          SELECT count(*) > 50000 FROM odd.ourairports.latest.airports;
+          SQL
+          tr -d '\r' < network.raw > network.out
+          cat network.out
+          test "$(cat network.out)" = "true"
