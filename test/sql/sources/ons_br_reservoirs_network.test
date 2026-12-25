@@ -1,0 +1,44 @@
+# name: test/sql/sources/ons_br_reservoirs_network.test
+# description: ons_br.reservoirs source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ons_br.latest.%';
+----
+odd.ons_br.latest.stored_energy_by_subsystem	read_parquet
+
+statement ok
+CREATE TEMP TABLE ear AS SELECT * FROM odd.ons_br.latest.stored_energy_by_subsystem;
+
+# Four subsystems on every day since 2000. A yearly file that is missing from the glob shows up here.
+query IIIII
+SELECT count(*) >= 39416,
+       count(*) = count(DISTINCT (id_subsistema, ear_data)),
+       count(*) = 4 * (datediff('day', min(ear_data)::DATE, max(ear_data)::DATE) + 1),
+       min(ear_data) = '2000-01-01',
+       count(*) FILTER (WHERE ear_max_subsistema IS NULL OR ear_verif_subsistema_mwmes IS NULL OR ear_verif_subsistema_percentual IS NULL)
+FROM ear;
+----
+true	true	true	true	0
+
+# The percent column is the stored energy over the maximum of the same row.
+query I
+SELECT max(abs(100 * ear_verif_subsistema_mwmes / ear_max_subsistema - ear_verif_subsistema_percentual)) < 0.01
+FROM ear;
+----
+true
+
+# The code stays padded, as the warning says.
+query T
+SELECT string_agg(DISTINCT '[' || id_subsistema || ']', ',' ORDER BY '[' || id_subsistema || ']')
+FROM ear;
+----
+[N ],[NE],[S ],[SE]
