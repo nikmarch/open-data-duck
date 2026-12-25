@@ -1,0 +1,119 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cvm.fi-inf-diario
+name: CVM Brazil investment-fund daily report (Informe Diário) - NAV per share, net assets, daily inflows, redemptions and shareholders per fund class, one ZIP CSV per month from 2021, keyless, ODbL
+status: candidate
+source_type: other
+categories:
+- finance-fiscal
+geography:
+- level: country
+  code: BR
+authority: Comissão de Valores Mobiliários (CVM), Brazil's federal securities regulator, Portal de Dados Abertos, dataset fi-doc-inf_diario (https://dados.cvm.gov.br/dataset/fi-doc-inf_diario)
+# CKAN license_id odc-odbl. Share-alike was accepted for ODD facades on 2026-12-25
+# (issue #821), on condition that every table warns about it.
+license_url: https://opendatacommons.org/licenses/odbl/1-0/
+attribution: "Fonte: CVM - Portal de Dados Abertos (dados.cvm.gov.br), Fundos de Investimento - Informe Diário. Licensed under the Open Data Commons Open Database License (ODbL) 1.0. Changes: Open Data Duck casts dates and numbers and gives files before December 2023 the current column names."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: fund_daily_report
+  ref: odd.cvm.latest.fund_daily_report
+  rows_estimate: 486924
+  rows_as_of: '2026-12-25'
+  rows_basis: full
+  description: "Daily report of Brazilian investment funds filed with the regulator CVM, one calendar month per release; latest is the newest month before the current one. One row is one fund class (or subclass, when id_subclasse is set) x one day, with portfolio value, NAV per share, net assets, inflows, redemptions and number of shareholders, money in Brazilian reais (November 2026: 486,924 rows, 25,529 fund classes)."
+  columns_hint:
+    tp_fundo_classe: "Fund or class type as published, for example 'CLASSES - FIF' (nearly all rows), 'CLASSE FIF/FAPI' or 'FI'."
+    cnpj_fundo_classe: "Tax id (CNPJ) of the fund or fund class as formatted VARCHAR, for example '00.017.024/0001-53'. The file has no fund name."
+    id_subclasse: "Subclass id; NULL when the row reports the whole class. Always NULL before October 2024."
+    dt_comptc: "Reference DATE of the report."
+    vl_total: "Total portfolio value in BRL, DECIMAL(17,2)."
+    vl_quota: "NAV per share (valor da cota) in BRL, DECIMAL(27,12)."
+    vl_patrim_liq: "Net assets (patrimônio líquido) in BRL, DECIMAL(17,2); can be zero or negative."
+    captc_dia: "Inflows (captação) of the day in BRL."
+    resg_dia: "Redemptions (resgates) paid on the day in BRL."
+    nr_cotst: "Number of shareholders (INTEGER)."
+  ask_for:
+  - fund CNPJ
+  - "month (pin with SET VARIABLE cvm_fi_inf_diario_month = 'YYYYMM'; latest is the newest month before the current one)"
+  - "measure: NAV per share, net assets, flows or shareholders"
+  warnings:
+  - "License ODbL 1.0 (Open Data Commons Open Database License), attribution and share-alike. Credit 'Fonte: CVM - Portal de Dados Abertos (dados.cvm.gov.br), Fundos de Investimento - Informe Diário'. A derived database you publish from this table must stay under ODbL."
+  - "One release is one month. latest is the newest month before the current one; pin another with SET VARIABLE cvm_fi_inf_diario_month = 'YYYYMM', from 202101 to the current, still incomplete month. Years 2000-2020 sit in separate yearly archives that this table does not read."
+  - "Figures are restated: CVM refreshes the current and previous month daily and older months of the last year weekly, so latest can still change, most of all in the first days of a month."
+  - "Do not add net assets over days: vl_patrim_liq is a balance. Pick one dt_comptc for totals; captc_dia and resg_dia can be added over days."
+  - "Funds invest in other funds, so the sum of vl_patrim_liq over all rows counts the same money more than once."
+  - "A class with subclasses has one row per subclass per day and no class total; add vl_patrim_liq over id_subclasse for the class, and do not average vl_quota across subclasses."
+  - "Public holidays hold only a few rows (14 on 2026-11-02, 5 on 2026-11-20); check the row count of a day before you compare it."
+  - "Values are as filed and contain errors, for example a row with net assets of BRL 5.2 trillion in 202502. Check outliers."
+  - "Files before December 2023 name the columns TP_FUNDO and CNPJ_FUNDO and have no subclass; the facade maps them to the current names. Funds were later reorganised into classes (CVM Resolution 175), so check that a CNPJ means the same thing before you join old and new months."
+  - "Each query downloads one ZIP of about 10 MB (49 MB of CSV) through community zipfs, about 1 to 3 seconds."
+  - "Overlap: cvm.cia-aberta-cadastro lists companies, not funds."
+  validations:
+  - id: odd.cvm.latest.fund_daily_report
+    description: Compare the first three November 2026 daily reports of one fund class through a direct zipfs read_csv and the ODD facade pinned to that month.
+    release: latest
+    source_release: '202611'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT cnpj_fundo_classe, dt_comptc, vl_quota, vl_patrim_liq, nr_cotst
+      FROM read_csv('zip://https://dados.cvm.gov.br/dados/FI/DOC/INF_DIARIO/DADOS/inf_diario_fi_202611.zip/inf_diario_fi_202611.csv', delim = ';', quote = '', header = true,
+                    types = {'VL_QUOTA': 'DECIMAL(27,12)', 'VL_PATRIM_LIQ': 'DECIMAL(17,2)'})
+      WHERE cnpj_fundo_classe = '00.017.024/0001-53'
+      ORDER BY dt_comptc
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE cvm_fi_inf_diario_month = '202611';
+      SELECT cnpj_fundo_classe, dt_comptc, vl_quota, vl_patrim_liq, nr_cotst
+      FROM odd.cvm.latest.fund_daily_report
+      WHERE cnpj_fundo_classe = '00.017.024/0001-53'
+      ORDER BY dt_comptc
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - dt_comptc
+    limit: 3
+release:
+  latest:
+    method: html-listing
+    url: https://dados.cvm.gov.br/dados/FI/DOC/INF_DIARIO/DADOS/
+    # The listing also holds the current month, which grows daily, so latest is the
+    # newest month before the current one.
+    resolve_sql: |
+      SELECT max(m) AS release
+      FROM (
+        SELECT unnest(regexp_extract_all(content, 'inf_diario_fi_([0-9]{6})[.]zip', 1)) AS m
+        FROM read_text('https://dados.cvm.gov.br/dados/FI/DOC/INF_DIARIO/DADOS/')
+      )
+      WHERE m < strftime(current_date, '%Y%m');
+  pinned:
+    duckdb_setting: cvm_fi_inf_diario_month
+    example: '202611'
+discovery:
+  namespace: odd.cvm.latest
+  # The header changed in the 202312 file (CNPJ_FUNDO became CNPJ_FUNDO_CLASSE, plus
+  # ID_SUBCLASSE), so the CASE picks the column names by month. Native validation
+  # rejects any semicolon, hence delim = chr(59).
+  discover_sql: |
+    SELECT 'fund_daily_report' AS name,
+           'sql' AS reader,
+           'SELECT ' || CASE WHEN '{release}' < '202312'
+             THEN 'TP_FUNDO AS tp_fundo_classe, CNPJ_FUNDO AS cnpj_fundo_classe, CAST(NULL AS VARCHAR) AS id_subclasse,'
+             ELSE 'TP_FUNDO_CLASSE AS tp_fundo_classe, CNPJ_FUNDO_CLASSE AS cnpj_fundo_classe, ID_SUBCLASSE AS id_subclasse,'
+           END || '
+                   CAST(DT_COMPTC AS DATE) AS dt_comptc,
+                   CAST(VL_TOTAL AS DECIMAL(17,2)) AS vl_total,
+                   CAST(VL_QUOTA AS DECIMAL(27,12)) AS vl_quota,
+                   CAST(VL_PATRIM_LIQ AS DECIMAL(17,2)) AS vl_patrim_liq,
+                   CAST(CAPTC_DIA AS DECIMAL(17,2)) AS captc_dia,
+                   CAST(RESG_DIA AS DECIMAL(17,2)) AS resg_dia,
+                   CAST(NR_COTST AS INTEGER) AS nr_cotst
+            FROM read_csv(''zip://https://dados.cvm.gov.br/dados/FI/DOC/INF_DIARIO/DADOS/inf_diario_fi_{release}.zip/inf_diario_fi_{release}.csv'',
+                          delim = chr(59), quote = '''', header = true, all_varchar = true)' AS path;
