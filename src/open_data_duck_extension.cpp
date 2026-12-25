@@ -2045,6 +2045,35 @@ static void PxWebV1PostScan(ClientContext &context, TableFunctionInput &data_p, 
 	}
 }
 
+//! Scan-local column position a filter column reference points at, if it is one of ours.
+static optional_idx PushdownFilterColumn(const LogicalGet &get, const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return optional_idx();
+	}
+	auto &colref = expr.Cast<BoundColumnRefExpression>();
+	auto &binding = colref.Binding();
+	if (colref.Depth() != 0 || binding.table_index != get.table_index || !binding.column_index.IsValid()) {
+		return optional_idx();
+	}
+	auto &column_ids = get.GetColumnIds();
+	auto index = binding.column_index.GetIndex();
+	if (index >= column_ids.size() || column_ids[index].IsVirtualColumn()) {
+		return optional_idx();
+	}
+	return optional_idx(column_ids[index].GetPrimaryIndex());
+}
+
+static bool PushdownFoldConstant(ClientContext &context, const Expression &expr, Value &result) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		result = expr.Cast<BoundConstantExpression>().GetValue();
+		return !result.IsNull();
+	}
+	if (!expr.IsFoldable() || expr.HasParameter()) {
+		return false;
+	}
+	return ExpressionExecutor::TryEvaluateScalar(context, expr, result) && !result.IsNull();
+}
+
 //===--------------------------------------------------------------------===//
 // Paged ArcGIS layer reader (issue #1393)
 //===--------------------------------------------------------------------===//
@@ -2056,11 +2085,18 @@ static void PxWebV1PostScan(ClientContext &context, TableFunctionInput &data_p, 
 //
 // The read is complete or it fails: pages must continue the object-id order, and
 // the total is checked against the server's returnCountOnly count.
+//
+// Simple WHERE filters go to the server (issue #1418). They stay in the plan, so
+// DuckDB applies them again: the server may return too many rows, never too few.
+// That is why `<>`, LIKE and text ranges are not sent: servers may ignore letter
+// case or order text differently.
 
 static constexpr idx_t ARCGIS_MAX_PAGE_SIZE = 10000;
 static constexpr idx_t ARCGIS_MAX_READ_AHEAD = 8;
-//! Longest outFields list worth spelling out in a GET URL before asking for `*`.
-static constexpr idx_t ARCGIS_MAX_OUT_FIELDS_LENGTH = 1500;
+//! Hosted layers answer 404 to URLs with a query string of about 2,000 characters.
+//! Limits for the URL-encoded filter, and for the filter and outFields together.
+static constexpr idx_t ARCGIS_MAX_WHERE_LENGTH = 1000;
+static constexpr idx_t ARCGIS_MAX_WHERE_AND_FIELDS_LENGTH = 1800;
 
 struct ArcgisLayerBindData : public TableFunctionData {
 	string layer_url;
@@ -2068,6 +2104,12 @@ struct ArcgisLayerBindData : public TableFunctionData {
 	idx_t page_size = 0;
 	vector<string> fields;
 	vector<LogicalType> types;
+	//! Range of constants that may be compared with an integer field; 0 = never send filters on this field.
+	vector<int64_t> integer_limits;
+	//! Whether filters on this text field may be sent.
+	vector<bool> text_filters;
+	//! Conditions for the server, joined with AND.
+	vector<string> filters;
 };
 
 struct ArcgisPage {
@@ -2093,6 +2135,8 @@ struct ArcgisLayerGlobalState : public GlobalTableFunctionState {
 	}
 
 	vector<column_t> column_ids;
+	//! URL-encoded filter, shared by the page requests and the count.
+	string where;
 	string query_url;
 
 	ArcgisPage page;
@@ -2217,6 +2261,15 @@ static LogicalType ArcgisFieldType(const string &esri_type) {
 	return LogicalType::VARCHAR;
 }
 
+static bool ArcgisIsPlainIdentifier(const string &name) {
+	for (auto c : name) {
+		if (!StringUtil::CharacterIsAlphaNumeric(c) && c != '_') {
+			return false;
+		}
+	}
+	return !name.empty() && !StringUtil::CharacterIsDigit(name[0]);
+}
+
 static unique_ptr<FunctionData> ArcgisLayerBind(ClientContext &context, TableFunctionBindInput &input,
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
 	if (input.inputs.empty() || input.inputs[0].IsNull()) {
@@ -2241,6 +2294,7 @@ static unique_ptr<FunctionData> ArcgisLayerBind(ClientContext &context, TableFun
 
 	// MapServer layers may omit objectIdField and only mark the field by type.
 	result->object_id_field = JsonString(root, "objectIdField");
+	const bool standard_sql = JsonBoolean(root, "useStandardizedQueries");
 	auto fields = root.GetMember("fields");
 	if (fields.IsValid() && fields.IsArray()) {
 		fields.IterateArray([&](JSONValue field) {
@@ -2255,6 +2309,15 @@ static unique_ptr<FunctionData> ArcgisLayerBind(ClientContext &context, TableFun
 			}
 			result->fields.push_back(name);
 			result->types.push_back(type);
+			const bool can_filter = standard_sql && ArcgisIsPlainIdentifier(name);
+			int64_t integer_limit = 0;
+			if (can_filter && (esri_type == "esriFieldTypeOID" || esri_type == "esriFieldTypeInteger")) {
+				integer_limit = NumericLimits<int32_t>::Maximum();
+			} else if (can_filter && esri_type == "esriFieldTypeSmallInteger") {
+				integer_limit = NumericLimits<int16_t>::Maximum();
+			}
+			result->integer_limits.push_back(integer_limit);
+			result->text_filters.push_back(can_filter && esri_type == "esriFieldTypeString");
 			names.emplace_back(name);
 			return_types.push_back(type);
 		});
@@ -2264,6 +2327,186 @@ static unique_ptr<FunctionData> ArcgisLayerBind(ClientContext &context, TableFun
 		                            result->layer_url);
 	}
 	return std::move(result);
+}
+
+//! SQL literal for comparing `column` with `constant` on the server; false when it is not safe to send.
+static bool ArcgisFilterLiteral(const ArcgisLayerBindData &bind_data, idx_t column, const Value &constant,
+                                string &literal) {
+	if (constant.IsNull() || constant.type().id() != bind_data.types[column].id()) {
+		return false;
+	}
+	const auto limit = bind_data.integer_limits[column];
+	if (limit > 0) {
+		const auto value = constant.GetValue<int64_t>();
+		if (value > limit || value < -limit) {
+			return false;
+		}
+		literal = to_string(value);
+		return true;
+	}
+	if (!bind_data.text_filters[column]) {
+		return false;
+	}
+	// Servers may convert other characters to a legacy code page, and may store blank text as NULL.
+	const auto &text = StringValue::Get(constant);
+	bool blank = true;
+	for (auto c : text) {
+		if (c < ' ' || c > '~') {
+			return false;
+		}
+		blank = blank && c == ' ';
+	}
+	if (blank) {
+		return false;
+	}
+	literal = "'" + StringUtil::Replace(text, "'", "''") + "'";
+	return true;
+}
+
+//! Send `column <comparison> constant` when the server cannot drop a row that DuckDB would keep.
+static void ArcgisAddComparison(ArcgisLayerBindData &bind_data, idx_t column, ExpressionType comparison,
+                                const Value &constant) {
+	string literal;
+	if (!ArcgisFilterLiteral(bind_data, column, constant, literal)) {
+		return;
+	}
+	string op;
+	switch (comparison) {
+	case ExpressionType::COMPARE_EQUAL:
+		op = " = ";
+		break;
+	case ExpressionType::COMPARE_LESSTHAN:
+		op = " < ";
+		break;
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		op = " <= ";
+		break;
+	case ExpressionType::COMPARE_GREATERTHAN:
+		op = " > ";
+		break;
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		op = " >= ";
+		break;
+	default:
+		return;
+	}
+	if (comparison != ExpressionType::COMPARE_EQUAL && bind_data.text_filters[column]) {
+		return;
+	}
+	bind_data.filters.push_back(bind_data.fields[column] + op + literal);
+}
+
+//! Collect the parts of one filter that are safe to send. Anything else is left for DuckDB.
+static void ArcgisCollectFilter(ClientContext &context, const LogicalGet &get, const Expression &expr,
+                                ArcgisLayerBindData &bind_data) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
+	    expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+			ArcgisCollectFilter(context, get, *child, bind_data);
+		}
+		return;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR) {
+		auto &children = expr.Cast<BoundOperatorExpression>().GetChildren();
+		if (children.empty()) {
+			return;
+		}
+		auto column = PushdownFilterColumn(get, *children[0]);
+		if (!column.IsValid()) {
+			return;
+		}
+		const auto index = column.GetIndex();
+		if (bind_data.integer_limits[index] == 0 && !bind_data.text_filters[index]) {
+			return;
+		}
+		auto &field = bind_data.fields[index];
+		if (expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NULL) {
+			bind_data.filters.push_back(field + " IS NULL");
+		} else if (expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NOT_NULL) {
+			bind_data.filters.push_back(field + " IS NOT NULL");
+		} else if (expr.GetExpressionType() == ExpressionType::COMPARE_IN) {
+			vector<string> literals;
+			for (idx_t i = 1; i < children.size(); i++) {
+				Value constant;
+				string literal;
+				if (!PushdownFoldConstant(context, *children[i], constant) ||
+				    !ArcgisFilterLiteral(bind_data, index, constant, literal)) {
+					return;
+				}
+				literals.push_back(std::move(literal));
+			}
+			if (!literals.empty()) {
+				bind_data.filters.push_back(field + " IN (" + StringUtil::Join(literals, ", ") + ")");
+			}
+		}
+		return;
+	}
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	Value constant;
+	if (expr.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
+		if (!BoundBetweenExpression::HasValidBindData(function)) {
+			return;
+		}
+		auto column = PushdownFilterColumn(get, BoundBetweenExpression::Input(function));
+		if (!column.IsValid()) {
+			return;
+		}
+		if (PushdownFoldConstant(context, BoundBetweenExpression::LowerBound(function), constant)) {
+			ArcgisAddComparison(bind_data, column.GetIndex(), BoundBetweenExpression::LowerComparisonType(function),
+			                    constant);
+		}
+		if (PushdownFoldConstant(context, BoundBetweenExpression::UpperBound(function), constant)) {
+			ArcgisAddComparison(bind_data, column.GetIndex(), BoundBetweenExpression::UpperComparisonType(function),
+			                    constant);
+		}
+		return;
+	}
+	if (!BoundComparisonExpression::IsComparison(expr)) {
+		return;
+	}
+	auto &left = BoundComparisonExpression::Left(function);
+	auto &right = BoundComparisonExpression::Right(function);
+	auto column = PushdownFilterColumn(get, left);
+	if (column.IsValid()) {
+		if (PushdownFoldConstant(context, right, constant)) {
+			ArcgisAddComparison(bind_data, column.GetIndex(), expr.GetExpressionType(), constant);
+		}
+		return;
+	}
+	column = PushdownFilterColumn(get, right);
+	if (column.IsValid() && PushdownFoldConstant(context, left, constant)) {
+		ArcgisAddComparison(bind_data, column.GetIndex(), FlipComparisonExpression(expr.GetExpressionType()), constant);
+	}
+}
+
+static void ArcgisPushdownFilter(ClientContext &context, LogicalGet &get, FunctionData *bind_data_p,
+                                 vector<unique_ptr<Expression>> &filters) {
+	if (!bind_data_p) {
+		return;
+	}
+	auto &bind_data = bind_data_p->Cast<ArcgisLayerBindData>();
+	for (auto &filter : filters) {
+		ArcgisCollectFilter(context, get, *filter, bind_data);
+	}
+}
+
+//! URL-encoded `where` value. A condition that would make the URL too long is left to DuckDB.
+static string ArcgisWhere(const ArcgisLayerBindData &bind_data) {
+	string where;
+	unordered_set<string> seen;
+	for (auto &filter : bind_data.filters) {
+		if (!seen.insert(filter).second) {
+			continue;
+		}
+		auto condition = StringUtil::URLEncode((where.empty() ? "" : " AND ") + filter);
+		if (where.size() + condition.size() <= ARCGIS_MAX_WHERE_LENGTH) {
+			where += condition;
+		}
+	}
+	return where.empty() ? "1%3D1" : where;
 }
 
 static unique_ptr<GlobalTableFunctionState> ArcgisLayerInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -2280,8 +2523,12 @@ static unique_ptr<GlobalTableFunctionState> ArcgisLayerInit(ClientContext &conte
 			out_fields += "," + bind_data.fields[column_id];
 		}
 	}
-	out_fields = out_fields.size() > ARCGIS_MAX_OUT_FIELDS_LENGTH ? "*" : StringUtil::URLEncode(out_fields);
-	state->query_url = bind_data.layer_url + "/query?f=json&where=1%3D1&outFields=" + out_fields +
+	state->where = ArcgisWhere(bind_data);
+	out_fields = StringUtil::URLEncode(out_fields);
+	if (state->where.size() + out_fields.size() > ARCGIS_MAX_WHERE_AND_FIELDS_LENGTH) {
+		out_fields = "*";
+	}
+	state->query_url = bind_data.layer_url + "/query?f=json&where=" + state->where + "&outFields=" + out_fields +
 	                   "&returnGeometry=false&orderByFields=" + StringUtil::URLEncode(bind_data.object_id_field);
 	return std::move(state);
 }
@@ -2317,8 +2564,9 @@ static void ArcgisRequestPage(ClientContext &context, ArcgisLayerGlobalState &st
 	state.next_offset += state.page_size;
 }
 
-static idx_t ArcgisFeatureCount(ClientContext &context, const ArcgisLayerBindData &bind_data) {
-	auto document = ArcgisGetJson(context, bind_data.layer_url + "/query?f=json&where=1%3D1&returnCountOnly=true");
+static idx_t ArcgisFeatureCount(ClientContext &context, const ArcgisLayerBindData &bind_data, const string &where) {
+	auto document =
+	    ArcgisGetJson(context, bind_data.layer_url + "/query?f=json&where=" + where + "&returnCountOnly=true");
 	auto count = JsonNonNegativeInteger(document->GetRoot(), "count", -1);
 	if (count < 0) {
 		throw IOException("open_data_duck: ArcGIS layer '%s' did not return a feature count", bind_data.layer_url);
@@ -2343,7 +2591,7 @@ static bool ArcgisNextPage(ClientContext &context, const ArcgisLayerBindData &bi
 		state.started = true;
 	} else {
 		if (!state.expected.IsValid()) {
-			state.expected = ArcgisFeatureCount(context, bind_data);
+			state.expected = ArcgisFeatureCount(context, bind_data, state.where);
 		}
 		const auto expected = state.expected.GetIndex();
 		if (state.received >= expected && !state.page.exceeded_transfer_limit) {
@@ -2509,35 +2757,6 @@ static void SeriesScanRows(ClientContext &context, TableFunctionInput &data_p, D
 	}
 }
 
-//! Scan-local column position a filter column reference points at, if it is one of ours.
-static optional_idx SeriesScanFilterColumn(const LogicalGet &get, const Expression &expr) {
-	if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-		return optional_idx();
-	}
-	auto &colref = expr.Cast<BoundColumnRefExpression>();
-	auto &binding = colref.Binding();
-	if (colref.Depth() != 0 || binding.table_index != get.table_index || !binding.column_index.IsValid()) {
-		return optional_idx();
-	}
-	auto &column_ids = get.GetColumnIds();
-	auto index = binding.column_index.GetIndex();
-	if (index >= column_ids.size() || column_ids[index].IsVirtualColumn()) {
-		return optional_idx();
-	}
-	return optional_idx(column_ids[index].GetPrimaryIndex());
-}
-
-static bool SeriesScanFoldConstant(ClientContext &context, const Expression &expr, Value &result) {
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-		result = expr.Cast<BoundConstantExpression>().GetValue();
-		return !result.IsNull();
-	}
-	if (!expr.IsFoldable() || expr.HasParameter()) {
-		return false;
-	}
-	return ExpressionExecutor::TryEvaluateScalar(context, expr, result) && !result.IsNull();
-}
-
 static void SeriesScanAddSeries(SeriesScanRequest &request, const Value &constant) {
 	request.has_series_filter = true;
 	auto series_id = Stripped(constant.ToString());
@@ -2626,14 +2845,14 @@ static void SeriesScanCollectFilter(ClientContext &context, const LogicalGet &ge
 		if (children.empty()) {
 			return;
 		}
-		auto column = SeriesScanFilterColumn(get, *children[0]);
+		auto column = PushdownFilterColumn(get, *children[0]);
 		if (!column.IsValid() || column.GetIndex() != SERIES_COLUMN) {
 			return;
 		}
 		vector<Value> constants;
 		for (idx_t i = 1; i < children.size(); i++) {
 			Value constant;
-			if (!SeriesScanFoldConstant(context, *children[i], constant)) {
+			if (!PushdownFoldConstant(context, *children[i], constant)) {
 				return;
 			}
 			constants.push_back(std::move(constant));
@@ -2651,16 +2870,16 @@ static void SeriesScanCollectFilter(ClientContext &context, const LogicalGet &ge
 		if (!BoundBetweenExpression::HasValidBindData(function)) {
 			return;
 		}
-		auto column = SeriesScanFilterColumn(get, BoundBetweenExpression::Input(function));
+		auto column = PushdownFilterColumn(get, BoundBetweenExpression::Input(function));
 		if (!column.IsValid() || column.GetIndex() != TIME_COLUMN) {
 			return;
 		}
 		Value lower;
 		Value upper;
-		if (SeriesScanFoldConstant(context, BoundBetweenExpression::LowerBound(function), lower)) {
+		if (PushdownFoldConstant(context, BoundBetweenExpression::LowerBound(function), lower)) {
 			SeriesScanAddBound(request, time_type, BoundBetweenExpression::LowerComparisonType(function), lower);
 		}
-		if (SeriesScanFoldConstant(context, BoundBetweenExpression::UpperBound(function), upper)) {
+		if (PushdownFoldConstant(context, BoundBetweenExpression::UpperBound(function), upper)) {
 			SeriesScanAddBound(request, time_type, BoundBetweenExpression::UpperComparisonType(function), upper);
 		}
 		return;
@@ -2671,15 +2890,15 @@ static void SeriesScanCollectFilter(ClientContext &context, const LogicalGet &ge
 	auto comparison = expr.GetExpressionType();
 	auto &left = BoundComparisonExpression::Left(function);
 	auto &right = BoundComparisonExpression::Right(function);
-	auto column = SeriesScanFilterColumn(get, left);
+	auto column = PushdownFilterColumn(get, left);
 	Value constant;
 	if (column.IsValid()) {
-		if (!SeriesScanFoldConstant(context, right, constant)) {
+		if (!PushdownFoldConstant(context, right, constant)) {
 			return;
 		}
 	} else {
-		column = SeriesScanFilterColumn(get, right);
-		if (!column.IsValid() || !SeriesScanFoldConstant(context, left, constant)) {
+		column = PushdownFilterColumn(get, right);
+		if (!column.IsValid() || !PushdownFoldConstant(context, left, constant)) {
 			return;
 		}
 		comparison = FlipComparisonExpression(comparison);
@@ -3634,6 +3853,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	TableFunction arcgis_layer("open_data_arcgis_layer", {LogicalType::VARCHAR}, ArcgisLayerScan, ArcgisLayerBind,
 	                           ArcgisLayerInit);
 	arcgis_layer.projection_pushdown = true;
+	// filter_pushdown stays false so DuckDB re-applies every filter.
+	arcgis_layer.pushdown_complex_filter = ArcgisPushdownFilter;
 	loader.RegisterFunction(arcgis_layer);
 
 	// WHERE-clause parameterized series scans (issue #1044). The optimizer hands
