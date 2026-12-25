@@ -1,0 +1,110 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: imf.weo
+name: IMF World Economic Outlook (WEO) - GDP, inflation, unemployment, government debt and balance, current account and population, with IMF staff projections
+status: candidate
+source_type: other
+categories:
+- economy-labor
+- finance-fiscal
+geography:
+- level: global
+authority: International Monetary Fund (IMF), Research Department, dataflow IMF.RES:WEO
+license_url: https://www.imf.org/external/terms.htm
+attribution: "Source: International Monetary Fund, World Economic Outlook (WEO), https://data.imf.org/en/datasets/IMF.RES:WEO, accessed <date>. Used under the IMF Copyright and Usage terms, not an open licence."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: headline_indicators
+  ref: odd.imf_weo.latest.headline_indicators
+  rows_estimate: 648
+  rows_as_of: '2026-12-25'
+  rows_basis: sample
+  description: "Main macroeconomic indicators from the IMF World Economic Outlook, with IMF staff projections. One row is one economy x indicator x year. A fixed sample: United States, China, Germany, India, Japan and the world total, 10 indicators, from 2020 to the last projected year (2031 in the October 2026 edition). The IMF dataflow covers about 210 economies and groups from 1980; read other slices with a direct SDMX key (see warnings)."
+  columns_hint:
+    country: "Economy as an IMF code: USA, CHN, DEU, IND, JPN (ISO-3), or G001 for the world."
+    indicator: "NGDP_RPCH real GDP growth, percent. NGDPD GDP, current US dollars. NGDPDPC GDP per person, current US dollars. PPPGDP GDP, international dollars at purchasing power parity. PCPIPCH consumer price inflation, year average, percent. LUR unemployment rate, percent. GGXWDG_NGDP general government gross debt, percent of GDP. GGXCNL_NGDP general government net lending (+) or borrowing (-), percent of GDP. BCA_NGDPD current account balance, percent of GDP. LP population, persons."
+    year: "Year as INTEGER. For India it is the year in which the fiscal year starts: 2025 is April 2025 to March 2026."
+    value: "Value as DOUBLE in the unit of the indicator. Money and population are full units, not billions or millions: 30861300000000 is 30.9 trillion US dollars."
+    publication_date: "Date of the WEO edition, the same on every row: 2026-10-13 is the October 2026 edition."
+  ask_for:
+  - indicator
+  - country or world total
+  - year range, and whether projections are wanted or only past years
+  - whether the use is commercial, because the IMF asks for permission first
+  warnings:
+  - "Licence: IMF terms, not an open licence. The IMF asks for permission (copyright@imf.org) before any commercial reuse of its data. Credit the IMF, do not alter the data, and pass these terms on to anyone you share it with."
+  - "The IMF forbids automated bulk download without permission. Keep every read small: name the countries, the indicators and the period range. Do not loop over all countries."
+  - "Actual values and projections are in the same column and no column separates them. Call 2026 and later projections in the October 2026 edition. Some earlier values are estimates too: the last actual year for Japan's government debt and balance is 2024, for India's it is fiscal year 2024/25, and for India's population it is 2012/13."
+  - "Always filter indicator. Percentages, dollars and persons share the value column."
+  - "Fixed sample: five countries and the world, from 2020. Filters on other countries or earlier years return no rows. The world (G001) has only NGDP_RPCH, NGDPD, PPPGDP and PCPIPCH."
+  - "Run `SET force_download = true;` first. api.imf.org answers GET but returns HTTP 404 to DuckDB's HEAD request."
+  - "For another slice, run this table's direct_sql with a different URL. The key is COUNTRY.INDICATOR.A; join codes with +, for example FRA+ITA.NGDP_RPCH.A. Groups have G codes: G110 advanced economies, G200 emerging and developing economies, G163 euro area, G998 European Union. An unknown code is dropped without an error."
+  - "Write the period range as full dates, for example ge:2020-01-01%2Ble:2026-12-31. A year alone fails silently: ge:2026 returned the full history from 1980."
+  - "The table always shows the newest edition. The IMF publishes in April and October and also revises past years, so save a copy if you need to reproduce a result. On 2026-12-25 the API also had the April 2025 edition: replace WEO/%2B with WEO/6.0.0 in the URL."
+  - "Do not add the world total to the countries."
+  - "Overlap: use worldbank.wdi.indicators for long history without projections, and national sources for quarterly or monthly data. Use this source for IMF forecasts."
+  - "Smoke sample on 2026-12-25, real GDP growth in 2026: USA 2.327686, CHN 4.467974, DEU 1.319993, IND 7.011559, JPN 0.74956, world 3.061181. The IMF DataMapper site shows the same values rounded to one decimal."
+  validations:
+  - id: odd.imf_weo.latest.headline_indicators
+    description: Compare 2026 real GDP growth and inflation for five countries and the world through a direct SDMX-JSON read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - indicator
+    - country
+    limit: 12
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT country, indicator, year, value, publication_date
+      FROM (
+        SELECT d.structure->>('$.dimensions.series[0].values[' || split_part(s.key, ':', 1) || '].id') AS country,
+               d.structure->>('$.dimensions.series[1].values[' || split_part(s.key, ':', 2) || '].id') AS indicator,
+               CAST(d.structure->>('$.dimensions.observation[0].values[' || o.key || '].value') AS INTEGER) AS year,
+               CAST(o.value->>'$[0]' AS DOUBLE) AS value,
+               CAST(left(d.dataset->>('$.attributes[' || (list_position(d.structure->>'$.attributes.dataSet[*].id', 'PUBLICATION_DATE') - 1) || '][0]'), 10) AS DATE) AS publication_date
+        FROM (
+          SELECT data->'$.dataSets[0]' AS dataset, data->'$.structures[0]' AS structure
+          FROM read_json('https://api.imf.org/external/sdmx/3.0/data/dataflow/IMF.RES/WEO/%2B/USA+CHN+DEU+IND+JPN+G001.NGDP_RPCH+NGDPD+NGDPDPC+PPPGDP+PCPIPCH+LUR+GGXWDG_NGDP+GGXCNL_NGDP+BCA_NGDPD+LP.A?c%5BTIME_PERIOD%5D=ge:2020-01-01&attributes=all&measures=all', columns = {'data': 'JSON'})
+        ) d,
+        json_each(d.dataset, '$.series') s,
+        json_each(s.value, '$.observations') o
+      )
+      WHERE indicator IN ('NGDP_RPCH', 'PCPIPCH') AND year = 2026
+      ORDER BY indicator, country
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET force_download = true;
+      SELECT country, indicator, year, value, publication_date
+      FROM odd.imf_weo.latest.headline_indicators
+      WHERE indicator IN ('NGDP_RPCH', 'PCPIPCH') AND year = 2026
+      ORDER BY indicator, country
+      LIMIT 12;
+release:
+  latest:
+    # %2B is "+", the SDMX 3.0 way to ask for the newest version of the dataflow.
+    method: static-sdmx-api-json-sample
+    url: https://api.imf.org/external/sdmx/3.0/data/dataflow/IMF.RES/WEO/%2B/USA+CHN+DEU+IND+JPN+G001.NGDP_RPCH+NGDPD+NGDPDPC+PPPGDP+PCPIPCH+LUR+GGXWDG_NGDP+GGXCNL_NGDP+BCA_NGDPD+LP.A?c%5BTIME_PERIOD%5D=ge:2020-01-01&attributes=all&measures=all
+discovery:
+  namespace: odd.imf_weo.latest
+  # SDMX-JSON: series keys such as "0:1:0" are positions in the dimension lists.
+  discover_sql: |
+    SELECT 'headline_indicators' AS name,
+           'sql' AS reader,
+           'SELECT d.structure->>(''$.dimensions.series[0].values['' || split_part(s.key, '':'', 1) || ''].id'') AS country,
+                   d.structure->>(''$.dimensions.series[1].values['' || split_part(s.key, '':'', 2) || ''].id'') AS indicator,
+                   CAST(d.structure->>(''$.dimensions.observation[0].values['' || o.key || ''].value'') AS INTEGER) AS year,
+                   CAST(o.value->>''$[0]'' AS DOUBLE) AS value,
+                   CAST(left(d.dataset->>(''$.attributes['' || (list_position(d.structure->>''$.attributes.dataSet[*].id'', ''PUBLICATION_DATE'') - 1) || ''][0]''), 10) AS DATE) AS publication_date
+            FROM (
+              SELECT data->''$.dataSets[0]'' AS dataset, data->''$.structures[0]'' AS structure
+              FROM read_json(''https://api.imf.org/external/sdmx/3.0/data/dataflow/IMF.RES/WEO/%2B/USA+CHN+DEU+IND+JPN+G001.NGDP_RPCH+NGDPD+NGDPDPC+PPPGDP+PCPIPCH+LUR+GGXWDG_NGDP+GGXCNL_NGDP+BCA_NGDPD+LP.A?c%5BTIME_PERIOD%5D=ge:2020-01-01&attributes=all&measures=all'', columns = {''data'': ''JSON''})
+            ) d,
+            json_each(d.dataset, ''$.series'') s,
+            json_each(s.value, ''$.observations'') o' AS path;
