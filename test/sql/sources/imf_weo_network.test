@@ -1,0 +1,57 @@
+# name: test/sql/sources/imf_weo_network.test
+# description: imf.weo source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# api.imf.org answers GET but returns 404 to HEAD.
+statement ok
+SET force_download = true;
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.imf_weo.latest.%';
+----
+odd.imf_weo.latest.headline_indicators	sql
+
+# One download for all data checks.
+statement ok
+CREATE TEMP TABLE weo AS SELECT * FROM odd.imf_weo.latest.headline_indicators;
+
+# Each edition adds or revises years, so only bounds are stable.
+query IIIIIII
+SELECT count(*) >= 594, count(DISTINCT country), count(DISTINCT indicator), min(year), max(year) >= 2031,
+       count(*) FILTER (WHERE value IS NULL), min(publication_date) >= DATE '2026-10-13'
+FROM weo;
+----
+true	6	10	2020	true	0	true
+
+query I
+SELECT count(*)
+FROM (SELECT country, indicator, year FROM weo GROUP BY ALL HAVING count(*) > 1);
+----
+0
+
+# Values are full dollars and persons, and the series positions decode to the right codes.
+query I
+SELECT bool_and(abs(gdp.value / pop.value / per_person.value - 1) < 0.001)
+FROM weo AS gdp
+JOIN weo AS pop ON pop.country = gdp.country AND pop.year = gdp.year AND pop.indicator = 'LP'
+JOIN weo AS per_person ON per_person.country = gdp.country AND per_person.year = gdp.year AND per_person.indicator = 'NGDPDPC'
+WHERE gdp.indicator = 'NGDPD';
+----
+true
+
+query I
+SELECT value BETWEEN 2e13 AND 4e13
+FROM weo
+WHERE country = 'USA' AND indicator = 'NGDPD' AND year = 2024;
+----
+true
