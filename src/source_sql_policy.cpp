@@ -20,6 +20,7 @@ namespace duckdb {
 
 //! Table functions that open a file or URL. Their first argument must be a remote URL.
 static const unordered_set<string> REMOTE_READERS = {"glob",
+                                                     "open_data_arcgis_layer",
                                                      "open_data_bls_series",
                                                      "open_data_fred_series",
                                                      "open_data_nasa_power_daily_point_get",

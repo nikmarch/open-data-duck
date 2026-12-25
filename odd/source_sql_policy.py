@@ -19,6 +19,7 @@ import duckdb
 REMOTE_READERS = frozenset(
     {
         "glob",
+        "open_data_arcgis_layer",
         "open_data_bls_series",
         "open_data_fred_series",
         "open_data_nasa_power_daily_point_get",
