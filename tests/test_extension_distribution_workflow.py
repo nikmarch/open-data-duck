@@ -98,6 +98,8 @@ def test_windows_workflow_builds_and_smokes_only_windows_x64() -> None:
     assert "SELECT open_data_duck_ping();" in smoke
     assert "ATTACH ':memory:' AS odd (TYPE open_data_duck);" in smoke
     assert "FROM odd.index;" in smoke
+    # Ranged reads fail while the CDN serves two versions of the daily file.
+    assert "SET force_download = true;" in smoke
     assert "FROM odd.ourairports.latest.airports;" in smoke
 
 
