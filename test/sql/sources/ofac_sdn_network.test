@@ -1,0 +1,84 @@
+# name: test/sql/sources/ofac_sdn_network.test
+# description: ofac.sdn source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE source_id = 'ofac.sdn'
+ORDER BY table_reference;
+----
+odd.ofac.latest.addresses	sql
+odd.ofac.latest.alt_names	sql
+odd.ofac.latest.sdn	sql
+
+statement ok
+CREATE TEMP TABLE sdn AS SELECT * FROM odd.ofac.latest.sdn;
+
+statement ok
+CREATE TEMP TABLE alt_names AS SELECT * FROM odd.ofac.latest.alt_names;
+
+statement ok
+CREATE TEMP TABLE addresses AS SELECT * FROM odd.ofac.latest.addresses;
+
+# The list changes often, so only bounds, keys and structure are stable.
+query III
+SELECT count(*) > 10000, count(*) = count(DISTINCT ent_num), count(*) = count(sdn_name) FROM sdn;
+----
+true	true	true
+
+query II
+SELECT count(*) > 10000, count(*) = count(DISTINCT alt_num) FROM alt_names;
+----
+true	true
+
+query II
+SELECT count(*) > 10000, count(*) = count(DISTINCT add_num) FROM addresses;
+----
+true	true
+
+# NULL is an organisation.
+query T
+SELECT DISTINCT sdn_type FROM sdn ORDER BY sdn_type NULLS LAST;
+----
+aircraft
+individual
+vessel
+NULL
+
+query T
+SELECT DISTINCT alt_type FROM alt_names ORDER BY alt_type;
+----
+aka
+fka
+nka
+
+# Vessel details sit in the vessel columns, so the positional column names are right.
+query I
+SELECT count(*) FROM sdn
+WHERE sdn_type IS DISTINCT FROM 'vessel' AND coalesce(call_sign, vess_type, tonnage, grt, vess_flag, vess_owner) IS NOT NULL;
+----
+0
+
+# Every alias and address belongs to an entry, and every entry has an address row.
+query III
+SELECT
+  (SELECT count(*) FROM alt_names ANTI JOIN sdn USING (ent_num)),
+  (SELECT count(*) FROM addresses ANTI JOIN sdn USING (ent_num)),
+  (SELECT count(*) FROM sdn ANTI JOIN addresses USING (ent_num));
+----
+0	0	0
+
+# No missing-value marker is left as text.
+query I
+SELECT (SELECT count(*) FROM sdn WHERE trim(coalesce(sdn_type, title, remarks)) = '-0-')
+     + (SELECT count(*) FROM alt_names WHERE trim(alt_remarks) = '-0-')
+     + (SELECT count(*) FROM addresses WHERE '-0-' IN (trim(address), trim(city), trim(country), trim(add_remarks)));
+----
+0
