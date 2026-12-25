@@ -21,7 +21,7 @@ community repository builds the source commit named by `repo.ref`.
 The descriptor fills the community-extensions fields used by existing descriptors:
 
 - `extension.name`: `open_data_duck`
-- `extension.description`: DuckDB-native validated query facade for authoritative public datasets
+- `extension.description`: Query public data by name, straight from the publisher
 - `extension.version`: `0.1.0`
 - `extension.language`: `C++`
 - `extension.build`: `cmake`

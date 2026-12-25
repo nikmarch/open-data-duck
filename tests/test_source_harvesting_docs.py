@@ -5,11 +5,13 @@ README = Path("README.md")
 SOURCE_HARVESTING = Path("docs/source-harvesting.md")
 
 
-def test_readme_positions_open_data_duck_as_validated_query_facade() -> None:
+def test_readme_leads_with_query_by_name() -> None:
     readme = README.read_text(encoding="utf-8")
 
-    assert "Open Data Duck is not an open-data catalog" in readme
-    assert "DuckDB-native, validated query facade" in readme
+    opening = readme.split("## Quick start", 1)[0]
+    assert "**Query public data by name, in DuckDB.**" in opening
+    assert "FROM odd.census_popest.v2025.county_totals" in opening
+    assert "facade" not in opening
     assert "docs/source-harvesting.md" in readme
 
 

@@ -4,10 +4,45 @@
   <img src="docs/assets/brand/odd-wordmark.svg" alt="Open Data Duck" width="360">
 </p>
 
-Open Data Duck is not an open-data catalog. It is a DuckDB-native, validated query facade for public datasets discovered from open-data catalogs.
+**Query public data by name, in DuckDB.** No hunting for files or guessing formats. The data comes straight from the publisher.
 
-The goal is simple: install the plugin, search for a table, then query that table from DuckDB.
-It does not mirror datasets; it maps friendly table names to authoritative public data. See [registry-backed source scouting](docs/source-harvesting.md) for how ODD borrows candidate sources from existing catalogs without becoming another giant metadata portal.
+For example, DuckDB cannot open the Census Bureau's county population file with its default settings:
+
+```sql
+SELECT count(*)
+FROM 'https://www2.census.gov/programs-surveys/popest/datasets/2020-2025/counties/totals/co-est2025-alldata.csv';
+-- CSV Error on Line: 1838 ... This file is not utf-8 encoded.
+```
+
+Open Data Duck knows where the file is and how to read it:
+
+```sql
+INSTALL open_data_duck FROM community;
+LOAD open_data_duck;
+ATTACH ':memory:' AS odd (TYPE open_data_duck);
+
+SELECT CTYNAME AS county, STNAME AS state,
+       POPESTIMATE2025 - ESTIMATESBASE2020 AS change
+FROM odd.census_popest.v2025.county_totals
+WHERE SUMLEV = '050'
+ORDER BY change DESC
+LIMIT 3;
+```
+
+| county | state | change |
+| --- | --- | ---: |
+| Harris County | Texas | 314618 |
+| Maricopa County | Arizona | 264256 |
+| Collin County | Texas | 230978 |
+
+- **One naming pattern.** Every table is `odd.<publisher>.<release>.<table>`, so you can join data from different publishers in ordinary SQL.
+- **Notes on the traps.** Every table comes with warnings, such as "this file mixes state and county rows, so an unfiltered sum double counts".
+- **Daily checks.** An automated job looks for sources that moved, changed or went down.
+- **No copies.** DuckDB reads from the publisher when you run the query. If the publisher is down, so is the table.
+
+Some API-backed tables return a fixed sample instead of the full dataset. Their descriptions say so.
+
+[Browse the sources](https://nikmarch.github.io/open-data-duck/sources.html)
 
 ## Quick start: install Open Data Duck
 
@@ -285,6 +320,7 @@ ODD_SOCRATA_NETWORK_TESTS=1 uv run --extra dev pytest tests/test_socrata_engine.
 ## Project notes
 
 - Source lifecycle: `metadata-only` means legal/table metadata without queryable ODD facades; `candidate -> verified -> deprecated` are queryable facade states; `connector-blocked` means the source is authoritative but the DuckDB engine path still needs work.
+- Candidate sources come from existing open-data catalogs; see [registry-backed source scouting](docs/source-harvesting.md).
 - Engine work is tracked in the [Engine maintenance track](docs/engine-maintenance.md).
 - Architecture maps live in [docs/architecture](docs/architecture/README.md), with diagrams for the CLI/registry flow, generated registry header, schema manifest, and native ODD facade replacement scans.
 - Source-controlled discovery SQL runs inside the [source SQL security boundary](docs/plugin-sql-security.md), isolated from the caller's session secrets and attached databases.
