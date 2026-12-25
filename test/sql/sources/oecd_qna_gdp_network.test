@@ -1,0 +1,79 @@
+# name: test/sql/sources/oecd_qna_gdp_network.test
+# description: oecd.qna.gdp source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.oecd_qna.latest.%'
+ORDER BY table_reference;
+----
+odd.oecd_qna.latest.gdp_growth	read_csv
+odd.oecd_qna.latest.gdp_volume_ppp	read_csv
+
+# One download per table for all data checks: the OECD API allows about 60 per hour.
+statement ok
+CREATE TEMP TABLE growth AS SELECT * FROM odd.oecd_qna.latest.gdp_growth;
+
+statement ok
+CREATE TEMP TABLE volume AS SELECT * FROM odd.oecd_qna.latest.gdp_volume_ppp;
+
+# The tables grow every quarter, so only lower bounds are stable.
+query TIITI
+SELECT TRANSFORMATION, count(*) >= 11000, count(DISTINCT REF_AREA) >= 55, min(TIME_PERIOD), count(*) FILTER (WHERE OBS_VALUE IS NULL)
+FROM growth
+GROUP BY TRANSFORMATION
+ORDER BY TRANSFORMATION;
+----
+G1	true	true	1947-Q2	0
+GY	true	true	1948-Q1	0
+
+query IITI
+SELECT count(*) >= 11500, count(DISTINCT REF_AREA) >= 55, min(TIME_PERIOD), count(*) FILTER (WHERE OBS_VALUE IS NULL)
+FROM volume;
+----
+true	true	1947-Q1	0
+
+query TTTTT
+SELECT DISTINCT ADJUSTMENT, TRANSACTION, UNIT_MEASURE, PRICE_BASE, CONF_STATUS
+FROM growth;
+----
+Y	B1GQ	PC	L	F
+
+query TTTIT
+SELECT DISTINCT UNIT_MEASURE, PRICE_BASE, TRANSFORMATION, UNIT_MULT, CURRENCY
+FROM volume;
+----
+USD_PPP	LR	LA	6	USD
+
+query I
+SELECT count(*)
+FROM (SELECT REF_AREA, TRANSFORMATION, TIME_PERIOD FROM growth GROUP BY ALL HAVING count(*) > 1);
+----
+0
+
+query I
+SELECT count(*)
+FROM (SELECT REF_AREA, TIME_PERIOD FROM volume GROUP BY ALL HAVING count(*) > 1);
+----
+0
+
+# The two tables agree with each other, and this holds through revisions.
+query I
+SELECT count(*) > 300 AND max(abs(g.OBS_VALUE - v.growth)) < 0.01
+FROM growth AS g
+JOIN (
+  SELECT REF_AREA, TIME_PERIOD,
+         100 * (OBS_VALUE / lag(OBS_VALUE) OVER (ORDER BY TIME_PERIOD) - 1) AS growth
+  FROM volume
+  WHERE REF_AREA = 'USA'
+) AS v USING (REF_AREA, TIME_PERIOD)
+WHERE g.TRANSFORMATION = 'G1';
+----
+true
