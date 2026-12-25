@@ -640,7 +640,7 @@ def test_sync_opens_held_unreachable_issue_instead_of_contract_issue(monkeypatch
 
     actions = canary.sync_github_issues({"generated_at": "2026-12-14T10:17:00Z", "results": [_unreachable_result()]})
 
-    assert actions == ["create unreachable: Source upstream unreachable: local.contract / rows"]
+    assert actions == ["create unreachable: Source upstream unreachable: local.contract"]
     create = next(call for call in calls if call[:2] == ["issue", "create"])
     assert "upstream-unreachable" in create and "blocked" in create
     assert "source-contract-broken" not in create
@@ -653,8 +653,10 @@ def test_sync_reclassifies_existing_contract_issue_for_access_failure(monkeypatc
 
     actions = canary.sync_github_issues({"generated_at": "2026-12-14T10:17:00Z", "results": [_unreachable_result()]})
 
-    assert actions[0] == "reclassify #660: Source contract broken: local.contract / rows"
-    assert actions[1].startswith("create unreachable:")
+    assert actions == [
+        "create unreachable: Source upstream unreachable: local.contract",
+        "reclassify #660: Source contract broken: local.contract / rows",
+    ]
 
 
 def test_sync_escalates_after_three_daily_runs(monkeypatch: Any) -> None:
@@ -663,7 +665,7 @@ def test_sync_escalates_after_three_daily_runs(monkeypatch: Any) -> None:
     calls: list[list[str]] = []
     held = {
         "number": 701,
-        "title": "Source upstream unreachable: local.contract / rows",
+        "title": "Source upstream unreachable: local.contract",
         "labels": [{"name": "upstream-unreachable"}, {"name": "blocked"}],
         "createdAt": "2026-12-14T10:40:00Z",
     }
@@ -673,22 +675,74 @@ def test_sync_escalates_after_three_daily_runs(monkeypatch: Any) -> None:
     day2 = canary.sync_github_issues(report, now=datetime(2026, 12, 15, 10, 38, tzinfo=UTC))
     day3 = canary.sync_github_issues(report, now=datetime(2026, 12, 16, 10, 35, tzinfo=UTC))
 
-    assert day2 == ["update unreachable #701: Source upstream unreachable: local.contract / rows"]
-    assert day3 == ["escalate #701: Source upstream unreachable: local.contract / rows"]
-    edit = next(call for call in calls if call[:2] == ["issue", "edit"])
+    assert day2 == ["update unreachable #701: Source upstream unreachable: local.contract"]
+    assert day3 == ["escalate #701: Source upstream unreachable: local.contract"]
+    edit = next(call for call in calls if call[:2] == ["issue", "edit"] and "--add-label" in call)
     assert edit[edit.index("--add-label") + 1] == "source-contract-broken"
     assert edit[edit.index("--remove-label") + 1] == "blocked"
 
 
 def test_sync_closes_unreachable_issue_when_upstream_recovers(monkeypatch: Any) -> None:
     calls: list[list[str]] = []
-    held = {"number": 701, "title": "Source upstream unreachable: local.contract / rows", "labels": [], "createdAt": "2026-12-14T10:40:00Z"}
+    held = {"number": 701, "title": "Source upstream unreachable: local.contract", "labels": [], "createdAt": "2026-12-14T10:40:00Z"}
     monkeypatch.setattr(canary, "_gh", _fake_gh({"upstream-unreachable": [held]}, calls))
     ok = {"source_id": "local.contract", "table_id": "rows", "table_ref": "odd.local.latest.rows", "status": "ok", "issues": []}
 
     actions = canary.sync_github_issues({"generated_at": "x", "results": [ok]})
 
-    assert actions == ["close #701: Source upstream unreachable: local.contract / rows"]
+    assert actions == ["close #701: Source upstream unreachable: local.contract"]
+
+
+def _held(number: int, title: str) -> dict[str, Any]:
+    return {"number": number, "title": title, "labels": [{"name": "blocked"}], "createdAt": "2026-12-14T10:40:00Z"}
+
+
+def test_sync_opens_one_unreachable_issue_per_source(monkeypatch: Any) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(canary, "_gh", _fake_gh({}, calls))
+    other = {**_unreachable_result(), "table_id": "more", "table_ref": "odd.local.latest.more"}
+
+    actions = canary.sync_github_issues({"generated_at": "x", "results": [_unreachable_result(), other]})
+
+    assert actions == ["create unreachable: Source upstream unreachable: local.contract"]
+    body = canary.unreachable_issue_body(
+        "local.contract", [_unreachable_result(), other], report_generated_at="x", escalation_days=3
+    )
+    assert "odd.local.latest.rows" in body and "odd.local.latest.more" in body
+
+
+def test_sync_folds_per_table_issues_into_the_oldest(monkeypatch: Any) -> None:
+    from datetime import UTC, datetime
+
+    calls: list[list[str]] = []
+    title = "Source upstream unreachable: local.contract"
+    # `local.contract2` shares the prefix but is another source and must stay untouched.
+    held = [_held(703, f"{title} / more"), _held(701, f"{title} / rows"), _held(702, f"{title}2 / rows")]
+    monkeypatch.setattr(canary, "_gh", _fake_gh({"upstream-unreachable": held}, calls))
+
+    actions = canary.sync_github_issues(
+        {"generated_at": "x", "results": [_unreachable_result()]}, now=datetime(2026, 12, 15, 10, 38, tzinfo=UTC)
+    )
+
+    assert actions == [f"consolidate #703 into #701: {title} / more", f"update unreachable #701: {title}"]
+    assert [call[2] for call in calls if call[:2] == ["issue", "close"]] == ["703"]
+    edit = next(call for call in calls if call[:2] == ["issue", "edit"])
+    assert edit[2] == "701" and edit[edit.index("--title") + 1] == title
+
+
+def test_sync_keeps_unreachable_issue_until_every_table_recovers(monkeypatch: Any) -> None:
+    from datetime import UTC, datetime
+
+    calls: list[list[str]] = []
+    held = _held(701, "Source upstream unreachable: local.contract")
+    monkeypatch.setattr(canary, "_gh", _fake_gh({"upstream-unreachable": [held]}, calls))
+    ok = {**_unreachable_result(), "table_id": "more", "table_ref": "odd.local.latest.more", "status": "ok", "issues": []}
+
+    actions = canary.sync_github_issues(
+        {"generated_at": "x", "results": [ok, _unreachable_result()]}, now=datetime(2026, 12, 15, 10, 38, tzinfo=UTC)
+    )
+
+    assert actions == ["update unreachable #701: Source upstream unreachable: local.contract"]
 
 
 def test_build_report_checks_tables_in_parallel_and_keeps_registry_order(tmp_path: Any, monkeypatch: Any) -> None:

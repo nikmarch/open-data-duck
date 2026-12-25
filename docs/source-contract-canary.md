@@ -49,7 +49,7 @@ When a source/table becomes green again, the workflow closes the matching open c
 ## Unreachable upstreams and the proxy fallback
 
 Timeouts, 5xx responses, and HTTP 401/403 refusals are reported as `unreachable`, not `breaking`.
-They open a held `upstream-unreachable` issue that only escalates to `source-contract-broken`
+They open one held `upstream-unreachable` issue per source, listing every affected table, that only escalates to `source-contract-broken`
 after three consecutive failing daily runs.
 
 Some upstreams (for example `results.aec.gov.au`) answer HTTP 403 to a subset of GitHub Actions
