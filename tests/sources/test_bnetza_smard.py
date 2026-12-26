@@ -8,6 +8,7 @@ from pathlib import Path
 import duckdb
 
 from odd.registry import load_registry
+from odd.source_sql_policy import check_source_sql
 
 
 REGISTRY_PATH = Path("registry/sources.yml")
@@ -111,8 +112,9 @@ def test_source_controlled_sql_passes_the_native_rules(tmp_path: Path) -> None:
     for path in _discovery_rows(RELEASE, _write_index(tmp_path)).values():
         assert ";" not in path
         assert not set(re.findall(r"[A-Za-z0-9_]+", path.lower())) & BLOCKED_TOKENS
-        # The table SQL must parse on its own.
-        duckdb.connect().execute(f"SELECT json_serialize_sql(?::VARCHAR)", [path]).fetchone()
+        # The table SQL must pass the source SQL boundary on its own (odd validate stops at the
+        # network-reading discover_sql and never sees the returned paths).
+        assert check_source_sql(SOURCE_ID, path) is True
 
 
 def test_release_is_the_monday_of_the_newest_week_in_either_clock_time(tmp_path: Path) -> None:
