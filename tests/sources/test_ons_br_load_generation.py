@@ -126,6 +126,7 @@ def test_ons_br_load_generation_warns_about_units_and_file_pruning() -> None:
     load_warnings = "\n".join(tables["daily_load_by_subsystem"]["warnings"])
     assert "val_cargaenergiamwmed * 24" in load_warnings
     assert "din_instante::DATE" in load_warnings
+    assert "2013-02-02 00:00:01" in load_warnings
     generation_warnings = "\n".join(tables["hourly_generation_by_plant"]["warnings"])
     assert "file_year = <year>" in generation_warnings
     assert "count(DISTINCT id_ons)" in generation_warnings
