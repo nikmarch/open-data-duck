@@ -1,0 +1,105 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: copernicus_ems.rapid-mapping.activations
+name: Copernicus Emergency Management Service Rapid Mapping activations — every public EU satellite-mapping activation since 2023 (EMSR code, countries, hazard category, event and activation times, centroid, GDACS id, AOI and product counts), keyless JSON API, Copernicus free/full/open terms
+status: candidate
+source_type: other
+categories:
+- weather-climate-hazards
+- conflict-humanitarian
+geography:
+- level: global
+authority: European Commission, Joint Research Centre (Directorate Societal Resilience and Security), operating the Copernicus Emergency Management Service (CEMS) On-Demand Mapping; the activation register is the public backend of the official CEMS Rapid Mapping portal (https://mapping.emergency.copernicus.eu/)
+license_url: https://mapping.emergency.copernicus.eu/terms-and-conditions/
+attribution: "Copernicus Emergency Management Service On-Demand Mapping (© European Union, 2012–2026), https://mapping.emergency.copernicus.eu/. Per activation cite 'Copernicus Emergency Management Service (© <year> European Union), EMSR<nnn>' following the Citation Guidelines (https://mapping.emergency.copernicus.eu/about/citation-guidelines/). Regulation (EU) 2021/696 grants free, full and open access to Copernicus Service Information; the CEMS On-Demand Mapping Terms and Conditions permit reproduction, distribution, communication to the public and adaptation on condition of source attribution. Changes: ODD flattens the paginated JSON results array into one row per activation and renames the camelCase API fields to snake_case."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: activations
+  ref: odd.copernicus_ems.latest.activations
+  rows_estimate: 273
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Register of every public Copernicus EMS Rapid Mapping activation, flattened from the CEMS dashboard JSON API (one page, limit=500, about 88 KB). One row is one activation: the EMSR code, affected countries, event and activation timestamps, display name, hazard category, WKT centroid, last-update time, closed flag, linked GDACS event id and the number of areas of interest and delivered map products. 273 activations with 273 distinct codes on 2026-12-26, activation times from 2023-03-24 (EMSR6xx) to 2026-12-22 (EMSR942). By category: Wildfire 131, Flood 93, Storm 26, Earthquake 9, Other 7, Mass movement 4, and one each Volcanic activity, Transport accident and Industrial accident."
+  columns_hint:
+    code: "EMSR activation code, for example EMSR798; unique, and the key on the CEMS portal (https://rapidmapping.emergency.copernicus.eu/<code>)."
+    countries: "Affected countries as a VARCHAR[] of English names, for example ['Mozambique', 'Malawi']; 15 of 273 activations list more than one country. unnest(countries) for per-country rows."
+    event_time: "When the hazard event started or was first observed (TIMESTAMP, UTC, from the API eventTime)."
+    name: "Display title of the activation, for example 'Earthquakes in Myanmar' or 'Flood in Maldives'."
+    centroid: "WKT POINT of the activation centroid in WGS84 longitude/latitude as VARCHAR, for example 'POINT (95.9 22.0)'; parse with ST_GeomFromText after LOAD spatial."
+    activation_time: "When CEMS Rapid Mapping was activated (TIMESTAMP, UTC, from the API activationTime); usually hours to days after event_time."
+    category: "Hazard category: Wildfire, Flood, Storm, Earthquake, Mass movement, Volcanic activity, Transport accident, Industrial accident or Other."
+    last_update: "ISO 8601 text of the last change to the activation record (from the API lastUpdate), for example 2026-12-26T07:39:37.721213; CAST to TIMESTAMP when needed."
+    closed: "TRUE when the activation is closed (272 of 273 on 2026-12-26); FALSE while mapping is still in progress."
+    gdacs_id: "Linked GDACS event id as hazard code plus event id, for example EQ1474477 or TC1001357; NULL on 192 of 273 activations (most wildfires and many floods). Join to gdacs.events on eventtype || eventid."
+    n_aois: "Number of areas of interest mapped in the activation (BIGINT)."
+    n_products: "Number of map products delivered (BIGINT); 0 means mapping is still in progress (6 activations on 2026-12-26)."
+  ask_for:
+  - hazard category (Wildfire, Flood, Storm, Earthquake, ...)
+  - country name (as CEMS spells it, matched inside the countries list)
+  - date window on activation_time or event_time (public register starts 2023-03-24)
+  - limit
+  warnings:
+  - "The public dashboard API only lists activations from 2023 onward (EMSR6xx and later). Older EMSR1 to about EMSR650 activations exist on the CEMS website but are not in this endpoint."
+  - "The endpoint is the CEMS portal's own backend (rapidmapping.emergency.copernicus.eu/backend/dashboard-api/), public and keyless but not a separately documented API; the path could change without notice."
+  - "The facade reads one page with limit=500, which holds the whole register while count stays at or below 500 (273 on 2026-12-26). When count passes 500, the discovery SQL must raise the limit or add offset pages, or newer activations will be missing."
+  - "gdacs_id is NULL on about 70 percent of rows, mostly wildfires; only activations triggered by a GDACS-alerted event carry the link. Restricted activations (Regulation (EU) 2021/696 article 53) are not in the public API at all."
+  - "n_products = 0 means mapping is still in progress, not that nothing was produced; counts and closed flags change as activations are updated, so re-reads can differ."
+  - "centroid is WKT text, not a GEOMETRY column; load spatial and use ST_GeomFromText(centroid) for distance or bbox filters."
+  - "Attribution is required: cite 'Copernicus Emergency Management Service (© <year> European Union), EMSR<nnn>' when redistributing or publishing the data."
+  - "Smoke sample: on 2026-12-26 the endpoint answered HEAD and GET with HTTP 200 and Content-Length 87960; the page returned 273 results with 273 distinct codes, next and previous NULL, activation_time 2023-03-24 12:39 to 2026-12-22 17:35, 9 Earthquake activations."
+  validations:
+  - id: odd.copernicus_ems.latest.activations
+    description: Compare the Earthquake activations (9 rows on 2026-12-26, ordered by EMSR code) through a direct httpfs read_json_auto plus recursive unnest of the results array and the ODD flattened facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT code, countries, CAST(activationTime AS DATE) AS activation_date, name, gdacsId AS gdacs_id
+      FROM (SELECT unnest(results, recursive := true)
+            FROM read_json_auto('https://rapidmapping.emergency.copernicus.eu/backend/dashboard-api/public-activations-info/?limit=500'))
+      WHERE category = 'Earthquake'
+      ORDER BY code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT code, countries, CAST(activation_time AS DATE) AS activation_date, name, gdacs_id
+      FROM odd.copernicus_ems.latest.activations
+      WHERE category = 'Earthquake'
+      ORDER BY code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - code
+    limit: 10
+release:
+  latest:
+    method: static-url
+    url: https://rapidmapping.emergency.copernicus.eu/backend/dashboard-api/public-activations-info/?limit=500
+discovery:
+  namespace: odd.copernicus_ems.latest
+  # One keyless Django REST page (limit=500 covers the whole public register
+  # while count <= 500). The results array is unnested and the camelCase API
+  # fields are renamed to snake_case by a source-controlled SELECT; types come
+  # from read_json_auto (timestamps, VARCHAR[] countries, BIGINT counts).
+  discover_sql: |
+    SELECT 'activations' AS name,
+           'sql' AS reader,
+           'SELECT r.code AS code,
+                   r.countries AS countries,
+                   r.eventTime AS event_time,
+                   r.name AS name,
+                   r.centroid AS centroid,
+                   r.activationTime AS activation_time,
+                   r.category AS category,
+                   r.lastUpdate AS last_update,
+                   r.closed AS closed,
+                   r.gdacsId AS gdacs_id,
+                   r.n_aois AS n_aois,
+                   r.n_products AS n_products
+            FROM (
+              SELECT unnest(results) AS r
+              FROM read_json_auto(''https://rapidmapping.emergency.copernicus.eu/backend/dashboard-api/public-activations-info/?limit=500'')
+            )' AS path;
