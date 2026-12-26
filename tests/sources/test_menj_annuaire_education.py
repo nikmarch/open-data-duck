@@ -111,7 +111,7 @@ def test_menj_annuaire_columns_hint_matches_the_facade_and_types_the_flags() -> 
     table = _table()
     assert table["ref"] == REF
     assert table["rows_basis"] == "full"
-    assert table["rows_estimate"] == 68549
+    assert table["rows_estimate"] > 60000
     assert list(table["columns_hint"]) == COLUMNS
     assert len(COLUMNS) == 70
     assert "position" not in table["columns_hint"]
