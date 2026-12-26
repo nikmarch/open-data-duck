@@ -1,0 +1,170 @@
+# name: test/sql/sources/statistik_at_justice_network.test
+# description: statistik_at.justice source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Statistik Austria OGD semicolon CSVs read through the source-controlled SQL reader:
+# column codes renamed to snake_case, dimension prefixes stripped, year cast to INTEGER,
+# labels joined from the companion code lists.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.statistik_at_justice.latest.%';
+----
+odd.statistik_at_justice.latest.offences_by_court_district,odd.statistik_at_justice.latest.offences_by_law,odd.statistik_at_justice.latest.persons_convicted,odd.statistik_at_justice.latest.reconvictions
+
+# Court districts: year INTEGER, codes and labels as text, counts BIGINT.
+query TTTTTTTT
+SELECT typeof(year), typeof(level), typeof(court_district_code), typeof(court_district), typeof(court_district_en),
+       typeof(olg_code), typeof(olg), typeof(offences)
+FROM odd.statistik_at_justice.latest.offences_by_court_district
+LIMIT 1;
+----
+INTEGER	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	BIGINT
+
+# Rewritten in place once a year with one more year each June, so assert invariants
+# that survive the next vintage: 16 districts + 4 OLG areas, no prefixes left, no NULLs.
+query I
+SELECT count(*) >= 280
+   AND count(*) = 20 * count(DISTINCT year)
+   AND min(year) = 2012
+   AND max(year) >= 2025
+   AND count(DISTINCT court_district_code) FILTER (WHERE level = 'landesgericht') = 16
+   AND count(DISTINCT court_district_code) FILTER (WHERE level = 'oberlandesgericht') = 4
+   AND count(*) FILTER (WHERE court_district_code LIKE 'KRIM%') = 0
+   AND count(*) FILTER (WHERE court_district IS NULL OR olg IS NULL OR offences IS NULL) = 0
+   AND count(*) FILTER (WHERE level = 'oberlandesgericht' AND olg_code <> court_district_code) = 0
+FROM odd.statistik_at_justice.latest.offences_by_court_district;
+----
+true
+
+# The 4 OLG rows are exact subtotals of their 16 districts in every year.
+query I
+SELECT bool_and(districts = olg_total) AND count(*) = 4 * count(DISTINCT year)
+FROM (
+  SELECT year, olg_code,
+         sum(offences) FILTER (WHERE level = 'landesgericht') AS districts,
+         sum(offences) FILTER (WHERE level = 'oberlandesgericht') AS olg_total
+  FROM odd.statistik_at_justice.latest.offences_by_court_district
+  GROUP BY year, olg_code
+);
+----
+true
+
+# Vienna, Graz and Innsbruck districts for 2024 and 2025, the validation pair.
+query ITTTTI
+SELECT year, level, court_district_code, court_district, olg_code, offences
+FROM odd.statistik_at_justice.latest.offences_by_court_district
+WHERE year IN (2024, 2025) AND level = 'landesgericht' AND court_district_code IN ('1', '12', '15')
+ORDER BY year, court_district_code;
+----
+2024	landesgericht	1	LG für Strafsachen Wien	1	11510
+2024	landesgericht	12	LG für Strafsachen Graz	3	4912
+2024	landesgericht	15	LG Innsbruck	4	3510
+2025	landesgericht	1	LG für Strafsachen Wien	1	11736
+2025	landesgericht	12	LG für Strafsachen Graz	3	4893
+2025	landesgericht	15	LG Innsbruck	4	3626
+
+# Law groups: two codes per year, and their sum equals the national total of the
+# court-district table for the same year (2025: 37,859 + 7,647 = 45,506).
+query ITTI
+SELECT year, law_group_code, law_group_en, offences
+FROM odd.statistik_at_justice.latest.offences_by_law
+WHERE year IN (2024, 2025)
+ORDER BY year, law_group_code;
+----
+2024	1	Strafgesetzbuch (Criminal Code)	37711
+2024	2	Nebenstrafgesetze (Supplementary criminal laws)	8247
+2025	1	Strafgesetzbuch (Criminal Code)	37859
+2025	2	Nebenstrafgesetze (Supplementary criminal laws)	7647
+
+query I
+WITH by_law AS (
+  SELECT year, sum(offences) AS offences
+  FROM odd.statistik_at_justice.latest.offences_by_law
+  GROUP BY year
+), by_district AS (
+  SELECT year, sum(offences) AS offences
+  FROM odd.statistik_at_justice.latest.offences_by_court_district
+  WHERE level = 'landesgericht'
+  GROUP BY year
+)
+SELECT bool_and(by_law.offences = by_district.offences)
+   AND count(*) >= 14
+   AND max(by_law.offences) FILTER (WHERE by_law.year = 2025) = 45506
+FROM by_law JOIN by_district USING (year);
+----
+true
+
+query I
+SELECT count(DISTINCT law_group_code) = 2
+   AND count(*) = 2 * count(DISTINCT year)
+   AND count(*) FILTER (WHERE law_group_code LIKE 'KRIM10-%') = 0
+   AND count(*) FILTER (WHERE law_group IS NULL OR law_group_en IS NULL) = 0
+FROM odd.statistik_at_justice.latest.offences_by_law;
+----
+true
+
+# Persons convicted: one national row per year, the headline series.
+query II
+SELECT year, persons_convicted
+FROM odd.statistik_at_justice.latest.persons_convicted
+WHERE year IN (2012, 2020, 2024, 2025)
+ORDER BY year;
+----
+2012	32285
+2020	23716
+2024	25445
+2025	25195
+
+query I
+SELECT count(*) >= 14
+   AND count(*) = count(DISTINCT year)
+   AND min(year) = 2012
+   AND count(*) FILTER (WHERE persons_convicted IS NULL) = 0
+   AND typeof(min(year)) = 'INTEGER'
+   AND typeof(max(persons_convicted)) = 'BIGINT'
+FROM odd.statistik_at_justice.latest.persons_convicted;
+----
+true
+
+# Reconvictions: cohort rows counted from 0 (no reconviction), sparse at the top;
+# the validation pair and the official 2025 reconviction rate of 31.1%.
+query IITI
+SELECT year, reconvictions, reconvictions_label, persons
+FROM odd.statistik_at_justice.latest.reconvictions
+WHERE year IN (2024, 2025) AND reconvictions <= 2
+ORDER BY year, reconvictions;
+----
+2024	0	No reconviction	15615
+2024	1	1 reconviction	4589
+2024	2	2 reconvictions	1612
+2025	0	No reconviction	15464
+2025	1	1 reconviction	4452
+2025	2	2 reconvictions	1708
+
+query I
+SELECT count(*) >= 117
+   AND min(year) = 2012
+   AND min(reconvictions) = 0
+   AND max(reconvictions) BETWEEN 7 AND 11
+   AND count(*) FILTER (WHERE reconvictions_label IS NULL OR persons IS NULL) = 0
+   AND count(*) FILTER (WHERE reconvictions = 0) = count(DISTINCT year)
+   AND typeof(min(reconvictions)) = 'INTEGER'
+FROM odd.statistik_at_justice.latest.reconvictions;
+----
+true
+
+query I
+SELECT sum(persons) = 22442
+   AND sum(persons) FILTER (WHERE reconvictions > 0) = 6978
+   AND round(100.0 * sum(persons) FILTER (WHERE reconvictions > 0) / sum(persons), 1) = 31.1
+FROM odd.statistik_at_justice.latest.reconvictions
+WHERE year = 2025;
+----
+true
