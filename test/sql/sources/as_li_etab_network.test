@@ -1,0 +1,78 @@
+# name: test/sql/sources/as_li_etab_network.test
+# description: as_li.etab source-specific network facade smoke (PxWeb API v1 POST with labels from the metadata)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+statement ok
+CREATE TEMP TABLE li_population AS SELECT * FROM odd.as_li.latest.population_by_age_sex_citizenship;
+
+# The whole table arrives (the API settings state a lower limit) and every code gets a label.
+query IIIII
+SELECT count(*) = 107 * 3 * 10 * count(DISTINCT year),
+       min(year) = 2000 AND max(year) >= 2025,
+       count(DISTINCT age) = 107 AND count(DISTINCT sex) = 3 AND count(DISTINCT citizenship) = 10,
+       count(*) FILTER (WHERE year IS NULL OR age IS NULL OR sex IS NULL OR citizenship IS NULL) = 0,
+       max(TRY_CAST(age AS INTEGER)) = 105
+FROM li_population;
+----
+true	true	true	true	true
+
+# Year labels are matched to the right rows: these are the published figures.
+query ITR
+SELECT year, citizenship, population
+FROM li_population
+WHERE year IN (2000, 2024, 2025) AND age = 'total' AND sex = 'total' AND citizenship IN ('total', 'Liechtenstein')
+ORDER BY year, citizenship;
+----
+2000	Liechtenstein	21543.0
+2000	total	32863.0
+2024	Liechtenstein	26518.0
+2024	total	40886.0
+2025	Liechtenstein	26672.0
+2025	total	41228.0
+
+# Single ages add up to the total row, except for 'Stateless'.
+query I
+SELECT count(*)
+FROM (
+    SELECT sum(population) FILTER (WHERE age = 'total') AS total,
+           sum(population) FILTER (WHERE age <> 'total') AS ages
+    FROM li_population
+    WHERE citizenship <> 'Stateless'
+    GROUP BY year, sex, citizenship
+)
+WHERE total <> ages;
+----
+0
+
+statement ok
+CREATE TEMP TABLE li_employed AS SELECT * FROM odd.as_li.latest.employed_persons_by_residence_age_sex;
+
+query IIII
+SELECT count(*) = 4 * 18 * 13 * 3 * count(DISTINCT year),
+       min(year) = 2008 AND max(year) >= 2025,
+       count(DISTINCT residence) = 18 AND count(DISTINCT age_group) = 13 AND count(DISTINCT working_time) = 4,
+       count(*) FILTER (WHERE year IS NULL OR working_time IS NULL OR residence IS NULL OR age_group IS NULL OR sex IS NULL) = 0
+FROM li_employed;
+----
+true	true	true	true
+
+query TR
+SELECT residence, persons_employed
+FROM li_employed
+WHERE year = 2025 AND working_time = 'total' AND age_group = 'total' AND sex = 'total'
+  AND residence IN ('total', 'Liechtenstein', 'Foreign Country', 'Switzerland', 'Vaduz')
+ORDER BY residence;
+----
+Foreign Country	24761.0
+Liechtenstein	18514.0
+Switzerland	15318.0
+Vaduz	2728.0
+total	43275.0

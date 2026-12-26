@@ -1,0 +1,217 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: as_li.etab
+name: Liechtenstein Office of Statistics (Amt für Statistik) eTab — permanent resident population by single year of age, sex and citizenship since 2000, and persons employed by working time, place of residence (including cross-border commuters), age group and sex since 2008
+status: candidate
+source_type: other
+categories:
+- demographics
+- economy-labor
+geography:
+- level: country
+  code: LI
+authority: Amt für Statistik, Liechtensteinische Landesverwaltung (Office of Statistics, Principality of Liechtenstein) — the national statistical office, publishing its interactive database eTab at https://etab.llv.li/
+license_url: https://www.statistikportal.li/de/publikation/211-bevoelkerungsstand/2025/03/v-1/p48386
+attribution: 'Source: Amt für Statistik Liechtenstein, eTab tables 211.006 / 281.004, CC BY 4.0'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: population_by_age_sex_citizenship
+  ref: odd.as_li.latest.population_by_age_sex_citizenship
+  rows_estimate: 83460
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "eTab table 211.006, the whole table. One row is one year (31 December, 2000-2025) x one single year of age ('total' or '0' to '105') x sex x citizenship group, with the number of permanent residents. 26 x 107 x 3 x 10 = 83,460 rows."
+  columns_hint:
+    year: "Reference year (INTEGER); the count is on 31 December."
+    age: "Age in completed years as VARCHAR: 'total', or '0' to '105'. Use TRY_CAST(age AS INTEGER) for ranges; it gives NULL for 'total'."
+    sex: "'total', 'Females' or 'Males'."
+    citizenship: "'total', 'Liechtenstein', 'Germany, Austria, Switzerland', 'Other EEA', 'Other European states', 'Africa', 'America', 'Asia', 'Oceania' or 'Stateless'."
+    population: "Permanent residents (DOUBLE, whole numbers). NULL means zero: the publisher prints '-' for zero."
+  key_columns:
+  - year
+  - age
+  - sex
+  - citizenship
+  - population
+  ask_for:
+  - year (2000-2025)
+  - age or age range, or 'total'
+  - sex, or 'total'
+  - citizenship group, or 'total'
+  warnings:
+  - "Every dimension has a 'total' row. Filter age, sex and citizenship to 'total' or to the detail rows, never both, or a sum counts people several times."
+  - "Publisher error in 2019: 'Other EEA' is about 3,991 too high (7,014, against 3,016 in 2018 and 3,068 in 2020), so the citizenship groups add up to 42,738 while the 'total' row says 38,747. The error is in the single ages too. Use the 'total' row for 2019 and do not use 'Other EEA' for that year."
+  - "Small gaps in 2002-2016: the citizenship groups add up to 1-6 people fewer than the 'total' row, and the 'Stateless' rows do not add up across age and sex in 2003-2016. Use the 'total' rows for totals."
+  - "NULL population means zero (35,652 of 83,460 rows, mostly high ages and small citizenship groups). Use coalesce(population, 0) before an average."
+  - "Permanent residents only. Non-permanent residents (484 people at the end of 2025) are in eTab table 211.101, which is not included here."
+  - "One read downloads the whole table (3.6 MB, about 4 seconds) and filters afterwards. The API settings page states a limit of 2,000 values per request, but the server answered the full 83,460 on 2026-12-26. If it starts to enforce the limit, this table fails with an HTTP error."
+  - "The API returns position codes, and code '0' of the year is always the newest year, so codes change meaning each September. This table replaces them with the English labels from the table's own metadata."
+  - "Updated once a year in September with the final figures for the previous 31 December."
+  - "Overlap: eurostat, worldbank and undesa sources have Liechtenstein totals; this table has single ages by citizenship from the national office."
+  validations:
+  - id: odd.as_li.latest.population_by_age_sex_citizenship
+    description: Compare 2024 and 2025 residents (all ages, age 0 and age 65, by sex, all citizenships and Liechtenstein citizens) between a small direct request and the ODD table.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SET force_download = true;
+      WITH variables AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://etab.llv.li/PXWeb/api/v1/en/eTab/Bev%C3%B6lkerung/Bev%C3%B6lkerungsstand/Stichtag%2031%20Dezember/211.006.px',
+                       columns = {'variables': 'STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]'})
+      ), years AS (
+        SELECT unnest(v."values") AS code, CAST(unnest(v."valueTexts") AS INTEGER) AS year
+        FROM variables
+        WHERE v.code = 'Jahr'
+      )
+      SELECT y.year, CASE d.age_code WHEN '0' THEN 'total' WHEN '1' THEN '0' WHEN '66' THEN '65' END AS age,
+             CASE d.sex_code WHEN '0' THEN 'total' WHEN '1' THEN 'Females' WHEN '2' THEN 'Males' END AS sex,
+             CASE d.citizenship_code WHEN '0' THEN 'total' WHEN '1' THEN 'Liechtenstein' END AS citizenship,
+             d.population
+      FROM open_data_pxweb_v1_post(
+        'https://etab.llv.li/PXWeb/api/v1/en/eTab/Bev%C3%B6lkerung/Bev%C3%B6lkerungsstand/Stichtag%2031%20Dezember/211.006.px',
+        '{"query":[{"code":"Jahr","selection":{"filter":"all","values":["*"]}},{"code":"Altersjahr","selection":{"filter":"item","values":["0","1","66"]}},{"code":"Geschlecht","selection":{"filter":"all","values":["*"]}},{"code":"Staatsbürgerschaft","selection":{"filter":"item","values":["0","1"]}}]}'
+      ) AS d(year_code, age_code, sex_code, citizenship_code, population)
+      JOIN years AS y ON y.code = d.year_code
+      WHERE y.year IN (2024, 2025)
+      ORDER BY year, age, sex, citizenship
+      LIMIT 36;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, age, sex, citizenship, population
+      FROM odd.as_li.latest.population_by_age_sex_citizenship
+      WHERE year IN (2024, 2025) AND age IN ('total', '0', '65') AND citizenship IN ('total', 'Liechtenstein')
+      ORDER BY year, age, sex, citizenship
+      LIMIT 36;
+    compare: exact
+    order_by:
+    - year
+    - age
+    - sex
+    - citizenship
+    limit: 36
+- id: employed_persons_by_residence_age_sex
+  ref: odd.as_li.latest.employed_persons_by_residence_age_sex
+  rows_estimate: 50544
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "eTab table 281.004, the whole table. One row is one year (31 December, 2008-2025) x working time x place of residence (Liechtenstein, its 11 municipalities, and foreign countries for cross-border commuters) x age group x sex, with the number of persons employed in Liechtenstein. 18 x 4 x 18 x 13 x 3 = 50,544 rows."
+  columns_hint:
+    year: "Reference year (INTEGER); the count is on 31 December."
+    working_time: "'total', 'Full-time (90% and more)', 'Part-time (50% to 89%)' or 'Part-time (<50%)'."
+    residence: "Where the worker lives: 'total', 'Liechtenstein', the 11 municipalities ('Vaduz', 'Triesen', 'Balzers', 'Triesenberg', 'Schaan', 'Planken', 'Eschen', 'Mauren', 'Gamprin', 'Ruggell', 'Schellenberg'), 'Foreign Country', 'Switzerland', 'Austria', 'Germany' or 'Other countries'."
+    age_group: "'total', '15-19' and five-year groups up to '65-69', and '70+'. A few 14-year-olds are counted in '15-19'."
+    sex: "'total', 'Females' or 'Males'."
+    persons_employed: "Persons employed in Liechtenstein (DOUBLE, whole numbers). NULL means zero: the publisher prints '-' for zero."
+  key_columns:
+  - year
+  - working_time
+  - residence
+  - age_group
+  - sex
+  - persons_employed
+  ask_for:
+  - year (2008-2025)
+  - place of residence, for example 'total', 'Liechtenstein' or 'Switzerland'
+  - working time, age group and sex, or 'total' for each
+  warnings:
+  - "Every dimension has a 'total' row, and residence has three levels: 'total' = 'Liechtenstein' + 'Foreign Country'; 'Liechtenstein' = the 11 municipalities; 'Foreign Country' = 'Switzerland' + 'Austria' + 'Germany' + 'Other countries'. Filter to one level before a sum."
+  - "Publisher error in 2023: the row for 'Germany' with all other columns 'total' says 288, but its parts add up to 652 (101 females + 551 males). Use 652. All other rows add up exactly."
+  - "Counts people who work in Liechtenstein, wherever they live. It does not count residents who work abroad, so it is not the number of employed residents. In 2025, 24,761 of 43,275 workers lived abroad."
+  - "residence is where the worker lives, not where the job is. Jobs by municipality of work are in eTab table 281.003, which is not included here."
+  - "NULL persons_employed means zero (2,515 of 50,544 rows). Use coalesce(persons_employed, 0) before an average."
+  - "One read downloads the whole table (2.5 MB, about 3 seconds) and filters afterwards. The API settings page states a limit of 2,000 values per request, but the server answered the full 50,544 on 2026-12-26. If it starts to enforce the limit, this table fails with an HTTP error."
+  - "Updated once a year in September with the final figures for the previous 31 December."
+  validations:
+  - id: odd.as_li.latest.employed_persons_by_residence_age_sex
+    description: Compare 2024 and 2025 persons employed (all and full-time) for all workers, Liechtenstein, Vaduz, Switzerland and Austria between a small direct request and the ODD table.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT CAST(year_code AS INTEGER) AS year,
+             CASE working_time_code WHEN '0' THEN 'total' WHEN '1' THEN 'Full-time (90% and more)' END AS working_time,
+             CASE residence_code WHEN '0' THEN 'total' WHEN '1' THEN 'Liechtenstein' WHEN '2' THEN 'Vaduz' WHEN '14' THEN 'Switzerland' WHEN '15' THEN 'Austria' END AS residence,
+             CASE age_group_code WHEN '0' THEN 'total' END AS age_group,
+             CASE sex_code WHEN '0' THEN 'total' END AS sex,
+             persons_employed
+      FROM open_data_pxweb_v1_post(
+        'https://etab.llv.li/PXWeb/api/v1/en/eTab/Arbeit%20und%20Erwerb/Besch%C3%A4ftigung/281.004.px',
+        '{"query":[{"code":"Jahr","selection":{"filter":"item","values":["2024","2025"]}},{"code":"Voll- /Teilzeit","selection":{"filter":"item","values":["0","1"]}},{"code":"Wohnsitz","selection":{"filter":"item","values":["0","1","2","14","15"]}},{"code":"Altersklasse","selection":{"filter":"item","values":["0"]}},{"code":"Geschlecht","selection":{"filter":"item","values":["0"]}}]}'
+      ) AS d(year_code, working_time_code, residence_code, age_group_code, sex_code, persons_employed)
+      ORDER BY year, working_time, residence, age_group, sex
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, working_time, residence, age_group, sex, persons_employed
+      FROM odd.as_li.latest.employed_persons_by_residence_age_sex
+      WHERE year IN (2024, 2025) AND working_time IN ('total', 'Full-time (90% and more)')
+        AND residence IN ('total', 'Liechtenstein', 'Vaduz', 'Switzerland', 'Austria') AND age_group = 'total' AND sex = 'total'
+      ORDER BY year, working_time, residence, age_group, sex
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - year
+    - working_time
+    - residence
+    - age_group
+    - sex
+    limit: 20
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://etab.llv.li/PXWeb/api/v1/en/eTab/
+discovery:
+  namespace: odd.as_li.latest
+  # The server answers HEAD on table URLs with HTTP 404 on some calls.
+  force_download: true
+  # PxWeb rows carry position codes. The year codes of 211.006 run newest-first,
+  # so they shift every year: labels come from the table metadata (GET, same URL).
+  discover_sql: |
+    SELECT 'population_by_age_sex_citizenship' AS name,
+           'sql' AS reader,
+           'WITH variables AS (
+      SELECT unnest(variables) AS v
+      FROM read_json(''https://etab.llv.li/PXWeb/api/v1/en/eTab/Bev%C3%B6lkerung/Bev%C3%B6lkerungsstand/Stichtag%2031%20Dezember/211.006.px'',
+                     columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+    ), labels AS (
+      SELECT variable, code, CASE WHEN ends_with(label, '' - total'') THEN ''total'' ELSE ltrim(label, ''-. '') END AS label
+      FROM (SELECT v.code AS variable, unnest(v."values") AS code, unnest(v."valueTexts") AS label FROM variables)
+    )
+    SELECT CAST(y.label AS INTEGER) AS year, a.label AS age, s.label AS sex, c.label AS citizenship, d.population
+    FROM open_data_pxweb_v1_post(
+      ''https://etab.llv.li/PXWeb/api/v1/en/eTab/Bev%C3%B6lkerung/Bev%C3%B6lkerungsstand/Stichtag%2031%20Dezember/211.006.px'',
+      ''{"query":[{"code":"Jahr","selection":{"filter":"all","values":["*"]}},{"code":"Altersjahr","selection":{"filter":"all","values":["*"]}},{"code":"Geschlecht","selection":{"filter":"all","values":["*"]}},{"code":"Staatsbürgerschaft","selection":{"filter":"all","values":["*"]}}]}''
+    ) AS d(year_code, age_code, sex_code, citizenship_code, population)
+    LEFT JOIN labels AS y ON y.variable = ''Jahr'' AND y.code = d.year_code
+    LEFT JOIN labels AS a ON a.variable = ''Altersjahr'' AND a.code = d.age_code
+    LEFT JOIN labels AS s ON s.variable = ''Geschlecht'' AND s.code = d.sex_code
+    LEFT JOIN labels AS c ON c.variable = ''Staatsbürgerschaft'' AND c.code = d.citizenship_code' AS path
+    UNION ALL
+    SELECT 'employed_persons_by_residence_age_sex',
+           'sql',
+           'WITH variables AS (
+      SELECT unnest(variables) AS v
+      FROM read_json(''https://etab.llv.li/PXWeb/api/v1/en/eTab/Arbeit%20und%20Erwerb/Besch%C3%A4ftigung/281.004.px'',
+                     columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+    ), labels AS (
+      SELECT variable, code, CASE WHEN ends_with(label, '' - total'') THEN ''total'' ELSE ltrim(label, ''-. '') END AS label
+      FROM (SELECT v.code AS variable, unnest(v."values") AS code, unnest(v."valueTexts") AS label FROM variables)
+    )
+    SELECT CAST(y.label AS INTEGER) AS year, w.label AS working_time, r.label AS residence, a.label AS age_group, s.label AS sex, d.persons_employed
+    FROM open_data_pxweb_v1_post(
+      ''https://etab.llv.li/PXWeb/api/v1/en/eTab/Arbeit%20und%20Erwerb/Besch%C3%A4ftigung/281.004.px'',
+      ''{"query":[{"code":"Jahr","selection":{"filter":"all","values":["*"]}},{"code":"Voll- /Teilzeit","selection":{"filter":"all","values":["*"]}},{"code":"Wohnsitz","selection":{"filter":"all","values":["*"]}},{"code":"Altersklasse","selection":{"filter":"all","values":["*"]}},{"code":"Geschlecht","selection":{"filter":"all","values":["*"]}}]}''
+    ) AS d(year_code, working_time_code, residence_code, age_group_code, sex_code, persons_employed)
+    LEFT JOIN labels AS y ON y.variable = ''Jahr'' AND y.code = d.year_code
+    LEFT JOIN labels AS w ON w.variable = ''Voll- /Teilzeit'' AND w.code = d.working_time_code
+    LEFT JOIN labels AS r ON r.variable = ''Wohnsitz'' AND r.code = d.residence_code
+    LEFT JOIN labels AS a ON a.variable = ''Altersklasse'' AND a.code = d.age_group_code
+    LEFT JOIN labels AS s ON s.variable = ''Geschlecht'' AND s.code = d.sex_code';
