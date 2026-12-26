@@ -306,13 +306,15 @@ def test_folketinget_warnings_and_hints_cover_the_api_pitfalls() -> None:
     for table in tables.values():
         warnings = "\n".join(table["warnings"])
         assert "HEAD with HTTP 405" in warnings
-        assert "force_download" in warnings
+        assert "GET with 200" in warnings
+        assert "SET force_download" not in warnings
         assert "%24" in warnings
         assert "Smoke sample (2026-12-26)" in warnings
         assert len(table["ask_for"]) >= 4
         for item in table["warnings"] + table["ask_for"]:
-            # A YAML inline-list split leaves bare column-name fragments behind.
-            assert isinstance(item, str) and len(item) > 4, item
+            assert isinstance(item, str) and item.strip(), item
+        for warning in table["warnings"]:
+            assert len(warning) > 60, warning
         assert all(isinstance(hint, str) and hint for hint in table["columns_hint"].values())
 
     votes = "\n".join(tables["votes"]["warnings"]).casefold()
