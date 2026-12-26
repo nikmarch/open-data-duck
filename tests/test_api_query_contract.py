@@ -124,6 +124,37 @@ def test_api_filter_names_may_be_camel_case(tmp_path: Path) -> None:
     assert _errors(tmp_path, source)
 
 
+def _fiscaldata_fixture() -> dict:
+    source = _fixture()
+    api = _api_table(source)["api"]
+    api["dialect"] = "fiscaldata"
+    api["path"] = "https://api-query-fixture.invalid/services/api/fiscal_service/v1/fixture?format=csv&filter={where}&sort=id"
+    return source
+
+
+def test_fiscaldata_fixture_is_valid(tmp_path: Path) -> None:
+    assert _errors(tmp_path, _fiscaldata_fixture()) == []
+
+
+@pytest.mark.parametrize("parameter", ["page%5Bsize%5D", "page%5Bnumber%5D", "page[size]", "page[number]"])
+def test_fiscaldata_template_must_not_page_itself(tmp_path: Path, parameter: str) -> None:
+    source = _fiscaldata_fixture()
+    _api_table(source)["api"]["path"] += f"&{parameter}=10"
+    assert any(f"must not set {parameter}" in error for error in _errors(tmp_path, source))
+
+
+def test_fiscaldata_template_must_carry_sort(tmp_path: Path) -> None:
+    source = _fiscaldata_fixture()
+    _api_table(source)["api"]["path"] = "https://api-query-fixture.invalid/services/api/fiscal_service/v1/fixture?format=csv&filter={where}"
+    assert any("must set sort" in error for error in _errors(tmp_path, source))
+
+
+def test_fiscaldata_rejects_version(tmp_path: Path) -> None:
+    source = _fiscaldata_fixture()
+    _api_table(source)["api"]["version"] = "v4"
+    assert any("api.version: is only for the odata dialect" in error for error in _errors(tmp_path, source))
+
+
 def test_api_filter_types_are_a_closed_list(tmp_path: Path) -> None:
     source = _fixture()
     _api_table(source)["api"]["filters"]["name"] = {"type": "string"}
