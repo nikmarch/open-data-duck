@@ -1,0 +1,96 @@
+# name: test/sql/sources/geostat_pxweb_network.test
+# description: geostat.pxweb source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The CPI cube takes about 10 s, so each facade is read once into a temp table.
+statement ok
+CREATE TEMP TABLE geostat_cpi AS SELECT * FROM odd.geostat.latest.cpi_yoy_by_region_group_monthly;
+
+query IIIII
+SELECT count(*) = 7 * 13 * 12 * count(DISTINCT year) AS full_cube,
+       min(year) = 2004 AND max(year) >= 2026 AS year_range,
+       min(month) = 1 AND max(month) = 12 AS month_range,
+       count(*) FILTER (WHERE region IS NULL OR group_name IS NULL OR year IS NULL OR month IS NULL) = 0 AS all_labelled,
+       count(*) FILTER (WHERE month <> month_code::INTEGER + 1) = 0 AS months_in_order
+FROM geostat_cpi;
+----
+true	true	true	true	true
+
+query TIIR
+SELECT region, year, month, cpi_yoy
+FROM geostat_cpi
+WHERE region = 'Georgia' AND group_name = 'Total' AND year = 2025 AND month = 11;
+----
+Georgia	2025	11	104.8
+
+statement ok
+CREATE TEMP TABLE geostat_gdp AS SELECT * FROM odd.geostat.latest.gdp_by_activity_quarterly;
+
+# Labels such as 'I 10', 'I  23', '2010' and 'III 26*' all resolve to a year and a quarter.
+query IIIII
+SELECT count(*) = 28 * count(DISTINCT period_code) AS full_cube,
+       min(year) = 2010 AND max(year) >= 2026 AS year_range,
+       count(*) FILTER (WHERE activity IS NULL OR period IS NULL OR year IS NULL) = 0 AS all_labelled,
+       count(DISTINCT (year, quarter)) = count(DISTINCT period_code) AS periods_unique,
+       count(*) FILTER (WHERE (quarter IS NULL) <> regexp_matches(period, '^[0-9]{4}')) = 0 AS null_quarter_means_year
+FROM geostat_gdp;
+----
+true	true	true	true	true
+
+query TI
+SELECT unit, count(DISTINCT activity) FROM geostat_gdp GROUP BY unit ORDER BY unit;
+----
+GEL	1
+GEL per USD	1
+USD	1
+million GEL	24
+million USD	1
+
+# Quarters add up to the full year, within rounding.
+query I
+SELECT count(*)
+FROM (
+    SELECT year,
+           sum(value) FILTER (WHERE quarter IS NOT NULL) AS quarters,
+           max(value) FILTER (WHERE quarter IS NULL) AS full_year
+    FROM geostat_gdp
+    WHERE activity = '(=) GDP at market prices'
+    GROUP BY year
+)
+WHERE abs(quarters - full_year) > 2;
+----
+0
+
+statement ok
+CREATE TEMP TABLE geostat_population AS SELECT * FROM odd.geostat.latest.population_by_age_sex;
+
+query IIII
+SELECT count(*) = 87 * 3 * count(DISTINCT year) AS full_cube,
+       min(year) = 2015 AND max(year) >= 2026 AS year_range,
+       min(age_from) = 0 AND max(age_from) = 85 AS age_range,
+       count(*) FILTER (WHERE (age_from IS NULL) <> (age = 'Total')) = 0 AS only_total_has_no_age
+FROM geostat_population;
+----
+true	true	true	true
+
+# Single ages add up to the published total for every year and sex.
+query I
+SELECT count(*)
+FROM (
+    SELECT year, sex,
+           sum(population) FILTER (WHERE age_from IS NOT NULL) AS ages,
+           max(population) FILTER (WHERE age = 'Total') AS total
+    FROM geostat_population
+    GROUP BY year, sex
+)
+WHERE ages <> total;
+----
+0
