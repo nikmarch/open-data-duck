@@ -262,7 +262,7 @@ def check_table(
     validation_id = str(validation.get("id", table_ref)) if validation else table_ref
     expected_columns = sorted(str(name) for name in dict(table.get("columns_hint", {})).keys())
     validation_sql = str(validation.get("odd_sql", "")) if validation else ""
-    sql = _table_contract_schema_sql(table_ref)
+    sql = _table_contract_schema_sql(table_ref, where=_required_filter_where(table))
     setup_sql = []
     if install_repository:
         setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
@@ -913,14 +913,26 @@ def _table_contract_sql(table: dict[str, Any]) -> str | None:
     return str(validation.get("odd_sql", "")).strip() or None
 
 
-def _table_contract_schema_sql(table_ref: str) -> str:
+def _required_filter_where(table: dict[str, Any]) -> str | None:
+    """pushed_filter.narrow for api tables with a required filter; they refuse to run without one."""
+    api = table.get("api")
+    filters = api.get("filters") if isinstance(api, dict) else None
+    if not isinstance(filters, dict) or not any(isinstance(spec, dict) and spec.get("required") for spec in filters.values()):
+        return None
+    pushed_filter = table.get("pushed_filter")
+    narrow = pushed_filter.get("narrow") if isinstance(pushed_filter, dict) else None
+    return str(narrow).strip() if narrow else None
+
+
+def _table_contract_schema_sql(table_ref: str, *, where: str | None = None) -> str:
     if not table_ref.strip():
         raise ValueError("table ref is required for source contract inspection")
+    where_clause = f" WHERE {where}" if where else ""
     return "\n".join(
         [
             "LOAD open_data_duck;",
             "ATTACH ':memory:' AS odd (TYPE open_data_duck);",
-            f"SELECT * FROM {table_ref} LIMIT 0",
+            f"SELECT * FROM {table_ref}{where_clause} LIMIT 0",
         ]
     )
 

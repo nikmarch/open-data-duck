@@ -1,0 +1,92 @@
+"""`api:` registry contract for open_data_api_query tables (issue #1427)."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+
+import pytest
+import yaml
+
+from odd.extension_registry import source_to_extension_dict
+from odd.registry import validate_registry
+from odd.registry_model import Source
+
+SCHEMA = Path("schema/source.schema.json")
+FIXTURE = Path("registry/sources/aaa.open-data-duck-where-pushdown-fixture.yml")
+
+
+def _fixture() -> dict:
+    return yaml.safe_load(FIXTURE.read_text(encoding="utf-8"))
+
+
+def _errors(tmp_path: Path, source: dict) -> list[str]:
+    (tmp_path / "sources").mkdir(exist_ok=True)
+    (tmp_path / "sources" / "fixture.yml").write_text(yaml.safe_dump(source, sort_keys=False), encoding="utf-8")
+    return [error.format() for error in validate_registry(tmp_path / "sources", SCHEMA)]
+
+
+def _api_table(source: dict) -> dict:
+    return source["tables"][0]
+
+
+def test_fixture_api_table_is_valid(tmp_path: Path) -> None:
+    assert _errors(tmp_path, _fixture()) == []
+
+
+def test_api_requires_pushed_filter(tmp_path: Path) -> None:
+    source = _fixture()
+    del _api_table(source)["pushed_filter"]
+    assert any("pushed_filter: is required when api is present" in error for error in _errors(tmp_path, source))
+
+
+@pytest.mark.parametrize("placeholder", ["{missing}", "{date:middle}", "{missing:min}"])
+def test_api_placeholders_must_name_declared_filters(tmp_path: Path, placeholder: str) -> None:
+    source = _fixture()
+    _api_table(source)["api"]["path"] += f"&x={placeholder}"
+    errors = _errors(tmp_path, source)
+    assert any(f"{placeholder} names no declared api filter" in error for error in errors), errors
+
+
+@pytest.mark.parametrize("placeholder", ["{date}", "{date:min}", "{date:max}", "{name}"])
+def test_api_column_placeholders_naming_declared_filters_are_valid(tmp_path: Path, placeholder: str) -> None:
+    source = _fixture()
+    _api_table(source)["api"]["path"] += f"&x={placeholder}"
+    assert _errors(tmp_path, source) == []
+
+
+def test_where_placeholder_only_for_sql_like_dialects(tmp_path: Path) -> None:
+    source = _fixture()
+    _api_table(source)["api"]["dialect"] = "sdmx"
+    assert any("{where} is only for fiscaldata, odata, socrata dialects" in error for error in _errors(tmp_path, source))
+
+
+def test_api_path_needs_a_placeholder(tmp_path: Path) -> None:
+    source = _fixture()
+    _api_table(source)["api"]["path"] = "https://example.com/resource/x.csv"
+    assert any("api.path" in error for error in _errors(tmp_path, source))
+
+
+def test_socrata_template_must_not_page_itself(tmp_path: Path) -> None:
+    source = _fixture()
+    _api_table(source)["api"]["path"] += "&$limit=10"
+    assert any("must not set $limit" in error for error in _errors(tmp_path, source))
+
+
+def test_api_filter_types_are_a_closed_list(tmp_path: Path) -> None:
+    source = _fixture()
+    _api_table(source)["api"]["filters"]["name"] = {"type": "string"}
+    assert _errors(tmp_path, source)
+
+
+def test_api_filters_must_be_columns_when_columns_are_declared(tmp_path: Path) -> None:
+    source = _fixture()
+    _api_table(source)["api"]["filters"]["ward"] = {"type": "integer"}
+    assert any("ward is not in api.columns" in error for error in _errors(tmp_path, source))
+
+
+def test_extension_registry_keeps_api_column_order() -> None:
+    source = Source.from_mapping(copy.deepcopy(_fixture()))
+    api = source_to_extension_dict(source)["tables"][0]["api"]
+    assert api["columns"] == [["id", "BIGINT"], ["name", "VARCHAR"], ["date", "TIMESTAMP"]]
+    assert api["filters"]["date"] == {"type": "timestamp", "required": True}

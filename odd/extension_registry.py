@@ -32,7 +32,19 @@ _SOURCE_FIELDS = (
 
 
 def source_to_extension_dict(source: Source) -> dict[str, Any]:
-    return {field: getattr(source, field) for field in _SOURCE_FIELDS if getattr(source, field) not in (None, [], {})}
+    data = {field: getattr(source, field) for field in _SOURCE_FIELDS if getattr(source, field) not in (None, [], {})}
+    if "tables" in data:
+        data["tables"] = [_table_to_extension_dict(table) for table in data["tables"]]
+    return data
+
+
+def _table_to_extension_dict(table: dict[str, Any]) -> dict[str, Any]:
+    """api.columns is an ordered map; the registry JSON sorts keys, so embed it as [name, type] pairs."""
+    api = table.get("api")
+    if not isinstance(api, dict) or not isinstance(api.get("columns"), dict):
+        return table
+    columns = [[str(name), str(column_type)] for name, column_type in api["columns"].items()]
+    return {**table, "api": {**api, "columns": columns}}
 
 
 def build_extension_registry(sources: list[Source]) -> dict[str, Any]:

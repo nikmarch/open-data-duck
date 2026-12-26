@@ -227,6 +227,7 @@ def _validate_tables(source: dict[str, Any], source_path: str) -> list[Validatio
             errors.append(ValidationError(f"{table_path}.description", "must be present and non-blank"))
         errors.extend(_validate_row_estimate(table, table_path))
         errors.extend(_validate_value_checks(table, table_path))
+        errors.extend(_validate_api(source, table, table_path))
         table_ref = table.get("ref")
         validations = _mapping_list(table.get("validations"))
         if isinstance(table_ref, str) and table_ref.startswith("odd.") and not validations:
@@ -275,6 +276,48 @@ def _validate_value_checks(table: dict[str, Any], table_path: str) -> list[Valid
     for column in key_columns if isinstance(key_columns, list) else []:
         if column not in known:
             errors.append(ValidationError(f"{table_path}.key_columns", f"{column} is not in columns_hint"))
+    return errors
+
+
+#: Dialects whose translator renders a whole predicate into one {where} variable.
+API_WHERE_DIALECTS = frozenset({"socrata", "odata", "fiscaldata"})
+_API_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+
+
+def _validate_api(source: dict[str, Any], table: dict[str, Any], table_path: str) -> list[ValidationError]:
+    """api: templates may only use variables the engine can render, and must be checked by a gate pair."""
+    api = table.get("api")
+    if not isinstance(api, dict):
+        return []
+    path = f"{table_path}.api"
+    errors: list[ValidationError] = []
+    if not table.get("pushed_filter"):
+        errors.append(ValidationError(f"{table_path}.pushed_filter", "is required when api is present"))
+    if not _mapping_list(table.get("validations")):
+        errors.append(ValidationError(f"{table_path}.validations", "api tables need at least one validation pair"))
+    dialect = api.get("dialect")
+    filters = api.get("filters") if isinstance(api.get("filters"), dict) else {}
+    auth = source.get("auth") if isinstance(source.get("auth"), dict) else {}
+    auth_placeholder = str(auth.get("placeholder") or "")
+    template = str(api.get("path") or "")
+    for name in _API_PLACEHOLDER.findall(template):
+        if name == "where":
+            if dialect not in API_WHERE_DIALECTS:
+                errors.append(ValidationError(f"{path}.path", f"{{where}} is only for {', '.join(sorted(API_WHERE_DIALECTS))} dialects"))
+            continue
+        if auth_placeholder and f"{{{name}}}" == auth_placeholder:
+            continue
+        column, _, bound = name.partition(":")
+        if column not in filters or bound not in ("", "min", "max"):
+            errors.append(ValidationError(f"{path}.path", f"{{{name}}} names no declared api filter"))
+    for parameter in ("$limit=", "$offset="):
+        if dialect == "socrata" and parameter in template:
+            errors.append(ValidationError(f"{path}.path", f"must not set {parameter.rstrip('=')}; the reader pages itself"))
+    columns = api.get("columns")
+    if isinstance(columns, dict):
+        for column in filters:
+            if column not in columns:
+                errors.append(ValidationError(f"{path}.filters", f"{column} is not in api.columns"))
     return errors
 
 

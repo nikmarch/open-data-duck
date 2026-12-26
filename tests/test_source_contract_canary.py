@@ -410,6 +410,56 @@ def test_check_table_attaches_odd_catalog_for_installed_extension(monkeypatch) -
     }
 
 
+@pytest.mark.parametrize(
+    ("filters", "expected_where"),
+    [
+        ({"date": {"type": "timestamp", "required": True}, "name": {"type": "text"}}, " WHERE date >= DATE '2024-01-01'"),
+        # Optional-only api tables read without a filter; the probe stays a plain LIMIT 0.
+        ({"name": {"type": "text"}}, ""),
+    ],
+)
+def test_check_table_probes_required_filter_api_tables_with_pushed_filter_narrow(  # type: ignore[no-untyped-def]
+    monkeypatch, filters: dict, expected_where: str
+) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_inspect(sql: str, *, setup_sql: list[str] | None = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        captured["sql"] = sql
+        captured["setup_sql"] = setup_sql
+        return [SchemaColumn("id", "INTEGER", nullable=True)]
+
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", fake_inspect)
+    source = Source(
+        id="local.api",
+        name="Local api",
+        status="candidate",
+        source_type="other",
+        authority="Local",
+        license_url="https://example.com/license",
+        attribution="Local fixture.",
+        requirements={},
+        auth={},
+        release={},
+        discovery={"namespace": "odd.local.latest", "discover_sql": "SELECT 1"},
+        tables=[],
+    )
+    table = {
+        "id": "rows",
+        "ref": "odd.local.latest.rows",
+        "description": "Rows.",
+        "columns_hint": {"id": "Identifier."},
+        "api": {"dialect": "socrata", "path": "https://example.com/x.csv?$where={where}", "filters": filters},
+        "pushed_filter": {"wide": "date >= DATE '2023-01-01'", "narrow": "date >= DATE '2024-01-01'"},
+        "validations": [{"id": "odd.local.latest.rows", "odd_sql": "SELECT id FROM odd.local.latest.rows;"}],
+    }
+
+    result = check_table(source, table, install_repository=None, table_timeout_seconds=30)
+
+    assert result.status == "ok"
+    assert str(captured["sql"]).splitlines()[-1] == f"SELECT * FROM odd.local.latest.rows{expected_where} LIMIT 0"
+    assert captured["setup_sql"] == []
+
+
 def test_inspect_table_schema_with_timeout_returns_wide_schema() -> None:
     # Deeply nested facades (SEC companyfacts) serialize to a result far larger than
     # the queue pipe buffer; the parent must drain the queue while the worker runs.
