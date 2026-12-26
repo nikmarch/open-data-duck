@@ -1,0 +1,106 @@
+# name: test/sql/sources/npc_qa_statistics_network.test
+# description: npc_qa.statistics source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.npc_qa.latest.%'
+ORDER BY table_reference;
+----
+odd.npc_qa.latest.cpi_by_expenditure_group_monthly	sql
+odd.npc_qa.latest.gdp_by_activity_quarterly_constant	sql
+odd.npc_qa.latest.gdp_by_activity_quarterly_current	sql
+odd.npc_qa.latest.labour_force_status_quarterly	sql
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.npc_qa.latest.cpi_by_expenditure_group_monthly);
+----
+year	DATE
+month	VARCHAR
+month_ar	VARCHAR
+group_code	VARCHAR
+group	VARCHAR
+group_ar	VARCHAR
+cpi_index	DOUBLE
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.npc_qa.latest.gdp_by_activity_quarterly_current);
+----
+year	DATE
+quarter	VARCHAR
+quarter_ar	VARCHAR
+isic_rev_4	VARCHAR
+isic_rev_4_ar	VARCHAR
+economic_activity	VARCHAR
+economic_activity_ar	VARCHAR
+value	DOUBLE
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.npc_qa.latest.gdp_by_activity_quarterly_constant);
+----
+year	DATE
+quarter	VARCHAR
+quarter_ar	VARCHAR
+isic_rev_4	VARCHAR
+isic_rev_4_ar	VARCHAR
+economic_activity	VARCHAR
+economic_activity_ar	VARCHAR
+value	DOUBLE
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.npc_qa.latest.labour_force_status_quarterly);
+----
+year	DATE
+quarter	VARCHAR
+nationality	VARCHAR
+nationality_ar	VARCHAR
+gender	VARCHAR
+gender_ar	VARCHAR
+labour_force_status	VARCHAR
+labour_force_status_ar	VARCHAR
+number	BIGINT
+
+# NPC replaces the files in place, so assert the grain and not the values.
+query I
+SELECT min(year) = DATE '2020-01-01'
+   AND max(year) >= DATE '2025-01-01'
+   AND count(DISTINCT group_code) = 13
+   AND count(DISTINCT (year, month, group_code)) = count(*)
+   AND count(*) FILTER (WHERE strptime(month, '%b') IS NULL OR cpi_index IS NULL) = 0
+FROM odd.npc_qa.latest.cpi_by_expenditure_group_monthly;
+----
+true
+
+# Both GDP tables have 19 activities per quarter and join as the table warnings say.
+# 2018 is the base year, so the two totals agree there.
+query I
+SELECT count(*) = 4 * 19
+   AND abs(sum(cur.value) / sum(con.value) - 1) < 0.001
+FROM odd.npc_qa.latest.gdp_by_activity_quarterly_current cur
+JOIN odd.npc_qa.latest.gdp_by_activity_quarterly_constant con
+  ON cur.year = con.year
+ AND cur.quarter = con.quarter
+ AND replace(cur.economic_activity, ' (FISIM)', '') = replace(con.economic_activity, ' (FISIM)', '')
+WHERE cur.year = DATE '2018-01-01';
+----
+true
+
+query I
+SELECT count(DISTINCT (year, quarter, nationality, gender, labour_force_status)) = count(*)
+   AND count(DISTINCT labour_force_status) = 8
+   AND min(year) = DATE '2018-01-01'
+   AND min(number) >= 0
+FROM odd.npc_qa.latest.labour_force_status_quarterly;
+----
+true

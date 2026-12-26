@@ -1,0 +1,253 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: npc_qa.statistics
+name: "Qatar National Planning Council statistics - monthly consumer price index by expenditure group, quarterly GDP by economic activity at current and constant 2018 prices, and quarterly labour force status by nationality and sex"
+status: candidate
+source_type: parquet
+categories:
+- economy-labor
+- demographics
+geography:
+- level: country
+  code: QA
+authority: "National Planning Council (NPC), State of Qatar - the official statistics producer, successor to the Planning and Statistics Authority - published on the national open-data portal data.gov.qa (Opendatasoft)"
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Source: National Planning Council, State of Qatar - Qatar Open Data portal (data.gov.qa), CC BY 4.0. Changes: ODD renames the transliterated Arabic label columns to *_ar and gives the ISIC column of both GDP tables the same name; values are unchanged."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: cpi_by_expenditure_group_monthly
+  ref: odd.npc_qa.latest.cpi_by_expenditure_group_monthly
+  rows_estimate: 936
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Monthly consumer price index for Qatar. One row is one month x one expenditure group: the general index plus 12 groups, January 2020 to December 2025."
+  columns_hint:
+    year: "DATE January 1 of the reference year; compare with DATE '2025-01-01', not with 2025."
+    month: "VARCHAR English month abbreviation, 'Jan' to 'Dec'."
+    month_ar: "VARCHAR Arabic month name (upstream column lshhr)."
+    group_code: "VARCHAR '0' for the general index, '001' to '012' for the 12 groups."
+    group: "VARCHAR English group name; a reserved word, so write it as \"group\"."
+    group_ar: "VARCHAR Arabic group name (upstream column lmjmw)."
+    cpi_index: "DOUBLE index level, 2018 = 100."
+  ask_for:
+  - expenditure group, or the general index
+  - year and month range
+  warnings:
+  - "group_code '0' is the general index. Exclude it when you compare or average the 12 groups. No group weights are published here, so the general index cannot be rebuilt from the groups."
+  - "month is text and sorts alphabetically. Order by year, strptime(month, '%b')."
+  - "cpi_index is a level, not an inflation rate. For annual inflation, compare with the same month one year earlier."
+  - "Group names keep upstream typos and double spaces, for example 'Food  and Beverages' and 'Miscellaneous gooda and services'. Filter on group_code."
+  - "The file ended at December 2025 when checked on 2026-12-26. NPC replaces it in place, so record the access date."
+  validations:
+  - id: odd.npc_qa.latest.cpi_by_expenditure_group_monthly
+    description: Compare the general and food indexes for October to December 2025.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT year, month, group_code, "group", cpi_index
+      FROM read_parquet('https://www.data.gov.qa/api/explore/v2.1/catalog/datasets/consumer-price-index-cpi-by-expenditure-group-monthly/exports/parquet')
+      WHERE group_code IN ('0', '001') AND year = DATE '2025-01-01' AND month IN ('Oct', 'Nov', 'Dec')
+      ORDER BY group_code, strptime(month, '%b')
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, month, group_code, "group", cpi_index
+      FROM odd.npc_qa.latest.cpi_by_expenditure_group_monthly
+      WHERE group_code IN ('0', '001') AND year = DATE '2025-01-01' AND month IN ('Oct', 'Nov', 'Dec')
+      ORDER BY group_code, strptime(month, '%b')
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - group_code
+    - strptime(month, '%b')
+    limit: 10
+- id: gdp_by_activity_quarterly_current
+  ref: odd.npc_qa.latest.gdp_by_activity_quarterly_current
+  rows_estimate: 1007
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Quarterly gross domestic product of Qatar at current prices. One row is one quarter x one economic activity: 17 ISIC Rev. 4 sections or groups plus Import Duties and FISIM, 2013 Q1 to 2026 Q1."
+  columns_hint:
+    year: "DATE January 1 of the reference year; compare with DATE '2025-01-01', not with 2025."
+    quarter: "VARCHAR 'Q1' to 'Q4'."
+    quarter_ar: "VARCHAR Arabic quarter label (upstream column lrb)."
+    isic_rev_4: "VARCHAR ISIC Rev. 4 section letter, or a combined group: 'D + E', 'M+N' or 'R + S'; NULL for Import Duties and FISIM."
+    isic_rev_4_ar: "VARCHAR Arabic section label (upstream column ltsnyf_tnqyh_4)."
+    economic_activity: "VARCHAR English activity name."
+    economic_activity_ar: "VARCHAR Arabic activity name (upstream column lnsht_lqtsdy)."
+    value: "DOUBLE value added in million Qatari riyals (QAR) at current prices."
+  ask_for:
+  - economic activity or total GDP
+  - year and quarter range
+  - current or constant prices
+  warnings:
+  - "There is no total row. Sum all 19 activities of a quarter for GDP. FISIM is negative and must stay in the sum."
+  - "isic_rev_4 is NULL for Import Duties and FISIM, so a filter on it drops them. Use economic_activity for those two rows."
+  - "The two GDP tables spell some codes differently ('D + E' and 'D+E', 'R + S' and 'R+S'), and three Arabic names differ in punctuation, so joins on those columns lose rows. Join on year, quarter and replace(economic_activity, ' (FISIM)', ''), because only the current-price table adds ' (FISIM)' to that name."
+  - "Values are at current prices, so changes mix volume and price; oil and gas prices move section B strongly. Use gdp_by_activity_quarterly_constant for real growth."
+  - "Electricity and water (D + E) roughly doubles between 2022 Q4 and 2023 Q1 in both GDP tables. The portal does not explain it; check with NPC before calling it growth."
+  - "Values are not annualised. Compare a quarter with the same quarter one year earlier. NPC replaces the file in place, so record the access date."
+  validations:
+  - id: odd.npc_qa.latest.gdp_by_activity_quarterly_current
+    description: Compare mining and construction value added at current prices for the four quarters of 2025.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT year, quarter, isic_rev_4, economic_activity, value
+      FROM read_parquet('https://www.data.gov.qa/api/explore/v2.1/catalog/datasets/estimates-of-quarterly-gross-domestic-product-by-economic-activities-at-current-prices/exports/parquet')
+      WHERE isic_rev_4 IN ('B', 'F') AND year = DATE '2025-01-01'
+      ORDER BY isic_rev_4, quarter
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, quarter, isic_rev_4, economic_activity, value
+      FROM odd.npc_qa.latest.gdp_by_activity_quarterly_current
+      WHERE isic_rev_4 IN ('B', 'F') AND year = DATE '2025-01-01'
+      ORDER BY isic_rev_4, quarter
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - isic_rev_4
+    - quarter
+    limit: 10
+- id: gdp_by_activity_quarterly_constant
+  ref: odd.npc_qa.latest.gdp_by_activity_quarterly_constant
+  rows_estimate: 1007
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Quarterly gross domestic product of Qatar at constant 2018 prices. One row is one quarter x one economic activity: 17 ISIC Rev. 4 sections or groups plus Import Duties and FISIM, 2013 Q1 to 2026 Q1."
+  columns_hint:
+    year: "DATE January 1 of the reference year; compare with DATE '2025-01-01', not with 2025."
+    quarter: "VARCHAR 'Q1' to 'Q4'."
+    quarter_ar: "VARCHAR Arabic quarter label (upstream column lrb)."
+    isic_rev_4: "VARCHAR ISIC Rev. 4 section letter, or a combined group: 'D+E', 'M+N' or 'R+S'; NULL for Import Duties and FISIM. Upstream calls this column international_standard_industrial_classification."
+    isic_rev_4_ar: "VARCHAR Arabic section label (upstream column ltsnyf_lsn_y_ldwly_lmwhd)."
+    economic_activity: "VARCHAR English activity name."
+    economic_activity_ar: "VARCHAR Arabic activity name (upstream column lnsht_lqtsdy)."
+    value: "DOUBLE value added in million Qatari riyals (QAR) at constant 2018 prices."
+  ask_for:
+  - economic activity or total GDP
+  - year and quarter range
+  - current or constant prices
+  warnings:
+  - "There is no total row. Sum all 19 activities of a quarter for GDP. FISIM is negative and must stay in the sum."
+  - "isic_rev_4 is NULL for Import Duties and FISIM, so a filter on it drops them. Use economic_activity for those two rows."
+  - "The two GDP tables spell some codes differently ('D + E' and 'D+E', 'R + S' and 'R+S'), and three Arabic names differ in punctuation, so joins on those columns lose rows. Join on year, quarter and replace(economic_activity, ' (FISIM)', ''), because only the current-price table adds ' (FISIM)' to that name."
+  - "Electricity and water (D+E) roughly doubles between 2022 Q4 and 2023 Q1 in both GDP tables. The portal does not explain it; check with NPC before calling it growth."
+  - "Values are not annualised. Compare a quarter with the same quarter one year earlier. NPC replaces the file in place, so record the access date."
+  - "The upstream dataset id ends in 2018-100-in. The portal also has single-edition snapshots with similar ids ending in q3, q4 and q40; they have at most 105 rows and are not used here."
+  validations:
+  - id: odd.npc_qa.latest.gdp_by_activity_quarterly_constant
+    description: Compare mining and construction value added at constant 2018 prices for the four quarters of 2025.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT year, quarter, international_standard_industrial_classification AS isic_rev_4, economic_activity, value
+      FROM read_parquet('https://www.data.gov.qa/api/explore/v2.1/catalog/datasets/estimates-of-quarterly-gross-domestic-product-by-economic-activities-at-constant-prices-2018-100-in/exports/parquet')
+      WHERE international_standard_industrial_classification IN ('B', 'F') AND year = DATE '2025-01-01'
+      ORDER BY isic_rev_4, quarter
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, quarter, isic_rev_4, economic_activity, value
+      FROM odd.npc_qa.latest.gdp_by_activity_quarterly_constant
+      WHERE isic_rev_4 IN ('B', 'F') AND year = DATE '2025-01-01'
+      ORDER BY isic_rev_4, quarter
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - isic_rev_4
+    - quarter
+    limit: 10
+- id: labour_force_status_quarterly
+  ref: odd.npc_qa.latest.labour_force_status_quarterly
+  rows_estimate: 1024
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Population of Qatar aged 15 and over by relation to the labour force. One row is one quarter x nationality group x sex x labour force status, 2018 Q1 to 2025 Q4."
+  columns_hint:
+    year: "DATE January 1 of the reference year; compare with DATE '2025-01-01', not with 2025."
+    quarter: "VARCHAR 'Q1' to 'Q4'."
+    nationality: "VARCHAR 'Qatari' or 'Non-Qatari'."
+    nationality_ar: "VARCHAR Arabic nationality label (upstream column ljnsy)."
+    gender: "VARCHAR 'Males' or 'Females'."
+    gender_ar: "VARCHAR Arabic sex label (upstream column ljns)."
+    labour_force_status: "VARCHAR 'Employed', 'Unemployed with Previous Employment', 'Seeking Work for First Time', 'Student', 'Housewife', 'Retired', 'Disabled' or 'Other'."
+    labour_force_status_ar: "VARCHAR Arabic status label (upstream column hl_lqw_l_ml)."
+    number: "BIGINT persons aged 15 and over."
+  ask_for:
+  - year and quarter
+  - Qataris, non-Qataris or both
+  - labour force status
+  warnings:
+  - "Rows are cells, not people. Use sum(number), never count(*)."
+  - "These are stocks for each quarter. Do not add quarters together."
+  - "Unemployed is two statuses: 'Unemployed with Previous Employment' and 'Seeking Work for First Time'. The labour force is those two plus 'Employed'."
+  - "Non-Qataris are about 95% of employed people in 2025, so totals hide the Qatari labour market. Split by nationality."
+  - "NPC replaces the file in place, so record the access date."
+  validations:
+  - id: odd.npc_qa.latest.labour_force_status_quarterly
+    description: Compare employed persons by nationality and sex for the four quarters of 2025.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT quarter, nationality, gender, number AS employed
+      FROM read_parquet('https://www.data.gov.qa/api/explore/v2.1/catalog/datasets/population-15-by-relation-to-labour-force-nationality-and-gender-quarterly/exports/parquet')
+      WHERE labour_force_status = 'Employed' AND year = DATE '2025-01-01'
+      ORDER BY quarter, nationality, gender
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT quarter, nationality, gender, number AS employed
+      FROM odd.npc_qa.latest.labour_force_status_quarterly
+      WHERE labour_force_status = 'Employed' AND year = DATE '2025-01-01'
+      ORDER BY quarter, nationality, gender
+      LIMIT 16;
+    compare: exact
+    order_by:
+    - quarter
+    - nationality
+    - gender
+    limit: 16
+release:
+  latest:
+    method: static-parquet
+    url: https://www.data.gov.qa/api/explore/v2.1/catalog/datasets/consumer-price-index-cpi-by-expenditure-group-monthly/exports/parquet
+discovery:
+  namespace: odd.npc_qa.latest
+  # Upstream names the Arabic label columns by transliteration (lshhr, lrb, ...).
+  # The sql reader renames them to *_ar and aligns the ISIC column of the GDP tables.
+  discover_sql: |
+    SELECT 'cpi_by_expenditure_group_monthly' AS name,
+           'sql' AS reader,
+           'SELECT year, month, lshhr AS month_ar, group_code, "group", lmjmw AS group_ar, cpi_index
+            FROM read_parquet(''https://www.data.gov.qa/api/explore/v2.1/catalog/datasets/consumer-price-index-cpi-by-expenditure-group-monthly/exports/parquet'')' AS path
+    UNION ALL
+    SELECT 'gdp_by_activity_quarterly_current' AS name,
+           'sql' AS reader,
+           'SELECT year, quarter, lrb AS quarter_ar, isic_rev_4, ltsnyf_tnqyh_4 AS isic_rev_4_ar, economic_activity, lnsht_lqtsdy AS economic_activity_ar, value
+            FROM read_parquet(''https://www.data.gov.qa/api/explore/v2.1/catalog/datasets/estimates-of-quarterly-gross-domestic-product-by-economic-activities-at-current-prices/exports/parquet'')' AS path
+    UNION ALL
+    SELECT 'gdp_by_activity_quarterly_constant' AS name,
+           'sql' AS reader,
+           'SELECT year, quarter, lrb AS quarter_ar, international_standard_industrial_classification AS isic_rev_4, ltsnyf_lsn_y_ldwly_lmwhd AS isic_rev_4_ar, economic_activity, lnsht_lqtsdy AS economic_activity_ar, value
+            FROM read_parquet(''https://www.data.gov.qa/api/explore/v2.1/catalog/datasets/estimates-of-quarterly-gross-domestic-product-by-economic-activities-at-constant-prices-2018-100-in/exports/parquet'')' AS path
+    UNION ALL
+    SELECT 'labour_force_status_quarterly' AS name,
+           'sql' AS reader,
+           'SELECT year, quarter, nationality, ljnsy AS nationality_ar, gender, ljns AS gender_ar, labour_force_status, hl_lqw_l_ml AS labour_force_status_ar, number
+            FROM read_parquet(''https://www.data.gov.qa/api/explore/v2.1/catalog/datasets/population-15-by-relation-to-labour-force-nationality-and-gender-quarterly/exports/parquet'')' AS path;
