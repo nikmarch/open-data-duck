@@ -1,0 +1,125 @@
+# name: test/sql/sources/oireachtas_open_data_members_and_divisions_network.test
+# description: oireachtas.open-data.members-and-divisions source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Houses of the Oireachtas Open Data API: keyless JSON capped at limit=1000;
+# the facades list the 34th Dáil and 27th Seanad house URIs and unnest the
+# nested results with an explicit column schema.
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.oireachtas.latest.%'
+ORDER BY table_reference;
+----
+odd.oireachtas.latest.division_votes	sql
+odd.oireachtas.latest.divisions	sql
+odd.oireachtas.latest.members	sql
+
+# First five TDs of the 34th Dáil by member code. Member codes are stable
+# identifiers, but party and constituency can change, so only the codes and
+# the house are pinned.
+query TT
+SELECT member_code, house
+FROM odd.oireachtas.latest.members
+WHERE house = '34th Dáil'
+ORDER BY member_code
+LIMIT 5;
+----
+Aengus-Ó-Snodaigh.D.2002-06-06	34th Dáil
+Aidan-Farrelly.D.2024-11-29	34th Dáil
+Aindrias-Moynihan.D.2016-10-03	34th Dáil
+Aisling-Dempsey.D.2024-11-29	34th Dáil
+Alan-Dillon.D.2020-02-08	34th Dáil
+
+# Shape: the two current house terms, one row per membership, member_code
+# unique within a house, 18 columns.
+query I
+SELECT count(*) BETWEEN 200 AND 300
+   AND count(DISTINCT (house_code, member_code)) = count(*)
+   AND count(*) FILTER (WHERE house_code = 'dail') BETWEEN 160 AND 190
+   AND count(*) FILTER (WHERE house_code = 'seanad') BETWEEN 55 AND 70
+   AND bool_and(house IN ('34th Dáil', '27th Seanad'))
+   AND bool_and(party IS NOT NULL AND constituency IS NOT NULL AND membership_start IS NOT NULL)
+FROM odd.oireachtas.latest.members;
+----
+true
+
+query I
+SELECT count(*)
+FROM (DESCRIBE SELECT * FROM odd.oireachtas.latest.members);
+----
+18
+
+# The first sitting day of the 34th Dáil (2024-12-18): the nomination of a
+# Taoiseach was Lost 44/110/14 and the adjournment Carried 88/71/0. Both are
+# finalized records.
+query TTTIII
+SELECT division_date, vote_id, outcome, ta_votes, nil_votes, staon_votes
+FROM odd.oireachtas.latest.divisions
+WHERE house_code = 'dail' AND division_date BETWEEN DATE '2024-12-01' AND DATE '2024-12-31'
+ORDER BY uri
+LIMIT 5;
+----
+2024-12-18	vote_162	Lost	44	110	14
+2024-12-18	vote_163	Carried	88	71	0
+
+# Divisions are appended after every sitting day, so only the shape is
+# asserted: both houses present, uri unique (vote_id alone is not), Tá and Níl
+# tallies never NULL, Staon NULL only in the Seanad record.
+query I
+SELECT count(*) BETWEEN 700 AND 2000
+   AND count(DISTINCT uri) = count(*)
+   AND count(DISTINCT (house_code, division_date, vote_id)) = count(*)
+   AND count(DISTINCT house_code) = 2
+   AND min(division_date) = DATE '2024-12-18'
+   AND bool_and(outcome IN ('Carried', 'Lost', '_'))
+   AND bool_and(ta_votes IS NOT NULL AND nil_votes IS NOT NULL)
+   AND bool_and(staon_votes IS NOT NULL) FILTER (WHERE house_code = 'dail')
+   AND bool_and(staon_votes IS NULL) FILTER (WHERE house_code = 'seanad')
+FROM odd.oireachtas.latest.divisions;
+----
+true
+
+# The 14 Staon (abstain) votes of the 2024-12-18 nomination division, by
+# member code. Dáil vote ids restart each session, so the date is part of the key.
+query TT
+SELECT vote, member_code
+FROM odd.oireachtas.latest.division_votes
+WHERE house_code = 'dail' AND division_date = DATE '2024-12-18' AND vote_id = 'vote_162' AND vote = 'Staon'
+ORDER BY member_code
+LIMIT 20;
+----
+Staon	Aidan-Farrelly.D.2024-11-29
+Staon	Cian-O'Callaghan.D.2020-02-08
+Staon	Eoin-Hayes.D.2024-11-29
+Staon	Gary-Gannon.D.2020-02-08
+Staon	Jen-Cummins.D.2024-11-29
+Staon	Jennifer-Whitmore.D.2020-02-08
+Staon	Liam-Quaide.D.2024-11-29
+Staon	Mattie-McGrath.D.2007-06-14
+Staon	Paul-Lawless.D.2024-11-29
+Staon	Peadar-Tóibín.D.2011-03-09
+Staon	Pádraig-Rice.D.2024-11-29
+Staon	Rory-Hearne.D.2024-11-29
+Staon	Ruth-Coppinger.D.2014-05-23
+Staon	Sinéad-Gibney.D.2024-11-29
+
+# Exploded member votes agree with the division tallies for that division,
+# and the English vote labels map one-to-one onto the Irish ones.
+query I
+SELECT (SELECT count(*) FILTER (WHERE vote_en = 'yes') = 44
+           AND count(*) FILTER (WHERE vote_en = 'no') = 110
+           AND count(*) FILTER (WHERE vote_en = 'abstain') = 14
+        FROM odd.oireachtas.latest.division_votes
+        WHERE house_code = 'dail' AND division_date = DATE '2024-12-18' AND vote_id = 'vote_162')
+   AND (SELECT count(DISTINCT (vote, vote_en)) = 3 FROM odd.oireachtas.latest.division_votes);
+----
+true
