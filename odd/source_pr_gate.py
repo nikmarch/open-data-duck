@@ -25,6 +25,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -285,6 +286,14 @@ def check_key_columns(
     return ValidationOutcome(source.id, table_id, check_id, "ok")
 
 
+def _api_host_is_reserved_invalid(table: dict[str, Any]) -> bool:
+    api = table.get("api")
+    if not isinstance(api, dict) or not isinstance(api.get("path"), str):
+        return False
+    host = urlsplit(api["path"].replace("{", "").replace("}", "")).hostname or ""
+    return host == "invalid" or host.endswith(".invalid")
+
+
 def check_pushed_filter(
     source: Source, table: dict[str, Any], *, install_repository: str | None, timeout_seconds: int
 ) -> ValidationOutcome | None:
@@ -299,6 +308,10 @@ def check_pushed_filter(
         return None
     table_id = str(table.get("id", ""))
     check_id = f"{table.get('ref')} pushed_filter"
+    if _api_host_is_reserved_invalid(table):
+        # Offline fixtures point at an RFC 2606 `.invalid` host that can never answer;
+        # their request shape is covered by fake-server tests instead.
+        return ValidationOutcome(source.id, table_id, check_id, "skipped", "api.path host is a reserved .invalid name")
     counts: dict[str, tuple[int, int]] = {}
     for name in ("wide", "narrow"):
         query = f"EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM {table.get('ref')} WHERE {pushed_filter[name]}"

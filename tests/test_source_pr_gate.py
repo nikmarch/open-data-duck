@@ -471,6 +471,22 @@ def test_key_column_check_sends_the_filter_a_parameterized_table_needs(monkeypat
     assert f"WHERE {NARROW} LIMIT" in executed[0]
 
 
+def test_pushed_filter_probe_skips_offline_fixture_hosts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    executed = _run_locally(monkeypatch, {})
+    api = {"dialect": "socrata", "path": "https://fixture.invalid/x.csv?$where={where}", "filters": {}}
+    report = _gate_table(monkeypatch, tmp_path, api=api, pushed_filter={"wide": WIDE, "narrow": NARROW})
+    assert [(v.status, v.detail) for v in report.validations] == [("skipped", "api.path host is a reserved .invalid name")]
+    assert report.passed
+    assert executed == []
+
+
+def test_open_data_api_query_tables_declare_pushed_filter() -> None:
+    for source in gate.load_sources(REGISTRY):
+        for table in source.tables:
+            if "api" in table:
+                assert set(table["pushed_filter"]) == {"wide", "narrow"}, table.get("ref")
+
+
 def test_value_checks_keep_validation_setup_but_not_the_placeholder_key() -> None:
     source = _source(auth={"duckdb_setting": "odd_x_api_key"})
     table = {"validations": [{"odd_sql": "SET odd_x_api_key = '<your key>'; SET VARIABLE y = 2; SELECT 1 FROM odd.a.latest.b"}]}
