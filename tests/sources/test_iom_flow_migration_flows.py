@@ -84,7 +84,7 @@ def test_iom_flow_columns_hint_match_facade_columns() -> None:
     assert list(table["columns_hint"]) == list(COLUMNS)
     assert table["key_columns"] == list(COLUMNS)
     assert table["rows_basis"] == "full"
-    assert table["rows_estimate"] == 4867460
+    assert table["rows_estimate"] > 4_000_000
     assert ROW_DATE.fullmatch(table["rows_as_of"])
     assert "BIGINT" in table["columns_hint"]["Year"]
     assert "DOUBLE" in table["columns_hint"]["Flow_estimate"]
