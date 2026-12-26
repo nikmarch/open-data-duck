@@ -1,0 +1,84 @@
+# name: test/sql/sources/rada_open_data_mps_network.test
+# description: rada.open-data.mps source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# 9th convocation (default release): one CSV on data.rada.gov.ua with every column type pinned.
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.rada.latest.%';
+----
+odd.rada.latest.mps:read_csv:skl9
+
+# Lviv oblast district deputies have sat since the first day of the convocation
+# and stay in the file after their mandate ends, so this sample is stable.
+query ITTII
+SELECT id, full_name, region_name, district_num, convocation
+FROM odd.rada.latest.mps
+WHERE region_name = 'Львівська область'
+ORDER BY id
+LIMIT 5;
+----
+8815	Лопушанський Андрій Ярославович	Львівська область	125	9
+15645	Княжицький Микола Леонідович	Львівська область	116	9
+15790	Дубневич Ярослав Васильович	Львівська область	120	9
+18063	Батенко Тарас Іванович	Львівська область	123	9
+18066	Бондар Михайло Леонтійович	Львівська область	119	9
+
+# The file is regenerated in place as mandates end, so assert shape, not counts:
+# a full 450-seat parliament minus the seats left vacant for occupied territories,
+# 25 regions with district seats, every row dated and typed.
+query IIIII
+SELECT count(*) >= 400,
+       count(DISTINCT id) <= count(*),
+       count(DISTINCT region_name) = 25,
+       count(*) FILTER (WHERE district_num IS NULL) = count(*) FILTER (WHERE region_name IS NULL),
+       count(*) FILTER (WHERE date_begin IS NULL OR birthday IS NULL OR gender NOT IN (1, 2)) = 0
+FROM odd.rada.latest.mps;
+----
+true	true	true	true	true
+
+query TT
+SELECT typeof(date_end), typeof(rada_id)
+FROM odd.rada.latest.mps
+LIMIT 1;
+----
+DATE	VARCHAR
+
+# The 8th convocation is a frozen file with its own column set; reach it through
+# the exact-release reference or the pinned variable.
+query IIII
+SELECT count(*), count(DISTINCT id), count(*) FILTER (WHERE date_end IS NULL), max(date_end)
+FROM odd.rada.skl8.mps;
+----
+467	467	0	2019-08-29
+
+statement ok
+SET VARIABLE rada_convocation = 'skl8';
+
+query TI
+SELECT party_text, count(*)
+FROM odd.rada.latest.mps
+WHERE district_num IS NULL
+GROUP BY party_text
+ORDER BY count(*) DESC, party_text
+LIMIT 2;
+----
+ПАРТІЯ "БЛОК ПЕТРА ПОРОШЕНКА"	80
+Політична партія "НАРОДНИЙ ФРОНТ"	76
+
+query TT
+SELECT address, convocation
+FROM odd.rada.latest.mps
+WHERE id = 386;
+----
+селі Нові Безрадичі Обухівського району Київської області	8
+
+statement ok
+RESET VARIABLE rada_convocation;
