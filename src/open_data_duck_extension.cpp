@@ -6085,6 +6085,17 @@ static string RemoteHostOfPath(const string &path) {
 
 class ForceDownloadFileOpener;
 
+//! DuckDB v2.0.0 has `FileOpenerInfo::file_path`; v2.0.1 replaced it with `FileOpenerInfo::file.path`.
+//! The extension is built against both, so pick whichever member the headers have.
+template <class INFO>
+static auto FileOpenerInfoPath(INFO &info, int) -> decltype((info.file.path)) {
+	return info.file.path;
+}
+template <class INFO>
+static auto FileOpenerInfoPath(INFO &info, long) -> decltype((info.file_path)) {
+	return info.file_path;
+}
+
 //! Per-connection record of the hosts that read with force_download, and the opener wrapper that
 //! applies it. Lives in ClientContext::registered_state so it is freed with the connection.
 class ForceDownloadReadState : public ClientContextState {
@@ -6120,7 +6131,7 @@ public:
 	}
 
 	SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result, FileOpenerInfo &info) override {
-		if (key == FORCE_DOWNLOAD_SETTING && state->AppliesTo(info.file_path)) {
+		if (key == FORCE_DOWNLOAD_SETTING && state->AppliesTo(FileOpenerInfoPath(info, 0))) {
 			result = Value::BOOLEAN(true);
 			return SettingLookupResult(SettingScope::LOCAL);
 		}
@@ -6190,7 +6201,7 @@ static void TestForceDownloadForFunction(DataChunk &args, ExpressionState &state
 	auto opener = ClientData::Get(*context).file_opener.get();
 	UnaryExecutor::Execute<string_t, bool>(args.data[0], result, args.size(), [&](string_t path) {
 		FileOpenerInfo info;
-		info.file_path = path.GetString();
+		FileOpenerInfoPath(info, 0) = path.GetString();
 		Value value;
 		auto lookup = FileOpener::TryGetCurrentSetting(opener, Identifier(FORCE_DOWNLOAD_SETTING), value, info);
 		return lookup && !value.IsNull() && value.GetValue<bool>();
