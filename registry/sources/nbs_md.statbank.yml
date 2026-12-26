@@ -1,0 +1,176 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+# No key_columns: that check adds a third read per table to the source PR gate, and the
+# host then answers HTTP 429. The network test checks the same columns on a local copy.
+id: nbs_md.statbank
+name: National Bureau of Statistics of Moldova (NBS, StatBank) - year-to-date consumer price index by major group 2005-2026 (table PRE012400) and usually resident population by single year of age, area and sex 2014-2026 (table POP010200rcl), CC BY 4.0, keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+categories:
+- economy-labor
+- demographics
+geography:
+- level: country
+  code: MD
+authority: National Bureau of Statistics of the Republic of Moldova (Biroul National de Statistica, NBS), the national statistical office, which compiles the official consumer price index and population estimates and publishes them in the StatBank PxWeb database (statbank.statistica.md)
+license_url: https://statistica.gov.md/en/terms-of-use-of-data-national-bureau-of-statistics-139_4417.html
+attribution: "Source: National Bureau of Statistics of the Republic of Moldova, StatBank tables PRE012400 / POP010200rcl, CC BY 4.0. Indicate any modifications."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: cpi_by_major_group_monthly
+  ref: odd.nbs_md.latest.cpi_by_major_group_monthly
+  rows_estimate: 1056
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "NBS StatBank table PRE012400 'Consumer price indices, corresponding period of the previous year=100', the whole cube in one PxWeb POST. Updated monthly, but each value is cumulative: it compares January up to that month with the same months of the previous year. One row is one major group x one year x one year-to-date period. 4 groups x 22 years (2005-2026) x 12 periods = 1,056 rows."
+  columns_hint:
+    group_code: "Major group code as VARCHAR: '0' Total, '1' Food goods, '2' Non-food goods, '3' Services."
+    group_name: "Major group in English as published (VARCHAR): 'Total', 'Food goods', 'Non-food goods', 'Services'."
+    year: "Calendar year as VARCHAR ('2005' ... '2026')."
+    period_code: "Last month of the year-to-date period as VARCHAR: '01' = January only, '09' = January to September, '12' = the full year."
+    period: "Period label as published (VARCHAR): 'January', 'January-February' ... 'January-December'."
+    cpi: "Consumer price index for the period, the same period of the previous year = 100 (DOUBLE). Subtract 100 for the percent change."
+  ask_for:
+  - "major group, or 'Total' for headline inflation"
+  - "year, and the period: '12' for the annual average, another code for the year to date"
+  warnings:
+  - "Periods are cumulative, not single months. period_code '09' is January-September against January-September of the previous year. Headline inflation for September alone is a different number: 108.60 in September 2026, against 106.41 here."
+  - "The single-month annual rate is in StatBank table PRE012600 (corresponding month of the previous year = 100), which is not in this source."
+  - "period_code '12' is the average inflation of the whole year, not the December rate."
+  - "cpi is an index, not a rate: 106.41 means prices were 6.41 percent higher. It is not a price level, so do not chain, sum or average it over periods or groups."
+  - "Total sits next to its three groups, and the table has no weights, so the groups cannot be averaged into the Total."
+  - "Periods not published yet are NULL: on 2026-12-26 the four rows for January-December 2026."
+  - "The host rate-limits hard: a few requests in quick succession get HTTP 429, and the block can last a minute or more. Each facade read is one POST for the full cube. Copy the table into a local table once instead of querying the facade repeatedly."
+  - "The group and period labels are fixed in the facade to avoid a second request; a new code would show a NULL group_name."
+  - "Overlap: imf and worldbank tables carry annual national inflation for Moldova; this is the national series with major groups and year-to-date periods."
+  - "Smoke sample on 2026-12-26: 2026 January Total 104.85, Food goods 106.24; 2026 January-September Total 106.41, Food goods 105.79; 2025 January-December Total 107.76."
+  validations:
+  - id: odd.nbs_md.latest.cpi_by_major_group_monthly
+    description: Compare the Total and Food goods indices for January and January-September 2026 through a bounded direct PxWeb v1 POST and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT "Grupe majore" AS group_code, "Ani" AS year, "Perioade" AS period_code,
+             "Consumer price indices, corresponding period of the previous year=100" AS cpi
+      FROM open_data_pxweb_v1_post(
+        'https://statbank.statistica.md/PxWeb/api/v1/en/40%20Statistica%20economica/05%20PRE/PRE010/serii%20lunare/PRE012400.px',
+        '{"query":[{"code":"Grupe majore","selection":{"filter":"item","values":["0","1"]}},{"code":"Ani","selection":{"filter":"item","values":["2026"]}},{"code":"Perioade","selection":{"filter":"item","values":["01","09"]}}]}'
+      )
+      ORDER BY group_code, year, period_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT group_code, year, period_code, cpi
+      FROM odd.nbs_md.latest.cpi_by_major_group_monthly
+      WHERE group_code IN ('0', '1') AND year IN ('2026') AND period_code IN ('01', '09')
+      ORDER BY group_code, year, period_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - group_code
+    - year
+    - period_code
+    limit: 10
+- id: population_by_age_area_sex
+  ref: odd.nbs_md.latest.population_by_age_area_sex
+  rows_estimate: 10179
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "NBS StatBank table POP010200rcl 'Usually resident population, as of January 1 by Years, Ages, Areas and Sex', the whole cube in one PxWeb POST. One row is the number of usual residents on 1 January of one year, for one age x area x sex, including the totals. 13 years (2014-2026) x 87 ages x 3 areas x 3 sexes = 10,179 rows."
+  columns_hint:
+    year: "Year as VARCHAR ('2014' ... '2026'); the count is for 1 January."
+    age_code: "StatBank age code as VARCHAR. Not always the age: '0' = all ages, '101' = age 0, '102' = 85 and over, '1' ... '84' = that age. Filter on age instead."
+    age: "Age label as published (VARCHAR): 'Total', '0' (under one year), '1' ... '84', '85 and over'. Use TRY_CAST(age AS INTEGER) for a numeric age; it is NULL for 'Total' and '85 and over'."
+    area_code: "Area code as VARCHAR: '0' Whole country, '1' Urban, '2' Rural."
+    area: "Area in English (VARCHAR): 'Whole country', 'Urban', 'Rural'."
+    sex_code: "Sex code as VARCHAR: '0' Total, '1' Male, '2' Female."
+    sex: "Sex in English (VARCHAR): 'Total', 'Male', 'Female'."
+    population: "Usually resident population on 1 January (BIGINT, persons)."
+  ask_for:
+  - "year (1 January 2014-2026)"
+  - "age or age range, or 'Total' for all ages"
+  - "area (whole country, urban or rural) and sex, or their totals"
+  warnings:
+  - "Every dimension has a total row next to its parts. Pick one value, or exclude the totals, for each of age, area and sex before summing, otherwise people are counted up to eight times."
+  - "age_code '0' is all ages, not newborns. Newborns (age 0) are age_code '101'. Filter on age to avoid the trap."
+  - "Break in the series between 2023 and 2024: NBS estimates 2014-2023 from the 2014 census and 2024-2026 from the 2024 census. Changes across it are partly a change of base; urban population goes up from 1,071,709 to 1,118,345 while the whole country goes down."
+  - "2026 is marked preliminary by NBS."
+  - "The figures leave out the left bank of the Dniester (Transnistria), the municipality of Bender and some nearby localities."
+  - "Usually resident population is not the older 'resident population' series, which NBS discontinued and which gives higher numbers."
+  - "The host rate-limits hard: a few requests in quick succession get HTTP 429, and the block can last a minute or more. Each facade read is one POST for the full cube. Copy the table into a local table once instead of querying the facade repeatedly."
+  - "Updated once a year. The labels are fixed in the facade to avoid a second request; a new area or sex code would show a NULL label."
+  - "Overlap: undesa.wpp and worldbank have modelled or annual total population for Moldova; this is the national estimate by single year of age."
+  - "Smoke sample on 2026-12-26, whole country, all ages: 2025 2,388,571 (male 1,121,589, female 1,266,982); 2026 2,365,645 (male 1,102,817, female 1,262,828). No NULLs."
+  validations:
+  - id: odd.nbs_md.latest.population_by_age_area_sex
+    description: Compare the whole-country population by sex on 1 January 2025 and 2026, for all ages, age 0 and 85 and over, through a bounded direct PxWeb v1 POST and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT "Ani" AS year, "Varste" AS age_code, "Medii" AS area_code, "Sexe" AS sex_code,
+             CAST("Usually resident population, as of January 1" AS BIGINT) AS population
+      FROM open_data_pxweb_v1_post(
+        'https://statbank.statistica.md/PxWeb/api/v1/en/20%20Populatia%20si%20procesele%20demografice/POP010/POPro/POP010200rcl.px',
+        '{"query":[{"code":"Ani","selection":{"filter":"item","values":["2025","2026"]}},{"code":"Varste","selection":{"filter":"item","values":["0","101","102"]}},{"code":"Medii","selection":{"filter":"item","values":["0"]}},{"code":"Sexe","selection":{"filter":"item","values":["0","1","2"]}}]}'
+      )
+      ORDER BY year, age_code, area_code, sex_code
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, age_code, area_code, sex_code, population
+      FROM odd.nbs_md.latest.population_by_age_area_sex
+      WHERE year IN ('2025', '2026') AND age_code IN ('0', '101', '102') AND area_code IN ('0') AND sex_code IN ('0', '1', '2')
+      ORDER BY year, age_code, area_code, sex_code
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - year
+    - age_code
+    - area_code
+    - sex_code
+    limit: 20
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://statbank.statistica.md/PxWeb/api/v1/en/
+discovery:
+  namespace: odd.nbs_md.latest
+  # The host answers bursts with HTTP 429, so each facade is a single POST and the
+  # few English labels are written here instead of read from the table metadata.
+  discover_sql: |
+    SELECT 'cpi_by_major_group_monthly' AS name,
+           'sql' AS reader,
+           'SELECT group_code,
+                   CASE group_code WHEN ''0'' THEN ''Total'' WHEN ''1'' THEN ''Food goods''
+                                   WHEN ''2'' THEN ''Non-food goods'' WHEN ''3'' THEN ''Services'' END AS group_name,
+                   year, period_code,
+                   CASE WHEN period_code = ''01'' THEN ''January''
+                        ELSE ''January-'' || monthname(make_date(2000, CAST(period_code AS INTEGER), 1)) END AS period,
+                   cpi
+            FROM open_data_pxweb_v1_post(
+              ''https://statbank.statistica.md/PxWeb/api/v1/en/40%20Statistica%20economica/05%20PRE/PRE010/serii%20lunare/PRE012400.px'',
+              ''{"query":[{"code":"Grupe majore","selection":{"filter":"all","values":["*"]}},{"code":"Ani","selection":{"filter":"all","values":["*"]}},{"code":"Perioade","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(group_code, year, period_code, cpi)' AS path
+    UNION ALL
+    SELECT 'population_by_age_area_sex',
+           'sql',
+           'SELECT year, age_code,
+                   CASE age_code WHEN ''0'' THEN ''Total'' WHEN ''101'' THEN ''0''
+                                 WHEN ''102'' THEN ''85 and over'' ELSE age_code END AS age,
+                   area_code,
+                   CASE area_code WHEN ''0'' THEN ''Whole country'' WHEN ''1'' THEN ''Urban'' WHEN ''2'' THEN ''Rural'' END AS area,
+                   sex_code,
+                   CASE sex_code WHEN ''0'' THEN ''Total'' WHEN ''1'' THEN ''Male'' WHEN ''2'' THEN ''Female'' END AS sex,
+                   CAST(population AS BIGINT) AS population
+            FROM open_data_pxweb_v1_post(
+              ''https://statbank.statistica.md/PxWeb/api/v1/en/20%20Populatia%20si%20procesele%20demografice/POP010/POPro/POP010200rcl.px'',
+              ''{"query":[{"code":"Ani","selection":{"filter":"all","values":["*"]}},{"code":"Varste","selection":{"filter":"all","values":["*"]}},{"code":"Medii","selection":{"filter":"all","values":["*"]}},{"code":"Sexe","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(year, age_code, area_code, sex_code, population)';
