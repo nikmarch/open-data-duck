@@ -1,0 +1,431 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: hatvp.agora
+name: HATVP répertoire des représentants d'intérêts (AGORA) - France's statutory lobbying register - every registered organisation, its annual declaration periods with banded spend and staff, declared activities, action types and the public officials targeted, plus the index of published asset and interest declarations of French public officials; nightly ZIP CSV views via httpfs + community zipfs and one plain CSV, Licence Ouverte 2.0
+status: candidate
+source_type: other
+categories:
+- elections
+- finance-fiscal
+geography:
+- level: country
+  code: FR
+authority: Haute Autorité pour la transparence de la vie publique (HATVP), the independent French authority that keeps the statutory register of interest representatives created by the loi Sapin II (2016) and publishes the asset and interest declarations of public officials under the lois du 11 octobre 2013
+license_url: https://www.etalab.gouv.fr/licence-ouverte-open-licence/
+attribution: "Source : Haute Autorité pour la transparence de la vie publique, répertoire des représentants d'intérêts et liste des déclarations publiées (https://www.hatvp.fr/open-data/), Licence Ouverte / Open Licence 2.0 (Etalab), extraction du <date>. Changes: Open Data Duck pins column types and reads the nightly CSV views in place; the data is otherwise unchanged."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: organisations
+  ref: odd.hatvp_agora.latest.organisations
+  rows_estimate: 3981
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Registered interest representatives, from the view 1_informations_generales.csv inside Vues_Separees_CSV.zip. One row is one organisation (company, trade union, association, consultancy, law firm, think tank, independent consultant...) registered with the HATVP since the register opened on 1 July 2017, including organisations that have since deregistered (motifDesinscription set). 3,981 rows on 2026-12-26; representants_id is the join key to reporting_years."
+  columns_hint:
+    representants_id: "HATVP internal organisation id (BIGINT, 0-based and dense, 0..3980). Join key to reporting_years.representants_id. Not the SIREN; it can be renumbered between nightly extractions, so never store it across days."
+    adresse: "Postal address as declared, often with the organisation name on the first line and embedded newlines."
+    code_postal: "Postal code as text (VARCHAR), French or foreign."
+    dateCessation: "DATE the organisation ceased activity, when declared (256 rows); NULL for live registrations."
+    derniere_publication_activite: "TIMESTAMP of the most recent activity publication by this organisation; NULL when it never published one."
+    date_premiere_publication: "TIMESTAMP of the first publication of the organisation's registration (2017-08-04 onward); use it as the registration date."
+    declaration_organisation_appartenance: "BOOLEAN; true when the organisation declares that it belongs to a federation or umbrella body (view 5_affiliations)."
+    declaration_tiers: "BOOLEAN; true when the organisation declares lobbying on behalf of third-party clients (consultancies and law firms, view 4_clients)."
+    denomination: "Legal name of the organisation, upper case as registered, for example 'DANONE'."
+    identifiant_national: "National identifier as text: a 9-digit SIREN (3,666 rows), an RNA association number 'W...' (124) or an HATVP-issued number for foreign bodies (191). See type_identifiant_national."
+    activites_publiees: "BOOLEAN; true when at least one activity declaration has been published (3,386 of 3,981 rows)."
+    page_facebook: "Facebook page URL when declared."
+    page_linkedin: "LinkedIn page URL when declared."
+    page_twitter: "X / Twitter page URL when declared."
+    site_web: "Website URL when declared."
+    motifDesinscription: "Deregistration reason: 'CESSATION' (ceased lobbying, 168) or 'ABANDON' (registration abandoned, 88); NULL for the 3,725 active registrations."
+    motivationDesinscription: "Free-text justification given for the deregistration, when any."
+    nom_usage_HATVP: "Trade name or usual name recorded by the HATVP when it differs from denomination; quote it as \"nom_usage_HATVP\" because of the upper-case letters."
+    pays: "Country as free text, not normalised: 'FRANCE' (3,657) and 'France' (190) both appear, plus 'BELGIQUE', 'ALLEMAGNE'... Compare with upper(pays)."
+    sigle_HATVP: "Acronym recorded by the HATVP, for example 'CPME'; quote it as \"sigle_HATVP\"."
+    type_identifiant_national: "Type of identifiant_national: 'SIREN', 'RNA' or 'HATVP'."
+    ville: "City as declared (free text, mixed case)."
+    label_categorie_organisation: "Organisation category label (23 distinct labels, some near-duplicates from older forms): 'Société commerciale et civile (autre que cabinet d’avocats et société de conseil)' 1,180; 'Organisation syndicale et professionnelle' 828; 'Association' 825; 'Cabinet de conseil' 288; 'Fédération professionnelle' 252; 'Chambre consulaire' 211; also 'Cabinet d'avocats', 'Groupe de réflexion (think tank)', 'Travailleur indépendant', 'Fondation'. Typographic apostrophes (’) appear in the labels; match with LIKE."
+    categorieOrganisation_notifSansChiffreAffaire: "BOOLEAN; true for category types that are not asked to declare a turnover band (associations, trade unions, public bodies)."
+  ask_for:
+  - organisation name (denomination or nom_usage_HATVP, use ILIKE) or SIREN (identifiant_national)
+  - organisation category (label_categorie_organisation)
+  - active only (motifDesinscription IS NULL) or including deregistered organisations
+  - limit
+  warnings:
+  - "Nightly snapshot: the HATVP regenerates Vues_Separees_CSV.zip every night and keeps no history, so counts move daily and representants_id may be renumbered between extractions; join to the other views only within one query session and store identifiant_national (SIREN), not representants_id."
+  - "identifiant_national is VARCHAR: a 9-digit SIREN for companies, an RNA 'W' number for associations, or an HATVP number for foreign organisations; check type_identifiant_national before joining to SIREN-keyed sources."
+  - "pays and ville are free text with inconsistent case ('FRANCE' and 'France'); normalise with upper() before grouping. Category labels contain typographic apostrophes (’); use LIKE 'Société commerciale%' rather than an exact literal."
+  - "Column names mix snake_case and camelCase as upstream (dateCessation, motifDesinscription, nom_usage_HATVP, sigle_HATVP, categorieOrganisation_notifSansChiffreAffaire); DuckDB matches them case-insensitively unquoted, but quote them if you need the exact spelling in output."
+  - "Deregistered organisations stay in the view with motifDesinscription = 'CESSATION' or 'ABANDON'; filter on motifDesinscription IS NULL for the current register."
+  - "Reading the ZIP member goes through community zipfs over HTTPS (14 MB archive); availability depends on the zipfs community artifact for the active DuckDB version and platform."
+  validations:
+  - id: odd.hatvp_agora.latest.organisations
+    description: Compare the five most common organisation categories among interest representatives first published before 2018 through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT label_categorie_organisation, count(*) AS organisations
+      FROM read_csv('zip://https://www.hatvp.fr/agora/opendata/csv/Vues_Separees_CSV.zip/Vues_Separees/1_informations_generales.csv',
+                    delim = ';', quote = '"', escape = '"', header = true,
+                    columns = {'representants_id': 'BIGINT', 'adresse': 'VARCHAR', 'code_postal': 'VARCHAR', 'dateCessation': 'DATE',
+                               'derniere_publication_activite': 'TIMESTAMP', 'date_premiere_publication': 'TIMESTAMP',
+                               'declaration_organisation_appartenance': 'BOOLEAN', 'declaration_tiers': 'BOOLEAN', 'denomination': 'VARCHAR',
+                               'identifiant_national': 'VARCHAR', 'activites_publiees': 'BOOLEAN', 'page_facebook': 'VARCHAR',
+                               'page_linkedin': 'VARCHAR', 'page_twitter': 'VARCHAR', 'site_web': 'VARCHAR', 'motifDesinscription': 'VARCHAR',
+                               'motivationDesinscription': 'VARCHAR', 'nom_usage_HATVP': 'VARCHAR', 'pays': 'VARCHAR', 'sigle_HATVP': 'VARCHAR',
+                               'type_identifiant_national': 'VARCHAR', 'ville': 'VARCHAR', 'label_categorie_organisation': 'VARCHAR',
+                               'categorieOrganisation_notifSansChiffreAffaire': 'BOOLEAN'})
+      WHERE date_premiere_publication < TIMESTAMP '2018-01-01 00:00:00'
+      GROUP BY label_categorie_organisation
+      ORDER BY organisations DESC, label_categorie_organisation
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT label_categorie_organisation, count(*) AS organisations
+      FROM odd.hatvp_agora.latest.organisations
+      WHERE date_premiere_publication < TIMESTAMP '2018-01-01 00:00:00'
+      GROUP BY label_categorie_organisation
+      ORDER BY organisations DESC, label_categorie_organisation
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - organisations DESC
+    - label_categorie_organisation
+    limit: 5
+- id: reporting_years
+  ref: odd.hatvp_agora.latest.reporting_years
+  rows_estimate: 24360
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Annual declaration periods (exercices) of interest representatives, from the view 15_exercices.csv. One row is one organisation x one reporting period (usually a calendar year, sometimes a shifted financial year), with the number of declared activities, the lobbying spend band, the turnover band and the staff count declared for that period. 24,360 rows on 2026-12-26, 2017 onward; exercices_id is the join key to activities."
+  columns_hint:
+    exercices_id: "HATVP internal reporting-period id (BIGINT). Join key to activities.exercices_id. May be renumbered between nightly extractions."
+    representants_id: "Organisation id; join to organisations.representants_id."
+    date_debut: "DATE the reporting period starts (1 January for calendar-year filers; 1 July or 1 October for shifted financial years)."
+    date_fin: "DATE the reporting period ends."
+    exercice_sans_activite: "BOOLEAN; true when the organisation declared no lobbying activity for the period (4,230 rows)."
+    nombre_activites: "Number of activity sheets (fiches d'activité) declared for the period (BIGINT); 0 for open or inactive periods."
+    publicationCourante_dispenseDeclaration: "BOOLEAN; true when the organisation was exempted from the activity declaration for the period."
+    publicationCourante_activitesRIE: "BOOLEAN; true when the published activities come from the earlier RIE (répertoire des représentants d'intérêts) regime."
+    declaration_incomplete: "BOOLEAN; true when the HATVP flagged the period's declaration as incomplete (234 rows)."
+    publicationCourante_dateLd: "Legal-deadline marker as text 'DD-MM-YYYY' ('01-07-2017' for the first partial year, '01-10-2023' for the 2023 reform) or NULL; VARCHAR, not a DATE."
+    date_publication: "DATE the period's declaration was published; NULL for periods not yet declared."
+    exercice_sans_CA: "BOOLEAN; true when no turnover was declared (associations, unions, public bodies, or exempt categories)."
+    montant_depense: "Lobbying spend band as French text, for example '< 10 000 €', '≥ 100 000 € et < 200 000 €', '≥ 10 000 000 €'; NULL when no spend was declared (7,986 rows). Use montant_depense_inf / montant_depense_sup for arithmetic."
+    nombre_salaries: "Number of people involved in lobbying, declared as full-time equivalents (DOUBLE, fractional values such as 0.5 occur; max 991)."
+    publicationCourante_commentaire: "Free-text comment attached to the period's publication."
+    chiffre_affaires: "Turnover band as French text ('< 100 000 €', '≥ 100 000 € et < 500 000 €', '≥ 500 000 € et < 1 000 000 €', '≥ 1 000 000 €'); NULL when not declared (17,823 rows). Use ca_inf / ca_sup for arithmetic."
+    annee_debut: "Calendar year of date_debut (BIGINT); the usual grouping key."
+    annee_fin: "Calendar year of date_fin (BIGINT); equals annee_debut for calendar-year filers."
+    montant_depense_inf: "Lower bound of the spend band in euros (BIGINT); 0 when montant_depense is NULL."
+    montant_depense_sup: "Upper bound of the spend band in euros (DOUBLE); 0 when montant_depense is NULL and +infinity ('inf') for the open-ended '≥ 10 000 000 €' band."
+    ca_inf: "Lower bound of the turnover band in euros (BIGINT); 0 when chiffre_affaires is NULL."
+    ca_sup: "Upper bound of the turnover band in euros (DOUBLE); 0 when chiffre_affaires is NULL and +infinity for '≥ 1 000 000 €'."
+  ask_for:
+  - organisation (join to organisations on representants_id, filter by denomination or identifiant_national)
+  - reporting year (annee_debut) or range
+  - whether to count declared activities (nombre_activites) or to sum spend-band bounds (montant_depense_inf / montant_depense_sup)
+  - limit
+  warnings:
+  - "Spend and turnover are declared as bands, not exact amounts: montant_depense and chiffre_affaires are French text labels, and montant_depense_inf / montant_depense_sup / ca_inf / ca_sup are the numeric bounds. The top bands are open-ended, so montant_depense_sup and ca_sup are +infinity there and sum() of the upper bounds is infinite unless you filter them out (for example WHERE isfinite(montant_depense_sup))."
+  - "A NULL band is stored as 0 in both bounds (7,986 periods with no spend declared); filter montant_depense IS NOT NULL before computing minimum spend totals."
+  - "Late filings keep moving recent years: the number of periods and activities for the two latest years rises for months after year end; the current year has many empty open periods (nombre_activites = 0). Pin analyses to annee_debut at least two years back."
+  - "Nightly snapshot with no history: counts change daily and exercices_id / representants_id may be renumbered between extractions; join to organisations and activities within one query session."
+  - "Some organisations report shifted financial years (1 July - 30 June, 1 October - 30 September), so annee_debut <> annee_fin for about 300 rows per year; group on annee_debut unless the exact period matters."
+  - "publicationCourante_dateLd is a 'DD-MM-YYYY' text marker, not a DATE; cast with strptime(publicationCourante_dateLd, '%d-%m-%Y') if needed."
+  - "Column names mix snake_case and camelCase as upstream (publicationCourante_dispenseDeclaration, exercice_sans_CA); DuckDB matches them case-insensitively unquoted."
+  validations:
+  - id: odd.hatvp_agora.latest.reporting_years
+    description: Compare the number of declaration periods and declared activities per reporting year 2019-2023 through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT annee_debut, count(*) AS exercices, sum(nombre_activites) AS activites
+      FROM read_csv('zip://https://www.hatvp.fr/agora/opendata/csv/Vues_Separees_CSV.zip/Vues_Separees/15_exercices.csv',
+                    delim = ';', quote = '"', escape = '"', header = true,
+                    columns = {'exercices_id': 'BIGINT', 'representants_id': 'BIGINT', 'date_debut': 'DATE', 'date_fin': 'DATE',
+                               'exercice_sans_activite': 'BOOLEAN', 'nombre_activites': 'BIGINT',
+                               'publicationCourante_dispenseDeclaration': 'BOOLEAN', 'publicationCourante_activitesRIE': 'BOOLEAN',
+                               'declaration_incomplete': 'BOOLEAN', 'publicationCourante_dateLd': 'VARCHAR', 'date_publication': 'DATE',
+                               'exercice_sans_CA': 'BOOLEAN', 'montant_depense': 'VARCHAR', 'nombre_salaries': 'DOUBLE',
+                               'publicationCourante_commentaire': 'VARCHAR', 'chiffre_affaires': 'VARCHAR', 'annee_debut': 'BIGINT',
+                               'annee_fin': 'BIGINT', 'montant_depense_inf': 'BIGINT', 'montant_depense_sup': 'DOUBLE',
+                               'ca_inf': 'BIGINT', 'ca_sup': 'DOUBLE'})
+      WHERE annee_debut BETWEEN 2019 AND 2023
+      GROUP BY annee_debut
+      ORDER BY annee_debut
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT annee_debut, count(*) AS exercices, sum(nombre_activites) AS activites
+      FROM odd.hatvp_agora.latest.reporting_years
+      WHERE annee_debut BETWEEN 2019 AND 2023
+      GROUP BY annee_debut
+      ORDER BY annee_debut
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - annee_debut
+    limit: 5
+- id: activities
+  ref: odd.hatvp_agora.latest.activities
+  rows_estimate: 113454
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Declared lobbying activities (fiches d'activité), from the view 8_objets_activites.csv. One row is one activity sheet declared by an organisation within one reporting period: the public decision it sought to influence (objet_activite, free text), the publication date and the public sheet identifier. 113,454 rows on 2026-12-26; activite_id is the join key to actions and public_officials_targeted, exercices_id to reporting_years."
+  columns_hint:
+    activite_id: "HATVP internal activity id (BIGINT). Join key to actions.action_representation_interet_id and public_officials_targeted.action_representation_interet_id. May be renumbered between nightly extractions."
+    exercices_id: "Reporting period id; join to reporting_years.exercices_id, then to organisations through representants_id."
+    date_publication_activite: "DATE the activity sheet was published on the register (2018 onward)."
+    identifiant_fiche: "Public 8-character sheet identifier shown on hatvp.fr, for example 'GVTUKD23'; stable across extractions, unlike activite_id."
+    objet_activite: "Free-text object of the activity: the decision, bill or policy the organisation tried to influence, in French, for example 'Echanger sur la situation des Centres de lutte contre le cancer ... en amont du PLFSS'."
+  ask_for:
+  - "organisation (two joins: activities -> reporting_years on exercices_id -> organisations on representants_id)"
+  - keyword in objet_activite (ILIKE '%PLFSS%', '%retraites%', '%énergie%') or publication year
+  - limit
+  warnings:
+  - "objet_activite is free French text written by the declarant; search it with ILIKE and expect inconsistent spelling and accents."
+  - "To attribute an activity to an organisation join through reporting_years (exercices_id) and then organisations (representants_id); there is no organisation column on this view."
+  - "Nightly snapshot with no history: activite_id and exercices_id may be renumbered between extractions; identifiant_fiche is the stable public identifier."
+  - "date_publication_activite is the publication date, not the date the lobbying happened; the reporting period (reporting_years.date_debut / date_fin) is the activity's declared year."
+  validations:
+  - id: odd.hatvp_agora.latest.activities
+    description: Compare the number of activity sheets published per year 2018-2022 through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT year(date_publication_activite) AS annee, count(*) AS activites
+      FROM read_csv('zip://https://www.hatvp.fr/agora/opendata/csv/Vues_Separees_CSV.zip/Vues_Separees/8_objets_activites.csv',
+                    delim = ';', quote = '"', escape = '"', header = true,
+                    columns = {'activite_id': 'BIGINT', 'exercices_id': 'BIGINT', 'date_publication_activite': 'DATE',
+                               'identifiant_fiche': 'VARCHAR', 'objet_activite': 'VARCHAR'})
+      WHERE date_publication_activite BETWEEN DATE '2018-01-01' AND DATE '2022-12-31'
+      GROUP BY annee
+      ORDER BY annee
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year(date_publication_activite) AS annee, count(*) AS activites
+      FROM odd.hatvp_agora.latest.activities
+      WHERE date_publication_activite BETWEEN DATE '2018-01-01' AND DATE '2022-12-31'
+      GROUP BY annee
+      ORDER BY annee
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - annee
+    limit: 5
+- id: actions
+  ref: odd.hatvp_agora.latest.actions
+  rows_estimate: 262845
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Lobbying action types declared per activity, from the view 10_actions_menees.csv. One row is one action type (meeting, written submission, event, petition...) ticked on one activity sheet; an activity usually declares two or three. 262,845 rows on 2026-12-26; action_representation_interet_id is the activity id."
+  columns_hint:
+    action_menee: "Action type from the HATVP's fixed list of 10 labels, for example 'Organiser des discussions informelles ou des réunions en tête-à-tête' (62,774), 'Transmettre aux décideurs publics des informations, expertises dans un objectif de conviction' (65,882), 'Envoyer des pétitions, lettres ouvertes, tracts', 'Autres : à préciser'."
+    action_representation_interet_id: "Activity id (BIGINT); join to activities.activite_id. May be renumbered between nightly extractions."
+    action_menee_autre: "Free-text description when action_menee is 'Autres : à préciser'; NULL otherwise."
+  ask_for:
+  - action type (action_menee) or activity (join to activities on activite_id)
+  - organisation or year (through activities -> reporting_years -> organisations)
+  - limit
+  warnings:
+  - "One activity declares several action types, so count(*) here counts actions, not activities; count(DISTINCT action_representation_interet_id) for activities."
+  - "Join to activities on action_representation_interet_id = activite_id; a handful of rows (17 on 2026-12-26) reference activities missing from the activities view."
+  - "Nightly snapshot with no history: ids may be renumbered between extractions; join within one query session."
+  validations:
+  - id: odd.hatvp_agora.latest.actions
+    description: Compare the five most declared lobbying action types through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT action_menee, count(*) AS actions
+      FROM read_csv('zip://https://www.hatvp.fr/agora/opendata/csv/Vues_Separees_CSV.zip/Vues_Separees/10_actions_menees.csv',
+                    delim = ';', quote = '"', escape = '"', header = true,
+                    columns = {'action_menee': 'VARCHAR', 'action_representation_interet_id': 'BIGINT', 'action_menee_autre': 'VARCHAR'})
+      GROUP BY action_menee
+      ORDER BY actions DESC, action_menee
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT action_menee, count(*) AS actions
+      FROM odd.hatvp_agora.latest.actions
+      GROUP BY action_menee
+      ORDER BY actions DESC, action_menee
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - actions DESC
+    - action_menee
+    limit: 5
+- id: public_officials_targeted
+  ref: odd.hatvp_agora.latest.public_officials_targeted
+  rows_estimate: 323384
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Categories of public officials targeted per activity, from the view 13_ministeres_aai_api.csv. One row is one category of public decision-maker (minister or ministerial cabinet, MP or senator, local elected official, state agent, independent authority...) and, for government targets, the ministerial department, declared on one activity sheet. 323,384 rows on 2026-12-26; action_representation_interet_id is the activity id."
+  columns_hint:
+    action_representation_interet_id: "Activity id (BIGINT); join to activities.activite_id. May be renumbered between nightly extractions."
+    responsable_public: "Category of public official targeted, from the HATVP list, for example 'Membre du Gouvernement ou membre de cabinet ministériel' (158,890), 'Député, sénateur, collaborateur du Président de l'Assemblée nationale ...' (70,879), 'Élu ou membre de cabinet d'une collectivité territoriale', 'Agent de l’État', 'Titulaire d'un emploi à la décision du Gouvernement', 'Autorité administrative indépendante ...'."
+    departement_ministeriel: "Ministerial department or administration targeted, as free-ish text with leading spaces and renamed ministries over time (' Economie et finances' and 'Economie et finances' both appear, 'Premier ministre', ' énergie et mer'); NULL for non-government targets (107,249 rows). Compare with trim()."
+    responsable_public_ou_dpt_ministeriel_autre: "Free text when the declarant chose an 'other' category or department; NULL otherwise."
+  ask_for:
+  - category of public official (responsable_public) or ministry (departement_ministeriel, use trim() and ILIKE)
+  - organisation or year (through activities -> reporting_years -> organisations)
+  - limit
+  warnings:
+  - "One activity lists several targets, so count(*) counts target rows, not activities; count(DISTINCT action_representation_interet_id) for activities."
+  - "departement_ministeriel values carry leading spaces and change with each government's ministry names (' Economie et finances', 'Economie et finances', ' énergie et mer'); group on trim(departement_ministeriel) or match with ILIKE."
+  - "The responsable_public labels are long French sentences; match with ILIKE '%Gouvernement%' or '%Député%' rather than exact literals."
+  - "Nightly snapshot with no history: ids may be renumbered between extractions; join within one query session."
+  validations:
+  - id: odd.hatvp_agora.latest.public_officials_targeted
+    description: Compare the five most targeted categories of public officials through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT responsable_public, count(*) AS actions
+      FROM read_csv('zip://https://www.hatvp.fr/agora/opendata/csv/Vues_Separees_CSV.zip/Vues_Separees/13_ministeres_aai_api.csv',
+                    delim = ';', quote = '"', escape = '"', header = true,
+                    columns = {'action_representation_interet_id': 'BIGINT', 'responsable_public': 'VARCHAR',
+                               'departement_ministeriel': 'VARCHAR', 'responsable_public_ou_dpt_ministeriel_autre': 'VARCHAR'})
+      GROUP BY responsable_public
+      ORDER BY actions DESC, responsable_public
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT responsable_public, count(*) AS actions
+      FROM odd.hatvp_agora.latest.public_officials_targeted
+      GROUP BY responsable_public
+      ORDER BY actions DESC, responsable_public
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - actions DESC
+    - responsable_public
+    limit: 5
+- id: declarations
+  ref: odd.hatvp_agora.latest.declarations
+  rows_estimate: 14025
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Index of the asset and interest declarations of French public officials published by the HATVP, from the plain CSV https://www.hatvp.fr/livraison/opendata/liste.csv. One row is one declaration document (interest declaration, asset declaration, or their amendments and end-of-mandate versions) of one official (member of government, MP, senator, MEP, regional, departmental, intercommunal or municipal executive...), with the publication status and the link to the official's page. 14,025 rows on 2026-12-26."
+  columns_hint:
+    civilite: "Title: 'M.' or 'Mme'."
+    prenom: "First name of the official."
+    nom: "Family name of the official, upper case."
+    classement: "Sorting key built from the name and an internal number, for example 'LAHMAR Abdelkader27452'; not a stable id."
+    type_mandat: "Mandate type code: 'epci' (intercommunal executive, 3,508), 'departement' (3,097), 'depute' (2,580), 'commune' (1,701), 'senateur' (1,205), 'region' (1,032), 'ctsp' (overseas collectivity), 'europe' (MEP), 'gouvernement', 'president', 'autre'."
+    qualite: "Function as text, for example 'Député du Rhône', 'Adjoint au maire de Rouen', 'Vice-Président de la Métropole du Grand Nancy'."
+    type_document: "Document type code: 'di' interest declaration, 'dim' interest declaration amendment, 'dia' and 'diam' activity/interest declaration and its amendment (members of parliament), 'dsp' asset declaration, 'dspm' asset declaration amendment, 'dspfm' end-of-mandate asset declaration, 'appreciation' HATVP opinion."
+    departement: "Département code as text ('69', '2A', '971') or a country/constituency code for MEPs and overseas mandates."
+    date_publication: "DATE the document was published on hatvp.fr; NULL while the declaration is filed but not yet published, and missing on a handful of published rows."
+    date_depot: "DATE the declaration was filed with the HATVP."
+    nom_fichier: "PDF file name of the published document, for example 'lahmar-abdelkader-dia31320-depute-69.pdf'; NULL when not yet published."
+    url_dossier: "Path of the official's page on hatvp.fr, for example '/pages_nominatives/lahmar-abdelkader-27452'; prefix with https://www.hatvp.fr."
+    open_data: "XML file name of the machine-readable declaration when it is part of the open-data XML dump; NULL for declarations without an XML version (6,066 rows)."
+    statut_publication: "Publication status: 'Livrée' (published, 7,961), 'Déclaration déposée - publication à venir' (4,263), 'En cours', 'Déclaration déposée - publication en préfecture à venir' (local officials consulted in prefecture only), 'dispense' (exempt), 'Déclaration non déposée'."
+    id_origine: "Identifier of the official in the source assembly's system when available (for example the Assemblée nationale deputy id '841729')."
+    url_photo: "URL of the official portrait on the assembly's website when available."
+  ask_for:
+  - official name (nom, prenom) or mandate type (type_mandat) or département
+  - document type (type_document) and whether only published documents (statut_publication = 'Livrée')
+  - publication date range (date_publication)
+  - limit
+  warnings:
+  - "This is the index of declarations, not their content: asset values and interests live in the PDF (nom_fichier) and, for some, in the XML open-data dump (open_data); ODD does not read those files."
+  - "Personal data: names, functions and links to published declarations of identifiable public officials, published by law (lois du 11 octobre 2013) under Licence Ouverte 2.0; reuse must respect that legal framework and French data-protection rules."
+  - "Rows with statut_publication other than 'Livrée' have no document yet (nom_fichier NULL); filter on statut_publication = 'Livrée' for published declarations and expect date_publication to be NULL on a few of them."
+  - "Local officials' asset declarations are consulted in prefecture only and never published online ('publication en préfecture à venir'); only interest declarations are published for them."
+  - "The file is regenerated by the HATVP as declarations are filed and published, with no history; counts move daily."
+  validations:
+  - id: odd.hatvp_agora.latest.declarations
+    description: Compare the declarations published in 2023 by mandate and document type through the direct httpfs CSV reader and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT type_mandat, type_document, count(*) AS declarations
+      FROM read_csv('https://www.hatvp.fr/livraison/opendata/liste.csv',
+                    delim = ';', quote = '"', escape = '"', header = true,
+                    columns = {'civilite': 'VARCHAR', 'prenom': 'VARCHAR', 'nom': 'VARCHAR', 'classement': 'VARCHAR', 'type_mandat': 'VARCHAR',
+                               'qualite': 'VARCHAR', 'type_document': 'VARCHAR', 'departement': 'VARCHAR', 'date_publication': 'DATE',
+                               'date_depot': 'DATE', 'nom_fichier': 'VARCHAR', 'url_dossier': 'VARCHAR', 'open_data': 'VARCHAR',
+                               'statut_publication': 'VARCHAR', 'id_origine': 'VARCHAR', 'url_photo': 'VARCHAR'})
+      WHERE date_publication BETWEEN DATE '2023-01-01' AND DATE '2023-12-31'
+      GROUP BY type_mandat, type_document
+      ORDER BY declarations DESC, type_mandat, type_document
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT type_mandat, type_document, count(*) AS declarations
+      FROM odd.hatvp_agora.latest.declarations
+      WHERE date_publication BETWEEN DATE '2023-01-01' AND DATE '2023-12-31'
+      GROUP BY type_mandat, type_document
+      ORDER BY declarations DESC, type_mandat, type_document
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - declarations DESC
+    - type_mandat
+    - type_document
+    limit: 10
+release:
+  latest:
+    method: static-zip-member
+    url: https://www.hatvp.fr/agora/opendata/csv/Vues_Separees_CSV.zip
+discovery:
+  namespace: odd.hatvp_agora.latest
+  # The HATVP regenerates Vues_Separees_CSV.zip (15 CSV views) and liste.csv
+  # nightly in place, so release is a floating `latest`. All files are UTF-8,
+  # semicolon-delimited, double-quote quoted with doubled quotes as escape
+  # (13_ministeres_aai_api.csv needs the explicit escape). Native source SQL
+  # validation rejects any semicolon, even inside string literals, hence the
+  # delimiter is spelled chr(59). Column types are pinned so sniffing cannot
+  # drift between nights (nombre_salaries is a fractional FTE DOUBLE; the
+  # open-ended band bounds montant_depense_sup / ca_sup hold +inf).
+  discover_sql: |
+    WITH views(name, member, columns) AS (
+      VALUES ('organisations', '1_informations_generales.csv',
+              '"representants_id":"BIGINT","adresse":"VARCHAR","code_postal":"VARCHAR","dateCessation":"DATE","derniere_publication_activite":"TIMESTAMP","date_premiere_publication":"TIMESTAMP","declaration_organisation_appartenance":"BOOLEAN","declaration_tiers":"BOOLEAN","denomination":"VARCHAR","identifiant_national":"VARCHAR","activites_publiees":"BOOLEAN","page_facebook":"VARCHAR","page_linkedin":"VARCHAR","page_twitter":"VARCHAR","site_web":"VARCHAR","motifDesinscription":"VARCHAR","motivationDesinscription":"VARCHAR","nom_usage_HATVP":"VARCHAR","pays":"VARCHAR","sigle_HATVP":"VARCHAR","type_identifiant_national":"VARCHAR","ville":"VARCHAR","label_categorie_organisation":"VARCHAR","categorieOrganisation_notifSansChiffreAffaire":"BOOLEAN"'),
+             ('reporting_years', '15_exercices.csv',
+              '"exercices_id":"BIGINT","representants_id":"BIGINT","date_debut":"DATE","date_fin":"DATE","exercice_sans_activite":"BOOLEAN","nombre_activites":"BIGINT","publicationCourante_dispenseDeclaration":"BOOLEAN","publicationCourante_activitesRIE":"BOOLEAN","declaration_incomplete":"BOOLEAN","publicationCourante_dateLd":"VARCHAR","date_publication":"DATE","exercice_sans_CA":"BOOLEAN","montant_depense":"VARCHAR","nombre_salaries":"DOUBLE","publicationCourante_commentaire":"VARCHAR","chiffre_affaires":"VARCHAR","annee_debut":"BIGINT","annee_fin":"BIGINT","montant_depense_inf":"BIGINT","montant_depense_sup":"DOUBLE","ca_inf":"BIGINT","ca_sup":"DOUBLE"'),
+             ('activities', '8_objets_activites.csv',
+              '"activite_id":"BIGINT","exercices_id":"BIGINT","date_publication_activite":"DATE","identifiant_fiche":"VARCHAR","objet_activite":"VARCHAR"'),
+             ('actions', '10_actions_menees.csv',
+              '"action_menee":"VARCHAR","action_representation_interet_id":"BIGINT","action_menee_autre":"VARCHAR"'),
+             ('public_officials_targeted', '13_ministeres_aai_api.csv',
+              '"action_representation_interet_id":"BIGINT","responsable_public":"VARCHAR","departement_ministeriel":"VARCHAR","responsable_public_ou_dpt_ministeriel_autre":"VARCHAR"')
+    )
+    SELECT name,
+           'read_csv' AS reader,
+           'zip://https://www.hatvp.fr/agora/opendata/csv/Vues_Separees_CSV.zip/Vues_Separees/' || member AS path,
+           NULL AS layer,
+           '{"delim":"' || chr(59) || '","quote":"\"","escape":"\"","header":true,"columns":{' || columns || '}}' AS reader_options
+    FROM views
+    UNION ALL
+    SELECT 'declarations',
+           'read_csv',
+           'https://www.hatvp.fr/livraison/opendata/liste.csv',
+           NULL,
+           '{"delim":"' || chr(59) || '","quote":"\"","escape":"\"","header":true,"columns":{"civilite":"VARCHAR","prenom":"VARCHAR","nom":"VARCHAR","classement":"VARCHAR","type_mandat":"VARCHAR","qualite":"VARCHAR","type_document":"VARCHAR","departement":"VARCHAR","date_publication":"DATE","date_depot":"DATE","nom_fichier":"VARCHAR","url_dossier":"VARCHAR","open_data":"VARCHAR","statut_publication":"VARCHAR","id_origine":"VARCHAR","url_photo":"VARCHAR"}}';
