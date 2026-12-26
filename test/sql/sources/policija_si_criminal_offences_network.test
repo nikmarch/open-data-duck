@@ -1,0 +1,72 @@
+# name: test/sql/sources/policija_si_criminal_offences_network.test
+# description: policija_si.criminal_offences source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Yearly ZIPs on policija.si read through community zipfs and the core encodings
+# extension (Windows-1250), unioned by the source-controlled SQL reader with
+# file_year taken from the member name.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.policija_si.latest.%';
+----
+odd.policija_si.latest.criminal_offence_persons:sql
+
+# Derived columns are typed: file_year / hour / weekday_iso / offence_article INTEGER,
+# commission_month DATE, the DA/NE flags BOOLEAN, everything else text.
+query TTTTTTTTTT
+SELECT typeof(file_year), typeof(offence_id), typeof(person_id), typeof(commission_month), typeof(hour),
+       typeof(weekday_iso), typeof(offence_article), typeof(repeat_offender), typeof(organised_crime), typeof(damage_class)
+FROM odd.policija_si.latest.criminal_offence_persons
+WHERE file_year = 2025
+LIMIT 1;
+----
+INTEGER	VARCHAR	VARCHAR	DATE	INTEGER	INTEGER	INTEGER	BOOLEAN	BOOLEAN	VARCHAR
+
+# The 2025 file is re-exported in place by the police, so assert invariants rather
+# than exact totals: person grain above offence grain, unique person key, 61
+# administrative units, 24 hour bands, every month parsed, no NULL offence ids.
+query I
+SELECT count(*) > 100000
+   AND count(*) > count(DISTINCT offence_id)
+   AND count(DISTINCT offence_id) > 60000
+   AND count(*) FILTER (WHERE person_id IS NOT NULL) = count(DISTINCT person_id)
+   AND count(DISTINCT administrative_unit) = 61
+   AND count(DISTINCT hour_band) = 24
+   AND count(*) FILTER (WHERE offence_id IS NULL OR commission_month IS NULL OR hour IS NULL OR weekday_iso IS NULL) = 0
+   AND count(*) FILTER (WHERE offence_article IS NULL OR offence_name IS NULL) = 0
+   AND count(*) FILTER (WHERE person_id IS NULL AND person_role IS NOT NULL) = 0
+   AND min(commission_month) < DATE '2025-01-01'
+FROM odd.policija_si.latest.criminal_offence_persons
+WHERE file_year = 2025;
+----
+true
+
+# The three largest police directorates in the 2025 file, the validation pair.
+query TII
+SELECT police_directorate, count(DISTINCT offence_id) AS offences, count(*) AS person_rows
+FROM odd.policija_si.latest.criminal_offence_persons
+WHERE file_year = 2025 AND police_directorate IN ('PU LJUBLJANA', 'PU MARIBOR', 'PU CELJE')
+GROUP BY police_directorate
+ORDER BY police_directorate;
+----
+PU CELJE	8011	13912
+PU LJUBLJANA	27112	45601
+PU MARIBOR	9172	15806
+
+# The 2009 file names four headers differently; the positional schema still yields
+# the same columns, almost all under the KZ08 code tag, and the oldest commission
+# month in any file (06.1945). (offence_id, person_id) is unique within the file.
+query IIIIT
+SELECT count(*), count(DISTINCT offence_id), count(*) FILTER (WHERE criminal_code = 'KZ08'),
+       count(DISTINCT (offence_id, person_id)), min(commission_month)
+FROM odd.policija_si.latest.criminal_offence_persons
+WHERE file_year = 2009;
+----
+164374	106094	164352	164374	1945-06-01
