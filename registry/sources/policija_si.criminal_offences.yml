@@ -1,0 +1,127 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: policija_si.criminal_offences
+name: "Slovenian Police criminal offences record-level data (Kazniva dejanja od leta 2009 dalje) — every criminal offence for which the police filed a criminal complaint or report, one row per person involved (victim, reported suspect, other), with the Criminal Code (KZ-1) article and chapter, month and hour band of commission, day of week, police directorate, 61 administrative units, scene type, means used, economic / organised / juvenile crime flags, attempt flag, closing-document type, and the person's role, age class, sex, citizenship, injury, alcohol and drug influence and damage class; one ZIP per closing-document year 2009–2025 (~2.17 million rows); keyless yearly ZIP CSV via httpfs + community zipfs, CC BY 4.0"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: SI
+authority: "Policija (Slovenian Police), Generalna policijska uprava, a body of the Ministry of the Interior of the Republic of Slovenia (Ministrstvo za notranje zadeve), publishes its full record-level criminal offence statistics as open data on the national open-data portal OPSI (podatki.gov.si, dataset mnzpkazniva-dejanja-od-leta-2009-dalje) and documents the file layout on policija.si; the files are the police's own case records (criminal complaints and reports filed with the state prosecutor), not survey or court data"
+license_url: https://podatki.gov.si/dataset/mnzpkazniva-dejanja-od-leta-2009-dalje
+attribution: "Source: Policija (Slovenian Police) — Kazniva dejanja od leta 2009 dalje, podatki.gov.si, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), accessed 2026-12-26. Changes: ODD unions the yearly ZIP members, renames the Slovene column headers to English snake_case, adds file_year from the file name, splits the offence label into code, article and name, parses the commission month into a DATE and turns the DA/NE flags into BOOLEAN."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+  - encodings
+tables:
+- id: criminal_offence_persons
+  ref: odd.policija_si.latest.criminal_offence_persons
+  rows_estimate: 2166451
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Every criminal offence handled by the Slovenian Police, one row per person involved, from the yearly files kd2009.zip … kd2025.zip on policija.si (OPSI dataset Kazniva dejanja od leta 2009 dalje). One row is one person (victim, reported suspect, non-reported suspect, other) linked to one criminal offence for which the police filed a criminal complaint (OVADBA) or a report (POROČILO) to the prosecutor in the file year; offences with no person recorded appear once with person_id NULL. Each row repeats the offence attributes (Criminal Code article and chapter, month and hour band of commission, day of week, police directorate, administrative unit, scene, means used, economic / organised / juvenile crime, attempt, closing document) next to the person attributes (role, age class, sex, citizenship, injury, alcohol and drug influence, organised-group membership, damage class). 2,166,451 rows and 1,310,368 distinct offences over 17 file years on 2026-12-26: 164,374 rows / 106,094 offences in 2009 falling to 87,290 / 50,245 in 2021 and back to 111,429 / 66,195 in 2025."
+  columns_hint:
+    file_year: "INTEGER year of the ZIP the row comes from (2009-2025), added by ODD from the file name; equals the year the closing document (complaint or report) was issued, not the year of commission. Always filter on it: WHERE file_year = 2025 reads one 3 MB ZIP instead of all 17 (about 60 MB, 8 s). Offence ids restart in every file, so key on (file_year, offence_id)."
+    offence_id: "Sequence number of the criminal offence within its file year as a zero-padded VARCHAR (source ZaporednaStevilkaKD, for example '008508'). All rows of one offence share it; use count(DISTINCT offence_id) for offence counts. Restarts at '000001' in every file."
+    person_id: "Sequence number of the person within the file as VARCHAR (source ZaporednaStevilkaOsebeVKD, offence id + 3-digit suffix, for example '000001002'). NULL for the few hundred offences per year recorded with no person at all (615 in 2025); those rows carry NULL in every person column. (file_year, offence_id, person_id) is unique."
+    commission_month: "Month of commission as a DATE on the first of the month, parsed from the source MesecStoritve 'MM.YYYY'. Can lie years before file_year (kd2025 reaches back to 09.1989, kd2009 to 06.1945): 23,806 of the 66,195 offences in the 2025 file were committed before 2025. Use it for the time of the act, file_year for the time of the police document."
+    hour: "Start hour of the one-hour commission band as INTEGER 0-23, from hour_band. 00 is heavily over-represented (16.7% of 2025 rows, 22-30% in 2009-2015) because offences with an unknown or whole-day time fall into the midnight band; exclude hour = 0 for hour-of-day profiles."
+    hour_band: "Source hour band of commission as text, 'HH:00-HH:59' (UraStoritve), 24 values."
+    weekday: "Day of week of commission in Slovene uppercase (DanVTednu): PONEDELJEK, TOREK, SREDA, ČETRTEK, PETEK, SOBOTA, NEDELJA."
+    weekday_iso: "ISO day number of weekday as INTEGER, 1 = Monday (PONEDELJEK) … 7 = Sunday (NEDELJA), added by ODD."
+    police_directorate: "Police directorate (Policijska uprava) in whose area the offence was committed (PUStoritveKD): 'PU LJUBLJANA', 'PU MARIBOR', 'PU CELJE', 'PU KOPER', 'PU KRANJ', 'PU NOVO MESTO', 'PU MURSKA SOBOTA', 'PU NOVA GORICA', plus 'GPU' (General Police Directorate, national units) and 'NI PODATKA' (no data). 2025: PU LJUBLJANA 27,112 offences, PU MARIBOR 9,172, PU CELJE 8,011."
+    repeat_offender: "BOOLEAN: the suspect was already known to the police (source Povratnik 'DA' = true, 'NE' = false). An offence-level attribute repeated on every person row."
+    criminal_code: "Code tag at the start of the offence label (OpisKD), as published: 'KZ08', 'KZ12', 'KZ15', 'KZ17', 'KZ19' … 'KZ23' for the Criminal Code KZ-1 (2008) and its amendments, 'KD95', 'KD02', 'KZ04' for offences still filed under the earlier Criminal Code. 2009-2025: KZ12 64%, KZ08 33%."
+    offence_code: "Full offence classification before ' - ' in the label: code tag / article / paragraph / point / indent, for example 'KZ12/204*/2/S/' (theft, art. 204 par. 2) or 'KZ12/205*/1/1 S/' (grand theft). 682 distinct codes in the 2025 file."
+    offence_article: "Article number of the Criminal Code as INTEGER, taken from offence_code (204 = tatvina / theft, 205 = velika tatvina / grand theft, 211 = goljufija / fraud, 220 = poškodovanje tuje stvari / property damage, 115 = umor / murder). Article numbers refer to the code version in criminal_code; KZ-1 (KZ08 onward) renumbered the 1995 code."
+    offence_name: "Name of the offence after ' - ' in the label, Slovene uppercase, for example 'TATVINA', 'VELIKA TATVINA', 'GOLJUFIJA', 'POŠKODOVANJE TUJE STVARI', 'NASILJE V DRUŽINI'. 2025 theft (TATVINA) 26,710 rows."
+    chapter: "Chapter of the Criminal Code the offence belongs to (PoglavjeKD), Slovene uppercase, for example 'KD ZOPER PREMOŽENJE' (against property, 58,651 of the 111,429 rows in 2025), 'KD ZOPER GOSPODARSTVO' (economy), 'KD ZOPER ŽIVLJENJE IN TELO' (life and body), 'KD ZOPER SPOLNO NEDOTAKLJIVOST' (sexual integrity). 20-24 values; a handful of rows are NULL."
+    economic_crime: "BOOLEAN: the police classify the offence as economic crime (source GospodarskiKriminal 'GOSPODARSKA' = true, 'SPLOŠNA' general crime = false)."
+    organised_crime: "BOOLEAN: offence classified as organised crime (source OrganiziranKriminal 'ORGANIZIRANA' = true; the source leaves a single space otherwise, which ODD reads as false). 513 rows in 2025."
+    juvenile_crime: "BOOLEAN: offence classified as juvenile crime (source MladoletniskaKriminaliteta 'MLADOLETNIŠKA' = true, single space = false). 4,698 rows in 2025."
+    attempt: "BOOLEAN: the offence was attempted, not completed (source Poskus 'DA' = true, 'NE' = false). 5,705 rows in 2025."
+    crime_marker_1: "First criminological marker (KriminalisticnaOznacba1), Slovene uppercase, for example 'PREGON NA PREDLOG - O' (prosecution on motion), 'Z VLOMOM- O' (by burglary), 'NI OZNAKE' (no marker). 723 distinct values in 2025."
+    crime_marker_2: "Second criminological marker (KriminalisticnaOznacba2), NULL when none (71% of 2025 rows)."
+    crime_marker_3: "Third criminological marker (KriminalisticnaOznacba3), NULL when none (94% of 2025 rows)."
+    means_1: "First object or means used or targeted (UporabljenoSredstvo1), code and Slovene name, for example '199-NI PREDMETA' (no object), '048-DENAR' (money), '152-LISTINE' (documents), '239-PLAČILNE KARTICE' (payment cards). 276 distinct values in 2025."
+    means_2: "Second means used (UporabljenoSredstvo2), NULL when none (91% of 2025 rows)."
+    means_3: "Third means used (UporabljenoSredstvo3), NULL when none."
+    means_4: "Fourth means used (UporabljenoSredstvo4), NULL when none."
+    administrative_unit: "Administrative unit (upravna enota) where the offence was committed (UpravnaEnotaStoritve), Slovene uppercase: 58 real units ('LJUBLJANA', 'MARIBOR', 'CELJE', 'KRANJ', 'KOPER', 'NOVO MESTO', 'ŠKOFJA LOKA', …) plus 'NEZNANA UE', 'NEZNANA OBČ' and 'NI PODATKA' for unknown = 61 values in every file. 2025: LJUBLJANA 31,817 rows."
+    scene: "Type of scene (OpisKraja), Slovene uppercase, 21 values, for example 'NASTANITVENI PROSTOR Z NEPOSREDNO OKOLICO (DVORIŠČE, VRT IPD.)' (dwelling with surroundings, 28% of 2025 rows), 'PRODAJNI PROSTOR' (retail premises), 'OBMOČJE PROMETA' (traffic area), 'NARAVNA POVRŠINA' (open countryside), 'VOZILA' (vehicles)."
+    closing_document: "Type of closing document the police sent to the prosecutor (VrstaZakljucnegaDokumenta): 'OVADBA' (criminal complaint, 89% of 2025 rows) or 'POROČILO' (report under art. 148/10 ZKP, when no grounds for a complaint were found). Its year is file_year."
+    person_role: "Role of the person in the offence (VrstaOsebe): 'ŽRTEV' (victim, 60% of 2025 rows), 'OVADENI OSUMLJENEC' (reported suspect, 26%), 'OSTALO' (other, 9%), 'NEOVADENI OSUMLJENEC (ARHIV)' (suspect not reported, archived, 4%); NULL when person_id is NULL."
+    age_class: "Age class of the person at the time of the offence (StarostniRazred): '00-07', '07-14', '14-16', '16-18', '18-24', '24-34', '34-44', '44-54', '54-64', 'NAD 64' (over 64), 'PRAVNA OSEBA' (legal person, 23% of 2025 rows — companies as victims or suspects), 'NI PODATKA' (no data), 'NI POJAVA'. Class edges overlap in the labels; treat them as half-open."
+    sex: "Sex of the person (Spol): 'MOŠKI' (male), 'ŽENSKI' (female), 'PRAVNA OSEBA' (legal person), rarely 'NEZNAN' (unknown)."
+    citizenship: "Citizenship of the person (Drzavljanstvo): 'SLOVENSKO' (Slovenian) or 'TUJE' (foreign) only; 13% TUJE in 2025."
+    injury: "Injury of the person (Poskodba): 'BREZ POŠKODBE' (none), 'LAHKA TELESNA POŠKODBA' (light), 'HUDA TELESNA POŠKODBA' (grievous), 'POSEBNO HUDA TEL.POŠKODBA' (especially grievous), 'SMRTNA POŠKODBA' (fatal, 87 rows in 2025); NULL for 61% of rows (not recorded, mostly suspects and legal persons)."
+    alcohol_influence: "Alcohol influence of the person (VplivAlkohola): 'DA' (yes), 'NE' (no), 'NN' (unknown, 67% of 2025 rows). Kept as text because of the unknown state."
+    drug_influence: "Drug influence of the person (VplivMamil): 'DA', 'NE', 'NN' (unknown)."
+    organised_group: "BOOLEAN: the person belongs to an organised criminal group (source OrganiziranaZdruzba 'DA' = true, 'NE' = false, NULL when no person). 676 rows in 2025."
+    damage_class: "Material damage class in EUR (Skoda): 'BREZ' (none, 56% of 2025 rows), 'DO 100 EUR', '100 - 1.000 EUR', '1.000 - 10.000 EUR', '10.000 - 100.000 EUR', '100.000 - 500.000 EUR', 'NAD 500.000 EUR' (over 500,000). A band, not an amount; the Slovene thousands separator is a dot."
+  ask_for:
+  - file year (closing-document year, 2009-2025); always filter on file_year
+  - police directorate or administrative unit
+  - offence article, chapter or name, or a crime flag (economic, organised, juvenile, attempt)
+  - person role (victim, reported suspect) and whether offences or persons are to be counted
+  warnings:
+  - "Person-level rows: one offence has one row per victim, suspect and other person (111,429 rows for 66,195 offences in 2025, up to 199 rows for one offence). Count offences with count(DISTINCT offence_id) within one file_year, count victims or suspects with count(*) FILTER (WHERE person_role = 'ŽRTEV' / 'OVADENI OSUMLJENEC'). offence_id restarts in every file, so never count DISTINCT offence_id across file years without grouping by file_year."
+  - "file_year is the year of the closing document (criminal complaint or report), not the year of commission: the 2025 file holds offences committed from 09.1989 to 01.2026 (the 2009 file reaches back to 06.1945), and 36% of its offences were committed before 2025. Use commission_month for when it happened, file_year for when the police closed it; neither is the year of a conviction (Slovenian court statistics are not in ODD)."
+  - "Always filter on file_year: the facade lists all 17 yearly ZIPs (2009-2025) and a WHERE file_year = <year> prunes to that file (one 3-4 MB ZIP, about 5-8 s including the listing of the other archives); without it every ZIP is downloaded (about 60 MB, 2.17 million rows, 8-10 s). A filter on commission_month alone reads every file."
+  - "Text is Slovene and UPPERCASE with Č/Š/Ž (the files are Windows-1250, decoded by the facade through the core encodings extension). Empty source fields arrive as NULL, except the organised and juvenile flags where the source writes a single space (read as false). A few hundred rows per year (615 in 2025) are offences with no person recorded: person_id and every person column are NULL, but the row still counts for count(DISTINCT offence_id)."
+  - "Personal attributes are coarse (age class, sex, Slovenian/foreign citizenship, injury, alcohol/drug state) and carry no names or exact dates; still avoid publishing tiny cells that combine a small administrative unit, a rare article and person attributes."
+  - "Hour of commission: the 00:00-00:59 band holds 15-30% of rows in every year because unknown or whole-day times fall into it; exclude hour = 0 before drawing hour-of-day profiles. Day of week has no such default."
+  - "Reader: the facade passes the 17 ZIP member URLs as a list (zip://https://www.policija.si/baza/kdYYYY.zip/kdYYYY.csv), delim ';' (chr(59) inside the source-controlled SQL), encoding 'windows-1250', an explicit 33-column VARCHAR schema (the 2009 file names four headers differently — DatumStoritve, OrganizacijskaEnotaStoritve, UpravnaEnota, VrstaZakDokumenta — so headers are overridden by position), filename = true for file_year, then renames to snake_case, splits OpisKD into criminal_code / offence_code / offence_article / offence_name, parses MesecStoritve with strptime('%m.%Y') and maps DA/NE and the single-space flags to BOOLEAN. The source column LetoZakljucnegaDokumenta always equals file_year and is dropped."
+  - "The police export the files once a year (second weekend of February for the previous year, per the OPSI record) and may re-export older files in place (kd2025 was last modified 2026-11-09). A new year (kd2026, expected February 2027) needs a registry change to extend the file list; the OPSI record itself lists ZIPs only to 2023 while 2024 and 2025 exist at the same URL pattern. kd2008.zip exists but has a different layout (DOGODKI/OSEBE/SIFRANTI text files) and is not included."
+  - "Overlap: eurostat.crime carries Slovenia's police-recorded offences at national and NUTS-3 level for 7 ICCS categories (use it for cross-country comparison; this source for Criminal Code articles, hour, scene and person detail). surs.sistat.trade is the only other Slovenian source; bmi_at.* (Austria), politie.* (Netherlands) and police_uk.* are police-recorded siblings with different grains."
+  - "zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  - "Smoke sample on 2026-12-26 (DuckDB 2.0.0, all 17 files in 7.9 s, one file 2-5 s): 2,166,451 rows, 1,310,368 distinct (file_year, offence_id), (file_year, offence_id, person_id) unique, 33 columns in every file, 61 administrative units in every file, 24 hour bands, every MesecStoritve parses; per file year rows / offences: 2009 164,374 / 106,094; 2012 169,989 / 105,641; 2016 114,984 / 68,128; 2020 102,771 / 59,691; 2021 87,290 / 50,245; 2024 110,452 / 65,297; 2025 111,429 / 66,195. 2025 by directorate: PU LJUBLJANA 27,112 offences / 45,601 rows, PU MARIBOR 9,172 / 15,806, PU CELJE 8,011 / 13,912; 2025 roles: ŽRTEV 66,512, OVADENI OSUMLJENEC 29,233, OSTALO 10,538, NEOVADENI OSUMLJENEC (ARHIV) 4,531, no person 615."
+  validations:
+  - id: odd.policija_si.latest.criminal_offence_persons
+    description: "Compare offences and person rows of the three largest police directorates in the 2025 file through a direct zipfs read_csv on kd2025.zip and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      INSTALL encodings; LOAD encodings;
+      SELECT PUStoritveKD AS police_directorate, count(DISTINCT ZaporednaStevilkaKD) AS offences, count(*) AS person_rows
+      FROM read_csv('zip://https://www.policija.si/baza/kd2025.zip/kd2025.csv', delim = ';', header = true, encoding = 'windows-1250', all_varchar = true)
+      WHERE PUStoritveKD IN ('PU LJUBLJANA', 'PU MARIBOR', 'PU CELJE')
+      GROUP BY police_directorate
+      ORDER BY police_directorate
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT police_directorate, count(DISTINCT offence_id) AS offences, count(*) AS person_rows
+      FROM odd.policija_si.latest.criminal_offence_persons
+      WHERE file_year = 2025 AND police_directorate IN ('PU LJUBLJANA', 'PU MARIBOR', 'PU CELJE')
+      GROUP BY police_directorate
+      ORDER BY police_directorate
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - police_directorate
+    limit: 10
+release:
+  latest:
+    method: static-zip-member
+    url: https://podatki.gov.si/dataset/mnzpkazniva-dejanja-od-leta-2009-dalje
+discovery:
+  namespace: odd.policija_si.latest
+  # One ZIP per closing-document year on policija.si, each with a single
+  # semicolon-delimited Windows-1250 CSV (kdYYYY.csv, 33 columns). The 2009 file
+  # names four headers differently, so the reader fixes the schema by position
+  # (columns = {...}, header = true) instead of trusting the header row. file_year
+  # comes from the file name and prunes the list to the files a query needs.
+  # Native validation rejects any semicolon, hence delim = chr(59).
+  discover_sql: |
+    SELECT 'criminal_offence_persons' AS name,
+           'sql' AS reader,
+           'SELECT CAST(regexp_extract(filename, ''kd([0-9]{4})[.]csv$'', 1) AS INTEGER) AS file_year, ZaporednaStevilkaKD AS offence_id, ZaporednaStevilkaOsebeVKD AS person_id, CAST(strptime(MesecStoritve, ''%m.%Y'') AS DATE) AS commission_month, TRY_CAST(left(UraStoritve, 2) AS INTEGER) AS hour, UraStoritve AS hour_band, DanVTednu AS weekday, CASE DanVTednu WHEN ''PONEDELJEK'' THEN 1 WHEN ''TOREK'' THEN 2 WHEN ''SREDA'' THEN 3 WHEN ''ČETRTEK'' THEN 4 WHEN ''PETEK'' THEN 5 WHEN ''SOBOTA'' THEN 6 WHEN ''NEDELJA'' THEN 7 END AS weekday_iso, PUStoritveKD AS police_directorate, CASE Povratnik WHEN ''DA'' THEN true WHEN ''NE'' THEN false END AS repeat_offender, regexp_extract(OpisKD, ''^([A-Z0-9]+)/'', 1) AS criminal_code, split_part(OpisKD, '' - '', 1) AS offence_code, TRY_CAST(regexp_extract(OpisKD, ''^[A-Z0-9]+/([0-9]+)'', 1) AS INTEGER) AS offence_article, CASE WHEN strpos(OpisKD, '' - '') > 0 THEN substr(OpisKD, strpos(OpisKD, '' - '') + 3) END AS offence_name, PoglavjeKD AS chapter, GospodarskiKriminal = ''GOSPODARSKA'' AS economic_crime, coalesce(OrganiziranKriminal = ''ORGANIZIRANA'', false) AS organised_crime, coalesce(MladoletniskaKriminaliteta = ''MLADOLETNIŠKA'', false) AS juvenile_crime, CASE Poskus WHEN ''DA'' THEN true WHEN ''NE'' THEN false END AS attempt, KriminalisticnaOznacba1 AS crime_marker_1, KriminalisticnaOznacba2 AS crime_marker_2, KriminalisticnaOznacba3 AS crime_marker_3, UporabljenoSredstvo1 AS means_1, UporabljenoSredstvo2 AS means_2, UporabljenoSredstvo3 AS means_3, UporabljenoSredstvo4 AS means_4, UpravnaEnotaStoritve AS administrative_unit, OpisKraja AS scene, VrstaZakljucnegaDokumenta AS closing_document, VrstaOsebe AS person_role, StarostniRazred AS age_class, Spol AS sex, Drzavljanstvo AS citizenship, Poskodba AS injury, VplivAlkohola AS alcohol_influence, VplivMamil AS drug_influence, CASE OrganiziranaZdruzba WHEN ''DA'' THEN true WHEN ''NE'' THEN false END AS organised_group, Skoda AS damage_class FROM read_csv(list_transform([2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025], lambda y: ''zip://https://www.policija.si/baza/kd'' || y || ''.zip/kd'' || y || ''.csv''), delim = chr(59), header = true, encoding = ''windows-1250'', filename = true, columns = {''ZaporednaStevilkaKD'': ''VARCHAR'', ''MesecStoritve'': ''VARCHAR'', ''UraStoritve'': ''VARCHAR'', ''DanVTednu'': ''VARCHAR'', ''PUStoritveKD'': ''VARCHAR'', ''Povratnik'': ''VARCHAR'', ''OpisKD'': ''VARCHAR'', ''PoglavjeKD'': ''VARCHAR'', ''GospodarskiKriminal'': ''VARCHAR'', ''OrganiziranKriminal'': ''VARCHAR'', ''MladoletniskaKriminaliteta'': ''VARCHAR'', ''Poskus'': ''VARCHAR'', ''KriminalisticnaOznacba1'': ''VARCHAR'', ''KriminalisticnaOznacba2'': ''VARCHAR'', ''KriminalisticnaOznacba3'': ''VARCHAR'', ''UporabljenoSredstvo1'': ''VARCHAR'', ''UporabljenoSredstvo2'': ''VARCHAR'', ''UporabljenoSredstvo3'': ''VARCHAR'', ''UporabljenoSredstvo4'': ''VARCHAR'', ''UpravnaEnotaStoritve'': ''VARCHAR'', ''OpisKraja'': ''VARCHAR'', ''LetoZakljucnegaDokumenta'': ''VARCHAR'', ''VrstaZakljucnegaDokumenta'': ''VARCHAR'', ''ZaporednaStevilkaOsebeVKD'': ''VARCHAR'', ''VrstaOsebe'': ''VARCHAR'', ''StarostniRazred'': ''VARCHAR'', ''Spol'': ''VARCHAR'', ''Drzavljanstvo'': ''VARCHAR'', ''Poskodba'': ''VARCHAR'', ''VplivAlkohola'': ''VARCHAR'', ''VplivMamil'': ''VARCHAR'', ''OrganiziranaZdruzba'': ''VARCHAR'', ''Skoda'': ''VARCHAR''})' AS path;
