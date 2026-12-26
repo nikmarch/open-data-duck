@@ -1,0 +1,97 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: aemo.nem.price-and-demand
+name: "AEMO National Electricity Market (Australia): regional reference price and total demand for NSW, QLD, VIC, SA and TAS, one 5-minute row per region and interval, monthly CSV files since December 1998, keyless"
+status: candidate
+source_type: other
+categories:
+- energy
+geography:
+- level: country
+  code: AU
+authority: "Australian Energy Market Operator (AEMO), operator of the National Electricity Market (NEM), aggregated price and demand data"
+license_url: https://www.aemo.com.au/privacy-and-legal-notices/copyright-permissions
+attribution: "Source: Australian Energy Market Operator (AEMO), NEM aggregated price and demand data, <month and region>, accessed <date>. AEMO gives a general permission to use AEMO material for any purpose with accurate and appropriate attribution of the material and of AEMO as its author."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: price_and_demand
+  ref: odd.aemo.latest.price_and_demand
+  rows_estimate: 43200
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Regional reference price and total demand in the five National Electricity Market regions (NSW1, QLD1, SA1, TAS1, VIC1). One row is one region and one settlement interval: 5 minutes since 1 October 2021, 30 minutes before. One release is one calendar month (YYYYMM); `latest` is the last complete month."
+  columns_hint:
+    REGION: "NEM region id: NSW1, QLD1, SA1, TAS1 or VIC1. Western Australia and the Northern Territory are not in the NEM."
+    SETTLEMENTDATE: "End of the settlement interval in market time (TIMESTAMP). NEM time is UTC+10 all year, with no daylight saving. The first row of a month is 00:05 on the 1st and the last is 00:00 on the 1st of the next month."
+    TOTALDEMAND: "Operational demand in the region in MW (DOUBLE), averaged over the interval."
+    RRP: "Regional reference price in AUD per MWh (DOUBLE). Negative prices and the market price cap both occur."
+    PERIODTYPE: "Always TRADE in these files."
+  key_columns: [REGION, SETTLEMENTDATE, TOTALDEMAND, RRP, PERIODTYPE]
+  ask_for:
+  - region(s)
+  - "month(s); for a month other than the last complete one, the YYYYMM release (aemo_nem_release)"
+  - whether to report prices as published (AUD/MWh per interval) or as a demand-weighted average
+  warnings:
+  - "One release is one month. `latest` is the last complete month in UTC. Pin another month with `SET VARIABLE aemo_nem_release = '202511';` or read `odd.aemo.\"202511\".price_and_demand`. Files exist from 199812."
+  - "SETTLEMENTDATE is the end of the interval, in NEM market time (UTC+10 all year). Subtract 10 hours for UTC; do not apply daylight saving."
+  - "Intervals are 5 minutes from October 2021 (8,640 rows per region in a 30-day month) and 30 minutes before (1,440 rows per region in a 30-day month). RRP before October 2021 is the 30-minute trading price."
+  - "TAS1 joined the NEM on 2005-05-29. For releases before 200505 the facade reads the other four regions only; the TAS1 file for 200505 is partial (741 rows). The Snowy region (SNOWY1, 199812 to 200806) is not in the facade; read its files directly."
+  - "The current month's file is rewritten daily, so a pinned current-month release changes between sessions. Closed months are immutable."
+  - "The facade reads five files per month (about 400 KB each, 2 to 5 s in total). Always pin or filter by month; there is no multi-month file."
+  - "Overlap: ember.electricity has Australian monthly and yearly generation by fuel, with no prices and no intraday demand. Use AEMO for NEM prices and demand, Ember for the generation mix."
+  - "Smoke sample on 2026-12-26: 202511 has 8,640 rows per region; NSW1 2025-11-15 18:00 is 7954.55 MW at 90.54 AUD/MWh; average RRP NSW1 76.93, QLD1 63.05, SA1 32.48, TAS1 40.51, VIC1 31.92."
+  validations:
+  - id: odd.aemo.latest.price_and_demand
+    description: "Compare three NSW1 evening intervals of November 2025 through a direct read of the NSW1 monthly CSV and the ODD facade pinned to the same month."
+    release: latest
+    source_release: '202511'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT REGION, SETTLEMENTDATE, TOTALDEMAND, RRP
+      FROM read_csv('https://www.aemo.com.au/aemo/data/nem/priceanddemand/PRICE_AND_DEMAND_202511_NSW1.csv', header = true)
+      WHERE REGION = 'NSW1'
+        AND SETTLEMENTDATE IN (TIMESTAMP '2025-11-15 18:00:00', TIMESTAMP '2025-11-15 18:05:00', TIMESTAMP '2025-11-15 18:10:00')
+      ORDER BY SETTLEMENTDATE
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE aemo_nem_release = '202511';
+      SELECT REGION, SETTLEMENTDATE, TOTALDEMAND, RRP
+      FROM odd.aemo.latest.price_and_demand
+      WHERE REGION = 'NSW1'
+        AND SETTLEMENTDATE IN (TIMESTAMP '2025-11-15 18:00:00', TIMESTAMP '2025-11-15 18:05:00', TIMESTAMP '2025-11-15 18:10:00')
+      ORDER BY SETTLEMENTDATE
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - SETTLEMENTDATE
+    limit: 3
+release:
+  latest:
+    method: previous-calendar-month
+    url: https://www.aemo.com.au/energy-systems/electricity/national-electricity-market-nem/data-nem/aggregated-data
+    # One immutable file per closed month; the current month's file grows daily.
+    # The last complete month needs no network call (make_timestamp(epoch_us(now()))
+    # is today's UTC date without the icu extension). A month closes at 14:00 UTC
+    # on its last day (midnight NEM time), so the UTC date is always late enough.
+    resolve_sql: |
+      SELECT strftime(date_trunc('month', make_timestamp(epoch_us(now()))::DATE) - INTERVAL 1 MONTH, '%Y%m') AS release;
+  pinned:
+    duckdb_setting: aemo_nem_release
+    example: '202511'
+discovery:
+  namespace: odd.aemo.latest
+  # One CSV per region and month; the facade unions the five regions of one month
+  # in a single read_csv call. TAS1 has no files before 200505.
+  discover_sql: |
+    SELECT 'price_and_demand' AS name,
+           'sql' AS reader,
+           'SELECT REGION, SETTLEMENTDATE, TOTALDEMAND, RRP, PERIODTYPE FROM read_csv([' ||
+             string_agg('''https://www.aemo.com.au/aemo/data/nem/priceanddemand/PRICE_AND_DEMAND_{release}_' || region || '.csv''', ', ' ORDER BY region) ||
+             '], header = true)' AS path
+    FROM (VALUES ('NSW1'), ('QLD1'), ('SA1'), ('TAS1'), ('VIC1')) AS regions(region)
+    WHERE region <> 'TAS1' OR '{release}' >= '200505';
