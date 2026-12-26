@@ -553,7 +553,7 @@ def inspect_table_schema_with_retries(
     timeout_seconds: int = 120,
     attempts: int = 2,
     transient_attempts: int = TRANSIENT_UPSTREAM_ATTEMPTS,
-    backoff_seconds: tuple[float, ...] = TRANSIENT_UPSTREAM_BACKOFF_SECONDS,
+    backoff_seconds: tuple[float, ...] | None = None,
     sleep: Any = time.sleep,
     clock: Any = time.monotonic,
 ) -> list[SchemaColumn]:
@@ -569,6 +569,9 @@ def inspect_table_schema_with_retries(
     wall time has gone into the table. A 503 that DuckDB already retried internally takes
     over a minute per attempt, so without the budget one table could cost nine minutes.
     """
+    # Resolved at call time so tests (and operators) can override the module constant.
+    if backoff_seconds is None:
+        backoff_seconds = TRANSIENT_UPSTREAM_BACKOFF_SECONDS
     last_error: Exception | None = None
     max_attempts = max(1, attempts)
     started = clock()

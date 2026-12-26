@@ -43,14 +43,25 @@ def test_extension_distribution_workflow_smokes_downloaded_artifact() -> None:
 def test_pages_workflow_publishes_custom_extension_repository() -> None:
     workflow = PAGES_WORKFLOW.read_text(encoding="utf-8")
 
-    assert "duckdb-stable-build:" in workflow
     assert "duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera" in workflow
     assert "actions/download-artifact@v4" in workflow
     assert "open_data_duck-v2.0.0-extension-*" in workflow
-    published = yaml.safe_load(workflow)["env"]["EXTENSION_PLATFORMS"].split()
-    excluded = yaml.safe_load(workflow)["jobs"]["duckdb-stable-build"]["with"]["exclude_archs"].split(";")
+    parsed = yaml.safe_load(workflow)
+    published = parsed["env"]["EXTENSION_PLATFORMS"].split()
     assert published == ["linux_amd64", "osx_arm64", "windows_amd64"]
-    assert not set(published) & set(excluded)
+    # One reusable-workflow call per platform so the three builds run in parallel; inside a
+    # single call the macOS and Windows jobs wait for Linux. Each call builds exactly one arch.
+    builds = {name: job for name, job in parsed["jobs"].items() if name.startswith("build-")}
+    assert set(builds) == {"build-linux", "build-macos", "build-windows"}
+    built = set()
+    for job in builds.values():
+        excluded = set(job["with"]["exclude_archs"].split(";"))
+        arch = set(published) - excluded
+        assert len(arch) == 1, job["name"]
+        built |= arch
+        assert job["with"]["skip_tests"] is True
+    assert built == set(published)
+    assert parsed["jobs"]["build"]["needs"] == ["build-linux", "build-macos", "build-windows"]
     assert "_site/${CUSTOM_EXTENSION_REPO_PATH}/${DUCKDB_VERSION}/${platform}" in workflow
     assert "${EXTENSION_NAME}.duckdb_extension.gz" in workflow
     assert "extensions enabled before installing from this repository URL" in workflow
@@ -86,13 +97,36 @@ def test_ci_runs_pytest_in_parallel_and_cancels_stale_pr_runs() -> None:
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in workflow
 
 
-def test_sqllogictest_skips_source_only_pull_requests() -> None:
+def test_sqllogictest_runs_on_source_only_pull_requests() -> None:
+    # The distribution pipeline skips its in-container sqllogictests on pull requests, so
+    # this warm-ccache native build must run for every PR that touches registry or test/sql.
     workflow = SQLLOGICTEST_WORKFLOW.read_text(encoding="utf-8")
-    pull_request = workflow.split("  push:", 1)[0]
+    triggers = yaml.safe_load(workflow)[True]
+    pull_request_paths = triggers["pull_request"]["paths"]
 
-    assert '"!registry/sources/**"' in pull_request
-    assert '"!test/sql/sources/**"' in pull_request
+    assert {"registry/**", "test/sql/**", "src/**"} <= set(pull_request_paths)
+    assert not [path for path in pull_request_paths if path.startswith("!")]
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in workflow
+
+
+def test_sqllogictest_ccache_is_restore_only_on_pull_requests() -> None:
+    # A cache saved by a PR branch is invisible to other PRs and evicts main's cache from the
+    # 10 GB store; main saves, pull requests restore.
+    steps = yaml.safe_load(SQLLOGICTEST_WORKFLOW.read_text(encoding="utf-8"))["jobs"][
+        "duckdb-extension-sqllogictest"
+    ]["steps"]
+    by_action = {step["uses"]: step for step in steps if "uses" in step and "cache" in step["uses"]}
+
+    assert by_action["actions/cache/restore@v4"]["if"] == "github.event_name == 'pull_request'"
+    assert by_action["actions/cache@v4"]["if"] == "github.event_name != 'pull_request'"
+    assert by_action["actions/cache/restore@v4"]["with"]["key"] == by_action["actions/cache@v4"]["with"]["key"]
+
+
+def test_distribution_pipeline_skips_in_container_tests_on_pull_requests() -> None:
+    # PRs get their native sqllogictest proof from extension-sqllogictest.yml; the ~3 minute
+    # in-container rerun stays on pushes to main only.
+    with_block = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["duckdb-stable-build"]["with"]
+    assert with_block["skip_tests"] == "${{ github.event_name == 'pull_request' }}"
 
 
 def test_windows_workflow_builds_and_smokes_only_windows_x64() -> None:

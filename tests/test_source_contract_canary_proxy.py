@@ -56,6 +56,12 @@ def _affordable_head(monkeypatch: Any) -> None:
     monkeypatch.setattr(canary, "probe_upstream_head", _small_csv_head)
 
 
+@pytest.fixture(autouse=True)
+def _no_transient_backoff(monkeypatch: Any) -> None:
+    """The proxy-fallback tests assert routing, not pacing: skip the real 5/15/30 s pauses."""
+    monkeypatch.setattr(canary, "TRANSIENT_UPSTREAM_BACKOFF_SECONDS", (0.0,))
+
+
 def test_http_proxy_from_url_parses_credentials_and_emits_duckdb_settings() -> None:
     proxy = HttpProxy.from_url("http://" + "user:p%40ss'w" + "@proxy.example:8080")
 
@@ -174,7 +180,6 @@ def test_check_table_does_not_use_proxy_for_transient_failures(monkeypatch: Any)
         raise RuntimeError("HTTP Error: Request returned HTTP 503 for HTTP HEAD to 'https://x'")
 
     monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", inspect)
-    monkeypatch.setattr(canary, "TRANSIENT_UPSTREAM_BACKOFF_SECONDS", (0.0,))
 
     result = check_table(_source(), _TABLE, install_repository=None, http_proxy=_PROXY)
 
