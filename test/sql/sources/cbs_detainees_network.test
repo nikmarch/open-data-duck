@@ -1,0 +1,68 @@
+# name: test/sql/sources/cbs_detainees_network.test
+# description: cbs.detainees source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# opendata.cbs.nl answers GET but returns 404 to HEAD.
+statement ok
+SET force_download = true;
+
+query I
+SELECT count(*) = 2
+FROM odd.tables
+WHERE table_reference IN (
+  'odd.cbs.latest.detainees_30_september',
+  'odd.cbs.latest.detainees_codes'
+)
+  AND reader = 'sql';
+----
+true
+
+# Full cube: 9 offences x 4 sexes x 6 ages x 6 legal titles x 7 sentence lengths per year.
+# CBS plans to revise offences in 2027, so assert invariants instead of exact values.
+query I
+SELECT min(year) = 2005
+   AND max(year) >= 2025
+   AND count(*) = count(DISTINCT year) * 9 * 4 * 6 * 6 * 7
+   AND count(DISTINCT (year, misdrijven, geslacht, leeftijd, verblijfstitel, strafduur)) = count(*)
+   AND count(*) FILTER (WHERE geslacht = '3000' AND leeftijd = '10000') > 0
+   AND bool_and(gedetineerden IS NULL OR gedetineerden % 10 = 0)
+FROM odd.cbs.latest.detainees_30_september;
+----
+true
+
+# One national total per year.
+query I
+SELECT count(*) >= 21 AND bool_and(gedetineerden BETWEEN 5000 AND 25000)
+FROM odd.cbs.latest.detainees_30_september
+WHERE misdrijven = 'T001312' AND geslacht = 'T001038' AND leeftijd = '10000'
+  AND verblijfstitel = 'T001557' AND strafduur = 'T001556';
+----
+true
+
+query II
+SELECT dimension, count(*)
+FROM odd.cbs.latest.detainees_codes
+GROUP BY dimension
+ORDER BY dimension;
+----
+geslacht	4
+leeftijd	6
+misdrijven	9
+strafduur	7
+verblijfstitel	6
+
+# Every fact code has a label.
+query I
+SELECT count(*)
+FROM (SELECT DISTINCT verblijfstitel AS code FROM odd.cbs.latest.detainees_30_september) f
+ANTI JOIN (FROM odd.cbs.latest.detainees_codes WHERE dimension = 'verblijfstitel') c USING (code);
+----
+0

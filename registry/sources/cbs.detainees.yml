@@ -1,0 +1,204 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cbs.detainees
+name: Netherlands detainees on 30 September by offence group, sex, age, legal title (pre-trial, sentence, ISD) and sentence length, annual since 2005 (CBS / DJI OData 85841NED)
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: NL
+authority: Centraal Bureau voor de Statistiek (CBS, Statistics Netherlands), compiled from the TULP prison register of the Dienst Justitiële Inrichtingen (DJI, the Dutch prison service)
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Source: CBS StatLine 85841NED, Gedetineerden op 30 september; verblijfstitel, strafduur, misdrijf (CBS / DJI), https://opendata.cbs.nl/, CC BY 4.0."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: detainees_30_september
+  ref: odd.cbs.latest.detainees_30_september
+  rows_estimate: 190512
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Persons held in Dutch penitentiary institutions on 30 September of each year since 2005, full CBS OData table 85841NED (190,512 rows for 2005-2025). One row is the number of detainees for one year x offence group x sex x age group x legal title x sentence length, including the total category of every dimension.
+  columns_hint:
+    year: "Year of the 30 September count as INTEGER, derived from perioden."
+    perioden: "CBS period code, for example '2024JJ00'."
+    misdrijven: "Most serious offence group code: 'T001312' total, 'A042011' property, 'A042030' vandalism/public order, 'A042047' violent and sexual, 'A042064' other Criminal Code, 'A042065' traffic, 'A042074' drugs, 'A042077' weapons, 'A042078' other/unknown."
+    geslacht: "Sex code, trimmed: 'T001038' total, '3000' men, '4000' women, '9000' unknown."
+    leeftijd: "Age group code, trimmed: '10000' total, '53103' 18 to 23, 'A052643' 23 to 45, '53715' 45 to 65, '80200' 65 and older, '99998' other/unknown."
+    verblijfstitel: "Legal title code: 'T001557' total, 'A048446' pre-trial detention, 'A048447' custodial sentence, 'A048448' substitute detention/coercive measure, 'A048449' ISD (persistent offenders institution), 'A048450' other/unknown."
+    strafduur: "Sentence length code: 'T001556' total, 'A048439' under 1 month, 'A048440' 1 to 6 months, 'A048441' 6 months to 1 year, 'A048442' 1 to 3 years, 'A048443' 3 years or longer, 'A048444' other/unknown."
+    gedetineerden: "Number of detainees on 30 September (BIGINT), rounded to tens; NULL where CBS publishes no figure."
+  ask_for:
+  - year
+  - offence group
+  - sex and age group
+  - legal title (pre-trial, sentence, substitute detention, ISD)
+  - sentence length
+  warnings:
+  - "Every dimension includes its own total row, so an unfiltered sum counts each person many times. Pin each dimension you do not break down to its total code: misdrijven = 'T001312', geslacht = 'T001038', leeftijd = '10000', verblijfstitel = 'T001557', strafduur = 'T001556'."
+  - "The 2025 offence breakdown is NULL: CBS withholds it while it improves how the most serious offence is determined, and plans to revise offences for 2005-2025 in 2027. Use misdrijven = 'T001312' for 2025; the latest offence breakdown is 2024."
+  - "Pre-trial detention (A048446) has no known sentence length: its specific sentence-length rows are NULL and the people sit in A048444 (other/unknown), which is therefore large."
+  - "Counts are rounded to tens, so details may not add up to their totals. The 2025 figures are provisional."
+  - "This is a stock on one day, not annual admissions. Age is measured on the last Friday of September."
+  - "Only criminal-law detainees are counted. Immigration detention is excluded, and so are minors tried under juvenile law, who are held in separate youth institutions; 16- and 17-year-olds held under adult criminal law are included."
+  - "The facade downloads the whole table in 24 requests (sex x age, about 6 seconds) on every query. The API returns HTTP 500 above 10,000 records; when reading TypedDataSet directly, $filter on at least sex and age and keep the upstream space padding (%2710000%20%20%27, %27%20%20%203000%27)."
+  - "Overlap: politie.misdrijven has police-registered crimes in the Netherlands, a different stage of the justice chain. czso.crime and destatis.justice hold prisoner figures for Czechia and Germany; definitions differ between countries."
+  - "Codes are explained in odd.cbs.latest.detainees_codes; labels are Dutch."
+  validations:
+  - id: odd.cbs.latest.detainees_30_september
+    description: Compare all detainees and the property, violent/sexual and drugs groups on 30 September 2023 and 2024 through the direct OData read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Misdrijven) AS misdrijven,
+             v.Perioden AS perioden,
+             v.GedetineerdenOp30September_1 AS gedetineerden
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27T001038%27%20and%20Leeftijd%20eq%20%2710000%20%20%27%20and%20Strafduur%20eq%20%27T001556%27%20and%20Verblijfstitel%20eq%20%27T001557%27')
+      )
+      WHERE perioden IN ('2023JJ00', '2024JJ00')
+        AND misdrijven IN ('T001312', 'A042011', 'A042047', 'A042074')
+      ORDER BY misdrijven, perioden
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT misdrijven, perioden, gedetineerden
+      FROM odd.cbs.latest.detainees_30_september
+      WHERE geslacht = 'T001038' AND leeftijd = '10000'
+        AND strafduur = 'T001556' AND verblijfstitel = 'T001557'
+        AND perioden IN ('2023JJ00', '2024JJ00')
+        AND misdrijven IN ('T001312', 'A042011', 'A042047', 'A042074')
+      ORDER BY misdrijven, perioden
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - misdrijven
+    - perioden
+    limit: 10
+- id: detainees_codes
+  ref: odd.cbs.latest.detainees_codes
+  rows_estimate: 32
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Code lookup for detainees_30_september from the five 85841NED dimension endpoints. One row is one code of one dimension (offence group, sex, age group, legal title or sentence length) with its Dutch title and description.
+  columns_hint:
+    dimension: "Name of the detainees_30_september column the code belongs to: 'misdrijven', 'geslacht', 'leeftijd', 'verblijfstitel' or 'strafduur'."
+    code: "Code, trimmed, as used in that column."
+    title: "Dutch label, for example 'Voorlopige hechtenis' (pre-trial detention)."
+    description: "Dutch explanation from CBS; empty for some codes."
+  ask_for:
+  - dimension
+  warnings:
+  - "Filter on dimension when joining: match detainees_30_september.verblijfstitel to code only where dimension = 'verblijfstitel', and so on."
+  - "Titles and descriptions are Dutch only; English meanings are in the detainees_30_september column hints."
+  validations:
+  - id: odd.cbs.latest.detainees_codes
+    description: Compare the six legal title codes through the direct OData read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Key) AS code,
+             v.Title AS title
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85841NED/Verblijfstitel?$format=json')
+      )
+      ORDER BY code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT code, title
+      FROM odd.cbs.latest.detainees_codes
+      WHERE dimension = 'verblijfstitel'
+      ORDER BY code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - code
+    limit: 10
+release:
+  latest:
+    method: static-api-sample
+    url: https://opendata.cbs.nl/ODataApi/odata/85841NED
+discovery:
+  namespace: odd.cbs.latest
+  force_download: true
+  # GET-only CBS OData v3 API, capped at 10,000 records per response. The fact
+  # table is read in full as 4 sex x 6 age requests of 378 rows per year (7,938
+  # rows for 21 years), so new years appear without a registry change and the
+  # cap is not reached until a 27th year (2031) is published.
+  discover_sql: |
+    SELECT 'detainees_30_september' AS name,
+           'sql' AS reader,
+           'SELECT CAST(left(v.Perioden, 4) AS INTEGER) AS year,
+                   v.Perioden AS perioden,
+                   trim(v.Misdrijven) AS misdrijven,
+                   trim(v.Geslacht) AS geslacht,
+                   trim(v.Leeftijd) AS leeftijd,
+                   trim(v.Verblijfstitel) AS verblijfstitel,
+                   trim(v.Strafduur) AS strafduur,
+                   v.GedetineerdenOp30September_1 AS gedetineerden
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto([
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27T001038%27%20and%20Leeftijd%20eq%20%2710000%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27T001038%27%20and%20Leeftijd%20eq%20%2753103%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27T001038%27%20and%20Leeftijd%20eq%20%27A052643%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27T001038%27%20and%20Leeftijd%20eq%20%2753715%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27T001038%27%20and%20Leeftijd%20eq%20%2780200%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27T001038%27%20and%20Leeftijd%20eq%20%2799998%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%203000%27%20and%20Leeftijd%20eq%20%2710000%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%203000%27%20and%20Leeftijd%20eq%20%2753103%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%203000%27%20and%20Leeftijd%20eq%20%27A052643%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%203000%27%20and%20Leeftijd%20eq%20%2753715%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%203000%27%20and%20Leeftijd%20eq%20%2780200%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%203000%27%20and%20Leeftijd%20eq%20%2799998%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%204000%27%20and%20Leeftijd%20eq%20%2710000%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%204000%27%20and%20Leeftijd%20eq%20%2753103%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%204000%27%20and%20Leeftijd%20eq%20%27A052643%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%204000%27%20and%20Leeftijd%20eq%20%2753715%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%204000%27%20and%20Leeftijd%20eq%20%2780200%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%204000%27%20and%20Leeftijd%20eq%20%2799998%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%209000%27%20and%20Leeftijd%20eq%20%2710000%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%209000%27%20and%20Leeftijd%20eq%20%2753103%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%209000%27%20and%20Leeftijd%20eq%20%27A052643%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%209000%27%20and%20Leeftijd%20eq%20%2753715%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%209000%27%20and%20Leeftijd%20eq%20%2780200%20%20%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/85841NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27%20%20%209000%27%20and%20Leeftijd%20eq%20%2799998%20%20%27''
+              ])
+            )' AS path
+    UNION ALL
+    SELECT 'detainees_codes' AS name,
+           'sql' AS reader,
+           'SELECT dimension,
+                   trim(v.Key) AS code,
+                   v.Title AS title,
+                   v.Description AS description
+            FROM (
+              SELECT ''misdrijven'' AS dimension, unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85841NED/Misdrijven?$format=json'')
+              UNION ALL
+              SELECT ''geslacht'' AS dimension, unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85841NED/Geslacht?$format=json'')
+              UNION ALL
+              SELECT ''leeftijd'' AS dimension, unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85841NED/Leeftijd?$format=json'')
+              UNION ALL
+              SELECT ''verblijfstitel'' AS dimension, unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85841NED/Verblijfstitel?$format=json'')
+              UNION ALL
+              SELECT ''strafduur'' AS dimension, unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85841NED/Strafduur?$format=json'')
+            )' AS path;
