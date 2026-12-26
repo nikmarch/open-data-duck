@@ -117,7 +117,9 @@ def test_cbs_landbouw_fact_path_flattens_and_trims_fixture(tmp_path: Path) -> No
     records = _records(sql)
     assert sorted(record["RegioS"] for record in records) == sorted(REGIONS)
     assert {(record["year"], record["Perioden"]) for record in records} == {(2025, "2025JJ00")}
-    assert set(_tables()["agriculture_by_region"]["columns_hint"]) <= set(records[0])
+    # The upstream row counter (ID) is dropped; every other column passes through.
+    assert set(records[0]) == {"year", "RegioS", "Perioden", *measures}
+    assert set(records[0]) == set(_tables()["agriculture_by_region"]["columns_hint"])
     assert {record["TarweWinter_63"] for record in records} == {7}
 
 
