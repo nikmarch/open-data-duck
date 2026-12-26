@@ -1,0 +1,232 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: dzs.cpi
+name: Croatian Bureau of Statistics (DZS) consumer price indices - monthly national CPI by ECOICOP version 2, index 2025 = 100 and annual, monthly and twelve-month average rates of change, main groups since December 1998 and all 522 items for the latest 36 months (PxWeb table 1.2, ME_PS09), keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+categories:
+- economy-labor
+geography:
+- level: country
+  code: HR
+authority: Croatian Bureau of Statistics (Drzavni zavod za statistiku, DZS), the national statistical office of the Republic of Croatia, which compiles the official consumer price index and publishes it in its PxWeb database at web.dzs.hr
+license_url: https://web.dzs.hr/Hrv/about_us/Legals/Open%20Licence.pdf
+attribution: "Source: Croatian Bureau of Statistics (DZS), Consumer price indices by ECOICOP ver. 2 classification, monthly, PxWeb table 1.2 (ME_PS09), https://web.dzs.hr/PXWeb/. Contains public sector information licensed under the Open Licence of the Republic of Croatia (https://web.dzs.hr/Hrv/about_us/Legals/Open%20Licence.pdf). Give the date of the last update of the table and indicate any changes; do not suggest endorsement by DZS."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: cpi_by_ecoicop_monthly
+  ref: odd.dzs.latest.cpi_by_ecoicop_monthly
+  rows_estimate: 33600
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "DZS PxWeb table 1.2 for the main groups over the full history: the total, the 13 ECOICOP version 2 divisions and 11 special aggregates such as energy or processed food. One row is one group x one indicator x one month. 25 groups x 4 indicators x 336 months (1998M12-2026M11) = 33,600 rows."
+  key_columns:
+  - ecoicop
+  - ecoicop_name
+  - indicator
+  - indicator_name
+  - month
+  - value
+  columns_hint:
+    ecoicop: "Group code (VARCHAR): '00' = total, '01' ... '13' = ECOICOP version 2 divisions, 'PA1001' ... 'PA1011' = special aggregates ('PA1001' goods, 'PA1002' services, 'PA1008' energy)."
+    ecoicop_name: "Group name in English as published (VARCHAR), in capitals for the total and the divisions, for example 'TRANSPORT', 'Energy'."
+    indicator: "Indicator code (VARCHAR): '1' = annual rate, '2' = monthly rate, '3' = twelve-month average rate, '4' = index (2025 = 100)."
+    indicator_name: "Indicator in English as published (VARCHAR), for example 'indices (2025 = 100)'."
+    month: "Month as VARCHAR in the form '2026M11'. Sorts chronologically as text; strptime(month, '%YM%m') gives a timestamp."
+    value: "Percent change or index, depending on indicator (DOUBLE, one decimal). NULL where DZS publishes no figure."
+  ask_for:
+  - "indicator: '1' for annual inflation, '2' for the monthly change, '4' for a price level series"
+  - "group: '00' for headline inflation, a division, or a special aggregate"
+  - month or range of months
+  warnings:
+  - "Always filter indicator: three percent changes and one index share the value column."
+  - "Rates ('1', '2', '3') are percent changes, not indices: 4.0 means prices rose 4.0 percent. Only indicator '4' is a level that can be compared over time."
+  - "The index is now 2025 = 100. Do not mix it with older downloads on another base."
+  - "Rates recomputed from the published one-decimal index can differ from the published rates by about 0.3 points. Use the published rates."
+  - "The special aggregates overlap each other and the divisions, and the table has no weights. Do not sum or average groups to get the total."
+  - "9,348 of 33,600 values are NULL. The special aggregates start in 2014M12. Rates start later than the index: for the total, monthly in 1999M01, annual in 1999M12 and twelve-month average in 2000M11."
+  - "Groups below division level are in cpi_by_ecoicop_detail_monthly, for the latest 36 months only."
+  - "The host throttles hard: a few requests in quick succession get HTTP 429. Wait 30 seconds or more and run the query again. For several queries, first copy the table with CREATE TEMP TABLE ... AS SELECT."
+  - "Each read is one POST of 33,600 cells, about 5 s. WHERE filters run in DuckDB after the download."
+  - "This is the national CPI. For comparisons between EU countries use the harmonised index in eurostat.hicp."
+  - "Smoke sample on 2026-12-26, total: annual rate 4.7, 4.9, 4.0 and index 105.5, 106.2, 105.9 for 2026M09, 2026M10, 2026M11."
+  validations:
+  - id: odd.dzs.latest.cpi_by_ecoicop_monthly
+    description: Compare the annual rate and the index for the total and energy in September-November 2026 through a bounded direct PxWeb v1 POST and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT "ECOICOP, ver. 2" AS ecoicop, "Indikatori" AS indicator, "Mjesec" AS month,
+             "Table 1.2 Consumer price indices by ECOICOP ver. 2 classification, monthly" AS value
+      FROM open_data_pxweb_v1_post(
+        'https://web.dzs.hr/PXWeb/api/v1/en/Cijene/Indeksi%20potro%C5%A1a%C4%8Dkih%20cijena/Indeksi%20potro%C5%A1a%C4%8Dkih%20cijena%20%E2%80%93%20ECOICOP%2C%20ver.%202/ME_PS09.px',
+        '{"query":[{"code":"ECOICOP, ver. 2","selection":{"filter":"item","values":["00","PA1008"]}},{"code":"Indikatori","selection":{"filter":"item","values":["1","4"]}},{"code":"Mjesec","selection":{"filter":"item","values":["2026M09","2026M10","2026M11"]}}]}'
+      )
+      ORDER BY ecoicop, indicator, month
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ecoicop, indicator, month, value
+      FROM odd.dzs.latest.cpi_by_ecoicop_monthly
+      WHERE ecoicop IN ('00', 'PA1008') AND indicator IN ('1', '4') AND month IN ('2026M09', '2026M10', '2026M11')
+      ORDER BY ecoicop, indicator, month
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - ecoicop
+    - indicator
+    - month
+    limit: 12
+- id: cpi_by_ecoicop_detail_monthly
+  ref: odd.dzs.latest.cpi_by_ecoicop_detail_monthly
+  rows_estimate: 75168
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "The same DZS table with every ECOICOP version 2 item, from the total down to single products such as bread or olive oil, for the latest 36 published months. One row is one item x one indicator x one month. 522 items x 4 indicators x 36 months (2023M12-2026M11 on 2026-12-26) = 75,168 rows."
+  key_columns:
+  - ecoicop
+  - ecoicop_name
+  - ecoicop_level
+  - indicator
+  - indicator_name
+  - month
+  - value
+  columns_hint:
+    ecoicop: "Item code without dots (VARCHAR): '00' = total, '01' division, '011' group, '0111' class, '01111' subclass, '011131' national detail; 'PA1001' ... 'PA1011' = special aggregates."
+    ecoicop_name: "Item name in English as published, without the number (VARCHAR), for example 'Olive oil'. Names of the total, divisions and groups are in capitals."
+    ecoicop_level: "Depth in the classification (INTEGER): 0 total, 1 division, 2 group, 3 class, 4 subclass, 5 national detail. NULL for the special aggregates."
+    indicator: "Indicator code (VARCHAR): '1' = annual rate, '2' = monthly rate, '3' = twelve-month average rate, '4' = index (2025 = 100)."
+    indicator_name: "Indicator in English as published (VARCHAR), for example 'indices (2025 = 100)'."
+    month: "Month as VARCHAR in the form '2026M11'. Sorts chronologically as text; strptime(month, '%YM%m') gives a timestamp."
+    value: "Percent change or index, depending on indicator (DOUBLE, one decimal). NULL where DZS publishes no figure."
+  ask_for:
+  - "indicator: '1' for annual inflation, '2' for the monthly change, '4' for a price level series"
+  - item code or name, or one ecoicop_level
+  - month or range of months within the latest 36
+  warnings:
+  - "Always filter indicator: three percent changes and one index share the value column."
+  - "Rates ('1', '2', '3') are percent changes, not indices: 4.0 means prices rose 4.0 percent. Only indicator '4' is a level that can be compared over time."
+  - "The index is now 2025 = 100. Do not mix it with older downloads on another base."
+  - "Rates recomputed from the published one-decimal index can differ from the published rates by about 0.3 points. Use the published rates."
+  - "Parents and children are in the same table. Filter one ecoicop_level when you rank items, otherwise the same price change appears several times. There are no weights, so items cannot be added up."
+  - "The window moves: each monthly release adds one month and drops the oldest. For a longer history use cpi_by_ecoicop_monthly (main groups), or POST selected items to open_data_pxweb_v1_post."
+  - "82 of the 522 items have no figures at all in this window (for example '01121' live land animals), and 13 more have gaps. Filter value IS NOT NULL."
+  - "The full DZS table is 701,568 cells and the host allows 100,000 per POST. A direct POST that asks for more gets HTTP 403 Forbidden, not a clear message."
+  - "The host throttles hard: a few requests in quick succession get HTTP 429. Wait 30 seconds or more and run the query again. For several queries, first copy the table with CREATE TEMP TABLE ... AS SELECT."
+  - "Each read is one POST of 75,168 cells and one small metadata request for the names, about 8 s. WHERE filters run in DuckDB after the download."
+  - "This is the national CPI. For comparisons between EU countries use the harmonised index in eurostat.hicp."
+  validations:
+  - id: odd.dzs.latest.cpi_by_ecoicop_detail_monthly
+    description: Compare the annual rate and the index for the total, bread and olive oil in September-November 2026 through a bounded direct PxWeb v1 POST and the ODD facade. These months stay in the 36-month window until the August 2029 release.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT "ECOICOP, ver. 2" AS ecoicop, "Indikatori" AS indicator, "Mjesec" AS month,
+             "Table 1.2 Consumer price indices by ECOICOP ver. 2 classification, monthly" AS value
+      FROM open_data_pxweb_v1_post(
+        'https://web.dzs.hr/PXWeb/api/v1/en/Cijene/Indeksi%20potro%C5%A1a%C4%8Dkih%20cijena/Indeksi%20potro%C5%A1a%C4%8Dkih%20cijena%20%E2%80%93%20ECOICOP%2C%20ver.%202/ME_PS09.px',
+        '{"query":[{"code":"ECOICOP, ver. 2","selection":{"filter":"item","values":["00","011131","011513"]}},{"code":"Indikatori","selection":{"filter":"item","values":["1","4"]}},{"code":"Mjesec","selection":{"filter":"item","values":["2026M09","2026M10","2026M11"]}}]}'
+      )
+      ORDER BY ecoicop, indicator, month
+      LIMIT 18;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ecoicop, indicator, month, value
+      FROM odd.dzs.latest.cpi_by_ecoicop_detail_monthly
+      WHERE ecoicop IN ('00', '011131', '011513') AND indicator IN ('1', '4') AND month IN ('2026M09', '2026M10', '2026M11')
+      ORDER BY ecoicop, indicator, month
+      LIMIT 18;
+    compare: exact
+    order_by:
+    - ecoicop
+    - indicator
+    - month
+    limit: 18
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://web.dzs.hr/PXWeb/api/v1/en/Cijene/Indeksi%20potro%C5%A1a%C4%8Dkih%20cijena/Indeksi%20potro%C5%A1a%C4%8Dkih%20cijena%20%E2%80%93%20ECOICOP%2C%20ver.%202/ME_PS09.px
+discovery:
+  namespace: odd.dzs.latest
+  # The full cube is 701,568 cells against a cap of 100,000 per POST, and the host
+  # throttles, so each facade is one POST: main groups for all months, or all items
+  # for the latest 36 months. The 25 main names are written here to save a request;
+  # the 522 item names come from the table metadata.
+  discover_sql: |
+    SELECT 'cpi_by_ecoicop_monthly' AS name,
+           'sql' AS reader,
+           'SELECT d.ecoicop, l.ecoicop_name, d.indicator,
+           CASE d.indicator
+             WHEN ''1'' THEN ''annual rates of change (current month/same month of the previous year), %''
+             WHEN ''2'' THEN ''monthly rates of change (current month/previous month), %''
+             WHEN ''3'' THEN ''twelve-month average rates of change, %''
+             WHEN ''4'' THEN ''indices (2025 = 100)''
+           END AS indicator_name,
+           d.month, d.value
+    FROM open_data_pxweb_v1_post(
+      ''https://web.dzs.hr/PXWeb/api/v1/en/Cijene/Indeksi%20potro%C5%A1a%C4%8Dkih%20cijena/Indeksi%20potro%C5%A1a%C4%8Dkih%20cijena%20%E2%80%93%20ECOICOP%2C%20ver.%202/ME_PS09.px'',
+      ''{"query":[{"code":"ECOICOP, ver. 2","selection":{"filter":"item","values":["00","01","02","03","04","05","06","07","08","09","10","11","12","13","PA1001","PA1002","PA1003","PA1004","PA1005","PA1006","PA1007","PA1008","PA1009","PA1010","PA1011"]}}]}''
+    ) AS d(ecoicop, indicator, month, value)
+    LEFT JOIN (VALUES
+      (''00'', ''CONSUMER PRICE INDEX – TOTAL''),
+      (''01'', ''FOOD AND NON-ALCOHOLIC BEVERAGES''),
+      (''02'', ''ALCOHOLIC BEVERAGES AND TOBACCO''),
+      (''03'', ''CLOTHING AND FOOTWEAR''),
+      (''04'', ''HOUSING, WATER, ELECTRICITY, GAS AND OTHER FUELS''),
+      (''05'', ''FURNISHINGS, HOUSEHOLD EQUIPMENT AND ROUTINE HOUSEHOLD MAINTENANCE''),
+      (''06'', ''HEALTH''),
+      (''07'', ''TRANSPORT''),
+      (''08'', ''INFORMATION AND COMMUNICATION''),
+      (''09'', ''RECREATION, SPORT AND CULTURE''),
+      (''10'', ''EDUCATION SERVICES''),
+      (''11'', ''RESTAURANTS AND ACCOMMODATION SERVICES''),
+      (''12'', ''INSURANCE AND FINANCIAL SERVICES''),
+      (''13'', ''PERSONAL CARE, SOCIAL PROTECTION AND MISCELLANEOUS GOODS AND SERVICES''),
+      (''PA1001'', ''Goods''),
+      (''PA1002'', ''Services''),
+      (''PA1003'', ''Total, without energy''),
+      (''PA1004'', ''Total, without energy and food''),
+      (''PA1005'', ''Total, without energy, food, beverages and tobacco''),
+      (''PA1006'', ''Total, without energy and unprocessed food''),
+      (''PA1007'', ''Non-food industrial goods without energy''),
+      (''PA1008'', ''Energy''),
+      (''PA1009'', ''Food, beverages and tobacco''),
+      (''PA1010'', ''Unprocessed food''),
+      (''PA1011'', ''Processed food'')
+    ) AS l(ecoicop, ecoicop_name) ON l.ecoicop = d.ecoicop' AS path
+    UNION ALL
+    SELECT 'cpi_by_ecoicop_detail_monthly',
+           'sql',
+           'WITH variables AS (
+      SELECT unnest(variables) AS v
+      FROM read_json(''https://web.dzs.hr/PXWeb/api/v1/en/Cijene/Indeksi%20potro%C5%A1a%C4%8Dkih%20cijena/Indeksi%20potro%C5%A1a%C4%8Dkih%20cijena%20%E2%80%93%20ECOICOP%2C%20ver.%202/ME_PS09.px'',
+                     columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+    ), labels AS (
+      SELECT unnest(v."values") AS ecoicop, unnest(v."valueTexts") AS label
+      FROM variables
+      WHERE v.code = ''ECOICOP, ver. 2''
+    )
+    SELECT d.ecoicop, trim(regexp_replace(l.label, ''^[0-9.]+ +'', '''')) AS ecoicop_name,
+           CASE WHEN d.ecoicop = ''00'' THEN 0
+                WHEN d.ecoicop NOT LIKE ''PA%'' THEN CAST(length(d.ecoicop) - 1 AS INTEGER) END AS ecoicop_level,
+           d.indicator,
+           CASE d.indicator
+             WHEN ''1'' THEN ''annual rates of change (current month/same month of the previous year), %''
+             WHEN ''2'' THEN ''monthly rates of change (current month/previous month), %''
+             WHEN ''3'' THEN ''twelve-month average rates of change, %''
+             WHEN ''4'' THEN ''indices (2025 = 100)''
+           END AS indicator_name,
+           d.month, d.value
+    FROM open_data_pxweb_v1_post(
+      ''https://web.dzs.hr/PXWeb/api/v1/en/Cijene/Indeksi%20potro%C5%A1a%C4%8Dkih%20cijena/Indeksi%20potro%C5%A1a%C4%8Dkih%20cijena%20%E2%80%93%20ECOICOP%2C%20ver.%202/ME_PS09.px'',
+      ''{"query":[{"code":"Mjesec","selection":{"filter":"top","values":["36"]}}]}''
+    ) AS d(ecoicop, indicator, month, value)
+    LEFT JOIN labels AS l ON l.ecoicop = d.ecoicop';
