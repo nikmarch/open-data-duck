@@ -157,7 +157,7 @@ def test_mir_es_tables_carry_typed_columns_and_one_pinned_exact_validation() -> 
         assert any("cumulative year-to-date" in warning for warning in table["warnings"])
         assert any("I + II = III" in warning for warning in table["warnings"])
         assert any("mir_es_balance_quarter" in warning for warning in table["warnings"])
-        assert any("force_download" in warning for warning in table["warnings"])
+        assert any("HEAD and ETag re-validation" in warning or "rejects re-validation of its ETag" in warning for warning in table["warnings"])
 
         [validation] = table["validations"]
         assert validation["id"] == table_ref
