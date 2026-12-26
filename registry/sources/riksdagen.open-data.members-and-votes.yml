@@ -1,0 +1,198 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: riksdagen.open-data.members-and-votes
+name: Sveriges riksdag open data (Riksdagens öppna data) - the 349 current members of the Swedish parliament with party, constituency and assignments (personlista), and every member's Ja/Nej/Avstår/Frånvarande vote in the roll-call votes (voteringar) of one committee report (voteringlista), keyless JSON API, free to use and share with attribution
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: SE
+authority: Sveriges riksdag (Riksdagsförvaltningen, the Swedish Parliament administration), Riksdagens öppna data at data.riksdagen.se - the official machine-readable record of members and chamber votes behind riksdagen.se
+license_url: https://www.riksdagen.se/sv/dokument-och-lagar/riksdagens-oppna-data/anvandarstod/anvandningsvillkor
+attribution: 'Källa: Sveriges riksdag / Source: The Swedish Parliament (https://data.riksdagen.se/). Riksdagens öppna data is free to use and redistribute with attribution; the Riksdag logo and member photos are excluded and Swedish personal-data law applies.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: members
+  ref: odd.riksdagen.latest.members
+  rows_estimate: 349
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Current members of the Riksdag from the personlista endpoint. One row is one person serving today - an elected member (Tjänstgörande riksdagsledamot), a substitute standing in for a minister or a member on leave (statsrådsersättare, ersättare) or a deputy speaker - with name, party, constituency, sex, birth year, status, every assignment (uppdrag) in the chamber, committees, delegations and government, and the published biography items (uppgifter). Always 349 rows, one per seat. The table is the whole 6 MB personlista document read in one call (10-20 s); the extension caches the facade for the session.
+  columns_hint:
+    intressent_id: Riksdag person id (VARCHAR, 12-13 digits, may start with 0). Stable across sessions and the join key to member_votes.intressent_id.
+    tilltalsnamn: First name used in the chamber.
+    efternamn: Surname.
+    sorteringsnamn: Sort key 'Surname,First name'; order by it for the official alphabetical list.
+    parti: Party abbreviation - S, M, SD, V, C, KD, MP, L.
+    valkrets: Constituency (29), for example 'Stockholms län', 'Stockholms kommun', 'Skåne läns södra'.
+    kon: Sex as published, 'man' or 'kvinna'.
+    fodd_ar: Birth year (INTEGER).
+    status: Seat status, for example 'Tjänstgörande riksdagsledamot', 'Tjänstgörande statsrådsersättare', 'Tjänstgörande ersättare', 'Förste vice talman (tjänstgörande riksdagsledamot)'.
+    uppdrag: STRUCT(organ_kod, roll_kod, status, typ, ordningsnummer, fran, tom, uppgift)[] - every assignment past and present. organ_kod 'kam' is the chamber, otherwise a committee or body code (FiU, KU, EU-nämnden ...); roll_kod is the role (Riksdagsledamot, Ledamot, Suppleant, Ordförande, Statsrådsersättare); typ is kammaruppdrag, uppdrag, Riksdagsorgan, Departement, partiuppdrag, talmansuppdrag or Europaparlamentet; fran/tom are TIMESTAMP start and end (tom NULL while open-ended); uppgift is the body name or the minister replaced. unnest(uppdrag) for one row per assignment.
+    uppgifter: STRUCT(kod, typ, uppgift)[] - published biography items. typ 'biografi' with kod 'Utbildning', 'Anställningar', 'Uppdrag inom riksdag och regering', 'Kommunala uppdrag' ...; typ 'titlar' (kod sv/en) is the member's title; typ 'val' kod 'KandiderarINastaVal' says whether they stand again; typ 'parti' kod 'TidigarePartibeteckning' is a former party. Contact details and photos are not included.
+    sourceid: Riksdag person UUID, the id in person_url_xml.
+    person_url_xml: data.riksdagen.se/person/<sourceid> record URL.
+    systemdatum: TIMESTAMP the personlista document was generated upstream.
+  key_columns:
+  - intressent_id
+  - parti
+  - valkrets
+  ask_for:
+  - party (parti), constituency (valkrets) or name
+  - whether assignments (uppdrag) or biography items (uppgifter) should be unnested
+  warnings:
+  - The whole personlista document (6 MB, 349 members with all assignments) is read in one call and takes 10-20 s on the first query of a session; filter in SQL afterwards, the API has no useful server-side filters for this table.
+  - Only people serving today are listed (349 rows, one per seat). A member on leave is replaced by their ersättare in this list; former members are not included. Member photos (bild_url_*) are excluded because the Riksdag terms restrict their use; e-mail and telephone items are excluded from uppgifter.
+  - uppdrag and uppgifter are nested lists; use unnest(uppdrag) AS t(u) and then u.organ_kod, u.roll_kod, u.fran, u.tom for one row per assignment (7,545 assignments on 2026-12-26). uppdrag timestamps are Swedish local time as published.
+  - 'Smoke sample (2026-12-26, DuckDB 2.0.0): 349 members, 349 distinct intressent_id; parties S 99, M 70, SD 62, V 30, C 25, KD 22, MP 22, L 19; sex man 189, kvinna 160; birth years 1947-2005; first by sorteringsnamn Abdukani (MP), Aguirre (S), Ahlqvist (SD), Ahlstedt E. (C), Ahlstedt F. (M).'
+  - Overlap - scb.elections (Statistics Sweden) has the Riksdag election results that put these members in their seats; this table is who sits today. No other Swedish parliamentary source is in the registry.
+  validations:
+  - id: odd.riksdagen.latest.members
+    description: Compare the first five current members in official sort order through a direct read_json of the personlista document and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT p.intressent_id, p.tilltalsnamn, p.efternamn, p.parti, p.valkrets, TRY_CAST(p.fodd_ar AS INTEGER) AS fodd_ar
+      FROM read_json('https://data.riksdagen.se/personlista/?utformat=json',
+                     columns = {personlista: 'STRUCT(person STRUCT(intressent_id VARCHAR, fodd_ar VARCHAR, efternamn VARCHAR, tilltalsnamn VARCHAR, sorteringsnamn VARCHAR, parti VARCHAR, valkrets VARCHAR)[])'}) AS j,
+           unnest(j.personlista.person) AS t(p)
+      ORDER BY p.sorteringsnamn, p.intressent_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT intressent_id, tilltalsnamn, efternamn, parti, valkrets, fodd_ar
+      FROM odd.riksdagen.latest.members
+      ORDER BY sorteringsnamn, intressent_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - sorteringsnamn
+    - intressent_id
+    limit: 5
+- id: member_votes
+  ref: odd.riksdagen.latest.member_votes
+  rows_estimate: 2094
+  rows_as_of: '2026-12-26'
+  rows_basis: sample
+  description: Member-level roll-call votes (voteringlista) for one committee report. One row is one member's vote in one votering (roll call) on one item (punkt) of the report - Ja, Nej, Avstår (abstain) or Frånvarande (absent) - with the member's party, constituency and seat number. The release is riksmöte:beteckning, for example 2024/25:AU10 (riksmöte 2024/25, labour market committee report 10), and holds every votering of that report (349 rows each). latest is the report of the newest votering published; pin a report with SET VARIABLE riksdagen_votes_release = '2024/25:AU10'.
+  columns_hint:
+    votering_id: Roll-call id (UUID). One report item can carry more than one votering (sakfrågan vs motivering), so group by votering_id, not by punkt.
+    rm: Riksmöte (parliamentary year), for example '2024/25'.
+    beteckning: Committee report designation, for example 'AU10', 'FiU1', 'UFöU1'; a chamber vote without a report (prime-minister vote) carries a date code such as '1015-1'.
+    punkt: Item (förslagspunkt) number within the report (INTEGER); 0 for votes without a report.
+    punkttyp: Item type when published, usually NULL.
+    avser: What the vote decides - 'sakfrågan' (the substantive question), 'motivering' (the reasoning) or 'frågan'.
+    votering: Votering kind, normally 'huvud' (main vote).
+    intressent_id: Member id (VARCHAR); joins members.intressent_id.
+    namn: Member's full name.
+    fornamn: First name.
+    efternamn: Surname.
+    parti: Party abbreviation - S, M, SD, V, C, KD, MP, L, or '-' for an independent.
+    valkrets: Constituency.
+    kon: Sex as published, 'man' or 'kvinna'.
+    fodd: Birth year (INTEGER).
+    banknummer: Seat number in the chamber (INTEGER).
+    rost: The vote - 'Ja', 'Nej', 'Avstår' or 'Frånvarande'.
+    dok_id: Riksdag document id of the report, for example 'HC01AU10'.
+    votering_url_xml: data.riksdagen.se/votering/<votering_id> record URL.
+    systemdatum: TIMESTAMP the votering was recorded upstream (Swedish local time), the vote date.
+  key_columns:
+  - votering_id
+  - intressent_id
+  - rost
+  ask_for:
+  - riksmöte and committee report (SET VARIABLE riksdagen_votes_release = 'rm:beteckning', for example '2024/25:AU10'); latest is the report of the newest votering
+  - item (punkt) or votering_id within the report
+  - party or member
+  warnings:
+  - One release is one committee report (riksmöte:beteckning). latest resolves to the report of the newest votering in dokumentlista; pin another with SET VARIABLE riksdagen_votes_release = '2024/25:AU10'. A report with no roll-call vote yields zero rows, not an error; a release that is not rm:beteckning raises an error from discovery.
+  - Each votering has 349 rows (every seat, absent members as Frånvarande), so the table holds 349 x the number of voteringar in the report - 2,094 rows for 2024/25:AU10 (6 voteringar), 3,490 for 2024/25:UbU15 (10). Group by votering_id; one punkt can have a sakfrågan and a motivering votering with different ids.
+  - The facade asks the API for up to 10,000 rows (sz=10000) and raises an error if the answer hits that cap; no report since 2022/23 has more than 10 voteringar (3,490 rows). For whole-riksmöte pulls read voteringlista directly with rm= and page with sz=500&p=N, or use gruppering=votering_id for per-vote tallies.
+  - "Read cost: one JSON call per report, 0.3 MB and about 1 s per votering; one dokumentlista call (12 KB) resolves latest."
+  - 'Smoke sample (2026-12-26, DuckDB 2.0.0, release 2024/25:AU10): 2,094 rows, 6 votering_id, punkt 1, 2, 3, 6, 8, 9; punkt 1 (votering EDADC2B5-0C70-477E-B72E-F28BD5735975, 2025-05-14) Ja 147, Nej 64, Avstår 93, Frånvarande 45 = 349; 2024/25:AU1 has no votering (0 rows).'
+  - Overlap - scb.elections (Statistics Sweden) is who was elected; this table is how they voted. No other parliamentary roll-call source for Sweden is in the registry.
+  validations:
+  - id: odd.riksdagen.latest.member_votes
+    description: Compare the vote tally of 2024/25:AU10 item 1 through a direct read_json of the voteringlista API and the ODD facade pinned to that report.
+    release: latest
+    source_release: '2024/25:AU10'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT v.rost, count(*) AS n
+      FROM read_json('https://data.riksdagen.se/voteringlista/?rm=2024%2F25&bet=AU10&punkt=1&sz=500&utformat=json',
+                     columns = {voteringlista: 'STRUCT(votering STRUCT(rost VARCHAR)[])'}) AS j,
+           unnest(j.voteringlista.votering) AS t(v)
+      GROUP BY v.rost
+      ORDER BY v.rost
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE riksdagen_votes_release = '2024/25:AU10';
+      SELECT rost, count(*) AS n
+      FROM odd.riksdagen.latest.member_votes
+      WHERE punkt = 1
+      GROUP BY rost
+      ORDER BY rost
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - rost
+    limit: 10
+release:
+  latest:
+    method: riksdagen-dokumentlista-newest-votering
+    url: https://data.riksdagen.se/dokumentlista/?doktyp=votering&sort=datum&sortorder=desc&sz=1&utformat=json
+    # The release is riksmöte:beteckning of a committee report. latest is the report of the
+    # newest votering document; the members table ignores the release (always the current
+    # personlista).
+    resolve_sql: |
+      SELECT d.rm || ':' || d.beteckning AS release
+      FROM read_json('https://data.riksdagen.se/dokumentlista/?doktyp=votering&sort=datum&sortorder=desc&sz=1&utformat=json',
+                     columns = {dokumentlista: 'STRUCT(dokument STRUCT(rm VARCHAR, beteckning VARCHAR)[])'}) AS j,
+           unnest(j.dokumentlista.dokument) AS t(d)
+      WHERE d.rm <> '' AND d.beteckning <> ''
+      LIMIT 1;
+  pinned:
+    duckdb_setting: riksdagen_votes_release
+    example: '2024/25:AU10'
+discovery:
+  namespace: odd.riksdagen.latest
+  # Two `sql` readers. members reads the whole personlista document with the nested
+  # types pinned (read_json columns) so the facade schema never drifts; uppdrag.uppgift
+  # is JSON upstream ({} or a string) and is flattened to VARCHAR. member_votes builds the
+  # voteringlista URL from the release (rm:beteckning); an unknown report returns a wrapper
+  # without the votering key, which the pinned STRUCT turns into NULL and zero rows.
+  discover_sql: |
+    WITH release AS (
+      SELECT split_part('{release}', ':', 1) AS rm,
+             split_part('{release}', ':', 2) AS bet
+    ),
+    votes_url AS (
+      SELECT CASE
+               WHEN NOT regexp_matches(rm, '^[0-9]{4}/[0-9]{2}$') OR bet = '' OR regexp_matches(bet, '[^A-Za-z0-9åäöÅÄÖ-]')
+                 THEN error('riksdagen.open-data.members-and-votes: release must be riksmöte:beteckning such as 2024/25:AU10 (pin it through the riksdagen_votes_release variable), got ''{release}''')
+               ELSE 'https://data.riksdagen.se/voteringlista/?rm=' || url_encode(rm) || '&bet=' || url_encode(bet) || '&sz=10000&utformat=json'
+             END AS url
+      FROM release
+    )
+    SELECT 'members' AS name,
+           'sql' AS reader,
+           'SELECT p.intressent_id, p.tilltalsnamn, p.efternamn, p.sorteringsnamn, p.parti, p.valkrets, p.kon, TRY_CAST(p.fodd_ar AS INTEGER) AS fodd_ar, p.status, list_transform(p.personuppdrag.uppdrag, lambda u: {organ_kod: u.organ_kod, roll_kod: u.roll_kod, status: nullif(u.status, ''''), typ: u.typ, ordningsnummer: TRY_CAST(u.ordningsnummer AS INTEGER), fran: TRY_CAST(u."from" AS TIMESTAMP), tom: TRY_CAST(u.tom AS TIMESTAMP), uppgift: json_extract_string(u.uppgift[1], ''$'')}) AS uppdrag, list_transform(list_filter(p.personuppgift.uppgift, lambda g: g.typ IN (''biografi'', ''titlar'', ''val'', ''parti'')), lambda g: {kod: g.kod, typ: g.typ, uppgift: array_to_string(g.uppgift, '' '')}) AS uppgifter, p.sourceid, p.person_url_xml, CAST(j.personlista."@systemdatum" AS TIMESTAMP) AS systemdatum FROM read_json(''https://data.riksdagen.se/personlista/?utformat=json'', columns = {personlista: ''STRUCT("@systemdatum" VARCHAR, person STRUCT(sourceid UUID, intressent_id VARCHAR, fodd_ar VARCHAR, kon VARCHAR, efternamn VARCHAR, tilltalsnamn VARCHAR, sorteringsnamn VARCHAR, parti VARCHAR, valkrets VARCHAR, status VARCHAR, person_url_xml VARCHAR, personuppdrag STRUCT(uppdrag STRUCT(organ_kod VARCHAR, roll_kod VARCHAR, ordningsnummer VARCHAR, status VARCHAR, typ VARCHAR, "from" VARCHAR, tom VARCHAR, uppgift JSON[])[]), personuppgift STRUCT(uppgift STRUCT(kod VARCHAR, uppgift VARCHAR[], typ VARCHAR)[]))[])''}) AS j, unnest(j.personlista.person) AS t(p)' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'member_votes',
+           'sql',
+           'SELECT v.votering_id, v.rm, v.beteckning, TRY_CAST(v.punkt AS INTEGER) AS punkt, nullif(v.punkttyp, '''') AS punkttyp, v.avser, v.votering, v.intressent_id, v.namn, v.fornamn, v.efternamn, v.parti, v.valkrets, v.kon, TRY_CAST(v.fodd AS INTEGER) AS fodd, TRY_CAST(v.banknummer AS INTEGER) AS banknummer, v.rost, v.dok_id, v.votering_url_xml, CAST(v.systemdatum AS TIMESTAMP) AS systemdatum FROM read_json(''' || url || ''', columns = {voteringlista: ''STRUCT("@antal" VARCHAR, votering STRUCT(rm VARCHAR, beteckning VARCHAR, punkt VARCHAR, punkttyp VARCHAR, votering_id UUID, intressent_id VARCHAR, namn VARCHAR, fornamn VARCHAR, efternamn VARCHAR, valkrets VARCHAR, parti VARCHAR, banknummer VARCHAR, kon VARCHAR, fodd VARCHAR, rost VARCHAR, avser VARCHAR, votering VARCHAR, votering_url_xml VARCHAR, dok_id VARCHAR, systemdatum VARCHAR)[])''}) AS j, unnest(j.voteringlista.votering) AS t(v) WHERE CASE WHEN j.voteringlista."@antal" = ''10000'' THEN error(''riksdagen.open-data.members-and-votes: the voteringlista answer hit the 10,000-row cap - read the API directly with sz=500&p=N'') ELSE true END',
+           NULL,
+           NULL
+    FROM votes_url;
