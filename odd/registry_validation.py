@@ -282,9 +282,13 @@ def _validate_value_checks(table: dict[str, Any], table_path: str) -> list[Valid
 #: Dialects whose translator renders a whole predicate into one {where} variable.
 API_WHERE_DIALECTS = frozenset({"socrata", "odata", "fiscaldata"})
 #: Query parameters the reader appends itself to page through the answer, per dialect.
-API_PAGING_PARAMETERS = {"socrata": ("$limit", "$offset"), "odata": ("$top", "$skip")}
+API_PAGING_PARAMETERS = {
+    "socrata": ("$limit", "$offset"),
+    "odata": ("$top", "$skip"),
+    "fiscaldata": ("page%5Bsize%5D", "page%5Bnumber%5D", "page[size]", "page[number]"),
+}
 #: Query parameters the template must carry so pages neither overlap nor skip rows, per dialect.
-API_REQUIRED_PARAMETERS = {"odata": ("$orderby",)}
+API_REQUIRED_PARAMETERS = {"odata": ("$orderby",), "fiscaldata": ("sort",)}
 _API_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
 

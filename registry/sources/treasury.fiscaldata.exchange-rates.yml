@@ -18,43 +18,69 @@ requirements:
 tables:
 - id: exchange_rates
   ref: odd.treasury_fiscaldata_exchange_rates.latest.exchange_rates
-  rows_estimate: 172
-  rows_as_of: '2026-12-24'
-  rows_basis: sample
-  description: Treasury Reporting Rates of Exchange fixed API CSV smoke sample for one quarterly record date. One row is one country-currency pair's official Treasury reporting exchange rate, expressed as foreign currency units per 1 U.S. dollar, for one quarterly record_date.
+  rows_estimate: 19154
+  rows_as_of: '2026-12-26'
+  rows_basis: upstream-reported
+  description: Treasury Reporting Rates of Exchange, quarterly since 2001. One row is one country-currency pair's official Treasury reporting exchange rate, expressed as foreign currency units per 1 U.S. dollar, for one quarterly record_date. The whole dataset holds about 19,000 rows (about 170 pairs per quarter); a WHERE on record_date, country, currency, country_currency_desc or src_line_nbr is sent to the Fiscal Data API as its filter= parameter, and an unfiltered read pages through everything.
   columns_hint:
-    record_date: Quarter-end Fiscal Data record date the reporting rate applies to (the fixed smoke sample is 2026-09-30).
-    country: Country name as published by Treasury.
-    currency: Currency name as published by Treasury.
-    country_currency_desc: Combined country-currency label such as Afghanistan-Afghani; the natural key within a record date.
+    record_date: Quarter-end Fiscal Data record date the reporting rate applies to, read as DATE. An equality, IN list or range on it is sent to the API.
+    country: Country name as published by Treasury (Canada, United Kingdom, Cote D'Ivoire); case-sensitive upstream. An equality or IN list on it is sent to the API.
+    currency: Currency name as published by Treasury (Dollar, Euro, Pound). An equality or IN list on it is sent to the API.
+    country_currency_desc: Combined country-currency label such as Canada-Dollar; the natural key within a record date. An equality or IN list on it is sent to the API.
     exchange_rate: Foreign currency units per 1 U.S. dollar, returned as a numeric-looking string; cast explicitly.
-    effective_date: Date the published rate became effective; may differ from record_date when Treasury amends a rate mid-quarter.
-    src_line_nbr: Fiscal Data source line number for deterministic row ordering within the record date.
-    record_fiscal_year: Federal fiscal year of the record date.
-    record_fiscal_quarter: Federal fiscal quarter of the record date.
-    record_calendar_year: Calendar year of the record date.
-    record_calendar_quarter: Calendar quarter of the record date.
-    record_calendar_month: Two-digit calendar month of the record date.
-    record_calendar_day: Two-digit calendar day of the record date.
+    effective_date: Date the published rate became effective, read as DATE; may differ from record_date when Treasury amends a rate mid-quarter.
+    src_line_nbr: Fiscal Data source line number within the record date, read as BIGINT; an equality, IN list or range on it is sent to the API.
+    record_fiscal_year: Federal fiscal year of the record date, as text.
+    record_fiscal_quarter: Federal fiscal quarter of the record date, as text.
+    record_calendar_year: Calendar year of the record date, as text.
+    record_calendar_quarter: Calendar quarter of the record date, as text.
+    record_calendar_month: Two-digit calendar month of the record date, as text.
+    record_calendar_day: Two-digit calendar day of the record date, as text.
+  api:
+    dialect: fiscaldata
+    path: 'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?format=csv&filter={where}&sort=record_date,src_line_nbr'
+    filters:
+      record_date: {type: date}
+      country: {type: text}
+      currency: {type: text}
+      country_currency_desc: {type: text}
+      src_line_nbr: {type: integer}
+    columns:
+      record_date: DATE
+      country: VARCHAR
+      currency: VARCHAR
+      country_currency_desc: VARCHAR
+      exchange_rate: VARCHAR
+      effective_date: DATE
+      src_line_nbr: BIGINT
+      record_fiscal_year: VARCHAR
+      record_fiscal_quarter: VARCHAR
+      record_calendar_year: VARCHAR
+      record_calendar_quarter: VARCHAR
+      record_calendar_month: VARCHAR
+      record_calendar_day: VARCHAR
+  pushed_filter:
+    wide: record_date >= DATE '2026-01-01' AND record_date <= DATE '2026-09-30'
+    narrow: record_date = DATE '2026-09-30'
   ask_for:
   - record date or quarter window
   - country or currency filter
   - whether a USD conversion of other data is the actual goal
   - result limit, ordering, and pagination budget
   warnings:
-  - Fiscal Data CSV responses are gzip-compressed; use compression = 'gzip'.
   - Rates are quarterly Treasury reporting rates used for federal agency financial reporting, not daily market foreign exchange rates.
-  - exchange_rate and the record_* fields are returned as strings; cast explicitly for calculations.
-  - The facade is a fixed Fiscal Data API CSV smoke sample for record_date=2026-09-30 until ODD supports broader parameterized Fiscal Data paging; other quarters need the matching filter in a direct read.
-  - 'Smoke sample: record_date=2026-09-30 returned 170 rows, 164 distinct countries, 89 distinct currencies, exchange_rate sum 3415426.187; the first line is Afghanistan-Afghani at 65.15.'
+  - 'Filters sent to the API (filter=): record_date, country, currency, country_currency_desc and src_line_nbr, with =, IN, BETWEEN, <, <=, >, >= on constants, joined with AND; ranges are sent only for record_date and src_line_nbr. Other columns, OR, LIKE, <>, IS [NOT] NULL, functions and text values containing a comma, colon, ampersand or parenthesis (Antigua & Barbuda, Cambodia (Khmer)) are applied by DuckDB after reading every 10,000-row page that matches the pushed part.'
+  - Country and currency names are case-sensitive upstream (country = 'canada' matches nothing); exchange_rate and the record_* fields are returned as strings; cast explicitly for calculations.
+  - Direct reads of the Fiscal Data CSV need compression = 'gzip' in read_csv and page with page[size] (at most 10,000) and page[number]; a page past the end is HTTP 404. ODD pages for you.
+  - 'Smoke sample (2026-12-26): WHERE record_date = DATE ''2026-09-30'' returned 172 rows, 164 distinct countries, 89 distinct currencies, exchange_rate sum 3415453.738; the first line is Afghanistan-Afghani at 65.15. The unfiltered facade read 19,154 rows over two pages, 103 quarterly record dates from 2001-03-31.'
   validations:
   - id: odd.treasury_fiscaldata_exchange_rates.latest.exchange_rates
-    description: Compare the first five Treasury Reporting Rates of Exchange rows for record_date=2026-09-30 through direct httpfs read_csv_auto and the ODD facade.
+    description: Compare the first five Treasury Reporting Rates of Exchange rows for record_date=2026-09-30 through direct httpfs read_csv and the ODD facade with the pushed record_date filter.
     release: latest
     direct_sql: |
       LOAD httpfs;
       SELECT record_date, country, currency, country_currency_desc, exchange_rate, effective_date, src_line_nbr
-      FROM read_csv_auto(
+      FROM read_csv(
         'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?format=csv&filter=record_date:eq:2026-09-30&sort=src_line_nbr&page%5Bsize%5D=200',
         header = true,
         all_varchar = true,
@@ -67,7 +93,8 @@ tables:
       ATTACH ':memory:' AS odd (TYPE open_data_duck);
       SELECT record_date, country, currency, country_currency_desc, exchange_rate, effective_date, src_line_nbr
       FROM odd.treasury_fiscaldata_exchange_rates.latest.exchange_rates
-      ORDER BY TRY_CAST(src_line_nbr AS INTEGER)
+      WHERE record_date = DATE '2026-09-30'
+      ORDER BY src_line_nbr
       LIMIT 5;
     compare: exact
     order_by:
@@ -75,13 +102,11 @@ tables:
     limit: 5
 release:
   latest:
-    method: static-fiscaldata-api-csv-sample
-    url: https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?format=csv&filter=record_date:eq:2026-09-30&sort=src_line_nbr&page%5Bsize%5D=200
+    method: fiscaldata-api
+    url: https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange
 discovery:
   namespace: odd.treasury_fiscaldata_exchange_rates.latest
   discover_sql: |
     SELECT 'exchange_rates' AS name,
-           'read_csv_auto' AS reader,
-           'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?format=csv&filter=record_date:eq:2026-09-30&sort=src_line_nbr&page%5Bsize%5D=200' AS path,
-           NULL AS layer,
-           '{"header":true,"all_varchar":true,"compression":"gzip"}' AS reader_options;
+           'open_data_api_query' AS reader,
+           'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?format=csv&filter={where}&sort=record_date,src_line_nbr' AS path;

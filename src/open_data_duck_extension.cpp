@@ -3473,8 +3473,8 @@ static unique_ptr<GlobalTableFunctionState> FredSeriesInit(ClientContext &contex
 //   - the translator (C++, one per URL dialect) owns quoting and escaping;
 //   - the variables (YAML) say where the rendered filter goes: {where}, {col},
 //     {col:min}, {col:max}.
-// Dialects so far: `socrata` (#1427) and `odata` (#1429); sdmx/fiscaldata/pxweb land in
-// #1430-#1432 as further ApiDialectTranslator implementations.
+// Dialects so far: `socrata` (#1427), `odata` (#1429) and `fiscaldata` (#1431); sdmx/pxweb
+// land in #1430 and #1432 as further ApiDialectTranslator implementations.
 
 enum class ApiFilterType : uint8_t { TEXT, INTEGER, DATE, TIMESTAMP, PERIOD };
 
@@ -3542,6 +3542,11 @@ public:
 	virtual vector<string> RequiredParameters() const = 0;
 	//! Rows per page when the registry sets no page_size; never above API_QUERY_MAX_PAGE_SIZE.
 	virtual idx_t DefaultPageSize() const = 0;
+	//! Whether HTTP 404 on a page after the first means "no more rows" rather than an error.
+	//! Fiscal Data answers 404 Not Found for a page past the end; nothing marks the last full page.
+	virtual bool NotFoundEndsPaging() const {
+		return false;
+	}
 };
 
 //! Socrata SoQL ($where): `col = 'x'`, `col IN ('a','b')`, `col >= '2024-01-01T00:00:00.000'`,
@@ -3944,14 +3949,189 @@ private:
 	bool in_lists;
 };
 
+//! Treasury Fiscal Data (`filter=`): `col:eq:x`, `col:in:(a,b)`, `col:gte:2024-01-01`, joined
+//! with `,`. Operators are eq, lt, lte, gt, gte and in; there is no quoting, no `ne` and no
+//! NULL test (CSV answers spell NULL as the text `null` anyway), so IS [NOT] NULL stays in
+//! DuckDB. Text is sent only when it is letters, digits, space, `-_.'`: `,` splits filters,
+//! `:` splits the operator, and the service decodes `&`, `(` and `)` once too often, so those
+//! values would match nothing. Integers are bare; dates are YYYY-MM-DD. Text ranges are not
+//! sent: collation differs between the service and DuckDB.
+class FiscalDataTranslator : public ApiDialectTranslator {
+public:
+	string Name() const override {
+		return "fiscaldata";
+	}
+	bool SupportsWhere() const override {
+		return true;
+	}
+
+	bool BareValue(const ApiFilterSpec &spec, const Value &value, string &bare) const override {
+		if (value.IsNull()) {
+			return false;
+		}
+		switch (spec.type) {
+		case ApiFilterType::TEXT: {
+			if (value.type().IsIntegral()) {
+				// An upstream text field read as an integer column: the decimal digits are the
+				// text, which assumes the API stores no leading zeros.
+				bare = value.ToString();
+				return true;
+			}
+			if (value.type().id() != LogicalTypeId::VARCHAR) {
+				return false;
+			}
+			auto &text = StringValue::Get(value);
+			bool blank = true;
+			for (auto c : text) {
+				if (!IsSafeTextCharacter(c)) {
+					return false;
+				}
+				blank = blank && c == ' ';
+			}
+			if (blank) {
+				// Blank text is not sent: CSV answers cannot tell an empty string from NULL.
+				return false;
+			}
+			bare = text;
+			return true;
+		}
+		case ApiFilterType::INTEGER:
+			if (!value.type().IsIntegral()) {
+				return false;
+			}
+			bare = value.ToString();
+			return true;
+		case ApiFilterType::DATE: {
+			if (value.type().id() != LogicalTypeId::DATE) {
+				return false;
+			}
+			auto date = value.GetValue<date_t>();
+			if (!date.IsFinite()) {
+				return false;
+			}
+			int32_t year, month, day;
+			Date::Convert(date, year, month, day);
+			if (year < 1 || year > 9999) {
+				return false;
+			}
+			bare = StringUtil::Format("%04d-%02d-%02d", year, month, day);
+			return true;
+		}
+		default:
+			// Fiscal Data types are STRING, NUMBER, INTEGER and DATE; nothing to send a
+			// timestamp or period as.
+			return false;
+		}
+	}
+
+	bool Literal(const ApiFilterSpec &spec, const Value &value, string &literal) const override {
+		// No quoting in this grammar: the literal is the bare value.
+		return BareValue(spec, value, literal);
+	}
+
+	string ListSeparator() const override {
+		return ",";
+	}
+
+	vector<string> Conditions(const ApiFilterSpec &spec, const ApiPushedFilter &filter) const override {
+		vector<string> conditions;
+		for (auto &values : filter.value_sets) {
+			if (values.empty() || values.size() > API_QUERY_MAX_IN_LIST) {
+				continue;
+			}
+			vector<string> literals;
+			for (auto &value : values) {
+				string literal;
+				if (!Literal(spec, value, literal)) {
+					literals.clear();
+					break;
+				}
+				literals.push_back(std::move(literal));
+			}
+			if (literals.empty()) {
+				continue;
+			}
+			if (literals.size() == 1) {
+				conditions.push_back(spec.param + ":eq:" + literals[0]);
+			} else {
+				conditions.push_back(spec.param + ":in:(" + StringUtil::Join(literals, ",") + ")");
+			}
+		}
+		const bool ordered = spec.type == ApiFilterType::INTEGER || spec.type == ApiFilterType::DATE;
+		string literal;
+		if (ordered && !filter.lower.IsNull() && Literal(spec, filter.lower, literal)) {
+			conditions.push_back(spec.param + (filter.lower_inclusive ? ":gte:" : ":gt:") + literal);
+		}
+		if (ordered && !filter.upper.IsNull() && Literal(spec, filter.upper, literal)) {
+			conditions.push_back(spec.param + (filter.upper_inclusive ? ":lte:" : ":lt:") + literal);
+		}
+		return conditions;
+	}
+
+	string Join(const vector<string> &conditions) const override {
+		return StringUtil::Join(conditions, ",");
+	}
+
+	bool IsNullTest(const string &condition) const override {
+		// Never rendered; see the class comment.
+		return false;
+	}
+
+	string Tautology() const override {
+		// Every Fiscal Data dataset carries record_date. An empty filter item (`a,`) returns
+		// an empty body, so a {where} inside a larger filter value needs a real condition.
+		return "record_date:gte:0001-01-01";
+	}
+
+	string PageParameters(idx_t limit, idx_t offset) const override {
+		// Page numbers start at 1; the reader always asks for whole pages, so offset is a
+		// multiple of limit.
+		return "page%5Bsize%5D=" + to_string(limit) + "&page%5Bnumber%5D=" + to_string(offset / limit + 1);
+	}
+
+	string DefaultOrder(const string &url) const override {
+		// Datasets differ in their key columns, so the template must carry its own sort=.
+		return string();
+	}
+
+	vector<string> ReservedParameters() const override {
+		return {"page%5Bsize%5D", "page%5Bnumber%5D", "page[size]", "page[number]"};
+	}
+
+	vector<string> RequiredParameters() const override {
+		return {"sort"};
+	}
+
+	idx_t DefaultPageSize() const override {
+		// The documented page[size] cap; 10,001 is HTTP 404.
+		return 10000;
+	}
+
+	bool NotFoundEndsPaging() const override {
+		// A page past the last row is HTTP 404 Not Found, so a result that fills its last
+		// page exactly ends with one.
+		return true;
+	}
+
+private:
+	static bool IsSafeTextCharacter(char c) {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '-' ||
+		       c == '_' || c == '.' || c == '\'';
+	}
+};
+
 //! The translator for a dialect name. Dialects in the registry enum without a translator
 //! yet are refused at bind time with the follow-up issue that adds them.
 static const ApiDialectTranslator &GetApiDialectTranslator(const string &dialect, const string &version) {
 	static const SocrataTranslator socrata;
 	static const ODataTranslator odata_v4(true);
 	static const ODataTranslator odata_v3(false);
+	static const FiscalDataTranslator fiscaldata;
 	if (dialect == "socrata") {
 		return socrata;
+	}
+	if (dialect == "fiscaldata") {
+		return fiscaldata;
 	}
 	if (dialect == "odata") {
 		if (version.empty() || version == "v4") {
@@ -3963,9 +4143,9 @@ static const ApiDialectTranslator &GetApiDialectTranslator(const string &dialect
 		throw InvalidInputException("open_data_duck: open_data_api_query() odata version '%s' is not v3 or v4",
 		                            version);
 	}
-	if (dialect == "sdmx" || dialect == "fiscaldata" || dialect == "pxweb") {
+	if (dialect == "sdmx" || dialect == "pxweb") {
 		throw InvalidInputException("open_data_duck: open_data_api_query() dialect '%s' is not implemented yet "
-		                            "(tracked in #1430-#1432)",
+		                            "(tracked in #1430 and #1432)",
 		                            dialect);
 	}
 	throw InvalidInputException("open_data_duck: open_data_api_query() unknown dialect '%s'", dialect);
@@ -4166,7 +4346,9 @@ static ApiCsvPage ParseApiCsv(const string &body, const string &url) {
 
 //! GET one CSV page through DuckDB's core transport with ODD's User-Agent; no httpfs needed.
 //! Throttling (429/503) and gateway errors are retried within the transport's retry budget.
-static string ApiGetBody(ClientContext &context, const string &url) {
+//! With `not_found`, an HTTP 404 sets it and returns an empty body instead of throwing: Fiscal
+//! Data answers 404 for a page past the end of the result.
+static string ApiGetBody(ClientContext &context, const string &url, bool *not_found = nullptr) {
 	auto &transport_manager = DBConfig::GetConfig(context).GetHTTPTransportManager();
 	auto session = transport_manager.CreateSession(context, url);
 	HTTPHeaders headers;
@@ -4186,6 +4368,11 @@ static string ApiGetBody(ClientContext &context, const string &url) {
 			return HTTPRetryDecision::Failure();
 		}
 		if (!response->Success()) {
+			if (not_found && response->status == HTTPStatusCode::NotFound_404) {
+				*not_found = true;
+				ok = true;
+				return HTTPRetryDecision::Success();
+			}
 			// The transport already retried what is worth retrying.
 			error = response->GetError();
 			if (!response->body.empty()) {
@@ -4845,7 +5032,18 @@ static bool ApiQueryNextPage(ClientContext &context, const ApiQueryBindData &bin
 	}
 	auto &translator = GetApiDialectTranslator(bind_data.dialect, bind_data.version);
 	auto url = ApiAppendParameters(state.base_url, translator.PageParameters(state.page_size, state.next_offset));
-	state.page = ParseApiCsv(ApiGetBody(context, url), url);
+	// Only a page after the first may end with 404: the first page's 404 is a real error
+	// (unknown dataset or field) and must be reported.
+	bool not_found = false;
+	const bool tolerate_not_found = translator.NotFoundEndsPaging() && state.next_offset > 0;
+	auto body = ApiGetBody(context, url, tolerate_not_found ? &not_found : nullptr);
+	if (not_found) {
+		state.page = ApiCsvPage();
+		state.page_row = 0;
+		state.finished = true;
+		return false;
+	}
+	state.page = ParseApiCsv(body, url);
 	state.page_row = 0;
 	if (state.page.header.empty()) {
 		// An empty body is an empty result.

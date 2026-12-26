@@ -12,25 +12,66 @@ query I
 SELECT count(*) = 1
 FROM odd.tables
 WHERE table_reference = 'odd.treasury_fiscaldata_exchange_rates.latest.exchange_rates'
-  AND reader = 'read_csv_auto';
+  AND reader = 'open_data_api_query';
 ----
 true
 
+# The former fixed 2026-09-30 sample, now reached through the pushed record_date filter.
 query IIII
 SELECT count(*) AS row_count,
        count(DISTINCT country) AS country_count,
        count(DISTINCT currency) AS currency_count,
        min(record_date) = max(record_date) AS single_record_date
-FROM odd.treasury_fiscaldata_exchange_rates.latest.exchange_rates;
-----
-170	164	89	true
-
-query I
-SELECT count(*) = 1
 FROM odd.treasury_fiscaldata_exchange_rates.latest.exchange_rates
-WHERE record_date = '2026-09-30'
-  AND country_currency_desc = 'Afghanistan-Afghani'
-  AND exchange_rate = '65.15'
-  AND src_line_nbr = '1';
+WHERE record_date = DATE '2026-09-30';
 ----
-true
+172	164	89	true
+
+query IIIII
+SELECT record_date, country_currency_desc, exchange_rate, effective_date, src_line_nbr
+FROM odd.treasury_fiscaldata_exchange_rates.latest.exchange_rates
+WHERE record_date = DATE '2026-09-30'
+ORDER BY src_line_nbr
+LIMIT 3;
+----
+2026-09-30	Afghanistan-Afghani	65.15	2026-09-30	1
+2026-09-30	Albania-Lek	80.75	2026-09-30	2
+2026-09-30	Algeria-Dinar	133.126	2026-09-30	3
+
+# Text equality and a date IN list are pushed as filter=country_currency_desc:eq:...,record_date:in:(...).
+query II
+SELECT record_date, exchange_rate
+FROM odd.treasury_fiscaldata_exchange_rates.latest.exchange_rates
+WHERE country_currency_desc = 'Canada-Dollar'
+  AND record_date IN (DATE '2026-03-31', DATE '2026-06-30', DATE '2026-09-30')
+ORDER BY record_date;
+----
+2026-03-31	1.393
+2026-06-30	1.424
+2026-09-30	1.418
+
+# A date range is pushed as record_date:gte:...,record_date:lte:...; one quarter per row.
+query IIII
+SELECT count(*), count(DISTINCT record_date), min(record_date), max(record_date)
+FROM odd.treasury_fiscaldata_exchange_rates.latest.exchange_rates
+WHERE country = 'United Kingdom'
+  AND record_date >= DATE '2025-01-01'
+  AND record_date <= DATE '2025-12-31';
+----
+4	4	2025-03-31	2025-12-31
+
+# A value with an ampersand is not safe for the filter grammar; DuckDB applies it after the pushed date.
+query II
+SELECT country, exchange_rate
+FROM odd.treasury_fiscaldata_exchange_rates.latest.exchange_rates
+WHERE record_date = DATE '2026-09-30' AND country = 'Antigua & Barbuda';
+----
+Antigua & Barbuda	2.7
+
+# Country names are case-sensitive upstream, exactly as the warning says.
+query I
+SELECT count(*)
+FROM odd.treasury_fiscaldata_exchange_rates.latest.exchange_rates
+WHERE record_date = DATE '2026-09-30' AND country = 'canada';
+----
+0
