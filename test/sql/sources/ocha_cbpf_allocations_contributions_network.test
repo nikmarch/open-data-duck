@@ -1,0 +1,66 @@
+# name: test/sql/sources/ocha_cbpf_allocations_contributions_network.test
+# description: ocha_cbpf.allocations-contributions source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# UN OCHA CBPF rolling HDX CSVs. HDX replaces them in place, so assert
+# shape, keys and floors, not exact totals.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ocha_cbpf.latest.%';
+----
+odd.ocha_cbpf.latest.contributions,odd.ocha_cbpf.latest.projects
+
+# Projects: one row per grant, 37+ funds since 2010, typed budget and
+# dates, and the 0001-01-01 sentinel never reaches the facade.
+query IIIIII
+SELECT count(*) > 17000,
+       count(*) = count(DISTINCT ChfProjectCode),
+       count(DISTINCT PooledFundName) >= 37,
+       min(AllocationYear),
+       sum(Budget) > 1.4e10,
+       count(*) FILTER (WHERE ProjectStartDate < DATE '2000-01-01' OR ApprovedDate < TIMESTAMP '2000-01-01' OR Budget IS NULL) = 0
+FROM odd.ocha_cbpf.latest.projects;
+----
+true	true	true	2010	true	true
+
+query TI
+SELECT OrganizationType, count(*) > 100
+FROM odd.ocha_cbpf.latest.projects
+GROUP BY OrganizationType
+ORDER BY OrganizationType;
+----
+International NGO	true
+National NGO	true
+Others	true
+UN Agency	true
+
+# Contributions: one row per pledge, typed amounts, both date sentinels
+# (0001-01-01 and 1900-01-01) nulled, currency codes trimmed.
+query IIIIII
+SELECT count(*) > 4500,
+       count(*) = count(DISTINCT ContributionCode),
+       min(FiscalYear),
+       sum(PaidAmt) > 1.7e10,
+       count(*) FILTER (WHERE PledgeDate < DATE '2000-01-01' OR PaidDate < DATE '2000-01-01' OR PipeLineDate < DATE '2000-01-01') = 0,
+       count(*) FILTER (WHERE PledgeAmtLocalCurrency <> trim(PledgeAmtLocalCurrency) OR PaidAmtLocalCurrency <> trim(PaidAmtLocalCurrency)) = 0
+FROM odd.ocha_cbpf.latest.contributions;
+----
+true	true	2006	true	true	true
+
+# Largest paid 2025 contribution to the Sudan Humanitarian Fund came from
+# the United Kingdom; the pair in the registry proves the exact rows.
+query TT
+SELECT GMSDonorName, CountryCode
+FROM odd.ocha_cbpf.latest.contributions
+WHERE PooledFundName = 'Sudan' AND FiscalYear = 2025
+ORDER BY PaidAmt DESC, ContributionCode
+LIMIT 1;
+----
+United Kingdom	GB
