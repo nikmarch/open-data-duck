@@ -1,0 +1,71 @@
+# name: test/sql/sources/dzs_cpi_network.test
+# description: dzs.cpi source-specific network facade smoke (PxWeb API v1 POST + metadata names)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The host throttles, so read each facade once.
+statement ok
+CREATE TEMP TABLE hr_cpi AS SELECT * FROM odd.dzs.latest.cpi_by_ecoicop_monthly;
+
+statement ok
+CREATE TEMP TABLE hr_detail AS SELECT * FROM odd.dzs.latest.cpi_by_ecoicop_detail_monthly;
+
+# Full cube, one row per key, everything named.
+query IIIII
+SELECT count(*) = 25 * 4 * count(DISTINCT month),
+       count(*) = count(DISTINCT (ecoicop, indicator, month)),
+       min(month) = '1998M12' AND max(month) >= '2026M11',
+       count(*) FILTER (WHERE ecoicop_name IS NULL OR indicator_name IS NULL),
+       count(*) FILTER (WHERE value IS NULL AND ecoicop = '00' AND indicator = '4')
+FROM hr_cpi;
+----
+true	true	true	0	0
+
+query IIIII
+SELECT count(*) = count(DISTINCT ecoicop) * 4 * 36,
+       count(*) = count(DISTINCT (ecoicop, indicator, month)),
+       count(DISTINCT ecoicop) >= 500,
+       count(DISTINCT month),
+       count(*) FILTER (WHERE ecoicop_name IS NULL OR indicator_name IS NULL)
+FROM hr_detail;
+----
+true	true	true	36	0
+
+query TTI
+SELECT DISTINCT ecoicop, ecoicop_name, ecoicop_level
+FROM hr_detail
+WHERE ecoicop IN ('01', '07', '011513', 'PA1008')
+ORDER BY ecoicop;
+----
+01	FOOD AND NON-ALCOHOLIC BEVERAGES	1
+011513	Olive oil	5
+07	TRANSPORT	1
+PA1008	Energy	NULL
+
+# Both tables agree where they overlap, in names and values.
+query II
+SELECT count(*) = 25 * 4 * 36,
+       count(*) FILTER (WHERE m.value IS DISTINCT FROM d.value OR m.ecoicop_name <> d.ecoicop_name)
+FROM hr_cpi AS m
+JOIN hr_detail AS d USING (ecoicop, indicator, month);
+----
+true	0
+
+# Annual rate recomputed from the index, so the indicator codes mean what the docs say.
+query II
+SELECT count(*) > 300,
+       max(abs(yoy.value - 100 * (level.value / earlier.value - 1))) < 0.5
+FROM hr_cpi AS yoy
+JOIN hr_cpi AS level USING (ecoicop, month)
+JOIN hr_cpi AS earlier
+  ON earlier.ecoicop = yoy.ecoicop
+ AND earlier.month = (left(yoy.month, 4)::INTEGER - 1)::VARCHAR || right(yoy.month, 3)
+WHERE yoy.ecoicop = '00' AND yoy.indicator = '1' AND level.indicator = '4' AND earlier.indicator = '4'
+  AND yoy.value IS NOT NULL;
+----
+true	true
