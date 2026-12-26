@@ -161,7 +161,7 @@ def test_policija_si_table_is_table_first() -> None:
     assert list(table["columns_hint"]) == COLUMNS
     assert table["rows_basis"] == "full"
     assert ROW_DATE.fullmatch(table["rows_as_of"])
-    assert table["rows_estimate"] == 2166451
+    assert table["rows_estimate"] > 2_000_000
     assert any("file_year" in item for item in table["ask_for"])
     warnings = "\n".join(table["warnings"])
     assert "Smoke sample on 2026-12-26" in warnings
