@@ -1,0 +1,96 @@
+# name: test/sql/sources/czso_housing_network.test
+# description: czso.housing source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.czso_housing.latest.%'
+ORDER BY table_reference;
+----
+odd.czso_housing.latest.completed_dwellings	sql
+odd.czso_housing.latest.price_indices	sql
+odd.czso_housing.latest.realized_prices	sql
+
+# Values can be revised in place, so assert shape and consistency.
+statement ok
+CREATE TEMP TABLE prices AS
+SELECT * FROM odd.czso_housing.latest.realized_prices;
+
+query IIIII
+SELECT count(*) >= 5002,
+       count(DISTINCT region_code) = 14,
+       count(DISTINCT district_code) = 76,
+       count(DISTINCT municipality_size) = 5,
+       bool_and(czk_per_m2 > 0 AND property_type_en IS NOT NULL)
+FROM prices;
+----
+true	true	true	true	true
+
+query I
+SELECT count(*)
+FROM (
+  SELECT 1
+  FROM prices
+  GROUP BY territory_level, region_code, district_code, municipality_size, property_type, period
+  HAVING count(*) > 1
+);
+----
+0
+
+# One state row per index type, property type and period once the level is filtered.
+statement ok
+CREATE TEMP TABLE indices AS
+SELECT * FROM odd.czso_housing.latest.price_indices;
+
+query IIII
+SELECT count(*) >= 5120,
+       count(DISTINCT region_code) = 14,
+       count(DISTINCT index_type) = 3,
+       bool_and(territory_level IS NOT NULL AND index_value > 0)
+FROM indices;
+----
+true	true	true	true
+
+query I
+SELECT count(*)
+FROM (
+  SELECT 1
+  FROM indices
+  GROUP BY territory_level, region_code, property_type, index_type, period
+  HAVING count(*) > 1
+);
+----
+0
+
+statement ok
+CREATE TEMP TABLE completions AS
+SELECT * FROM odd.czso_housing.latest.completed_dwellings;
+
+query IIII
+SELECT count(*) >= 154991,
+       min(year) = 2002,
+       count(DISTINCT territory_level) = 5,
+       bool_and(territory_level IS NOT NULL AND dwellings >= 0)
+FROM completions;
+----
+true	true	true	true
+
+# Regions equal ORP areas plus Prague administrative districts in every year.
+query I
+SELECT count(*)
+FROM (
+  SELECT year
+  FROM completions
+  GROUP BY year
+  HAVING sum(dwellings) FILTER (territory_level = 'region')
+      <> sum(dwellings) FILTER (territory_level IN ('orp', 'prague_admin_district'))
+);
+----
+0

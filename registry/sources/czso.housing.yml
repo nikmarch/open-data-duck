@@ -1,0 +1,223 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: czso.housing
+name: Czech Statistical Office (ČSÚ) housing — average purchase prices of family houses and flats per m², property price indices and completed dwellings (CEN0402, CEN0401, STAV799)
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: CZ
+authority: Czech Statistical Office (Český statistický úřad, ČSÚ) — open data sets CEN0402 (average purchase prices of real estate) and CEN0401 (real estate price indices), both compiled from Czech land registry (ČÚZK) data, and STAV799 (completed dwellings in municipalities)
+license_url: https://csu.gov.cz/conditions_for_use_and_further_dissemination
+attribution: 'Source: Czech Statistical Office (ČSÚ), open data sets CEN0402 / CEN0401 / STAV799, CC BY 4.0, https://csu.gov.cz/conditions_for_use_and_further_dissemination. Changes: Open Data Duck renames the Czech column headers to English snake_case and adds the derived territory_level, period, period_type and property_type_en columns.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: realized_prices
+  ref: odd.czso_housing.latest.realized_prices
+  rows_estimate: 5002
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Average purchase price of existing family houses and flats in CZK per m² from ČSÚ dataset CEN0402. One row is one period (a single year from 2019, or a three-year window such as 2022-2024) x one territory (Czechia, one of 14 regions or one of 76 districts) x one municipality-size class x one property type.
+  columns_hint:
+    period: "Period as VARCHAR: a year ('2025') or a three-year window ('2022-2024')."
+    period_type: "ODD-derived: 'year' or 'three_year'."
+    territory_level: "ODD-derived: 'state' (Czechia), 'region' (kraj) or 'district' (okres)."
+    region_code: "Region code such as 'CZ010' (Prague) or 'CZ064' (Jihomoravský kraj); also filled on district rows, NULL on state rows."
+    region_name: Czech region name, for example 'Hlavní město Praha'; NULL on state rows.
+    district_code: "District code such as 'CZ0642' (Brno-město); NULL on state and region rows."
+    district_name: Czech district name; NULL on state and region rows.
+    municipality_size: "Municipality-size class code as VARCHAR: '0' = all sizes, '399999632000000' = up to 1,999 inhabitants, '432000641000000' = 2,000-9,999, '441000645000000' = 10,000-49,999, '445000799999000' = 50,000 and more."
+    municipality_size_name: "Czech size label: 'Celkem' (all), 'do 1 999 obyv.', '2 000 - 9 999 obyv.', '10 000 - 49 999 obyv.' or '50 000 obyv. a více'."
+    property_type: "Property type code as VARCHAR: '10302' = family houses, '10602' = flats."
+    property_type_name: "Czech label with unit: 'Rodinné domy [Kč/m2]' or 'Byty [Kč/m2]'."
+    property_type_en: "ODD-derived English label: 'family houses' or 'flats'."
+    czk_per_m2: Average purchase price in CZK per m² as BIGINT.
+  ask_for:
+  - property type ('10302' family houses or '10602' flats)
+  - territory level and region_code or district_code
+  - "period: single years or three-year windows"
+  - municipality-size class ('0' for all sizes)
+  warnings:
+  - "Filter period_type: single years and overlapping three-year windows share the table."
+  - "Filter territory_level and use municipality_size = '0' for totals; region rows and their district rows both carry region_code."
+  - "Size classes are not published for every combination: state rows have them only for three-year windows, district rows only for three-year windows, region rows for both. Combinations without a published price are absent, not NULL."
+  - Prague has region rows only (CZ010), so there are 76 districts, not 77.
+  - "ČSÚ removes improbable extremes and takes the arithmetic mean of the remaining unit prices. It is not a median and not adjusted for quality or mix, and no transaction counts are published here; do not average rows to build a larger area."
+  - Prices are nominal CZK and describe existing (older) homes. The series starts in 2019, when ČSÚ moved to land registry (ČÚZK) data.
+  - "Files are refreshed in place, so past values can be revised; the facade always reads the current file (about 1 MB)."
+  - "Smoke sample on 2026-12-26: 5,002 rows, 2019 to 2025; Czechia 2023 to 2025 was 48,320, 51,867 and 56,066 CZK/m² for family houses and 58,641, 63,521 and 72,410 for flats."
+  validations:
+  - id: odd.czso_housing.latest.realized_prices
+    description: Compare national family-house and flat prices for 2023 to 2025 through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT CAS1R3R1 AS period, REPRCENNEM AS property_type, CAST(Hodnota AS BIGINT) AS czk_per_m2
+      FROM read_csv('https://data.csu.gov.cz/opendata/sady/CEN0402/distribuce/csv', header = true, all_varchar = true)
+      WHERE "Uz023h22.STAT" = 'CZ' AND "Uz023h22.KRAJ" IS NULL AND "Uz023h22.OKRES" IS NULL
+        AND VELSKUPOBC = '0' AND CAS1R3R1 IN ('2023', '2024', '2025')
+      ORDER BY property_type, period
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period, property_type, czk_per_m2
+      FROM odd.czso_housing.latest.realized_prices
+      WHERE territory_level = 'state' AND municipality_size = '0' AND period IN ('2023', '2024', '2025')
+      ORDER BY property_type, period
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - property_type
+    - period
+    limit: 10
+- id: price_indices
+  ref: odd.czso_housing.latest.price_indices
+  rows_estimate: 5120
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Price indices of existing family houses and flats from ČSÚ dataset CEN0401. One row is one quarter or year from 2015 x one territory (Czechia, Czechia excluding Prague, or one of 14 regions) x one property type x one index type (2010 = 100, 2015 = 100, or year on year).
+  columns_hint:
+    period: "ODD-derived period as VARCHAR: a quarter ('2025-Q4') or a year ('2025')."
+    period_type: "ODD-derived: 'quarter' or 'year'."
+    year: Calendar year as INTEGER.
+    quarter: "Quarter code such as '2025-Q4'; NULL on annual rows."
+    territory_level: "ODD-derived: 'state' (Czechia), 'state_excluding_prague' or 'region' (kraj)."
+    region_code: "Region code such as 'CZ010' (Prague); NULL on both national levels."
+    region_name: Czech region name; NULL on both national levels.
+    property_type: "Property type code as VARCHAR: '10302' = family houses, '10602' = flats."
+    property_type_name: "Czech label: 'Rodinné domy' or 'Byty'."
+    property_type_en: "ODD-derived English label: 'family houses' or 'flats'."
+    index_type: "Index type: 'IZ2010' = base index 2010 = 100, 'IZ2015' = base index 2015 = 100, 'IR' = year-on-year index, same period of previous year = 100."
+    index_type_name: Czech index-type label, for example 'Meziroční index' (year-on-year index).
+    index_value: Index value as DOUBLE, one decimal; for 'IR' subtract 100 to get the percentage change.
+  ask_for:
+  - index type ('IR' year on year, 'IZ2015' or 'IZ2010' base index)
+  - property type ('10302' family houses or '10602' flats)
+  - territory level and region_code
+  - "period: quarters or years"
+  warnings:
+  - "Filter index_type to one code; index_value mixes two base years with year-on-year indices."
+  - "Filter period_type; annual rows sit beside the quarterly rows."
+  - "Two national levels have a NULL region_code: 'state' is Czechia and 'state_excluding_prague' is Czechia without Prague. Filter territory_level, not region_code IS NULL, or every national figure appears twice."
+  - "In the raw file all 14 regions, Prague included, are nested under the 'ČR bez Prahy' (Czechia excluding Prague) code; the facade labels them 'region' instead."
+  - "Year-on-year rows start in 2016; both base indices start in 2015, including the 2010 = 100 one."
+  - Base index levels compare one series with its own base year; they do not rank regions by price. Use realized_prices for CZK per m².
+  - "Files are refreshed in place, so past values can be revised; the facade always reads the current file (about 1 MB)."
+  - "Smoke sample on 2026-12-26: 5,120 rows, 2015 to 2025-Q4; the Czechia year-on-year index in 2025-Q3 and 2025-Q4 was 106.6 and 108.4 for family houses, 111.1 and 111.4 for flats."
+  validations:
+  - id: odd.czso_housing.latest.price_indices
+    description: Compare the national year-on-year index for both property types in the third and fourth quarter of 2025 through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "CASRQ2.CAS_Q" AS period, REPRCENNEM4 AS property_type, CAST(Hodnota AS DOUBLE) AS index_value
+      FROM read_csv('https://data.csu.gov.cz/opendata/sady/CEN0401/distribuce/csv', header = true, all_varchar = true)
+      WHERE "UZ02HN.STAT" = 'CZ' AND "UZ02HN.KRAJ" IS NULL AND TYPUDAJENEM = 'IR'
+        AND "CASRQ2.CAS_Q" IN ('2025-Q3', '2025-Q4')
+      ORDER BY property_type, period
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT period, property_type, index_value
+      FROM odd.czso_housing.latest.price_indices
+      WHERE territory_level = 'state' AND index_type = 'IR' AND period IN ('2025-Q3', '2025-Q4')
+      ORDER BY property_type, period
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - property_type
+    - period
+    limit: 10
+- id: completed_dwellings
+  ref: odd.czso_housing.latest.completed_dwellings
+  rows_estimate: 154991
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Dwellings completed per year from ČSÚ dataset STAV799, from 2002. One row is one year x one territory, where the territory is a region, an administrative district of a municipality with extended powers (SO ORP), a municipality, or a Prague administrative district or city part.
+  columns_hint:
+    year: Calendar year as INTEGER.
+    territory_level: "ODD-derived: 'region' (14), 'orp' (205 SO ORP areas), 'prague_admin_district' (22), 'municipality' (about 6,260) or 'prague_city_part' (57)."
+    territory_code: "ČSÚ territory code as VARCHAR: 'CZ010' style for regions, four digits for ORP areas and Prague administrative districts ('6203', '1101'), six digits for municipalities and Prague city parts ('582786' Brno, '500054' Praha 1)."
+    territory_name: "Czech territory name; municipalities carry their district in brackets, for example 'Brno (okr. Brno-město)'."
+    dwellings: Dwellings completed in the year as BIGINT.
+  ask_for:
+  - territory level
+  - territory_code, or territory name with its district
+  - year or year range
+  warnings:
+  - "Filter territory_level before summing; every completed dwelling is counted once per level, and Prague appears as region CZ010, municipality 554782, 22 administrative districts and 57 city parts."
+  - "There is no national row. Sum the 14 'region' rows for Czechia."
+  - "There are no district (okres) rows. Four-digit codes are ORP areas, which often share a name with a district but have different boundaries; do not join them to district_code in realized_prices."
+  - "Municipality names repeat within a district (two in Brno-venkov are called Březina), so join on territory_code."
+  - "In 2025 about 2,150 municipalities have no row, where earlier years mostly show 0. The published municipality rows still add up to the region total, so read a missing 2025 municipality as no completions."
+  - "Municipalities add up to the regions in most years but not all; 2002 is 27 dwellings higher. Prague city parts start in 2006."
+  - "dwellings is a count, not a rate; the file has no population or housing stock."
+  - "Files are refreshed in place, so past values can be revised; each query reads the current 20 MB file, so save a filtered copy before repeated use."
+  - "Smoke sample on 2026-12-26: 154,991 rows, 2002 to 2025; the regions sum to 30,274 dwellings in 2024 and 33,430 in 2025, with Prague at 6,489 and 5,325."
+  validations:
+  - id: odd.czso_housing.latest.completed_dwellings
+    description: Compare 2024 and 2025 completions for the Prague region and the municipalities of Prague and Brno through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT CAST(CasR AS INTEGER) AS year, UZ24596C AS territory_code, CAST(CAST(Hodnota AS DOUBLE) AS BIGINT) AS dwellings
+      FROM read_csv('https://data.csu.gov.cz/opendata/sady/STAV799/distribuce/csv', header = true, all_varchar = true)
+      WHERE UZ24596C IN ('CZ010', '554782', '582786') AND CasR IN ('2024', '2025')
+      ORDER BY territory_code, year
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, territory_code, dwellings
+      FROM odd.czso_housing.latest.completed_dwellings
+      WHERE territory_code IN ('CZ010', '554782', '582786') AND year IN (2024, 2025)
+      ORDER BY territory_code, year
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - territory_code
+    - year
+    limit: 10
+release:
+  latest:
+    method: static-csu-opendata-csv
+    url: https://data.csu.gov.cz/opendata/sady/CEN0402/distribuce/csv
+discovery:
+  namespace: odd.czso_housing.latest
+  # Explicit column schemas rename the Czech headers by position and keep every
+  # code as text. Czechia excluding Prague is STAT code '2' in CEN0401.
+  discover_sql: |
+    SELECT 'realized_prices' AS name,
+           'sql' AS reader,
+           'SELECT period, CASE WHEN length(period) = 4 THEN ''year'' ELSE ''three_year'' END AS period_type, '
+           || 'CASE WHEN district_code IS NOT NULL THEN ''district'' WHEN region_code IS NOT NULL THEN ''region'' ELSE ''state'' END AS territory_level, '
+           || 'region_code, region_name, district_code, district_name, municipality_size, municipality_size_name, property_type, property_type_name, '
+           || 'CASE property_type WHEN ''10302'' THEN ''family houses'' WHEN ''10602'' THEN ''flats'' END AS property_type_en, czk_per_m2 '
+           || 'FROM read_csv(''https://data.csu.gov.cz/opendata/sady/CEN0402/distribuce/csv'', header = true, quote = ''"'', escape = ''"'', '
+           || 'columns = {''indicator_name'': ''VARCHAR'', ''indicator_code'': ''VARCHAR'', ''municipality_size_name'': ''VARCHAR'', ''municipality_size'': ''VARCHAR'', ''state_name'': ''VARCHAR'', ''state_code'': ''VARCHAR'', ''region_name'': ''VARCHAR'', ''region_code'': ''VARCHAR'', ''district_name'': ''VARCHAR'', ''district_code'': ''VARCHAR'', ''property_type_name'': ''VARCHAR'', ''property_type'': ''VARCHAR'', ''period_name'': ''VARCHAR'', ''period'': ''VARCHAR'', ''czk_per_m2'': ''BIGINT''})' AS path
+    UNION ALL
+    SELECT 'price_indices' AS name,
+           'sql' AS reader,
+           'SELECT coalesce(quarter, CAST(year AS VARCHAR)) AS period, CASE WHEN quarter IS NULL THEN ''year'' ELSE ''quarter'' END AS period_type, year, quarter, '
+           || 'CASE WHEN region_code IS NOT NULL THEN ''region'' WHEN state_code = ''CZ'' THEN ''state'' WHEN state_code = ''2'' THEN ''state_excluding_prague'' END AS territory_level, '
+           || 'region_code, region_name, property_type, property_type_name, '
+           || 'CASE property_type WHEN ''10302'' THEN ''family houses'' WHEN ''10602'' THEN ''flats'' END AS property_type_en, index_type, index_type_name, index_value '
+           || 'FROM read_csv(''https://data.csu.gov.cz/opendata/sady/CEN0401/distribuce/csv'', header = true, quote = ''"'', escape = ''"'', '
+           || 'columns = {''indicator_name'': ''VARCHAR'', ''indicator_code'': ''VARCHAR'', ''property_type_name'': ''VARCHAR'', ''property_type'': ''VARCHAR'', ''index_type_name'': ''VARCHAR'', ''index_type'': ''VARCHAR'', ''state_name'': ''VARCHAR'', ''state_code'': ''VARCHAR'', ''region_name'': ''VARCHAR'', ''region_code'': ''VARCHAR'', ''year_name'': ''VARCHAR'', ''year'': ''INTEGER'', ''quarter_name'': ''VARCHAR'', ''quarter'': ''VARCHAR'', ''index_value'': ''DOUBLE''})' AS path
+    UNION ALL
+    SELECT 'completed_dwellings' AS name,
+           'sql' AS reader,
+           'SELECT year, CASE WHEN territory_code LIKE ''CZ%'' THEN ''region'' WHEN length(territory_code) = 4 AND territory_code LIKE ''11%'' THEN ''prague_admin_district'' WHEN length(territory_code) = 4 THEN ''orp'' '
+           || 'WHEN territory_name LIKE ''%(okr. %'' THEN ''municipality'' WHEN territory_name LIKE ''Praha%'' THEN ''prague_city_part'' END AS territory_level, '
+           || 'territory_code, territory_name, CAST(dwellings AS BIGINT) AS dwellings '
+           || 'FROM read_csv(''https://data.csu.gov.cz/opendata/sady/STAV799/distribuce/csv'', header = true, quote = ''"'', escape = ''"'', '
+           || 'columns = {''indicator_name'': ''VARCHAR'', ''indicator_code'': ''VARCHAR'', ''territory_name'': ''VARCHAR'', ''territory_code'': ''VARCHAR'', ''year_name'': ''VARCHAR'', ''year'': ''INTEGER'', ''dwellings'': ''DOUBLE'', ''unit_name'': ''VARCHAR'', ''unit_symbol'': ''VARCHAR''})' AS path;
