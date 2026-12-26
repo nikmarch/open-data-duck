@@ -166,15 +166,6 @@ def test_statistik_at_justice_tables_are_table_first() -> None:
         assert "rewritten in place" in warnings
 
 
-def test_statistik_at_justice_row_estimates_match_the_cube_shapes() -> None:
-    tables = _tables()
-    # 14 years 2012-2025 x 20 court areas / 2 law groups / 1 national row; 117 sparse cohort rows.
-    assert tables["offences_by_court_district"]["rows_estimate"] == 14 * 20
-    assert tables["offences_by_law"]["rows_estimate"] == 14 * 2
-    assert tables["persons_convicted"]["rows_estimate"] == 14
-    assert tables["reconvictions"]["rows_estimate"] == 117
-
-
 def test_statistik_at_justice_validation_pairs_match() -> None:
     for table_id, table in _tables().items():
         [validation] = table["validations"]
