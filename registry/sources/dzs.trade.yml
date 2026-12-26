@@ -1,0 +1,151 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: dzs.trade
+name: Croatian Bureau of Statistics (DZS) foreign trade in goods - exports and imports by partner country and Combined Nomenclature chapter, value in euro and quantity in kg, full year 2025 and 2026 year to date, keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+categories:
+- trade
+geography:
+- level: country
+  code: HR
+authority: Croatian Bureau of Statistics (Drzavni zavod za statistiku, DZS), the national statistical office of the Republic of Croatia, which compiles foreign trade in goods from customs declarations and Intrastat and publishes it in its PxWeb database at web.dzs.hr
+license_url: https://web.dzs.hr/Hrv/about_us/Legals/Open%20Licence.pdf
+attribution: "Source: Croatian Bureau of Statistics (DZS), Foreign trade in goods, PxWeb table Country2_Eng, https://web.dzs.hr/PXWeb/pxweb/en/Robna%20razmjena%20s%20inozemstvom/. Contains public sector information licensed under the Open Licence of the Republic of Croatia (https://web.dzs.hr/Hrv/about_us/Legals/Open%20Licence.pdf). Give the date of the last update of the table and indicate any changes; do not suggest endorsement by DZS."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: trade_by_country_cn2_annual
+  ref: odd.dzs_trade.latest.trade_by_country_cn2_annual
+  rows_estimate: 48312
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "DZS table 'Exports/imports by chapters of Combined Nomenclature (CN 2) and countries of destination/origin' for the full year 2025. One row is Croatia's goods exports or imports in one CN chapter (or all chapters) with one partner country (or all countries) in 2025, with value in euro and quantity in kg. 244 partner codes x 99 chapter codes x 2 flows = 48,312 rows, no NULLs; 10,782 rows have trade."
+  columns_hint:
+    country_code: "Partner country (VARCHAR, PxWeb Countries): 'TOTAL' or a three-digit ISO 3166-1 numeric code with leading zeros, for example '276' Germany, '380' Italy, '705' Slovenia, '070' Bosnia and Herzegovina. Codes from '901' are not countries (stores and provisions, not specified), except '911' Ceuta and '912' Melilla. '827' is the United Kingdom without Northern Ireland, '828' Northern Ireland."
+    cn2: "Combined Nomenclature chapter (VARCHAR, PxWeb Combined Nomenclature): 'TOTAL CN' or two digits with a leading zero, '01' to '99' without '77'."
+    flow: "Trade flow code (VARCHAR, PxWeb Export/Import): '1' = import, '2' = export."
+    year: "Reference year (VARCHAR), always '2025' in this table."
+    quantity_kg: "Quantity in kilograms (DOUBLE, two decimals; PxWeb Indicator 1). 0 where there was no trade."
+    value_eur: "Value in euro (DOUBLE, whole euros; PxWeb Indicator 2). 0 where there was no trade."
+  ask_for:
+  - imports (flow = '1') or exports (flow = '2')
+  - partner country as an ISO numeric code, or 'TOTAL'
+  - CN chapter (two digits), or 'TOTAL CN'
+  - value in euro or quantity in kg
+  warnings:
+  - "country_code = 'TOTAL' and cn2 = 'TOTAL CN' are aggregate rows. Fix each side to its total or exclude its total before summing, otherwise trade is counted up to four times. The other codes add up to the totals exactly."
+  - "flow is a code: '1' is import and '2' is export."
+  - "country_code and cn2 are text with leading zeros: use '040' and '01', not 40 and 1."
+  - "Residual codes hold real money: country_code '907' (not specified, trade with third countries) has 342,637,621 EUR of imports, and cn2 '99' has 119,144,083 EUR of exports. Both are part of the totals."
+  - "Most rows are zeros (37,530 of 48,312 have value_eur = 0); filter value_eur > 0."
+  - "This table is 2025 only, with euro and kg. DZS also publishes US dollars (Indicator 3) and the years 2010-2024, which need a direct open_data_pxweb_v1_post call. Take the folder and file name from https://web.dzs.hr/PXWeb/api/v1/en/Robna%20razmjena%20s%20inozemstvom/ because they differ by period (for example Country2_EN.px for 2023-2024)."
+  - "In direct POSTs the indicator codes change with the period: euro is '2' from 2023, but '3' up to 2022, where '2' is kuna. The 2010-2012 table also uses year codes '0' to '2' and 'CT' for all chapters."
+  - "The host often answers HTTP 429 (too many requests), even below its published 10 calls per 10 s. Wait 15 seconds or more and run the query again. For several queries, first copy the table with CREATE TEMP TABLE ... AS SELECT."
+  - "Each read is one POST of 96,624 cells (the limit is 100,000 cells per POST), about 5 s. WHERE filters run in DuckDB after the download."
+  - "Overlap: eurostat.comext.ds-045409 has Croatia as a reporter by month and at CN8 detail; prefer it to compare EU countries. This table is the national release."
+  - "Smoke sample on 2026-12-26 (DuckDB 2.0.0): 48,312 rows; all goods, imports 45,231,804,023 EUR and exports 25,241,763,808 EUR; Germany imports 6,638,171,146 EUR and exports 3,198,888,663 EUR."
+  validations:
+  - id: odd.dzs_trade.latest.trade_by_country_cn2_annual
+    description: Compare Croatia's 2025 imports and exports of all goods with all countries, Germany, Italy and Slovenia through the direct PxWeb v1 POST wrapper and the ODD facade.
+    release: latest
+    source_release: '2025'
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT "Countries" AS country_code, "Combined Nomenclature" AS cn2, "Export/Import" AS flow, "Year" AS year, "1" AS quantity_kg, "2" AS value_eur
+      FROM open_data_pxweb_v1_post(
+        'https://web.dzs.hr/PXWeb/api/v1/en/Robna%20razmjena%20s%20inozemstvom/u%202025.%20godini.fld/Country2_Eng.px',
+        '{"query":[{"code":"Countries","selection":{"filter":"item","values":["TOTAL","276","380","705"]}},{"code":"Combined Nomenclature","selection":{"filter":"item","values":["TOTAL CN"]}},{"code":"Indicator","selection":{"filter":"item","values":["1","2"]}}]}'
+      )
+      ORDER BY country_code, cn2, flow
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT country_code, cn2, flow, year, quantity_kg, value_eur
+      FROM odd.dzs_trade.latest.trade_by_country_cn2_annual
+      WHERE country_code IN ('TOTAL', '276', '380', '705') AND cn2 = 'TOTAL CN'
+      ORDER BY country_code, cn2, flow
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - country_code
+    - cn2
+    - flow
+    limit: 8
+- id: trade_by_country_cn2_ytd
+  ref: odd.dzs_trade.latest.trade_by_country_cn2_ytd
+  rows_estimate: 48312
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "The same DZS table for the running year 2026, cumulative from January. One row is Croatia's goods exports or imports in one CN chapter (or all chapters) with one partner country (or all countries) from January to the newest published month, with value in euro and quantity in kg. January to September 2026 on 2026-12-26. 244 partner codes x 99 chapter codes x 2 flows = 48,312 rows."
+  columns_hint:
+    country_code: "Partner country (VARCHAR, PxWeb Countries): 'TOTAL' or a three-digit ISO 3166-1 numeric code with leading zeros; same codes as trade_by_country_cn2_annual."
+    cn2: "Combined Nomenclature chapter (VARCHAR, PxWeb Combined Nomenclature): 'TOTAL CN' or two digits with a leading zero, '01' to '99' without '77'."
+    flow: "Trade flow code (VARCHAR, PxWeb Export/Import): '1' = import, '2' = export."
+    period: "Period covered (VARCHAR, PxWeb Year): Roman month numbers and the year, for example 'I-IX 2026' = January to September 2026. One value in the whole table; it changes with each release."
+    quantity_kg: "Cumulative quantity in kilograms (DOUBLE; PxWeb Indicator 1). 0 where there was no trade."
+    value_eur: "Cumulative value in euro (DOUBLE, whole euros; PxWeb Indicator 2). 0 where there was no trade."
+  ask_for:
+  - imports (flow = '1') or exports (flow = '2')
+  - partner country as an ISO numeric code, or 'TOTAL'
+  - CN chapter (two digits), or 'TOTAL CN'
+  - value in euro or quantity in kg
+  warnings:
+  - "The values are cumulative from January to the month in period, not a full year and not one month. Do not compare them with trade_by_country_cn2_annual as if both were years."
+  - "The table is replaced at each release: period moves forward and earlier months are revised. Do not filter on a fixed period value."
+  - "country_code = 'TOTAL' and cn2 = 'TOTAL CN' are aggregate rows. Fix each side to its total or exclude its total before summing, otherwise trade is counted up to four times."
+  - "flow is a code: '1' is import and '2' is export."
+  - "country_code and cn2 are text with leading zeros: use '040' and '01', not 40 and 1."
+  - "The host often answers HTTP 429 (too many requests), even below its published 10 calls per 10 s. Wait 15 seconds or more and run the query again. For several queries, first copy the table with CREATE TEMP TABLE ... AS SELECT."
+  - "Each read is one POST of 96,624 cells (the limit is 100,000 cells per POST), about 5 s. WHERE filters run in DuckDB after the download."
+  - "Smoke sample on 2026-12-26 (DuckDB 2.0.0): 48,312 rows, period 'I-IX 2026'; all goods, imports 36,765,138,702 EUR and exports 20,388,517,261 EUR."
+  validations:
+  - id: odd.dzs_trade.latest.trade_by_country_cn2_ytd
+    description: Compare Croatia's year-to-date imports and exports of all goods with all countries, Germany, Italy and Slovenia through the direct PxWeb v1 POST wrapper and the ODD facade. Neither side fixes the period, so the pair survives new releases.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT "Countries" AS country_code, "Combined Nomenclature" AS cn2, "Export/Import" AS flow, "Year" AS period, "1" AS quantity_kg, "2" AS value_eur
+      FROM open_data_pxweb_v1_post(
+        'https://web.dzs.hr/PXWeb/api/v1/en/Robna%20razmjena%20s%20inozemstvom/u%202026.%20godini.fld/Country2_Eng.px',
+        '{"query":[{"code":"Countries","selection":{"filter":"item","values":["TOTAL","276","380","705"]}},{"code":"Combined Nomenclature","selection":{"filter":"item","values":["TOTAL CN"]}},{"code":"Indicator","selection":{"filter":"item","values":["1","2"]}}]}'
+      )
+      ORDER BY country_code, cn2, flow
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT country_code, cn2, flow, period, quantity_kg, value_eur
+      FROM odd.dzs_trade.latest.trade_by_country_cn2_ytd
+      WHERE country_code IN ('TOTAL', '276', '380', '705') AND cn2 = 'TOTAL CN'
+      ORDER BY country_code, cn2, flow
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - country_code
+    - cn2
+    - flow
+    limit: 8
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://web.dzs.hr/PXWeb/api/v1/en/Robna%20razmjena%20s%20inozemstvom/
+discovery:
+  namespace: odd.dzs_trade.latest
+  # One POST per facade. The host throttles hard and DuckDB does not retry a POST,
+  # so do not add a third indicator (over the 100,000-cell cap) or join year folders.
+  # Two indicators are always requested: with one, PxWeb names the value column
+  # after the table title. DZS opens a new folder each year, so move both URLs then.
+  discover_sql: |
+    SELECT 'trade_by_country_cn2_annual' AS name,
+           'sql' AS reader,
+           'SELECT "Countries" AS country_code, "Combined Nomenclature" AS cn2, "Export/Import" AS flow, "Year" AS year, "1" AS quantity_kg, "2" AS value_eur FROM open_data_pxweb_v1_post(''https://web.dzs.hr/PXWeb/api/v1/en/Robna%20razmjena%20s%20inozemstvom/u%202025.%20godini.fld/Country2_Eng.px'', ''{"query":[{"code":"Indicator","selection":{"filter":"item","values":["1","2"]}}]}'')' AS path
+    UNION ALL
+    SELECT 'trade_by_country_cn2_ytd',
+           'sql',
+           'SELECT "Countries" AS country_code, "Combined Nomenclature" AS cn2, "Export/Import" AS flow, "Year" AS period, "1" AS quantity_kg, "2" AS value_eur FROM open_data_pxweb_v1_post(''https://web.dzs.hr/PXWeb/api/v1/en/Robna%20razmjena%20s%20inozemstvom/u%202026.%20godini.fld/Country2_Eng.px'', ''{"query":[{"code":"Indicator","selection":{"filter":"item","values":["1","2"]}}]}'')';
