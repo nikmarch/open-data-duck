@@ -93,7 +93,8 @@ def test_epa_frs_discovery_is_safe_and_never_exposes_the_contact_file() -> None:
     assert [json.loads(row[4]) for row in rows] == [{"header": True, "all_varchar": True}] * 2
 
 
-def test_epa_frs_tables_have_matching_force_download_validation_pairs() -> None:
+def test_epa_frs_tables_have_matching_whole_file_validation_pairs() -> None:
+    assert _source()["discovery"]["force_download"] is True
     for table_id, table in _tables().items():
         ref = f"{NAMESPACE}.{table_id}"
         assert table["ref"] == ref
@@ -114,9 +115,10 @@ def test_epa_frs_tables_have_matching_force_download_validation_pairs() -> None:
         assert odd_sql.startswith("LOAD open_data_duck;\nATTACH ':memory:' AS odd (TYPE open_data_duck);\n")
         assert "zipfs" not in odd_sql
         assert f"FROM {ref}\n" in odd_sql
-        # ordsext.epa.gov flips ETags between origins; both sides must force a full download.
+        # ordsext.epa.gov flips ETags between origins; the direct control sets force_download,
+        # the facade gets it from discovery.force_download (#1434).
         assert "SET force_download = true;" in direct_sql
-        assert "SET force_download = true;" in odd_sql
+        assert "force_download" not in odd_sql
 
         def tail(sql: str) -> str:
             select = sql.index("SELECT")
@@ -130,7 +132,7 @@ def test_epa_frs_warnings_cover_state_scope_etag_and_privacy() -> None:
     for table in _tables().values():
         warnings = "\n".join(table["warnings"])
         assert "Rhode Island only" in warnings
-        assert "SET force_download = true;" in warnings
+        assert "force_download" not in warnings
         assert "all_varchar" in warnings
         assert "monthly" in warnings
         for key in ("ask_for", "warnings"):

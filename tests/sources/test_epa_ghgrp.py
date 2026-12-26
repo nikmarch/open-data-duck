@@ -56,17 +56,16 @@ def test_epa_ghgrp_declares_five_table_facades_with_validations() -> None:
         assert f"LIMIT {validation['limit']};" in validation["odd_sql"]
 
 
-def test_epa_ghgrp_validation_pairs_set_force_download_on_both_sides() -> None:
-    """Envirofacts answers DuckDB's HEAD probe with HTTP 500, so both sides of
-    every pair must opt into a full GET download and the warnings must say so."""
+def test_epa_ghgrp_validation_pairs_download_whole_files_without_a_user_set() -> None:
+    """Envirofacts answers DuckDB's HEAD probe with HTTP 500. The direct control sets
+    force_download; the facade gets it from discovery.force_download (#1434)."""
+    assert _source()["discovery"]["force_download"] is True
     for table in _source()["tables"]:
         validation = table["validations"][0]
         assert "INSTALL httpfs;" in validation["direct_sql"]
         assert "SET force_download = true;" in validation["direct_sql"]
-        assert "SET force_download = true;" in validation["odd_sql"]
-        warnings = "\n".join(table["warnings"])
-        assert "SET force_download = true;" in warnings
-        assert "HTTP 500" in warnings or "HEAD with 500" in warnings
+        assert "force_download" not in validation["odd_sql"]
+        assert "force_download" not in "\n".join(table["warnings"])
 
 
 def test_epa_ghgrp_discovery_bakes_reporting_year_into_yearly_tables_only() -> None:

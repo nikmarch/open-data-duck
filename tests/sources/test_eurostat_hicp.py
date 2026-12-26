@@ -172,7 +172,8 @@ def test_hicp_warnings_cover_key_order_codes_and_sample() -> None:
     monthly = "\n".join(tables["hicp_monthly"]["warnings"])
     assert "never average or sum" in monthly
     assert "prc_hicp_manr" in monthly
-    assert "force_download" in monthly
+    assert "force_download" not in monthly
+    assert "downloaded whole" in monthly
     assert "ECOICOP 2018" in "\n".join(tables["hicp_item_weights"]["warnings"])
 
 

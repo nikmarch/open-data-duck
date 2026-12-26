@@ -58,7 +58,7 @@ def test_statec_lustat_trade_tables_have_matching_validation_pairs() -> None:
         assert table["rows_basis"] == "full"
         assert table["rows_estimate"] > 0
         assert table["ask_for"]
-        assert any("force_download" in warning for warning in table["warnings"])
+        assert not any("force_download" in warning for warning in table["warnings"])
         assert any("Smoke sample on 2026-12-22" in warning for warning in table["warnings"])
         assert any("provisional" in warning for warning in table["warnings"])
         for column in COMMON_COLUMNS + [dimension]:
@@ -73,8 +73,10 @@ def test_statec_lustat_trade_tables_have_matching_validation_pairs() -> None:
         assert f"read_csv_auto('{url}', header = true)" in validation["direct_sql"]
         assert f"FROM {table['ref']}" in validation["odd_sql"]
         assert "read_csv" not in validation["odd_sql"]
+        assert _load_source()["discovery"]["force_download"] is True
+        assert "SET force_download = true;" in validation["direct_sql"]
+        assert "force_download" not in validation["odd_sql"]
         for sql in (validation["direct_sql"], validation["odd_sql"]):
-            assert "SET force_download = true;" in sql
             assert f"SELECT TIME_PERIOD, MEASURE, " in sql
             assert f" {dimension}" in sql.split("FROM", 1)[0]
             assert "OBS_VALUE, UNIT_MULT" in sql

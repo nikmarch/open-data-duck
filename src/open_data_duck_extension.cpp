@@ -6,6 +6,7 @@
 #include "source_sql_sandbox.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/file_opener.hpp"
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/date.hpp"
@@ -21,6 +22,8 @@
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/main/client_config.hpp"
+#include "duckdb/main/client_context_state.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
@@ -122,9 +125,10 @@ struct OpenDataSource {
 	//! discovery.cache_ttl_seconds: re-run discovery after this many seconds (0 = cache for the process lifetime).
 	//! Sources whose discovered paths expire (pre-signed S3 URLs) set this below the signer's lifetime.
 	int64_t discovery_cache_ttl_seconds = 0;
-	//! discovery.force_download: run resolve_sql/discover_sql with `SET force_download = true` on ODD's own
-	//! discovery connection, for GET-only endpoints that answer DuckDB's HTTP HEAD probe with an error.
-	//! The caller's session setting is never touched.
+	//! discovery.force_download: the source's hosts answer DuckDB's HTTP HEAD probe or range requests with an
+	//! error, so every read of them downloads the whole file. Applied on ODD's own discovery connection for
+	//! resolve_sql/discover_sql, and on the facade read path through a per-host FileOpener answer
+	//! (ForceDownloadFileOpener). The caller's session setting is never touched.
 	bool discovery_force_download = false;
 	//! First table validation's odd_sql, used as the source-level example SQL.
 	string example_query;
@@ -476,6 +480,16 @@ static void ConfigureSpatialTlsEnvironment() {
 #endif
 }
 
+//! True when the source lists `name` under requirements.duckdb_extensions (case-insensitive).
+static bool SourceDeclaresExtension(const OpenDataSource &source, const string &name) {
+	for (auto &extension : source.extensions) {
+		if (StringUtil::CIEquals(extension.name, name)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! Install (on the caller's instance) and load (into `target`) the DuckDB extensions a source
 //! declares. `install_connection` belongs to the caller's database: INSTALL writes the extension
 //! directory, which the isolated discovery instance may not touch. `target` is the connection the
@@ -575,22 +589,22 @@ static unique_ptr<QueryResult> RunSourceControlledSql(ClientContext &context, co
 	}
 	connection.context->RunFunctionInTransaction(
 	    [&]() { EnsureSourceHttpIdentity(*connection.context, source, SecretPersistType::TEMPORARY); });
-	if (source.discovery_force_download) {
+	if (source.discovery_force_download && SourceDeclaresExtension(source, "httpfs")) {
 		// Some GET-only signer endpoints (FBI CDE) answer DuckDB's HTTP HEAD probe with
 		// 404. force_download is a LOCAL httpfs setting and the one setting the sandbox's
 		// locked configuration still admits, so applying it on this connection leaves the
 		// caller's session untouched. The guard above still rejects SET inside the
-		// source-controlled SQL itself.
+		// source-controlled SQL itself. A source that does not load httpfs cannot read
+		// over HTTP here at all, so the setting has nothing to apply to and is skipped
+		// (the local fixtures that prove the facade half of this contract take that path).
 		auto setting_result = connection.Query("SET force_download = true");
-		if (setting_result->HasError()) {
-			if (!extension_error.empty()) {
-				// The setting lives in httpfs; a build that cannot install httpfs
-				// should report that, not the missing setting.
-				throw InvalidInputException(extension_error);
-			}
+		if (setting_result->HasError() && extension_error.empty()) {
 			throw InvalidInputException("open_data_duck: could not enable force_download for %s of '%s': %s", purpose,
 			                            source.id, setting_result->GetError());
 		}
+		// With httpfs not installable the setting does not exist yet. Like the install
+		// failure itself, that is only reported if the source SQL then fails: a constant
+		// resolve_sql (`SELECT 'daily' AS release`) still resolves offline.
 	}
 	auto result = connection.Query(sql);
 	if (result->HasError() && !extension_error.empty()) {
@@ -5116,10 +5130,206 @@ static unique_ptr<TableFunctionRef> TableFunctionReplacement(const string &funct
 	return table_function;
 }
 
+//===--------------------------------------------------------------------===//
+// Source-owned force_download on the facade read path (issue #1434)
+//===--------------------------------------------------------------------===//
+//
+// Hosts that answer DuckDB's HTTP HEAD probe or its range requests with an error
+// (api.imf.org, opendata.cbs.nl, download.bls.gov, ...) can only be read with
+// httpfs's `force_download`. That is a session setting, so until now every facade
+// over such a host told the user to `SET force_download = true` first, which a
+// locked (`lock_configuration`) or subquery-wrapping session cannot do.
+//
+// httpfs does not read `force_download` from the session directly: it asks the
+// context's FileOpener, per file, through
+// `FileOpener::TryGetCurrentSetting(opener, "force_download", value, info)`. ODD
+// wraps the caller's opener and answers `true` for exactly the hosts of a source
+// that declares `discovery.force_download: true`; every other key, and every other
+// host, goes through to the original opener untouched. The caller's own setting is
+// never read or written, so `current_setting('force_download')` stays whatever it
+// was and `lock_configuration` has nothing to object to.
+//
+// The wrapper is installed on the first facade bind of such a source and stays for
+// the life of the connection, scoped to that source's hosts: PREPARE/EXECUTE and
+// relation (Python `con.sql(...)`) binds happen outside the query that later runs
+// the scan, so a per-query install would miss them. Those hosts need whole-file
+// GETs regardless of who reads them, so the wider lifetime costs nothing.
+
+static constexpr const char *FORCE_DOWNLOAD_SETTING = "force_download";
+static constexpr const char *FORCE_DOWNLOAD_STATE_KEY = "open_data_duck_force_download";
+
+//! Lowercase host of the first http(s):// URL inside `text` starting at `from`, or empty. Sees through
+//! zip:// and GDAL /vsizip//vsicurl/ prefixes because it looks for the scheme anywhere in the text.
+static string NextRemoteHost(const string &text, size_t &from) {
+	while (from < text.size()) {
+		auto separator = text.find("://", from);
+		if (separator == string::npos) {
+			from = text.size();
+			return string();
+		}
+		auto scheme_start = separator;
+		while (scheme_start > 0 && StringUtil::CharacterIsAlpha(text[scheme_start - 1])) {
+			scheme_start--;
+		}
+		auto scheme = StringUtil::Lower(text.substr(scheme_start, separator - scheme_start));
+		from = separator + 3;
+		if (scheme != "http" && scheme != "https") {
+			continue;
+		}
+		auto end = from;
+		while (end < text.size()) {
+			auto c = text[end];
+			if (!(StringUtil::CharacterIsAlphaNumeric(c) || c == '.' || c == '-' || c == ':')) {
+				break;
+			}
+			end++;
+		}
+		auto host = StringUtil::Lower(text.substr(from, end - from));
+		from = end;
+		if (!host.empty()) {
+			return host;
+		}
+	}
+	return string();
+}
+
+//! Every http(s) host named in `text`: a reader path, or the SQL of a `reader: sql` table.
+static void CollectRemoteHosts(const string &text, unordered_set<string> &hosts) {
+	size_t from = 0;
+	while (from < text.size()) {
+		auto host = NextRemoteHost(text, from);
+		if (!host.empty()) {
+			hosts.insert(host);
+		}
+	}
+}
+
+//! Host of the file httpfs is about to open, or empty for local and non-http paths.
+static string RemoteHostOfPath(const string &path) {
+	size_t from = 0;
+	return NextRemoteHost(path, from);
+}
+
+class ForceDownloadFileOpener;
+
+//! Per-connection record of the hosts that read with force_download, and the opener wrapper that
+//! applies it. Lives in ClientContext::registered_state so it is freed with the connection.
+class ForceDownloadReadState : public ClientContextState {
+public:
+	static shared_ptr<ForceDownloadReadState> Get(ClientContext &context) {
+		return context.registered_state->GetOrCreate<ForceDownloadReadState>(FORCE_DOWNLOAD_STATE_KEY);
+	}
+
+	bool AppliesTo(const string &path) {
+		auto host = RemoteHostOfPath(path);
+		if (host.empty()) {
+			return false;
+		}
+		std::lock_guard<std::mutex> guard(lock);
+		return hosts.count(host) > 0;
+	}
+
+	//! `self` is the shared handle this state lives under; the opener wrapper keeps it alive.
+	void AddHosts(ClientContext &context, const shared_ptr<ForceDownloadReadState> &self, const string &text);
+
+private:
+	std::mutex lock;
+	unordered_set<string> hosts;
+	//! The wrapper this state installed, or nullptr; compared by address before unwrapping is ever assumed.
+	optional_ptr<FileOpener> installed;
+};
+
+//! The caller's FileOpener with one answer changed: `force_download` is true for ODD's hosts.
+class ForceDownloadFileOpener : public FileOpener {
+public:
+	ForceDownloadFileOpener(unique_ptr<FileOpener> inner_p, shared_ptr<ForceDownloadReadState> state_p)
+	    : inner(std::move(inner_p)), state(std::move(state_p)) {
+	}
+
+	SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result, FileOpenerInfo &info) override {
+		if (key == FORCE_DOWNLOAD_SETTING && state->AppliesTo(info.file_path)) {
+			result = Value::BOOLEAN(true);
+			return SettingLookupResult(SettingScope::LOCAL);
+		}
+		return inner->TryGetCurrentSetting(key, result, info);
+	}
+	SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result) override {
+		// No file to scope by: this is the caller's own answer.
+		return inner->TryGetCurrentSetting(key, result);
+	}
+	optional_ptr<ClientContext> TryGetClientContext() override {
+		return inner->TryGetClientContext();
+	}
+	optional_ptr<DatabaseInstance> TryGetDatabase() override {
+		return inner->TryGetDatabase();
+	}
+	HTTPUtil &GetHTTPUtil() override {
+		return inner->GetHTTPUtil();
+	}
+	Logger &GetLogger() const override {
+		return inner->GetLogger();
+	}
+
+private:
+	unique_ptr<FileOpener> inner;
+	//! Shared with ClientContext::registered_state, so the state outlives both owners' teardown order.
+	shared_ptr<ForceDownloadReadState> state;
+};
+
+void ForceDownloadReadState::AddHosts(ClientContext &context, const shared_ptr<ForceDownloadReadState> &self,
+                                      const string &text) {
+	D_ASSERT(self.get() == this);
+	std::lock_guard<std::mutex> guard(lock);
+	CollectRemoteHosts(text, hosts);
+	if (hosts.empty()) {
+		return;
+	}
+	auto &client_data = ClientData::Get(context);
+	if (installed && client_data.file_opener.get() == installed.get()) {
+		return;
+	}
+	// Wrap, never replace: the original opener object stays alive inside the wrapper, so anything
+	// that kept a pointer to it keeps a valid one.
+	auto wrapper = make_uniq<ForceDownloadFileOpener>(std::move(client_data.file_opener), self);
+	installed = wrapper.get();
+	client_data.file_opener = std::move(wrapper);
+}
+
+//! Reader paths and `reader: sql` text name the hosts; the source's discovery.force_download opts in.
+static void ApplySourceForceDownload(ClientContext &context, const OpenDataSource &source, const OpenDataTable &table) {
+	if (!source.discovery_force_download) {
+		return;
+	}
+	auto state = ForceDownloadReadState::Get(context);
+	state->AddHosts(context, state, table.path);
+}
+
+#ifdef ODD_TEST_HOOKS
+//! Test builds only: odd_test_force_download_for(path) answers the question httpfs asks the
+//! connection's FileOpener before opening `path`, so test/sql can prove the per-host answer
+//! without a network (`require-env ODD_TEST_HOOKS`).
+static void TestForceDownloadForFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &bind_data = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<OpenDataReleaseBindData>();
+	auto context = bind_data.context.lock();
+	if (!context) {
+		throw InternalException("open_data_duck: odd_test_force_download_for() lost its client context");
+	}
+	auto opener = ClientData::Get(*context).file_opener.get();
+	UnaryExecutor::Execute<string_t, bool>(args.data[0], result, args.size(), [&](string_t path) {
+		FileOpenerInfo info;
+		info.file_path = path.GetString();
+		Value value;
+		auto lookup = FileOpener::TryGetCurrentSetting(opener, Identifier(FORCE_DOWNLOAD_SETTING), value, info);
+		return lookup && !value.IsNull() && value.GetValue<bool>();
+	});
+}
+#endif
+
 static unique_ptr<TableRef> SqlQueryReplacement(ClientContext &context, const OpenDataSource &source,
                                                const OpenDataTable &table) {
 	ValidateSourceControlledSql(context, source.id, "table", table.path);
 	EnsureSourceExtensions(context, source);
+	ApplySourceForceDownload(context, source, table);
 	auto statement = make_uniq<SelectStatement>();
 	// Check again with the user's key filled in: this is the query that gets bound.
 	statement->node =
@@ -5498,6 +5708,7 @@ static unique_ptr<TableRef> OpenDataDuckReplacementScan(ClientContext &context, 
 			}
 			EnsureSourceExtensions(context, source);
 			ApplyTableOptions(context, source.id, table);
+			ApplySourceForceDownload(context, source, table);
 			auto table_function = make_uniq<TableFunctionRef>();
 			vector<FunctionArgument> children;
 			children.emplace_back(ConstantExpression::String(ResolveAuthenticatedPath(context, source, table.path)));
@@ -5664,6 +5875,12 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                                 OpenDataReleaseFunction, OpenDataReleaseBind);
 	open_data_release.SetFallible();
 	loader.RegisterFunction(open_data_release);
+#ifdef ODD_TEST_HOOKS
+	ScalarFunction test_force_download_for("odd_test_force_download_for", {LogicalType::VARCHAR},
+	                                       LogicalType::BOOLEAN, TestForceDownloadForFunction, OpenDataReleaseBind);
+	test_force_download_for.SetFallible();
+	loader.RegisterFunction(test_force_download_for);
+#endif
 
 	TableFunction sources("open_data_sources", {}, OpenDataSourcesScan, OpenDataSourcesBind, OpenDataSourcesInit);
 	loader.RegisterFunction(sources);

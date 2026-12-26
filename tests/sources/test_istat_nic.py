@@ -99,7 +99,7 @@ def test_istat_nic_table_has_matching_validation_pair() -> None:
     assert table["rows_estimate"] > 0
     assert ROW_DATE.fullmatch(table["rows_as_of"])
     assert table["rows_basis"] == "full"
-    assert any("force_download" in warning for warning in table["warnings"])
+    assert not any("force_download" in warning for warning in table["warnings"])
     assert any("Smoke sample on 2026-12-22" in warning for warning in table["warnings"])
     for column in SDMX_CSV_COLUMNS[:10]:
         assert column in table["columns_hint"], column
@@ -119,8 +119,10 @@ def test_istat_nic_table_has_matching_validation_pair() -> None:
     assert "'OBS_VALUE': 'DOUBLE'" in validation["direct_sql"]
     assert f"FROM {table['ref']}" in validation["odd_sql"]
     assert "read_csv" not in validation["odd_sql"]
+    assert _load_source()["discovery"]["force_download"] is True
+    assert "SET force_download = true;" in validation["direct_sql"]
+    assert "force_download" not in validation["odd_sql"]
     for sql in (validation["direct_sql"], validation["odd_sql"]):
-        assert "SET force_download = true;" in sql
         assert f"SELECT {SELECTED_COLUMNS}" in sql
         assert "MEASURE IN ('4', '7')" in sql
     assert validation["direct_sql"].split("WHERE", 1)[1] == validation["odd_sql"].split("WHERE", 1)[1]

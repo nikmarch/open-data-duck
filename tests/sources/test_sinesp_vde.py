@@ -122,9 +122,12 @@ def test_sinesp_vde_table_has_matching_validation_pair() -> None:
     assert "INSTALL excel;" in direct
     assert f"FROM {TABLE_REF}\n" in odd
     assert "read_xlsx" not in odd
+    # gov.br returns 403 to HEAD; without force_download the read never finishes. The direct
+    # control sets it, the facade gets it from discovery.force_download (#1434).
+    assert _source()["discovery"]["force_download"] is True
+    assert "SET force_download = true;" in direct
+    assert "force_download" not in odd
     for sql in (direct, odd):
-        # gov.br returns 403 to HEAD; without force_download the read never finishes.
-        assert "SET force_download = true;" in sql
         assert "municipio = 'SÃO PAULO' AND evento = 'Homicídio doloso' AND abrangencia = 'Estadual'" in sql
         assert "ORDER BY month" in sql
         assert f"LIMIT {validation['limit']};" in sql
@@ -133,7 +136,7 @@ def test_sinesp_vde_table_has_matching_validation_pair() -> None:
 def test_sinesp_vde_warnings_cover_pitfalls() -> None:
     (table,) = _source()["tables"]
     warnings = "\n".join(table["warnings"])
-    assert "force_download" in warnings
+    assert "force_download" not in warnings
     assert "NÃO INFORMADO" in warnings
     assert "state-level only" in warnings
     assert "zero-filled" in warnings

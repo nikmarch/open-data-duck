@@ -1,0 +1,94 @@
+# name: test/sql/force_download_source_owned.test
+# description: discovery.force_download reaches the facade read path per host, without a SET in the caller's session
+# group: [sql]
+
+# `odd_test_force_download_for(path)` (test builds only, -DODD_TEST_HOOKS=ON) asks the
+# connection's FileOpener the exact question httpfs asks before it opens `path`:
+# FileOpener::TryGetCurrentSetting(opener, 'force_download', value, info). So this proves,
+# without a network and without httpfs, what the IMF WEO read in open_data_duck_network.test
+# proves against api.imf.org: the answer is true for the source's hosts and only for them,
+# the caller's own session is untouched, and a locked configuration is no obstacle.
+
+require open_data_duck
+
+require-env ODD_TEST_HOOKS
+
+statement ok
+ATTACH ':memory:' AS odd (TYPE open_data_duck);
+
+# Before any facade bind the opener gives the plain session answer: nothing is forced.
+query I
+SELECT odd_test_force_download_for('https://whole-file-fixture.invalid/data.csv');
+----
+false
+
+# The caller's configuration is locked before the first facade read. QuackCheck's sandbox
+# does exactly this, and it is where `SET force_download` used to fail.
+statement ok
+SET lock_configuration = true;
+
+query II
+SELECT n, host FROM odd.whole_file_fixture.latest.whole_file_numbers;
+----
+4	https://whole-file-fixture.invalid/data.csv
+
+# The source's host now reads with force_download...
+query I
+SELECT odd_test_force_download_for('https://whole-file-fixture.invalid/data.csv');
+----
+true
+
+# ...including other files on that host, through zipfs and in any letter case...
+query I
+SELECT odd_test_force_download_for('zip://HTTPS://Whole-File-Fixture.invalid/other.zip/member.csv');
+----
+true
+
+# ...while every other host, scheme and local path keeps the caller's own answer.
+query I
+SELECT odd_test_force_download_for('https://other-host.invalid/data.csv');
+----
+false
+
+query I
+SELECT odd_test_force_download_for('s3://whole-file-fixture.invalid/data.csv');
+----
+false
+
+query I
+SELECT odd_test_force_download_for('/tmp/whole-file-fixture.invalid/data.csv');
+----
+false
+
+# The lock still holds: the facade read changed no session setting and unlocked nothing.
+statement error
+SET force_download = true;
+----
+the configuration has been locked
+
+query I
+SELECT value FROM duckdb_settings() WHERE name = 'lock_configuration';
+----
+true
+
+# A source without the declaration marks nothing, even after its facade has been read.
+query I
+SELECT n FROM odd.http_identity_fixture.latest.identified_numbers;
+----
+2
+
+query I
+SELECT odd_test_force_download_for('https://http-identity-fixture.invalid/data.csv');
+----
+false
+
+# The answer is per connection: another connection to the same database starts clean.
+query I
+SELECT odd_test_force_download_for('https://whole-file-fixture.invalid/data.csv');
+----
+true
+
+query I con2
+SELECT odd_test_force_download_for('https://whole-file-fixture.invalid/data.csv');
+----
+false

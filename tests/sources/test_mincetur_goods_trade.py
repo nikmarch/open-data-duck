@@ -148,8 +148,10 @@ def test_mincetur_goods_trade_table_has_matching_validation_pair() -> None:
     assert "INSTALL excel;" in direct
     assert "FROM odd.mincetur.y2024.goods_trade\n" in odd
     assert "read_" not in odd
+    assert _source()["discovery"]["force_download"] is True
+    assert "SET force_download = true;" in direct
+    assert "force_download" not in odd
     for sql in (direct, odd):
-        assert "SET force_download = true;" in sql
         assert "ORDER BY usd_millions DESC, partner_code, transport_mode\n" in sql
         assert "LIMIT 5;" in sql
     assert _after_from(direct) == _after_from(odd).replace(
@@ -166,7 +168,7 @@ def test_mincetur_goods_trade_hints_and_warnings_cover_pitfalls() -> None:
     assert "'1B'" in hints["partner_code"] and "'NA'" in hints["partner_code"]
 
     warnings = "\n".join(table["warnings"])
-    assert "SET force_download = true;" in warnings
+    assert "force_download" not in warnings
     assert "SET VARIABLE mincetur_year = 'y2023'" in warnings
     assert "odd.mincetur.y2023.goods_trade" in warnings
     assert "MILLIONS of US dollars" in warnings

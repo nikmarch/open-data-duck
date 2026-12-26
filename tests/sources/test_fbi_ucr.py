@@ -130,7 +130,8 @@ def test_fbi_ucr_estimated_crimes_documents_national_row_rape_definitions_and_ca
     assert "2,388 rows" in table["description"]
     assert "1979–2024" in table["description"]
 
-    assert any("900 seconds" in warning and "force_download" in warning for warning in table["warnings"])
+    assert any("900 seconds" in warning and "own discovery connection" in warning for warning in table["warnings"])
+    assert not any("force_download" in warning for warning in table["warnings"])
     assert any("thousands separators" in warning and "all_varchar = true" in warning for warning in table["warnings"])
     assert any("state_abbr IS NULL" in warning and "United States Total" in warning for warning in table["warnings"])
     assert any("rape_legacy" in warning and "rape_revised" in warning and "2013" in warning for warning in table["warnings"])

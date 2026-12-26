@@ -63,15 +63,16 @@ def test_faa_aircraft_registry_declares_four_zipfs_facades() -> None:
         assert "zip://" not in validation["odd_sql"]
 
 
-def test_faa_aircraft_registry_validation_pairs_set_force_download() -> None:
-    """registry.faa.gov answers DuckDB's HEAD probe with HTTP 503, so both sides
-    of every pair must opt into a full GET download and the warning must say so."""
+def test_faa_aircraft_registry_validation_pairs_download_whole_files_without_a_user_set() -> None:
+    """registry.faa.gov answers DuckDB's HEAD probe with HTTP 503. The direct control sets
+    force_download; the facade gets it from discovery.force_download (#1434)."""
+    assert _source()["discovery"]["force_download"] is True
     for table in _source()["tables"]:
         validation = table["validations"][0]
         assert "SET force_download = true;" in validation["direct_sql"]
-        assert "SET force_download = true;" in validation["odd_sql"]
-        assert "SET force_download = true;" in "\n".join(table["warnings"])
-    assert "HTTP 503" in "\n".join(_source()["tables"][0]["warnings"])
+        assert "force_download" not in validation["odd_sql"]
+        assert "force_download" not in "\n".join(table["warnings"])
+    assert "downloads the full" in "\n".join(_source()["tables"][0]["warnings"])
 
 
 def test_faa_aircraft_registry_discovery_trims_and_renames_every_column() -> None:
@@ -136,7 +137,7 @@ def test_faa_aircraft_registry_live_validation_pairs_match() -> None:
     for table in source["tables"]:
         validation = table["validations"][0]
         direct = validation["direct_sql"].split("SET force_download = true;", 1)[1]
-        odd = validation["odd_sql"].split("SET force_download = true;", 1)[1]
+        odd = validation["odd_sql"].split("(TYPE open_data_duck);", 1)[1]
         odd = odd.replace(table["ref"], f"({paths[table['id']]}) AS facade")
         expected = connection.execute(direct).fetchall()
         assert expected, table["id"]

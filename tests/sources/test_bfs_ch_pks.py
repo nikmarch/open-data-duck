@@ -153,8 +153,9 @@ def test_bfs_ch_pks_tables_have_matching_validation_pairs() -> None:
         assert f"FROM {table['ref']}" in validation["odd_sql"]
         assert "read_csv" not in validation["odd_sql"]
         order_by = f"ORDER BY {', '.join(expected['order_by'])}"
+        assert "SET force_download = true;" in validation["direct_sql"]
+        assert "force_download" not in validation["odd_sql"]
         for sql in (validation["direct_sql"], validation["odd_sql"]):
-            assert "SET force_download = true;" in sql
             assert order_by in sql
             assert sql.rstrip().endswith("LIMIT 10;")
             assert f" AS year" in sql or " year" in sql
@@ -178,12 +179,14 @@ def test_bfs_ch_pks_direct_controls_use_keyed_requests_not_the_facade_join() -> 
     assert "sex = '_T' AND year = 2025" in article["odd_sql"]
 
 
-def test_bfs_ch_pks_warns_about_force_download_nesting_and_suppression() -> None:
+def test_bfs_ch_pks_warns_about_nesting_and_suppression_and_reads_whole_files() -> None:
+    # disseminate.stats.swiss rejects HEAD and range GETs; the source declares it and the facade downloads whole.
+    assert _source()["discovery"]["force_download"] is True
     tables = _tables()
     for table_id in TABLES:
         warnings = "\n".join(tables[table_id]["warnings"])
-        assert "SET force_download = true;" in warnings
-        assert "HTTP 405" in warnings and "HTTP 416" in warnings
+        assert "force_download" not in warnings
+        assert "whole" in warnings and "cube" in warnings
         assert "'_T'" in warnings
         assert "terms_by" in warnings
         assert "each March" in warnings

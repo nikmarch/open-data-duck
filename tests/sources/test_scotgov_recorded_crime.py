@@ -59,7 +59,7 @@ def test_scotgov_recorded_crime_tables_have_matching_validation_pairs() -> None:
         assert f"'{url}' AS path" in discover_sql
         assert table["ask_for"]
         assert any("Smoke sample on 2026-12-18" in warning for warning in table["warnings"])
-        assert any("force_download" in warning for warning in table["warnings"])
+        assert not any("force_download" in warning for warning in table["warnings"])
         for column in COLUMNS:
             assert column in table["columns_hint"]
 
@@ -71,8 +71,10 @@ def test_scotgov_recorded_crime_tables_have_matching_validation_pairs() -> None:
         assert f"read_csv_auto('{url}', header = true)" in validation["direct_sql"]
         assert f"FROM {table['ref']}" in validation["odd_sql"]
         assert "read_csv" not in validation["odd_sql"]
+        assert _load_source()["discovery"]["force_download"] is True
+        assert "SET force_download = true;" in validation["direct_sql"]
+        assert "force_download" not in validation["odd_sql"]
         for sql in (validation["direct_sql"], validation["odd_sql"]):
-            assert "SET force_download = true;" in sql
             assert 'SELECT GeographyName, DateCode, "Crime Or Offence", Value' in sql
             assert f"LIMIT {validation['limit']};" in sql
         assert validation["direct_sql"].split("WHERE", 1)[1] == validation["odd_sql"].split("WHERE", 1)[1]
