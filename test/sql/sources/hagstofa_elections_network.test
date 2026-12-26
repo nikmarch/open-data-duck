@@ -1,0 +1,86 @@
+# name: test/sql/sources/hagstofa_elections_network.test
+# description: hagstofa.elections source-specific network facade smoke (PxWeb API v1 POST + metadata labels)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.hagstofa_elections.latest.%'
+ORDER BY table_reference;
+----
+odd.hagstofa_elections.latest.althingi_results	sql
+odd.hagstofa_elections.latest.althingi_results_by_constituency_2024	sql
+
+statement ok
+CREATE TEMP TABLE national AS SELECT * FROM odd.hagstofa_elections.latest.althingi_results;
+
+statement ok
+CREATE TEMP TABLE by_constituency AS SELECT * FROM odd.hagstofa_elections.latest.althingi_results_by_constituency_2024;
+
+# Full cube, one row per key, and every code has a label.
+query IIII
+SELECT count(*) = 3 * count(DISTINCT party_code) * count(DISTINCT year),
+       count(*) = count(DISTINCT (category, party, year)),
+       count(*) FILTER (WHERE category IS NULL OR party IS NULL OR year IS NULL),
+       min(year)
+FROM national;
+----
+true	true	0	1963
+
+query III
+SELECT count(*), count(DISTINCT (category, party, constituency)),
+       count(*) FILTER (WHERE category IS NULL OR party IS NULL OR constituency IS NULL)
+FROM by_constituency;
+----
+252	252	0
+
+# Parties add up to the Total row for votes and seats in every election.
+query I
+SELECT count(*)
+FROM (
+    SELECT year, category
+    FROM national
+    WHERE category IN ('Valid votes', 'Members elected')
+    GROUP BY year, category
+    HAVING sum(value) FILTER (WHERE party <> 'Total') IS DISTINCT FROM max(value) FILTER (WHERE party = 'Total')
+);
+----
+0
+
+# Labels sit on the right codes: 2024 seats by party.
+query TI
+SELECT party, value::INTEGER
+FROM national
+WHERE category = 'Members elected' AND year = 2024 AND value > 0
+ORDER BY value DESC;
+----
+Total	63
+The Social Democratic Alliance	15
+Independence Party	14
+Reform	11
+The People´s Party	10
+The Central Party	8
+Progressive Party	5
+
+query TTII
+SELECT constituency_code, constituency,
+       max(value) FILTER (WHERE category = 'Valid votes')::INTEGER,
+       max(value) FILTER (WHERE category = 'Members elected')::INTEGER
+FROM by_constituency
+WHERE party_code = 'A'
+GROUP BY ALL
+ORDER BY constituency_code;
+----
+AL	Total	212470	63
+NA	Northeast	24334	10
+NV	Northwest	18075	7
+RN	Reykjavík north	37020	11
+RS	Reykjavík south	37256	11
+SU	South	31827	10
+SV	Southwest	63958	14
