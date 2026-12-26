@@ -1,0 +1,73 @@
+# name: test/sql/sources/destatis_housing_network.test
+# description: destatis.housing source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.destatis_housing.latest.%'
+ORDER BY table_reference;
+----
+odd.destatis_housing.latest.building_permits	sql
+odd.destatis_housing.latest.building_types	sql
+odd.destatis_housing.latest.house_price_index	sql
+
+# Three series per published quarter; each averages 100 in the base year and
+# unpublished quarters (value 0 upstream) are not rows.
+query I
+SELECT min(period) = DATE '2000-01-01'
+   AND max(period) >= DATE '2026-07-01'
+   AND count(*) = 3 * count(DISTINCT period)
+   AND count(*) FILTER (WHERE index_2025_100 IS NULL OR index_2025_100 <= 0) = 0
+   AND count(*) FILTER (WHERE measure IS NULL) = 0
+FROM odd.destatis_housing.latest.house_price_index;
+----
+true
+
+query TI
+SELECT measure_code, round(avg(index_2025_100), 1) = 100.0
+FROM odd.destatis_housing.latest.house_price_index
+WHERE jahr = 2025
+GROUP BY measure_code
+ORDER BY measure_code;
+----
+PRE026	true
+PRE037	true
+PRE038	true
+
+query I
+SELECT count(*) = count(DISTINCT (jahr, building_type_code, construction_work_code, measure_code))
+   AND min(jahr) = 2001
+   AND count(*) FILTER (WHERE status IN ('-', 'x') AND value IS NOT NULL) = 0
+   AND count(*) FILTER (WHERE status = 'e' AND value IS NULL) = 0
+   AND count(*) FILTER (WHERE measure IS NULL OR unit IS NULL) = 0
+FROM odd.destatis_housing.latest.building_permits;
+----
+true
+
+# Published Destatis figures for all buildings and all construction work in 2025.
+query TTI
+SELECT measure_code, unit, CAST(value AS BIGINT)
+FROM odd.destatis_housing.latest.building_permits
+WHERE jahr = 2025 AND building_type_code = 'GBD-W-NW' AND construction_work_code = 'BTK-GEB'
+  AND measure_code IN ('BAU016', 'FLC014', 'VKB001', 'WOHN01')
+ORDER BY measure_code;
+----
+BAU016	number	149748
+FLC014	1000 m2	22120
+VKB001	1000 EUR	113815437
+WOHN01	number	238063
+
+query I
+SELECT count(*) = 0
+FROM (SELECT DISTINCT building_type_code FROM odd.destatis_housing.latest.building_permits) p
+LEFT JOIN odd.destatis_housing.latest.building_types t USING (building_type_code)
+WHERE t.building_type_en IS NULL;
+----
+true

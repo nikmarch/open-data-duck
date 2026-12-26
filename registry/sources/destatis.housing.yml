@@ -1,0 +1,295 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: destatis.housing
+name: Destatis German house price index and building permits (GENESIS-Online 61262-0002, 31111-0001)
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: DE
+authority: Statistisches Bundesamt (Destatis), the Federal Statistical Office of Germany - statistics 61262 Preisindizes für Wohnimmobilien (residential property price indices) and 31111 Statistik der Baugenehmigungen (building permits), disseminated through the GENESIS-Online database
+license_url: https://www.govdata.de/dl-de/by-2-0
+attribution: 'Source: Statistisches Bundesamt (Destatis), GENESIS-Online, tables 61262-0002 / 31111-0001, Datenlizenz Deutschland – Namensnennung – Version 2.0. Changes: Open Data Duck flattens the JSON-stat cubes into one row per cell, adds English labels and maps non-published cells to NULL.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: house_price_index
+  ref: odd.destatis_housing.latest.house_price_index
+  rows_estimate: 321
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "German house price index (Häuserpreisindex, GENESIS table 61262-0002, 2025=100). One row is one quarter x one of three series (all residential property, new, existing), from 2000 Q1 to the latest published quarter."
+  columns_hint:
+    jahr: "Reference year as INTEGER (2000 onward)."
+    quarter: "Quarter as INTEGER 1-4."
+    period: "First day of the quarter as DATE; use it for ordering and date ranges."
+    measure_code: "Series code: 'PRE026' house price index (total), 'PRE037' new residential property, 'PRE038' existing residential property."
+    measure: "English series name for measure_code."
+    index_2025_100: "Index level as DOUBLE, average of 2025 = 100."
+    status: "GENESIS cell status: 'e' final, 'p' provisional."
+  ask_for:
+  - "series: total, new or existing residential property"
+  - "year or quarter range (2000 Q1 onward)"
+  - "index level or percentage change (compute changes from the index)"
+  warnings:
+  - "Filter measure_code to one series; the total already combines new and existing property, so never average or sum the three."
+  - "The base year is 2025 = 100. Destatis rebased the whole series from 2015 = 100 in 2026, so levels do not match older publications; to rebase, divide by the average of the wanted base year and multiply by 100."
+  - "The index shows price change over time within one series, not price levels: a higher value for new property does not mean new homes cost more than existing ones."
+  - "Quarters of the current year are provisional (status 'p') and are revised in place. Quarters not yet published arrive as status '...' with value 0 and are dropped by the facade."
+  - "Changes computed from the rounded index can differ from the published rates by about 0.1 percentage points."
+  - "National figures only; regional and district-type breakdowns are in other GENESIS tables."
+  - "The facade flattens a JSON-stat 2.0 cube in SQL and maps every offset through each dimension's category.index, which is not in display order. It fails with 'unexpected JSON-stat dimension order' if Destatis changes the cube layout."
+  - "Anonymous GENESIS access is throttled under load and can answer HTTP 200 with an HTML 'zu viele Anfragen' page instead of JSON, which surfaces as a JSON parse error. Materialize the table once (CREATE TABLE ... AS) instead of re-reading it per query."
+  - "Licence: Datenlizenz Deutschland – Namensnennung – Version 2.0; cite Statistisches Bundesamt (Destatis), GENESIS-Online, with the table code."
+  - "Overlap: eurostat.prc-hpi.house-prices and oecd.ahp.house-prices also carry Germany. Prefer this table for Germany alone and those for cross-country comparison."
+  - "Smoke sample on 2026-12-26: 321 rows, 2000 Q1 to 2026 Q3; the total index was 97.7 in 2024 Q4, 100.2 in 2025 Q4 and 100.4 (provisional) in 2026 Q3, against 100.9 for new and 100.3 for existing property."
+  validations:
+  - id: odd.destatis_housing.latest.house_price_index
+    description: "Compare all three series for the eight quarters of 2024 and 2025 through a direct positional JSON-stat lookup over httpfs read_json and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      WITH ds AS (
+        SELECT unnest(data) AS d
+        FROM read_json('https://genesis.destatis.de/genesis/api/rest/tables/61262-0002/data',
+                       columns = {'data': 'STRUCT(code VARCHAR, id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]'},
+                       maximum_object_size = 200000000)
+      ),
+      pick AS (
+        SELECT d, y.jahr, q.quarter, m.measure_code,
+               CAST(json_extract_string(d.dimension, '$.content.category.index."' || m.measure_code || '$QMU"') AS BIGINT) AS p_m,
+               CAST(json_extract_string(d.dimension, '$.QUARTG.category.index.QUART' || q.quarter) AS BIGINT) AS p_q,
+               CAST(json_extract_string(d.dimension, '$.JAHR.category.index."' || y.jahr || '"') AS BIGINT) AS p_y
+        FROM ds,
+             (SELECT unnest([2024, 2025]) AS jahr) y,
+             (SELECT unnest([1, 2, 3, 4]) AS quarter) q,
+             (SELECT unnest(['PRE026', 'PRE037', 'PRE038']) AS measure_code) m
+      )
+      SELECT jahr, quarter, measure_code,
+             d.value[(p_m * d.size[4] + p_q) * d.size[5] + p_y + 1] AS index_2025_100,
+             d.status[(p_m * d.size[4] + p_q) * d.size[5] + p_y + 1] AS status
+      FROM pick
+      ORDER BY measure_code, jahr, quarter
+      LIMIT 24;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT jahr, quarter, measure_code, index_2025_100, status
+      FROM odd.destatis_housing.latest.house_price_index
+      WHERE jahr IN (2024, 2025)
+      ORDER BY measure_code, jahr, quarter
+      LIMIT 24;
+    compare: exact
+    order_by:
+    - measure_code
+    - jahr
+    - quarter
+    limit: 24
+- id: building_permits
+  ref: odd.destatis_housing.latest.building_permits
+  rows_estimate: 23100
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "German building permits in building construction (Baugenehmigungen im Hochbau, GENESIS table 31111-0001). One row is one year (2001 onward) x building type (28 codes) x type of construction work (3 codes) x measure (11 codes)."
+  columns_hint:
+    jahr: "Reference year as INTEGER (2001 onward)."
+    building_type_code: "Building type (GENESIS BAUGB1): 'GBD-W-NW' all buildings, 'GBD-W' residential, 'GBD-NW' non-residential, 'GBD-W-WO1' one dwelling, 'GBD-W-WO2' two dwellings, 'GBD-W-WO3UM' three or more dwellings. Join to odd.destatis_housing.latest.building_types for all names."
+    construction_work_code: "Type of construction work: 'BTK-GEB' total, 'BTK-GEB-NEU' new buildings, 'BTK-GEB-BST' work on existing buildings."
+    measure_code: "Measure: 'BAU016' buildings / construction projects (number); 'BAU015' buildings (number); 'BAU003' construction projects on existing buildings (number); 'FLC003' volume constructed (1000 m3); 'FLC002' useful floor space (1000 m2); 'WOHN01' dwellings (number); 'FLC014' living floor space of dwellings (1000 m2); 'WOHN08' rooms (number); 'WOE009' other housing units (number); 'FLC015' living floor space of other housing units (1000 m2); 'VKB001' estimated construction costs (1000 EUR)."
+    measure: "English measure name for measure_code."
+    unit: "Unit of value: 'number', '1000 m2', '1000 m3' or '1000 EUR'."
+    value: "Permitted quantity in the given unit, DOUBLE. NULL when status is '-' or 'x'."
+    status: "GENESIS cell status: 'e' final, '-' nothing recorded or not tabulated, 'x' cell blocked because the combination is not meaningful."
+  ask_for:
+  - "measure, for example dwellings (WOHN01) or estimated costs (VKB001)"
+  - "building type, for example residential (GBD-W)"
+  - "new buildings only, or including work on existing buildings"
+  - "year range (2001 onward)"
+  warnings:
+  - "Always filter measure_code, building_type_code and construction_work_code. The value column mixes units, and both code lists contain totals beside their parts."
+  - "Building types are nested and overlap: 'GBD-W-NW' = 'GBD-W' + 'GBD-NW', 'GBD-W-WO1-WO2' = 'GBD-W-WO1' + 'GBD-W-WO2', and 'GBD-W-ETW' (buildings with freehold flats) and 'GBD-NW-IFS*' (infrastructure) regroup buildings already counted elsewhere. Do not sum across them."
+  - "The building count has a different code per type of work: use BAU016 with 'BTK-GEB', BAU015 with 'BTK-GEB-NEU' and BAU003 with 'BTK-GEB-BST'. Volume (FLC003) exists for new buildings only. Other pairings are NULL."
+  - "Residential buildings by number of dwellings (GBD-W-WO1, GBD-W-WO2, GBD-W-WO1-WO2, GBD-W-WO3UM) are available for new buildings only ('BTK-GEB-NEU'); the other types of work are status 'x'."
+  - "GENESIS sends 0 for '-' and 'x' cells; the facade returns NULL. Most '-' cells are breakdowns that were not tabulated, but a few may be a true zero, so read status before treating NULL as missing."
+  - "Breaks in the breakdown: the infrastructure types, 'GBD-NW-NLW-H' and 'GBD-NW-NLW-WL' start in 2015, 'GBD-NW-NLW-HL' ends in 2014, and other housing units (WOE009, FLC015) end in 2011."
+  - "Negative values are real for work on existing buildings: a conversion can remove dwellings, rooms or floor space. They can also make a 'BTK-GEB' total negative."
+  - "These are permits, not completions; permitted buildings may be finished years later or never. Useful floor space (FLC002) excludes living space (FLC014). Estimated costs include VAT and are not adjusted for inflation."
+  - "The facade flattens a JSON-stat 2.0 cube in SQL and maps every offset through each dimension's category.index, which is not in display order. It fails with 'unexpected JSON-stat dimension order' if Destatis changes the cube layout."
+  - "Anonymous GENESIS access is throttled under load and can answer HTTP 200 with an HTML 'zu viele Anfragen' page instead of JSON, which surfaces as a JSON parse error. Materialize the table once (CREATE TABLE ... AS) instead of re-reading it per query."
+  - "Licence: Datenlizenz Deutschland – Namensnennung – Version 2.0; cite Statistisches Bundesamt (Destatis), GENESIS-Online, with the table code."
+  - "Smoke sample on 2026-12-26: 23,100 rows, 2001 to 2025, 10,165 with a value; permitted dwellings in all buildings were 380,736 in 2021, 215,289 in 2024 and 238,063 in 2025, of which 197,732 in new buildings."
+  validations:
+  - id: odd.destatis_housing.latest.building_permits
+    description: "Compare 2024 and 2025 dwellings, useful floor space and estimated costs for residential and non-residential buildings through a direct positional JSON-stat lookup over httpfs read_json and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      WITH ds AS (
+        SELECT unnest(data) AS d
+        FROM read_json('https://genesis.destatis.de/genesis/api/rest/tables/31111-0001/data',
+                       columns = {'data': 'STRUCT(code VARCHAR, id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]'},
+                       maximum_object_size = 200000000)
+      ),
+      pick AS (
+        SELECT d, y.jahr, b.building_type_code, m.measure_code,
+               CAST(json_extract_string(d.dimension, '$.BAUTK1.category.index."BTK-GEB"') AS BIGINT) AS p_w,
+               CAST(json_extract_string(d.dimension, '$.content.category.index."' || m.measure_code || '$QMU"') AS BIGINT) AS p_m,
+               CAST(json_extract_string(d.dimension, '$.JAHR.category.index."' || y.jahr || '"') AS BIGINT) AS p_y,
+               CAST(json_extract_string(d.dimension, '$.BAUGB1.category.index."' || b.building_type_code || '"') AS BIGINT) AS p_b
+        FROM ds,
+             (SELECT unnest([2024, 2025]) AS jahr) y,
+             (SELECT unnest(['GBD-W', 'GBD-NW']) AS building_type_code) b,
+             (SELECT unnest(['WOHN01', 'FLC002', 'VKB001']) AS measure_code) m
+      )
+      SELECT jahr, building_type_code, measure_code,
+             d.value[((p_w * d.size[5] + p_m) * d.size[6] + p_y) * d.size[7] + p_b + 1] AS value,
+             d.status[((p_w * d.size[5] + p_m) * d.size[6] + p_y) * d.size[7] + p_b + 1] AS status
+      FROM pick
+      ORDER BY jahr, building_type_code, measure_code
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT jahr, building_type_code, measure_code, value, status
+      FROM odd.destatis_housing.latest.building_permits
+      WHERE jahr IN (2024, 2025) AND construction_work_code = 'BTK-GEB'
+        AND building_type_code IN ('GBD-W', 'GBD-NW') AND measure_code IN ('WOHN01', 'FLC002', 'VKB001')
+      ORDER BY jahr, building_type_code, measure_code
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - jahr
+    - building_type_code
+    - measure_code
+    limit: 12
+- id: building_types
+  ref: odd.destatis_housing.latest.building_types
+  rows_estimate: 28
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Building type code list (GENESIS variable BAUGB1) for the building_permits table. One row is one code with its English and German name."
+  columns_hint:
+    building_type_code: "BAUGB1 code, for example 'GBD-W-WO1'."
+    building_type_en: "English name, for example 'Residential buildings with 1 dwelling'."
+    building_type_de: "German name, for example 'Wohngebäude mit 1 Wohnung'."
+  ask_for:
+  - "building type name or code to look up"
+  warnings:
+  - "The list mixes totals, parts and overlapping regroupings; the names do not show the level, so check the building_permits warnings before summing."
+  - "Anonymous GENESIS access is throttled under load and can answer HTTP 200 with an HTML 'zu viele Anfragen' page instead of JSON, which surfaces as a JSON parse error. Materialize the table once (CREATE TABLE ... AS) instead of re-reading it per query."
+  - "Licence: Datenlizenz Deutschland – Namensnennung – Version 2.0; cite Statistisches Bundesamt (Destatis), GENESIS-Online, with the table code."
+  - "Smoke sample on 2026-12-26: 28 rows; every building type in building_permits has a name."
+  validations:
+  - id: odd.destatis_housing.latest.building_types
+    description: "Compare three building type names through direct httpfs read_json on the GENESIS variable values endpoint and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT code AS building_type_code, name.en AS building_type_en, name.de AS building_type_de
+      FROM read_json('https://genesis.destatis.de/genesis/api/rest/variables/BAUGB1/values', columns = {'code': 'VARCHAR', 'name': 'STRUCT(de VARCHAR, en VARCHAR)'})
+      WHERE code IN ('GBD-W', 'GBD-NW', 'GBD-W-WO1')
+      ORDER BY building_type_code
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT building_type_code, building_type_en, building_type_de
+      FROM odd.destatis_housing.latest.building_types
+      WHERE building_type_code IN ('GBD-W', 'GBD-NW', 'GBD-W-WO1')
+      ORDER BY building_type_code
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - building_type_code
+    limit: 3
+release:
+  latest:
+    method: static-genesis-rest-jsonstat
+    url: https://genesis.destatis.de/genesis/api/rest/tables/61262-0002/data
+discovery:
+  namespace: odd.destatis_housing.latest
+  discover_sql: |
+    SELECT 'house_price_index' AS name,
+           'sql' AS reader,
+           'WITH ds AS (
+             SELECT unnest(data) AS d
+             FROM read_json(''https://genesis.destatis.de/genesis/api/rest/tables/61262-0002/data'',
+                            columns = {''data'': ''STRUCT(code VARCHAR, id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]''},
+                            maximum_object_size = 200000000)
+           ),
+           c AS (
+             SELECT CASE WHEN d.id = [''statistic'', ''DINSG'', ''content'', ''QUARTG'', ''JAHR''] THEN d.size
+                         ELSE error(''destatis.housing: unexpected JSON-stat dimension order '' || CAST(d.id AS VARCHAR)) END AS sz,
+                    d.value AS v,
+                    d.status AS st,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.content.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.content.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS content_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.QUARTG.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.QUARTG.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS quarter_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.JAHR.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.JAHR.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS jahr_codes
+             FROM ds
+           ),
+           cells AS (
+             SELECT CAST(c.jahr_codes[(j % c.sz[5]) + 1] AS INTEGER) AS jahr,
+                    CAST(substr(c.quarter_codes[((j // c.sz[5]) % c.sz[4]) + 1], 6) AS INTEGER) AS quarter,
+                    split_part(c.content_codes[(j // (c.sz[4] * c.sz[5])) + 1], ''$'', 1) AS measure_code,
+                    CASE WHEN c.st[j + 1] IN (''e'', ''p'', ''()'') THEN c.v[j + 1] END AS index_2025_100,
+                    c.st[j + 1] AS status
+             FROM c, range(len(c.v)) r(j)
+           )
+           SELECT jahr,
+                  quarter,
+                  make_date(jahr, quarter * 3 - 2, 1) AS period,
+                  measure_code,
+                  CASE measure_code WHEN ''PRE026'' THEN ''House price index'' WHEN ''PRE037'' THEN ''New residential property'' WHEN ''PRE038'' THEN ''Existing residential property'' END AS measure,
+                  index_2025_100,
+                  status
+           FROM cells
+           WHERE status <> ''...''' AS path
+    UNION ALL
+    SELECT 'building_permits' AS name,
+           'sql' AS reader,
+           'WITH ds AS (
+             SELECT unnest(data) AS d
+             FROM read_json(''https://genesis.destatis.de/genesis/api/rest/tables/31111-0001/data'',
+                            columns = {''data'': ''STRUCT(code VARCHAR, id VARCHAR[], size BIGINT[], value DOUBLE[], status VARCHAR[], dimension JSON)[]''},
+                            maximum_object_size = 200000000)
+           ),
+           c AS (
+             SELECT CASE WHEN d.id = [''BAUBR1'', ''statistic'', ''DINSG'', ''BAUTK1'', ''content'', ''JAHR'', ''BAUGB1''] THEN d.size
+                         ELSE error(''destatis.housing: unexpected JSON-stat dimension order '' || CAST(d.id AS VARCHAR)) END AS sz,
+                    d.value AS v,
+                    d.status AS st,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.BAUTK1.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.BAUTK1.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS work_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.content.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.content.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS content_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.JAHR.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.JAHR.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS jahr_codes,
+                    list_transform(list_sort(list_transform(json_keys(json_extract(d.dimension, ''$.BAUGB1.category.index'')), lambda k: [lpad(json_extract_string(d.dimension, ''$.BAUGB1.category.index."'' || k || ''"''), 6, ''0''), k])), lambda x: x[2]) AS building_codes
+             FROM ds
+           ),
+           cells AS (
+             SELECT CAST(c.jahr_codes[((j // c.sz[7]) % c.sz[6]) + 1] AS INTEGER) AS jahr,
+                    c.building_codes[(j % c.sz[7]) + 1] AS building_type_code,
+                    c.work_codes[(j // (c.sz[5] * c.sz[6] * c.sz[7])) + 1] AS construction_work_code,
+                    split_part(c.content_codes[((j // (c.sz[6] * c.sz[7])) % c.sz[5]) + 1], ''$'', 1) AS measure_code,
+                    CASE WHEN c.st[j + 1] IN (''e'', ''p'', ''()'') THEN c.v[j + 1] END AS value,
+                    c.st[j + 1] AS status
+             FROM c, range(len(c.v)) r(j)
+           )
+           SELECT jahr,
+                  building_type_code,
+                  construction_work_code,
+                  measure_code,
+                  CASE measure_code WHEN ''BAU016'' THEN ''Buildings / construction projects'' WHEN ''BAU015'' THEN ''Buildings'' WHEN ''BAU003'' THEN ''Construction projects on existing buildings'' WHEN ''FLC003'' THEN ''Volume constructed'' WHEN ''FLC002'' THEN ''Useful floor space'' WHEN ''WOHN01'' THEN ''Dwellings'' WHEN ''FLC014'' THEN ''Living floor space of dwellings'' WHEN ''WOHN08'' THEN ''Rooms'' WHEN ''WOE009'' THEN ''Other housing units'' WHEN ''FLC015'' THEN ''Living floor space of other housing units'' WHEN ''VKB001'' THEN ''Estimated construction costs'' END AS measure,
+                  CASE measure_code WHEN ''BAU016'' THEN ''number'' WHEN ''BAU015'' THEN ''number'' WHEN ''BAU003'' THEN ''number'' WHEN ''FLC003'' THEN ''1000 m3'' WHEN ''FLC002'' THEN ''1000 m2'' WHEN ''WOHN01'' THEN ''number'' WHEN ''FLC014'' THEN ''1000 m2'' WHEN ''WOHN08'' THEN ''number'' WHEN ''WOE009'' THEN ''number'' WHEN ''FLC015'' THEN ''1000 m2'' WHEN ''VKB001'' THEN ''1000 EUR'' END AS unit,
+                  value,
+                  status
+           FROM cells' AS path
+    UNION ALL
+    SELECT 'building_types' AS name,
+           'sql' AS reader,
+           'SELECT code AS building_type_code, name.en AS building_type_en, name.de AS building_type_de
+           FROM read_json(''https://genesis.destatis.de/genesis/api/rest/variables/BAUGB1/values'', columns = {''code'': ''VARCHAR'', ''name'': ''STRUCT(de VARCHAR, en VARCHAR)''})' AS path
