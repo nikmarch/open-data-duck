@@ -1,0 +1,58 @@
+# name: test/sql/sources/tse_campaign_finance_network.test
+# description: tse.campaign-finance source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TTT
+SELECT table_reference, reader, release
+FROM odd.tables
+WHERE table_reference = 'odd.tse.latest.candidate_receipts';
+----
+odd.tse.latest.candidate_receipts	sql	x2024_AC
+
+statement ok
+CREATE TEMP TABLE tse_receipts_ac AS SELECT * FROM odd.tse.latest.candidate_receipts;
+
+# The TSE regenerates the file as accounts are corrected, so totals are ranges.
+query IIIII
+SELECT count(*) BETWEEN 6000 AND 6700,
+       sum(VR_RECEITA) BETWEEN 46000000 AND 51000000,
+       count(DISTINCT SG_UE),
+       string_agg(DISTINCT SG_UF, ','),
+       typeof(any_value(VR_RECEITA))
+FROM tse_receipts_ac;
+----
+true	true	22	AC	DECIMAL(18,2)
+
+# SQ_RECEITA = -1 marks campaigns without receipts: zero amount, no date.
+query II
+SELECT count(*) > 0, bool_and(VR_RECEITA = 0 AND DT_RECEITA IS NULL AND DS_ORIGEM_RECEITA = '#NULO')
+FROM tse_receipts_ac
+WHERE SQ_RECEITA = -1;
+----
+true	true
+
+# Decimal comma, dd/mm/yyyy date and leading-zero municipal code.
+query TTTI
+SELECT NM_CANDIDATO, SG_UE, DT_RECEITA, VR_RECEITA
+FROM tse_receipts_ac
+WHERE SQ_RECEITA = 44053654;
+----
+SEBASTIAO BOCALOM RODRIGUES	01392	2024-09-09	183290.00
+
+# Another state is another member of the same ZIP.
+statement ok
+SET VARIABLE tse_campaign_finance_release = 'x2024_RR';
+
+query I
+SELECT string_agg(DISTINCT SG_UF, ',') FROM odd.tse.latest.candidate_receipts;
+----
+RR
+
+statement ok
+RESET VARIABLE tse_campaign_finance_release;
