@@ -1,0 +1,150 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: eurostat.educ.enrolment-early-leavers
+name: Eurostat education - pupils and students enrolled by ISCED level, sex, sector and country (educ_uoe_enrt01) and early leavers from education and training aged 18-24 (edat_lfse_14)
+status: candidate
+source_type: other
+categories:
+- education
+geography:
+- level: region
+  code: EU
+authority: Eurostat / European Commission; educ_uoe_enrt01 comes from the UOE (UNESCO-UIS / OECD / Eurostat) joint data collection on education systems under Regulation (EC) No 452/2008, and edat_lfse_14 is the EU Labour Force Survey based headline indicator for the EU 2030 education target on early leavers from education and training
+license_url: https://ec.europa.eu/eurostat/en/help/copyright-notice
+attribution: "Source: Eurostat, pupils and students enrolled by education level, programme orientation, sex, type of institution and intensity of participation (educ_uoe_enrt01) and early leavers from education and training by sex and labour status (edat_lfse_14), reused under CC BY 4.0 per Commission Decision 2011/833/EU; cite the dataset code, selected dimensions, access date, and any changes made."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: tertiary_enrolment
+  ref: odd.eurostat_educ.latest.tertiary_enrolment
+  rows_estimate: 16
+  rows_as_of: '2026-12-26'
+  rows_basis: sample
+  description: Eurostat SDMX-CSV fixed sample of pupils and students enrolled by ISCED 2011 level (educ_uoe_enrt01). One row is one education level x work-time intensity x sector x sex x country x year, as a head count of enrolled students. The full dataset covers 41 geos (EU27, member states, EFTA and candidate countries) from 2005 to the latest published year (2025 at smoke time) with 12 isced11 codes, 4 worktime codes, 5 sector codes and 3 sex codes. The fixed sample is total tertiary (ED5-8), bachelor (ED6), master (ED7) and doctoral (ED8) enrolment, all work-time intensities, all sectors, both sexes, for Germany, France, Poland and Spain in 2023 (16 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:EDUC_UOE_ENRT01(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual).
+    unit: Unit code; always NR (number of persons).
+    worktime: Intensity of participation; TOTAL = full-time and part-time, FT = full-time, PT = part-time, TOT_FTE = full-time equivalents.
+    sector: Type of institution; TOT_SEC = all institutions, PUB = public, PRV = all private, PRV_DEP = government-dependent private, PRV_IND = independent private.
+    sex: Sex; T = total, M = males, F = females. Kept VARCHAR because DuckDB sniffs a single-value T column as BOOLEAN.
+    isced11: ISCED 2011 level; ED5-8 = tertiary total, ED5 = short-cycle tertiary, ED6 = bachelor or equivalent, ED7 = master or equivalent, ED8 = doctoral or equivalent; ED54/ED55, ED64/ED65, ED74/ED75 split ED5/ED6/ED7 into academic (4) and professional (5) orientation.
+    geo: Country or aggregate code; EU27_2020 = European Union (27 countries from 2020), two-letter country codes (Greece is EL, United Kingdom is UK), plus EFTA and candidate countries such as IS, LI, NO, CH, ME, MK, AL, RS, TR, BA, XK.
+    time_period: School or academic year as text (YYYY, the calendar year in which the school year starts); the raw CSV sniffs as BIGINT, the facade keeps it VARCHAR.
+    obs_value: Number of enrolled pupils and students as DOUBLE; NULL when the cell is not published.
+    obs_flag: Observation flag; b break in series, d definition differs, e estimated, p provisional, u low reliability, z not applicable, c confidential; empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - ISCED 2011 levels (ED5-8 tertiary total, ED5 short-cycle, ED6 bachelor, ED7 master, ED8 doctoral, or orientation splits such as ED64/ED65)
+  - countries or aggregates (EU27_2020 or country codes such as DE, FR, PL, ES, IT, NL)
+  - year range as startPeriod / endPeriod (YYYY, 2005 onward)
+  - whether to split by sex (M/F), work-time intensity (FT/PT) or sector (PUB/PRV) instead of the totals pinned in the sample
+  warnings:
+  - The SDMX key for educ_uoe_enrt01 is freq.unit.worktime.sector.sex.isced11.geo (7 slots, for example A.NR.TOTAL.TOT_SEC.T.ED5-8+ED6+ED7+ED8.DE+FR); join several codes in one slot with + and leave a slot empty for all values of that dimension. A wrong slot count fails with HTTP 400 INVALID_QUERY_NB_FILTERS.
+  - Pin worktime=TOTAL, sector=TOT_SEC and sex=T unless you deliberately split by them; each of these dimensions contains its own total code, so an unkeyed slot returns totals and components side by side and summing them double counts. TOT_FTE is a full-time-equivalent measure, not a head count, and must never be added to TOTAL, FT or PT.
+  - isced11 codes nest (ED5-8 = ED5 + ED6 + ED7 + ED8; ED5 = ED54 + ED55, ED6 = ED64 + ED65, ED7 = ED74 + ED75). Never sum across hierarchy levels; pick one level and sum only its siblings.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result, and unkeyed requests over the full dataset can hit the HTTP 413 EXTRACTION_TOO_BIG fault (a single unfiltered year is already about 27,000 rows); key at least isced11 and a period range.
+  - Values are head counts of students enrolled in the school year starting in time_period, as reported under UOE national definitions; FR and some other geos carry b (break) or d (definition differs) flags, so check obs_flag before comparing countries or years and handle NULL obs_value explicitly.
+  - Sibling Eurostat datasets cover other levels and geographies; educ_uoe_enrp* (early childhood and primary), educ_uoe_enrs* (secondary and post-secondary) and educ_uoe_enrt06 (tertiary by NUTS 2 region) are not part of this facade.
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column and time_period VARCHAR.
+  - The facade is a fixed sample (ED5-8/ED6/ED7/ED8 x DE/ES/FR/PL, 2023, totals for worktime, sector and sex) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 16 rows on 2026-12-26; 2023 students ED5-8 / ED6 / ED7 / ED8: DE 3336119 / 1989871 / 1129883 / 205302, ES 2371854 / 1269845 / 418653 / 97227, FR 2852670 / 1295042 / 1004770 / 69639 (FR ED5-8 and ED8 flagged bd), PL 1355620 / 884814 / 447020 / 23454. Years available at smoke time were 2005-2025.'
+  validations:
+  - id: odd.eurostat_educ.latest.tertiary_enrolment
+    description: Compare the fixed 2023 tertiary enrolment sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - geo
+    - isced11
+    limit: 16
+    direct_sql: |
+      LOAD httpfs;
+      SELECT isced11, geo, time_period, obs_value
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/educ_uoe_enrt01/A.NR.TOTAL.TOT_SEC.T.ED5-8+ED6+ED7+ED8.DE+FR+PL+ES?startPeriod=2023&endPeriod=2023&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'unit': 'VARCHAR', 'worktime': 'VARCHAR', 'sector': 'VARCHAR', 'sex': 'VARCHAR', 'isced11': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, isced11
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT isced11, geo, time_period, obs_value
+      FROM odd.eurostat_educ.latest.tertiary_enrolment
+      ORDER BY geo, isced11
+      LIMIT 16;
+- id: early_leavers
+  ref: odd.eurostat_educ.latest.early_leavers
+  rows_estimate: 5
+  rows_as_of: '2026-12-26'
+  rows_basis: sample
+  description: Eurostat SDMX-CSV fixed sample of early leavers from education and training (edat_lfse_14), the EU 2030 education-target headline indicator. One row is one sex x labour status x age group x country x year, as the percentage of 18-24-year-olds with at most lower secondary education who were not in further education or training in the four weeks before the survey. The full dataset covers 38 geos from 1992 to the latest published year (2025 at smoke time) with 3 sex codes and 5 labour-status codes. The fixed sample is the total population (POP), both sexes, for the EU27, Germany, France, Spain and Italy in 2024 (5 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:EDAT_LFSE_14(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual).
+    sex: Sex; T = total, M = males, F = females. Kept VARCHAR because DuckDB sniffs a single-value T column as BOOLEAN.
+    wstatus: Labour status of the early leavers; POP = total population (the headline rate), EMP = employed, NEMP = not employed, WANT = not employed and would like to work, NWANT = not employed and would not like to work.
+    age: Age class; always Y18-24 (18 to 24 years).
+    unit: Unit code; always PC (percentage of the 18-24 population).
+    geo: Country or aggregate code; EU27_2020 = European Union (27 countries from 2020), EA20 = euro area, two-letter country codes (Greece is EL), plus EFTA and candidate countries such as IS, NO, CH, ME, MK, AL, RS, TR, BA.
+    time_period: Year as text (YYYY); the raw CSV sniffs as BIGINT, the facade keeps it VARCHAR for consistency with the enrolment table.
+    obs_value: Early leavers rate in percent as DOUBLE; NULL when the cell is not published.
+    obs_flag: Observation flag; b break in series, d definition differs, u low reliability, e estimated, p provisional, c confidential; empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - countries or aggregates (EU27_2020, EA20, or country codes such as DE, FR, ES, IT, RO, HR)
+  - year range as startPeriod / endPeriod (YYYY, 1992 onward; most geos start in the late 1990s or 2000s)
+  - sex (T total, M males, F females) and labour status (POP headline rate, EMP, NEMP, WANT, NWANT)
+  warnings:
+  - The SDMX key for edat_lfse_14 is freq.sex.wstatus.age.unit.geo (6 slots, for example A.T.POP.Y18-24.PC.EU27_2020+DE+FR); join several codes in one slot with + and leave a slot empty for all values of that dimension. A wrong slot count fails with HTTP 400 INVALID_QUERY_NB_FILTERS.
+  - wstatus codes are shares of the same 18-24 population, so POP = EMP + NEMP and NEMP = WANT + NWANT (up to rounding); never sum POP with its components, and never average rates across countries without population weights.
+  - DuckDB sniffs the sex column as BOOLEAN when only T is requested (T reads as true); the facade and the direct read pin sex to VARCHAR through an explicit columns schema, and any direct read of a single-sex selection must do the same.
+  - Series breaks are common (b flag) because the EU Labour Force Survey was redesigned in 2021 and several countries changed definitions earlier; d marks definition differences and u marks low reliability for small countries. Check obs_flag before making trend claims, and handle NULL obs_value explicitly for early years and newer reporters.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result; the full dataset is small (about 3,000 rows for the headline series), so a key with empty geo is safe, but the HTTP 413 EXTRACTION_TOO_BIG fault still applies to the larger Eurostat education tables.
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column and time_period VARCHAR.
+  - The facade is a fixed sample (T/POP/Y18-24 x EU27_2020/DE/ES/FR/IT, 2024) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 5 rows on 2026-12-26; 2024 percent early leavers: DE 13.5 (b), ES 13.0 (d), EU27_2020 9.6, FR 7.9 (bd), IT 9.8. Years available at smoke time were 1992-2025.'
+  validations:
+  - id: odd.eurostat_educ.latest.early_leavers
+    description: Compare the fixed 2024 early leavers sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - geo
+    limit: 5
+    direct_sql: |
+      LOAD httpfs;
+      SELECT wstatus, geo, time_period, obs_value
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/edat_lfse_14/A.T.POP.Y18-24.PC.EU27_2020+DE+FR+ES+IT?startPeriod=2024&endPeriod=2024&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'sex': 'VARCHAR', 'wstatus': 'VARCHAR', 'age': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT wstatus, geo, time_period, obs_value
+      FROM odd.eurostat_educ.latest.early_leavers
+      ORDER BY geo
+      LIMIT 5;
+release:
+  latest:
+    method: static-sdmx-api-csv-sample
+    url: https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/educ_uoe_enrt01/A.NR.TOTAL.TOT_SEC.T.ED5-8+ED6+ED7+ED8.DE+FR+PL+ES?startPeriod=2023&endPeriod=2023&format=SDMX-CSV
+discovery:
+  namespace: odd.eurostat_educ.latest
+  discover_sql: |
+    SELECT 'tertiary_enrolment' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/educ_uoe_enrt01/A.NR.TOTAL.TOT_SEC.T.ED5-8+ED6+ED7+ED8.DE+FR+PL+ES?startPeriod=2023&endPeriod=2023&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","unit":"VARCHAR","worktime":"VARCHAR","sector":"VARCHAR","sex":"VARCHAR","isced11":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'early_leavers' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/edat_lfse_14/A.T.POP.Y18-24.PC.EU27_2020+DE+FR+ES+IT?startPeriod=2024&endPeriod=2024&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","sex":"VARCHAR","wstatus":"VARCHAR","age":"VARCHAR","unit":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options;
