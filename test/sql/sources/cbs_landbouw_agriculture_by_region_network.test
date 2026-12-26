@@ -1,0 +1,99 @@
+# name: test/sql/sources/cbs_landbouw_agriculture_by_region_network.test
+# description: cbs.landbouw.agriculture-by-region source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# opendata.cbs.nl answers GET but returns 404 to HEAD.
+statement ok
+SET force_download = true;
+
+query I
+SELECT count(*) = 3
+FROM odd.tables
+WHERE table_reference IN (
+  'odd.cbs.latest.agriculture_by_region',
+  'odd.cbs.latest.agriculture_topics',
+  'odd.cbs.latest.agriculture_regions'
+)
+  AND reader = 'sql';
+----
+true
+
+# Every facade read downloads 15 MB, so read the table once.
+statement ok
+CREATE TEMP TABLE agriculture AS FROM odd.cbs.latest.agriculture_by_region;
+
+# One row per region and year, for every region.
+query I
+SELECT min(year) = 2000
+   AND max(year) >= 2026
+   AND count(DISTINCT RegioS) = 31
+   AND count(*) = count(DISTINCT year) * 31
+   AND count(DISTINCT (RegioS, year)) = count(*)
+FROM agriculture;
+----
+true
+
+# 2000 is final. Areas are in are: 197,550,427 are is 1.98 million hectares.
+query II
+SELECT AantalLandbouwbedrijvenTotaal_1, CultuurgrondTotaal_3
+FROM agriculture
+WHERE RegioS = 'NL01' AND year = 2000;
+----
+97389	197550427
+
+# Each region level adds up to the national number of farms.
+query I
+SELECT bool_and(abs(farms - national) <= 20)
+FROM (
+  SELECT year, left(RegioS, 2) AS level, sum(AantalLandbouwbedrijvenTotaal_1) AS farms
+  FROM agriculture
+  GROUP BY ALL
+)
+JOIN (
+  SELECT year, AantalLandbouwbedrijvenTotaal_1 AS national
+  FROM agriculture
+  WHERE RegioS = 'NL01'
+) USING (year);
+----
+true
+
+query TTT
+SELECT title, topic_group, unit
+FROM odd.cbs.latest.agriculture_topics
+WHERE topic IN ('TarweWinter_63', 'RundveeTotaal_468', 'RundveeTotaal_522')
+ORDER BY topic;
+----
+Rundvee, totaal	Graasdieren > Aantal dieren > Rundvee	aantal
+Rundvee, totaal	Graasdieren > Aantal bedrijven > Rundvee	aantal
+Tarwe, winter	Akkerbouw > Oppervlakte > Granen > Tarwe	are
+
+# The dictionary describes every measure column.
+query I
+SELECT count(*)
+FROM (
+  SELECT column_name AS topic
+  FROM (DESCRIBE agriculture)
+  WHERE column_name NOT IN ('year', 'RegioS', 'Perioden')
+)
+ANTI JOIN odd.cbs.latest.agriculture_topics USING (topic);
+----
+0
+
+query TI
+SELECT region_type, count(*)
+FROM odd.cbs.latest.agriculture_regions
+GROUP BY region_type
+ORDER BY region_type;
+----
+agricultural_region	14
+country	1
+landsdeel	4
+province	12
