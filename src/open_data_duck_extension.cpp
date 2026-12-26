@@ -3591,6 +3591,33 @@ public:
 	                               vector<string> &urls) const {
 		return false;
 	}
+	//! Whether the service pages with PageParameters(); an unpaged dialect answers in one response.
+	virtual bool Paged() const {
+		return true;
+	}
+	//! Whether HTTP 404 means "no observations match" rather than a failure (SDMX REST).
+	virtual bool NotFoundIsEmpty() const {
+		return false;
+	}
+	//! Accept header for data requests.
+	virtual string AcceptHeader() const {
+		return "text/csv";
+	}
+	//! Whether declared api.columns map onto the CSV by position (the header carries the
+	//! provider's own labels, e.g. SDMX-CSV `LAST UPDATE`) instead of by name.
+	virtual bool PositionalColumns() const {
+		return false;
+	}
+	//! URL-encoded text for a {col} / {col:min} / {col:max} variable when the query sets no filter
+	//! and the registry declares `default`. `typed_default` is the default cast to the filter type.
+	virtual bool RenderDefault(const ApiFilterSpec &spec, const Value &typed_default, string &rendered) const {
+		string bare;
+		if (!BareValue(spec, typed_default, bare)) {
+			return false;
+		}
+		rendered = StringUtil::URLEncode(bare);
+		return true;
+	}
 };
 
 //! Socrata SoQL ($where): `col = 'x'`, `col IN ('a','b')`, `col >= '2024-01-01T00:00:00.000'`,
@@ -4432,6 +4459,172 @@ static bool PxWebCodesSortAsText(const vector<string> &codes) {
 	return true;
 }
 
+//! SDMX 2.1 REST (Eurostat, ECB, OECD, ABS, IMF, UNICEF, ICES, DST, UNHCR): the filter is the
+//! positional series key `/data/<flow>/<dim1>.<dim2>.<dim3>?startPeriod=&endPeriod=`, so there is
+//! no {where}; the template puts one `{dim}` per key slot and `{time_period:min}`/`{time_period:max}`
+//! on the period range. `IN` renders as `A+B`; an absent optional dimension renders its `default`
+//! verbatim (usually `` or `*`, the two wildcard spellings providers disagree on) and an absent
+//! range bound drops its query parameter. Codes are sent only when they are plain SDMX ids
+//! (letters, digits, `_`, `-`, `@`): anything else would change the key grammar and stays in DuckDB.
+//! The answer is one SDMX-CSV document (no paging); its header carries provider labels such as
+//! `LAST UPDATE`, so declared api.columns map by position. HTTP 404 means no observations.
+class SdmxTranslator : public ApiDialectTranslator {
+public:
+	string Name() const override {
+		return "sdmx";
+	}
+	bool SupportsWhere() const override {
+		return false;
+	}
+
+	static bool IsSdmxIdCharacter(char c) {
+		return StringUtil::CharacterIsAlphaNumeric(c) || c == '_' || c == '-' || c == '@';
+	}
+
+	bool BareValue(const ApiFilterSpec &spec, const Value &value, string &bare) const override {
+		if (value.IsNull()) {
+			return false;
+		}
+		switch (spec.type) {
+		case ApiFilterType::TEXT:
+		case ApiFilterType::PERIOD: {
+			if (value.type().IsIntegral()) {
+				// A code list of plain integers (ABS, DST) read as an integer column.
+				bare = value.ToString();
+				return true;
+			}
+			if (value.type().id() != LogicalTypeId::VARCHAR) {
+				return false;
+			}
+			auto &text = StringValue::Get(value);
+			if (text.empty()) {
+				// An empty code would read as the wildcard slot and widen the key silently.
+				return false;
+			}
+			for (auto c : text) {
+				if (!IsSdmxIdCharacter(c)) {
+					return false;
+				}
+			}
+			bare = text;
+			return true;
+		}
+		case ApiFilterType::INTEGER:
+			if (!value.type().IsIntegral()) {
+				return false;
+			}
+			bare = value.ToString();
+			return true;
+		case ApiFilterType::DATE: {
+			if (value.type().id() != LogicalTypeId::DATE) {
+				return false;
+			}
+			auto date = value.GetValue<date_t>();
+			if (!date.IsFinite()) {
+				return false;
+			}
+			int32_t year, month, day;
+			Date::Convert(date, year, month, day);
+			if (year < 1 || year > 9999) {
+				return false;
+			}
+			bare = StringUtil::Format("%04d-%02d-%02d", year, month, day);
+			return true;
+		}
+		default:
+			// SDMX time periods are dates or period ids, never timestamps.
+			return false;
+		}
+	}
+
+	bool Literal(const ApiFilterSpec &spec, const Value &value, string &literal) const override {
+		// The key has no quoting; a literal is the bare code.
+		return BareValue(spec, value, literal);
+	}
+
+	string ListSeparator() const override {
+		return "+";
+	}
+
+	vector<string> Conditions(const ApiFilterSpec &spec, const ApiPushedFilter &filter) const override {
+		// Nothing is rendered as a predicate; the key slots and period range carry the filter.
+		return {};
+	}
+
+	string Join(const vector<string> &conditions) const override {
+		return string();
+	}
+
+	bool IsNullTest(const string &condition) const override {
+		return false;
+	}
+
+	string Tautology() const override {
+		return string();
+	}
+
+	string PageParameters(idx_t limit, idx_t offset) const override {
+		return string();
+	}
+
+	string DefaultOrder(const string &url) const override {
+		return string();
+	}
+
+	vector<string> ReservedParameters() const override {
+		return {};
+	}
+
+	vector<string> RequiredParameters() const override {
+		return {};
+	}
+
+	idx_t DefaultPageSize() const override {
+		return API_QUERY_MAX_PAGE_SIZE;
+	}
+
+	bool Paged() const override {
+		return false;
+	}
+
+	bool NotFoundIsEmpty() const override {
+		return true;
+	}
+
+	string AcceptHeader() const override {
+		// Eurostat answers 406 to a bare text/csv; ECB and OECD accept either.
+		return "application/vnd.sdmx.data+csv;version=1.0.0, text/csv;q=0.9, */*;q=0.1";
+	}
+
+	bool SupportsSchemaSniff() const override {
+		// The header carries provider labels (`LAST UPDATE`), not facade names; api.columns is declared.
+		return false;
+	}
+
+	bool PositionalColumns() const override {
+		return true;
+	}
+
+	bool RenderDefault(const ApiFilterSpec &spec, const Value &typed_default, string &rendered) const override {
+		// The default is key text: `` or `*` for every value, one code, or a `+` list. It comes
+		// from the registry, not the user, so it is sent as written apart from URL encoding.
+		if (typed_default.type().id() != LogicalTypeId::VARCHAR) {
+			return ApiDialectTranslator::RenderDefault(spec, typed_default, rendered);
+		}
+		auto &text = StringValue::Get(typed_default);
+		if (text.empty() || text == "*") {
+			rendered = text;
+			return true;
+		}
+		vector<string> codes;
+		for (auto &code : StringUtil::Split(text, '+')) {
+			codes.push_back(StringUtil::URLEncode(code));
+		}
+		rendered = StringUtil::Join(codes, "+");
+		return true;
+	}
+};
+
 //! The translator for a dialect name. Dialects in the registry enum without a translator
 //! yet are refused at bind time with the follow-up issue that adds them.
 static const ApiDialectTranslator &GetApiDialectTranslator(const string &dialect, const string &version) {
@@ -4440,6 +4633,7 @@ static const ApiDialectTranslator &GetApiDialectTranslator(const string &dialect
 	static const ODataTranslator odata_v3(false);
 	static const FiscalDataTranslator fiscaldata;
 	static const PxWebTranslator pxweb;
+	static const SdmxTranslator sdmx;
 	if (dialect == "socrata") {
 		return socrata;
 	}
@@ -4448,6 +4642,9 @@ static const ApiDialectTranslator &GetApiDialectTranslator(const string &dialect
 	}
 	if (dialect == "pxweb") {
 		return pxweb;
+	}
+	if (dialect == "sdmx") {
+		return sdmx;
 	}
 	if (dialect == "odata") {
 		if (version.empty() || version == "v4") {
@@ -4458,11 +4655,6 @@ static const ApiDialectTranslator &GetApiDialectTranslator(const string &dialect
 		}
 		throw InvalidInputException("open_data_duck: open_data_api_query() odata version '%s' is not v3 or v4",
 		                            version);
-	}
-	if (dialect == "sdmx") {
-		throw InvalidInputException("open_data_duck: open_data_api_query() dialect '%s' is not implemented yet "
-		                            "(tracked in #1430)",
-		                            dialect);
 	}
 	throw InvalidInputException("open_data_duck: open_data_api_query() unknown dialect '%s'", dialect);
 }
@@ -4534,6 +4726,11 @@ static vector<ApiPlaceholder> ApiTemplatePlaceholders(const string &url) {
 		position = close + 1;
 	}
 	return result;
+}
+
+//! Whether the template has a `{name}` variable.
+static bool ApiTemplateUsesVariable(const string &url, const string &name) {
+	return StringUtil::Contains(url, "{" + name + "}");
 }
 
 struct ApiQueryBindData : public TableFunctionData {
@@ -4664,11 +4861,13 @@ static ApiCsvPage ParseApiCsv(const string &body, const string &url) {
 //! Throttling (429/503) and gateway errors are retried within the transport's retry budget.
 //! With `not_found`, an HTTP 404 sets it and returns an empty body instead of throwing: Fiscal
 //! Data answers 404 for a page past the end of the result.
-static string ApiGetBody(ClientContext &context, const string &url, bool *not_found = nullptr) {
+//! For dialects where 404 means "no observations" (SDMX) the body is empty, not an error.
+static string ApiGetBody(ClientContext &context, const ApiDialectTranslator &translator, const string &url,
+                         bool *not_found = nullptr) {
 	auto &transport_manager = DBConfig::GetConfig(context).GetHTTPTransportManager();
 	auto session = transport_manager.CreateSession(context, url);
 	HTTPHeaders headers;
-	headers.Insert("Accept", "text/csv");
+	headers.Insert("Accept", translator.AcceptHeader());
 	headers.Insert("User-Agent", OpenDataDuckUserAgent());
 	string body;
 	string error;
@@ -4689,15 +4888,21 @@ static string ApiGetBody(ClientContext &context, const string &url, bool *not_fo
 				ok = true;
 				return HTTPRetryDecision::Success();
 			}
+			if (response->status == HTTPStatusCode::NotFound_404 && translator.NotFoundIsEmpty()) {
+				body.clear();
+				ok = true;
+				return HTTPRetryDecision::Success();
+			}
 			// The transport already retried what is worth retrying.
 			error = response->GetError();
 			if (!response->body.empty()) {
 				JSONParseError parse_error;
 				auto document = JSONDocument::TryParse(response->body.c_str(), response->body.size(), parse_error);
+				string message;
 				if (document && document->GetRoot().IsObject()) {
 					// Socrata: {"message": ...}; OpenFEMA: {"error": [{"message": ...}]};
-					// OData v4: {"error": {"message": ...}}.
-					auto message = JsonString(document->GetRoot(), "message");
+					// OData v4: {"error": {"message": ...}}; ECB: {"detail": ...}.
+					message = JsonString(document->GetRoot(), "message");
 					auto error_value = document->GetRoot().GetMember("error");
 					if (message.empty() && error_value.IsValid() && error_value.IsObject()) {
 						message = JsonString(error_value, "message");
@@ -4709,9 +4914,27 @@ static string ApiGetBody(ClientContext &context, const string &url, bool *not_fo
 							}
 						});
 					}
-					if (!message.empty()) {
-						error += ": " + message;
+					if (message.empty()) {
+						message = JsonString(document->GetRoot(), "detail");
 					}
+				} else {
+					// Eurostat: an XML SOAP fault with <faultstring>; OECD: one line of plain text.
+					auto open = response->body.find("<faultstring>");
+					auto close = response->body.find("</faultstring>");
+					if (open != string::npos && close != string::npos && close > open) {
+						open += strlen("<faultstring>");
+						message = response->body.substr(open, close - open);
+						message = StringUtil::Replace(message, "&apos;", "'");
+						message = StringUtil::Replace(message, "&quot;", "\"");
+						message = StringUtil::Replace(message, "&lt;", "<");
+						message = StringUtil::Replace(message, "&gt;", ">");
+						message = StringUtil::Replace(message, "&amp;", "&");
+					} else if (response->body.size() <= 200 && response->body.find('<') == string::npos) {
+						message = Stripped(response->body);
+					}
+				}
+				if (!message.empty()) {
+					error += ": " + message;
 				}
 			}
 			return HTTPRetryDecision::Failure();
@@ -4738,25 +4961,48 @@ static string ApiAppendParameters(const string &url, const string &parameters) {
 	return url + (StringUtil::Contains(url, "?") ? "&" : "?") + parameters;
 }
 
+//! Whether the template's query string has a parameter whose whole value is `{name}`, so an
+//! unrendered variable can drop the parameter instead of leaving a half-built URL.
+static bool ApiWholeParameterPlaceholder(const string &url, const string &name) {
+	auto question = url.find('?');
+	if (question == string::npos) {
+		return false;
+	}
+	for (auto &part : StringUtil::Split(url.substr(question + 1), '&')) {
+		auto equals = part.find('=');
+		if (equals != string::npos && part.substr(equals + 1) == "{" + name + "}") {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! The template with every filter variable rendered. `where` is URL-encoded already.
 //! An empty {where} drops the whole `name={where}` parameter; inside a larger value it
-//! becomes the dialect's tautology.
+//! becomes the dialect's tautology. An optional {col} / {col:min} / {col:max} the query did
+//! not set (and that has no default) drops its parameter the same way.
 static string ApiRenderTemplate(const ApiQueryBindData &bind_data, const ApiDialectTranslator &translator,
                                 const string &where, const unordered_map<string, string> &variables) {
 	string url = bind_data.url_template;
-	if (where.empty() && StringUtil::Contains(url, "{where}")) {
-		auto question = url.find('?');
-		if (question != string::npos) {
-			vector<string> kept;
-			for (auto &part : StringUtil::Split(url.substr(question + 1), '&')) {
-				auto equals = part.find('=');
-				if (equals != string::npos && part.substr(equals + 1) == "{where}") {
+	auto question = url.find('?');
+	if (question != string::npos) {
+		vector<string> kept;
+		for (auto &part : StringUtil::Split(url.substr(question + 1), '&')) {
+			auto equals = part.find('=');
+			auto value = equals == string::npos ? string() : part.substr(equals + 1);
+			if (value == "{where}" && where.empty()) {
+				continue;
+			}
+			if (value.size() > 2 && value.front() == '{' && value.back() == '}') {
+				auto name = value.substr(1, value.size() - 2);
+				bool is_auth = !bind_data.auth_placeholder.empty() && value == bind_data.auth_placeholder;
+				if (name != "where" && !is_auth && !variables.count(name)) {
 					continue;
 				}
-				kept.push_back(part);
 			}
-			url = url.substr(0, question) + (kept.empty() ? string() : "?" + StringUtil::Join(kept, "&"));
+			kept.push_back(part);
 		}
+		url = url.substr(0, question) + (kept.empty() ? string() : "?" + StringUtil::Join(kept, "&"));
 	}
 	string result;
 	idx_t position = 0;
@@ -5024,7 +5270,7 @@ static unique_ptr<FunctionData> ApiQueryBind(ClientContext &context, TableFuncti
 			return variables;
 		}());
 		url = ApiAppendParameters(url, translator.PageParameters(API_QUERY_SNIFF_ROWS, 0));
-		auto page = ParseApiCsv(ApiGetBody(context, url), url);
+		auto page = ParseApiCsv(ApiGetBody(context, translator, url), url);
 		if (page.header.empty()) {
 			throw InvalidInputException("open_data_duck: %s schema sample returned no header", result->ref);
 		}
@@ -5324,7 +5570,29 @@ static string ApiBuildUrl(const ApiQueryBindData &bind_data) {
 				values.push_back(StringUtil::URLEncode(bare));
 			}
 			if (!values.empty() && values.size() <= API_QUERY_MAX_IN_LIST) {
-				variables[spec.column] = StringUtil::Join(values, translator.ListSeparator());
+				auto list = StringUtil::Join(values, translator.ListSeparator());
+				if (list.size() <= API_QUERY_MAX_WHERE_LENGTH) {
+					variables[spec.column] = list;
+				}
+			}
+		}
+		// `col = c` / `col IN (...)` on a column whose template only has range variables
+		// (an SDMX period): the bounds are the least and greatest value.
+		if (variables.count(spec.column) && filter.lower.IsNull() && filter.upper.IsNull()) {
+			Value least, greatest;
+			for (auto &value : filter.value_sets[0]) {
+				if (least.IsNull() || value < least) {
+					least = value;
+				}
+				if (greatest.IsNull() || value > greatest) {
+					greatest = value;
+				}
+			}
+			if (translator.BareValue(spec, least, bare)) {
+				variables[spec.column + ":min"] = StringUtil::URLEncode(bare);
+			}
+			if (translator.BareValue(spec, greatest, bare)) {
+				variables[spec.column + ":max"] = StringUtil::URLEncode(bare);
 			}
 		}
 		if (!filter.lower.IsNull() && translator.BareValue(spec, filter.lower, bare)) {
@@ -5333,10 +5601,18 @@ static string ApiBuildUrl(const ApiQueryBindData &bind_data) {
 		if (!filter.upper.IsNull() && translator.BareValue(spec, filter.upper, bare)) {
 			variables[spec.column + ":max"] = StringUtil::URLEncode(bare);
 		}
-		if (spec.has_default && translator.BareValue(spec, ApiDefaultValue(bind_data, spec), bare)) {
+		// A rendered variable applies the user's filter as much as a predicate does.
+		for (auto &suffix : {string(), string(":min"), string(":max")}) {
+			if (variables.count(spec.column + suffix) &&
+			    ApiTemplateUsesVariable(bind_data.url_template, spec.column + suffix)) {
+				bounded[index] = true;
+			}
+		}
+		string rendered_default;
+		if (spec.has_default && translator.RenderDefault(spec, ApiDefaultValue(bind_data, spec), rendered_default)) {
 			for (auto &suffix : {string(), string(":min"), string(":max")}) {
 				if (!variables.count(spec.column + suffix)) {
-					variables[spec.column + suffix] = StringUtil::URLEncode(bare);
+					variables[spec.column + suffix] = rendered_default;
 				}
 			}
 		}
@@ -5352,6 +5628,12 @@ static string ApiBuildUrl(const ApiQueryBindData &bind_data) {
 		    (!bind_data.auth_placeholder.empty() && "{" + placeholder.name + "}" == bind_data.auth_placeholder)) {
 			continue;
 		}
+		if (ApiWholeParameterPlaceholder(bind_data.url_template, placeholder.name)) {
+			// An optional filter the query did not set: the parameter is dropped when rendering.
+			continue;
+		}
+		// A variable inside a path segment or a larger value (an SDMX key slot) cannot be left
+		// out, so a filter without a default is required there.
 		for (auto &spec : bind_data.filters) {
 			if (spec.column == placeholder.column) {
 				throw InvalidInputException(ApiRequiredFilterError(bind_data, spec));
@@ -5614,7 +5896,7 @@ static bool ApiQueryNextPage(ClientContext &context, const ApiQueryBindData &bin
 	// (unknown dataset or field) and must be reported.
 	bool not_found = false;
 	const bool tolerate_not_found = !state.selection && translator.NotFoundEndsPaging() && state.next_offset > 0;
-	auto body = ApiGetBody(context, url, tolerate_not_found ? &not_found : nullptr);
+	auto body = ApiGetBody(context, translator, url, tolerate_not_found ? &not_found : nullptr);
 	if (not_found) {
 		state.page = ApiCsvPage();
 		state.page_row = 0;
@@ -5623,6 +5905,10 @@ static bool ApiQueryNextPage(ClientContext &context, const ApiQueryBindData &bin
 	}
 	state.page = ParseApiCsv(body, url);
 	state.page_row = 0;
+	if (!translator.Paged()) {
+		// One document is the whole answer.
+		state.finished = true;
+	}
 	if (state.page.header.empty()) {
 		// An empty body is an empty result for this request.
 		if (!state.selection) {
@@ -5631,7 +5917,20 @@ static bool ApiQueryNextPage(ClientContext &context, const ApiQueryBindData &bin
 		return false;
 	}
 	if (state.field_index.empty()) {
-		for (auto &name : bind_data.names) {
+		if (translator.PositionalColumns()) {
+			// Header labels are the provider's (SDMX-CSV `LAST UPDATE`, `OBS_VALUE`): the declared
+			// api.columns name the fields in order, and the field count must agree.
+			if (state.page.header.size() != bind_data.names.size()) {
+				throw IOException("open_data_duck: %s API response has %llu columns; api.columns declares %llu",
+				                  bind_data.ref, (unsigned long long)state.page.header.size(),
+				                  (unsigned long long)bind_data.names.size());
+			}
+			for (idx_t field = 0; field < state.page.header.size(); field++) {
+				state.field_index.push_back(field);
+			}
+		}
+		for (idx_t column = state.field_index.size(); column < bind_data.names.size(); column++) {
+			auto &name = bind_data.names[column];
 			idx_t found = DConstants::INVALID_INDEX;
 			for (idx_t field = 0; field < state.page.header.size(); field++) {
 				if (state.page.header[field] == name) {
