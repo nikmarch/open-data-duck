@@ -1,0 +1,99 @@
+# name: test/sql/sources/cystat_pxweb_network.test
+# description: cystat.pxweb source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The host allows 10 calls per 10 seconds, so each facade is read once into a temp table.
+statement ok
+CREATE TEMP TABLE cystat_cpi AS SELECT * FROM odd.cystat.latest.cpi_by_coicop_monthly;
+
+query IIII
+SELECT count(*) = 14 * 3 * count(DISTINCT period) AS full_cube,
+       min(period) = '2018M01' AND max(period) >= '2026M11' AS period_range,
+       count(*) FILTER (WHERE coicop_name IS NULL OR period IS NULL OR indicator IS NULL) = 0 AS all_labelled,
+       count(DISTINCT (year, month)) = count(DISTINCT period_code) AS periods_unique
+FROM cystat_cpi;
+----
+true	true	true	true
+
+# The index is 100 on average in 2025, within rounding.
+query I
+SELECT count(*)
+FROM (
+    SELECT coicop, avg(value) AS mean_2025
+    FROM cystat_cpi
+    WHERE indicator = 'Index-Monthly' AND year = 2025
+    GROUP BY coicop
+)
+WHERE abs(mean_2025 - 100) < 0.01;
+----
+14
+
+statement ok
+CREATE TEMP TABLE cystat_gdp AS SELECT * FROM odd.cystat.latest.gdp_expenditure_quarterly;
+
+query IIII
+SELECT count(*) = 29 * 5 * 2 * count(DISTINCT period) AS full_cube,
+       min(period) = '1995Q1' AND max(period) >= '2026Q3' AS period_range,
+       count(*) FILTER (WHERE aggregate IS NULL OR period IS NULL OR measure IS NULL OR adjustment IS NULL) = 0 AS all_labelled,
+       count(DISTINCT (year, quarter)) = count(DISTINCT period_code) AS periods_unique
+FROM cystat_gdp;
+----
+true	true	true	true
+
+# GDP = consumption + capital formation + exports - imports at current prices, within rounding.
+query I
+SELECT count(*)
+FROM (
+    SELECT period, adjustment,
+           max(value) FILTER (WHERE esa_code = 'B1GQ') AS gdp,
+           sum(CASE WHEN esa_code = 'P7' THEN -value ELSE value END) FILTER (
+               WHERE esa_code IN ('P5', 'P6', 'P7') OR aggregate = 'P3 Total final consumption expenditure'
+           ) AS components
+    FROM cystat_gdp
+    WHERE measure = 'Current prices (Million Euro)'
+    GROUP BY period, adjustment
+)
+WHERE abs(gdp - components) > 1;
+----
+0
+
+statement ok
+CREATE TEMP TABLE cystat_lfs AS SELECT * FROM odd.cystat.latest.lfs_main_results_quarterly;
+
+query IIII
+SELECT count(*) = 69 * 2 * 3 * count(DISTINCT period) AS full_cube,
+       min(period) = '1999Q2' AND max(period) >= '2026Q3' AS period_range,
+       count(*) FILTER (WHERE indicator IS NULL OR measure IS NULL OR sex IS NULL OR period IS NULL) = 0 AS all_labelled,
+       count(DISTINCT (year, quarter)) = count(DISTINCT period_code) AS periods_unique
+FROM cystat_lfs;
+----
+true	true	true	true
+
+# Only the second quarter exists before 2004.
+query I
+SELECT DISTINCT quarter FROM cystat_lfs WHERE year < 2004;
+----
+2
+
+# Employment plus unemployment is the labour force, in persons, within rounding.
+query I
+SELECT count(*)
+FROM (
+    SELECT period, sex,
+           max(value) FILTER (WHERE indicator = 'Labour Force - 15+') AS labour_force,
+           sum(value) FILTER (WHERE indicator IN ('Employment - 15+', 'Unemployment - 15+')) AS parts
+    FROM cystat_lfs
+    WHERE measure = 'Number'
+    GROUP BY period, sex
+)
+WHERE labour_force < 100000 OR abs(labour_force - parts) > 2;
+----
+0
