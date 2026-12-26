@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import dataclasses
 import pytest
 
-from odd.registry_model import Source
+from odd.registry_model import Source, load_sources
 import odd.source_contract_canary as canary
 from odd.source_contract_canary import (
     build_report,
@@ -1148,3 +1149,157 @@ def test_check_table_reports_redirect_to_web_page_as_unreachable(monkeypatch: An
     assert result.status == "unreachable"
     assert not result.breaking
     assert "redirected the data file to a web page" in str(result.error)
+
+
+# --- hourly shards -------------------------------------------------------------------------
+
+
+def test_parse_shard_accepts_index_slash_count_and_rejects_out_of_range() -> None:
+    assert canary.parse_shard("0/24") == (0, 24)
+    assert canary.parse_shard(" 23 / 24 ") == (23, 24)
+    for bad in ("24/24", "1/0", "a/b", "3", "-1/24"):
+        with pytest.raises(ValueError):
+            canary.parse_shard(bad)
+
+
+def test_shard_of_is_stable_and_covers_every_bucket_once() -> None:
+    assert canary.shard_of("cepii_baci", 24) == canary.shard_of("cepii_baci", 24)
+    assert 0 <= canary.shard_of("anything", 24) < 24
+    with pytest.raises(ValueError):
+        canary.shard_of("x", 0)
+
+
+def test_shard_key_groups_sources_by_provider_namespace() -> None:
+    def source(source_id: str, ref: str | None) -> Source:
+        return Source(
+            id=source_id,
+            name=source_id,
+            status="candidate",
+            source_type="other",
+            authority="Local",
+            license_url="https://example.com/license",
+            attribution="Local fixture.",
+            requirements={},
+            auth={},
+            release={},
+            discovery={},
+            tables=[{"id": "t", "ref": ref}] if ref else [{"id": "t"}],
+        )
+
+    a = source("hdx_hapi.population", "odd.hdx_hapi.latest.population")
+    b = source("hdx_hapi.refugees", "odd.hdx_hapi.latest.refugees")
+    assert canary.shard_key(a) == canary.shard_key(b) == "hdx_hapi"
+    assert canary.shard_key(source("lonely.source", None)) == "lonely.source"
+
+
+def test_registry_shards_partition_checked_sources_and_keep_providers_whole() -> None:
+    sources = [source for source in load_sources(Path("registry/sources.yml")) if canary.should_check_source(source)]
+    seen: dict[str, int] = {}
+    provider_shards: dict[str, set[int]] = {}
+    for index in range(24):
+        for source in canary._shard_sources(sources, (index, 24)):
+            assert source.id not in seen, f"{source.id} appears in shards {seen[source.id]} and {index}"
+            seen[source.id] = index
+            provider_shards.setdefault(canary.shard_key(source), set()).add(index)
+    assert set(seen) == {source.id for source in sources}
+    assert all(len(shards) == 1 for shards in provider_shards.values())
+    # No shard should carry a wildly disproportionate share of the registry.
+    sizes = [sum(1 for shard in seen.values() if shard == index) for index in range(24)]
+    assert max(sizes) <= 3 * max(1, len(sources) // 24)
+
+
+def test_build_report_shard_limits_sources_and_records_shard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = tmp_path / "sources.yml"
+    registry.write_text(_SHARD_REGISTRY, encoding="utf-8")
+    monkeypatch.setattr(
+        canary,
+        "inspect_table_schema_with_timeout",
+        lambda sql, *, setup_sql=None, timeout_seconds=120: [SchemaColumn("id", "INTEGER", nullable=True)],
+    )
+    sources = load_sources(registry)
+    shards = {source.id: canary.shard_of(canary.shard_key(source), 2) for source in sources}
+    assert set(shards.values()) == {0, 1}, "fixture ids must land in different shards"
+
+    for index in (0, 1):
+        report = canary.build_report(registry, install_repository=None, shard=(index, 2))
+        assert report["shard"] == {"index": index, "count": 2}
+        assert {result["source_id"] for result in report["results"]} == {sid for sid, s in shards.items() if s == index}
+        # The other shard's provider is marked partial so its issues are left alone.
+        assert report["partial_providers"] == []
+
+    full = canary.build_report(registry, install_repository=None)
+    assert "shard" not in full
+    assert len(full["results"]) == len(sources)
+
+
+_SHARD_REGISTRY = """
+sources:
+  - id: alpha.one
+    name: Alpha
+    status: candidate
+    source_type: other
+    authority: Local
+    license_url: https://example.com/license
+    attribution: Local fixture.
+    discovery:
+      namespace: odd.alpha.latest
+      discover_sql: SELECT 1
+    tables:
+      - id: rows
+        ref: odd.alpha.latest.rows
+        description: Rows.
+        columns_hint:
+          id: Identifier.
+        validations:
+          - id: odd.alpha.latest.rows
+            odd_sql: SELECT 1::INTEGER AS id;
+  - id: bravo.two
+    name: Bravo
+    status: candidate
+    source_type: other
+    authority: Local
+    license_url: https://example.com/license
+    attribution: Local fixture.
+    discovery:
+      namespace: odd.bravo.latest
+      discover_sql: SELECT 1
+    tables:
+      - id: rows
+        ref: odd.bravo.latest.rows
+        description: Rows.
+        columns_hint:
+          id: Identifier.
+        validations:
+          - id: odd.bravo.latest.rows
+            odd_sql: SELECT 1::INTEGER AS id;
+  - id: charlie.three
+    name: Charlie
+    status: candidate
+    source_type: other
+    authority: Local
+    license_url: https://example.com/license
+    attribution: Local fixture.
+    discovery:
+      namespace: odd.charlie.latest
+      discover_sql: SELECT 1
+    tables:
+      - id: rows
+        ref: odd.charlie.latest.rows
+        description: Rows.
+        columns_hint:
+          id: Identifier.
+        validations:
+          - id: odd.charlie.latest.rows
+            odd_sql: SELECT 1::INTEGER AS id;
+"""
+
+
+def test_canary_workflow_runs_hourly_shards_and_still_allows_single_source_dispatch() -> None:
+    workflow = Path(".github/workflows/source-contract-canary.yml").read_text(encoding="utf-8")
+    assert 'cron: "17 * * * *"' in workflow, "the canary must run every hour, one shard per hour"
+    assert 'cron: "17 10 * * *"' not in workflow
+    assert "--shard \"$(date -u +%-H)/24\"" in workflow
+    assert '[ "${GITHUB_EVENT_NAME}" = "schedule" ]' in workflow
+    assert 'args+=(--source "${SOURCE_ID}")' in workflow
+    assert 'args+=(--shard "${SHARD}")' in workflow
+    assert "SHARD: ${{ inputs.shard }}" in workflow

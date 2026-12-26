@@ -2,13 +2,19 @@ name: Source contract canary
 
 on:
   schedule:
-    # Daily cheap schema/existence contract check. Weekly result-value checks are
-    # intentionally separate so broad row scans do not pollute the daily signal.
-    - cron: "17 10 * * *"
+    # Hourly cheap schema/existence contract check over one of 24 stable hash shards of the
+    # registry, so the whole registry is still covered once a day while proxy quota and runner
+    # time are spread over the day instead of one big 10:00 run. Weekly result-value checks
+    # are intentionally separate so broad row scans do not pollute the daily signal.
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       source:
         description: Optional single source id to check
+        required: false
+        type: string
+      shard:
+        description: Optional shard as INDEX/COUNT (e.g. 3/24); empty with no source means every source
         required: false
         type: string
 
@@ -64,10 +70,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_ID: ${{ inputs.source }}
+          SHARD: ${{ inputs.shard }}
           PYTHONUNBUFFERED: "1"
           # Optional http://user:pass@host:port. Tables an upstream refuses with HTTP 401/403
-          # (CDNs blocking GitHub runner IPs) are retried once through it and reported with
-          # via_proxy: true. Unset -> no proxy, behavior unchanged.
+          # (CDNs blocking GitHub runner IPs) are retried through it, direct first: a HEAD
+          # probe, then the schema read only when the file is small and not an archive.
+          # Reported with via_proxy: true. Unset -> no proxy, behavior unchanged.
           CANARY_HTTP_PROXY: ${{ secrets.CANARY_HTTP_PROXY }}
           # Keyed sources (auth.env_var). Empty on forks, which keeps today's skip.
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
@@ -77,6 +85,11 @@ jobs:
           args=()
           if [ -n "${SOURCE_ID}" ]; then
             args+=(--source "${SOURCE_ID}")
+          elif [ -n "${SHARD}" ]; then
+            args+=(--shard "${SHARD}")
+          elif [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
+            # The hour of the day picks the shard: 24 hourly runs cover the registry once.
+            args+=(--shard "$(date -u +%-H)/24")
           fi
           uv run python scripts/source_contract_canary.py \
             --report source-contract-report.json \
