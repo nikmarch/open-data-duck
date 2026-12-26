@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 from odd.registry_history import source_added_dates
 from odd.registry_model import load_sources
 from odd.registry_renderers import (
+    published_sources,
     render_site_index_html,
     render_site_sitemap_xml,
     render_site_source_page_html,
@@ -28,7 +29,7 @@ def build_site(output_dir: Path = ROOT / "_site") -> Path:
         shutil.rmtree(output_dir)
 
     shutil.copytree(SITE_SOURCE, output_dir)
-    sources = load_sources(REGISTRY)
+    sources = published_sources(load_sources(REGISTRY))
     added_dates = source_added_dates(ROOT)
     index_html = render_site_index_html(sources)
     (output_dir / "index.html").write_text(index_html, encoding="utf-8")

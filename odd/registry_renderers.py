@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from odd.registry_model import Source, load_sources, _mapping_list
+from odd.source_coverage import is_fixture
 from odd.source_map import country_total, geography_label, place_keys, render_place_options, render_source_map
 
 SITE_URL = "https://nikmarch.github.io/open-data-duck/"
@@ -322,7 +323,13 @@ LIMIT 3;
 -- Collin County    Texas    230978"""
 
 
+def published_sources(sources: list[Source]) -> list[Source]:
+    """Sources shown on the public site: everything except the registry's test fixtures."""
+    return [source for source in sources if not is_fixture(source.id)]
+
+
 def render_site_index_html(sources: list[Source]) -> str:
+    description = _html(_site_index_description(sources))
     api_sql = _highlight_sql(_main_page_demo_sql())
     property_risk_sql = _highlight_sql(_property_risk_example_sql())
     return f"""<!doctype html>
@@ -331,23 +338,24 @@ def render_site_index_html(sources: list[Source]) -> str:
   <meta charset=\"utf-8\">
   <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
   <title>Open Data Duck: query public data by name, in DuckDB</title>
-  <meta name=\"description\" content=\"Query public data by name, in DuckDB. No hunting for files or guessing formats. The data comes straight from the publisher.\">
+  <meta name=\"description\" content=\"{description}\">
   <link rel=\"canonical\" href=\"https://nikmarch.github.io/open-data-duck/\">
   <meta property=\"og:type\" content=\"website\">
   <meta property=\"og:site_name\" content=\"Open Data Duck\">
   <meta property=\"og:title\" content=\"Open Data Duck\">
-  <meta property=\"og:description\" content=\"Query public data by name, in DuckDB. No hunting for files or guessing formats. The data comes straight from the publisher.\">
+  <meta property=\"og:description\" content=\"{description}\">
   <meta property=\"og:url\" content=\"https://nikmarch.github.io/open-data-duck/\">
   <meta property=\"og:image\" content=\"https://nikmarch.github.io/open-data-duck/assets/brand/odd-wordmark.svg\">
   <meta property=\"og:image:type\" content=\"image/svg+xml\">
   <meta property=\"og:image:alt\" content=\"Open Data Duck logo\">
   <meta name=\"twitter:card\" content=\"summary_large_image\">
   <meta name=\"twitter:title\" content=\"Open Data Duck\">
-  <meta name=\"twitter:description\" content=\"Query public data by name, in DuckDB. No hunting for files or guessing formats. The data comes straight from the publisher.\">
+  <meta name=\"twitter:description\" content=\"{description}\">
   <meta name=\"twitter:image\" content=\"https://nikmarch.github.io/open-data-duck/assets/brand/odd-wordmark.svg\">
   <meta name=\"twitter:image:alt\" content=\"Open Data Duck logo\">
   <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"styles.css?v=by-name\">
+  <link rel=\"stylesheet\" href=\"styles.css?v=source-stats\">
+  <script type="application/ld+json">{_json_ld(_site_index_json_ld(sources))}</script>
   <script src="copy-code.js?v=sql-tabs-2" defer></script>
 </head>
 <body>
@@ -363,6 +371,7 @@ def render_site_index_html(sources: list[Source]) -> str:
         <a class="button" href="sources.html">Browse sources</a>
         <a class=\"button\" href=\"https://github.com/nikmarch/open-data-duck\">View the repository</a>
       </div>
+{_render_site_sources_stats(sources)}
     </section>
 
     <section class="demo" id="by-name" aria-labelledby="by-name-title">
@@ -452,12 +461,17 @@ def sort_sources_newest_first(sources: list[Source], added_dates: dict[str, str]
     return dated + undated
 
 
-def _render_site_sources_stats(sources: list[Source]) -> str:
-    totals = (
+def _site_totals(sources: list[Source]) -> tuple[tuple[int, str], ...]:
+    """Catalog totals shared by the page tiles and the search descriptions."""
+    return (
         (len(sources), "sources"),
         (sum(len(source.tables) for source in sources), "tables"),
         (country_total(sources), "countries"),
     )
+
+
+def _render_site_sources_stats(sources: list[Source]) -> str:
+    totals = _site_totals(sources)
     tiles = "".join(f"<li><strong>{total:,}</strong> {label}</li>" for total, label in totals)
     # Largest type first; the catch-all "other" goes last.
     types = sorted(Counter(source.source_type for source in sources).items(), key=lambda item: (item[0] == "other", -item[1], item[0]))
@@ -695,10 +709,37 @@ def _site_source_description(source: Source) -> str:
     )
 
 
+def _site_index_description(sources: list[Source]) -> str:
+    source_total, table_total, countries = (total for total, _ in _site_totals(sources))
+    return (
+        f"Query {source_total:,} public data sources and {table_total:,} tables from {countries:,} countries by name, in DuckDB. "
+        "The data comes straight from the publisher."
+    )
+
+
+def _site_index_json_ld(sources: list[Source]) -> dict[str, Any]:
+    return {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "@id": SITE_URL,
+        "url": SITE_URL,
+        "name": "Open Data Duck",
+        "description": _site_index_description(sources),
+        "mainEntity": {
+            "@type": "DataCatalog",
+            "@id": f"{SITE_URL}sources.html",
+            "url": f"{SITE_URL}sources.html",
+            "name": "Open Data Duck source catalog",
+            "description": _site_sources_description(sources),
+        },
+    }
+
+
 def _site_sources_description(sources: list[Source]) -> str:
+    source_total, table_total, countries = (total for total, _ in _site_totals(sources))
     authorities = sorted({source.authority for source in sources})
     return _truncate(
-        f"Catalog of {len(sources)} public data sources and {sum(len(source.tables) for source in sources)} tables you can query "
+        f"Catalog of {source_total:,} public data sources and {table_total:,} tables from {countries:,} countries you can query "
         f"from DuckDB with Open Data Duck, including {', '.join(authorities[:5])} and more. Licenses, table hints, and validation SQL for each.",
         300,
     )
@@ -909,7 +950,7 @@ def write_index_artifacts(registry_path: Path, output_dir: Path) -> list[Path]:
 
 def write_site_index(registry_path: Path, output_path: Path) -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(render_site_index_html(load_sources(registry_path)), encoding="utf-8")
+    output_path.write_text(render_site_index_html(published_sources(load_sources(registry_path))), encoding="utf-8")
     return output_path
 
 
