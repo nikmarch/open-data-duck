@@ -1,0 +1,106 @@
+# name: test/sql/sources/bnetza_smard_network.test
+# description: bnetza.smard source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# `latest` is the Monday of the newest week file in the SMARD index.
+query I
+SELECT CAST(open_data_release('bnetza.smard') AS DATE) >= DATE '2026-12-21'
+   AND isodow(CAST(open_data_release('bnetza.smard') AS DATE)) = 1;
+----
+true
+
+# Pin a finished week so the expected values below stay exact while the newest
+# week keeps filling in.
+statement ok
+SET VARIABLE bnetza_smard_release = '2025-12-22';
+
+query I
+SELECT count(*) = 2
+FROM odd.tables
+WHERE table_reference IN ('odd.bnetza_smard.latest.generation_hourly', 'odd.bnetza_smard.latest.load_hourly')
+  AND reader = 'sql'
+  AND path LIKE '%_DE_hour_1766358000000.json%';
+----
+true
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.bnetza_smard.latest.generation_hourly);
+----
+filter_id	VARCHAR
+technology	VARCHAR
+ts_utc	TIMESTAMP
+mwh	DOUBLE
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.bnetza_smard.latest.load_hourly);
+----
+ts_utc	TIMESTAMP
+mwh	DOUBLE
+
+# One winter week: 11 technologies x 168 hours, Sunday 23:00 UTC to Sunday 22:00 UTC.
+query IIITT
+SELECT count(*), count(DISTINCT technology), count(mwh), min(ts_utc), max(ts_utc)
+FROM odd.bnetza_smard.latest.generation_hourly;
+----
+1848	11	1848	2025-12-21 23:00:00	2025-12-28 22:00:00
+
+query IITT
+SELECT count(*), count(mwh), min(ts_utc), max(ts_utc)
+FROM odd.bnetza_smard.latest.load_hourly;
+----
+168	168	2025-12-21 23:00:00	2025-12-28 22:00:00
+
+# The registry validation pairs.
+query TTR
+SELECT filter_id, ts_utc, mwh
+FROM odd.bnetza_smard.latest.generation_hourly
+WHERE ts_utc = TIMESTAMP '2025-12-22 12:00:00' AND filter_id IN ('4067', '4068')
+ORDER BY filter_id
+LIMIT 2;
+----
+4067	2025-12-22 12:00:00	18612.4
+4068	2025-12-22 12:00:00	4113.89
+
+query TR
+SELECT ts_utc, mwh
+FROM odd.bnetza_smard.latest.load_hourly
+WHERE ts_utc = TIMESTAMP '2025-12-22 12:00:00'
+ORDER BY ts_utc
+LIMIT 1;
+----
+2025-12-22 12:00:00	61358.53
+
+# Weekly totals in GWh: wind onshore 3,122, photovoltaics 386, load 8,637.
+query TR
+SELECT technology, round(sum(mwh) / 1000)
+FROM odd.bnetza_smard.latest.generation_hourly
+WHERE technology IN ('wind_onshore', 'photovoltaics')
+GROUP BY technology
+ORDER BY technology;
+----
+photovoltaics	386
+wind_onshore	3122
+
+query R
+SELECT round(sum(mwh) / 1000) FROM odd.bnetza_smard.latest.load_hourly;
+----
+8637
+
+# The two tables share the week and join on ts_utc.
+query I
+SELECT count(*)
+FROM odd.bnetza_smard.latest.load_hourly l
+JOIN odd.bnetza_smard.latest.generation_hourly g USING (ts_utc);
+----
+1848
+
+statement ok
+RESET VARIABLE bnetza_smard_release;
