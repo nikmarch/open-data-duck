@@ -281,6 +281,10 @@ def _validate_value_checks(table: dict[str, Any], table_path: str) -> list[Valid
 
 #: Dialects whose translator renders a whole predicate into one {where} variable.
 API_WHERE_DIALECTS = frozenset({"socrata", "odata", "fiscaldata"})
+#: Dialects whose grammar has no {col:min}/{col:max} variables (pxweb selects code lists).
+API_NO_BOUND_DIALECTS = frozenset({"pxweb"})
+#: Dialects that cannot sniff a schema from a sample and must declare api.columns.
+API_COLUMNS_REQUIRED_DIALECTS = frozenset({"pxweb"})
 #: Query parameters the reader appends itself to page through the answer, per dialect.
 API_PAGING_PARAMETERS = {
     "socrata": ("$limit", "$offset"),
@@ -288,7 +292,19 @@ API_PAGING_PARAMETERS = {
     "fiscaldata": ("page%5Bsize%5D", "page%5Bnumber%5D", "page[size]", "page[number]"),
 }
 #: Query parameters the template must carry so pages neither overlap nor skip rows, per dialect.
-API_REQUIRED_PARAMETERS = {"odata": ("$orderby",), "fiscaldata": ("sort",)}
+API_REQUIRED_PARAMETERS = {
+    "odata": ("$orderby",),
+    "fiscaldata": ("sort",),
+    "pxweb": ("outputFormat", "outputFormatParams"),
+}
+#: Literal text the template must carry, per dialect, with the reason.
+API_REQUIRED_TEMPLATE_TEXT = {
+    "pxweb": (
+        ("/data?", "must be a PxWeb API v2 /tables/<id>/data URL"),
+        ("outputFormat=csv", "must set outputFormat=csv"),
+        ("UseCodes", "must set outputFormatParams=UseCodes so the facade shows the codes the filters select"),
+    ),
+}
 _API_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
 
@@ -304,7 +320,8 @@ def _validate_api(source: dict[str, Any], table: dict[str, Any], table_path: str
     if not _mapping_list(table.get("validations")):
         errors.append(ValidationError(f"{table_path}.validations", "api tables need at least one validation pair"))
     dialect = api.get("dialect")
-    filters = api.get("filters") if isinstance(api.get("filters"), dict) else {}
+    raw_filters = api.get("filters")
+    filters: dict[str, Any] = raw_filters if isinstance(raw_filters, dict) else {}
     auth = source.get("auth") if isinstance(source.get("auth"), dict) else {}
     auth_placeholder = str(auth.get("placeholder") or "")
     template = str(api.get("path") or "")
@@ -318,15 +335,26 @@ def _validate_api(source: dict[str, Any], table: dict[str, Any], table_path: str
         column, _, bound = name.partition(":")
         if column not in filters or bound not in ("", "min", "max"):
             errors.append(ValidationError(f"{path}.path", f"{{{name}}} names no declared api filter"))
+        elif bound and dialect in API_NO_BOUND_DIALECTS:
+            errors.append(ValidationError(f"{path}.path", f"{{{name}}}: the {dialect} dialect has no bound variables; use {{{column}}}"))
     for parameter in API_PAGING_PARAMETERS.get(str(dialect), ()):
         if f"{parameter}=" in template:
             errors.append(ValidationError(f"{path}.path", f"must not set {parameter}; the reader pages itself"))
     for parameter in API_REQUIRED_PARAMETERS.get(str(dialect), ()):
         if f"{parameter}=" not in template:
             errors.append(ValidationError(f"{path}.path", f"must set {parameter} so that pages neither overlap nor skip rows"))
+    for text, reason in API_REQUIRED_TEMPLATE_TEXT.get(str(dialect), ()):
+        if text not in template:
+            errors.append(ValidationError(f"{path}.path", reason))
     if dialect != "odata" and api.get("version") is not None:
         errors.append(ValidationError(f"{path}.version", "is only for the odata dialect"))
     columns = api.get("columns")
+    if dialect in API_COLUMNS_REQUIRED_DIALECTS and not isinstance(columns, dict):
+        errors.append(ValidationError(f"{path}.columns", f"is required for the {dialect} dialect (no sample to sniff a schema from)"))
+    if dialect in API_COLUMNS_REQUIRED_DIALECTS:
+        for column, spec in filters.items():
+            if isinstance(spec, dict) and spec.get("type") not in (None, "text", "period"):
+                errors.append(ValidationError(f"{path}.filters.{column}", f"{dialect} filters select value codes; type must be text or period"))
     if isinstance(columns, dict):
         for column in filters:
             if column not in columns:

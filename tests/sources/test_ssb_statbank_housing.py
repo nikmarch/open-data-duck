@@ -25,6 +25,14 @@ CSV_URLS = {
     "price_per_sqm_quarterly": API + "14310" + FULL_CUBE,
     "price_per_sqm_annual_2002_2024": API + "06035" + FULL_CUBE,
 }
+# price_per_sqm_quarterly is read through open_data_api_query (issue #1432): one {dim}
+# variable per query dimension, filled from the user's WHERE; ContentsCode stays fixed.
+API_TABLE = "price_per_sqm_quarterly"
+API_TEMPLATE = (
+    API + "14310/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes"
+    "&valueCodes%5BRegion%5D={Region}&valueCodes%5BBoligtype%5D={Boligtype}&valueCodes%5BContentsCode%5D=%2A"
+    "&valueCodes%5BTid%5D={Tid}&stub=Region,Boligtype,Tid&heading=ContentsCode"
+)
 PRICE_COLUMNS = {"Region": "VARCHAR", "Boligtype": "VARCHAR", "Tid": "VARCHAR", "KvPris": "BIGINT", "Omsetninger": "BIGINT"}
 COLUMNS = {
     "dwelling_price_index_quarterly": {
@@ -105,8 +113,32 @@ def test_ssb_housing_discovery_rows_are_safe_and_typed() -> None:
     rows = duckdb.connect().execute(discover_sql.rstrip().rstrip(";")).fetchall()
     assert [row[0] for row in rows] == list(CSV_URLS)
     for name, reader, path, layer, reader_options in rows:
+        if name == API_TABLE:
+            assert (reader, path, layer, reader_options) == ("open_data_api_query", API_TEMPLATE, None, None)
+            continue
         assert (reader, path, layer) == ("read_csv", CSV_URLS[name], None)
         assert json.loads(reader_options) == {"header": True, "nullstr": NULLSTR, "columns": COLUMNS[name]}
+
+
+def test_ssb_housing_price_per_sqm_quarterly_pushes_where_to_ssb() -> None:
+    table = _tables()[API_TABLE]
+    api = table["api"]
+
+    assert api["dialect"] == "pxweb"
+    assert api["path"] == API_TEMPLATE
+    # Every query dimension except the fixed ContentsCode is a filter; codes are text.
+    assert api["filters"] == {"Region": {"type": "text"}, "Boligtype": {"type": "text"}, "Tid": {"type": "period"}}
+    assert api["columns"] == COLUMNS[API_TABLE]
+    assert "{where}" not in api["path"] and ":min}" not in api["path"] and ":max}" not in api["path"]
+    for column in api["filters"]:
+        assert f"valueCodes%5B{column}%5D={{{column}}}" in api["path"]
+    # The validation pair keeps the old fixed-sample selection as its WHERE.
+    (validation,) = table["validations"]
+    assert "WHERE Region IN ('0', '0301', '4601', '5001') AND Boligtype = '03' AND Tid = '2026K3'" in validation["odd_sql"]
+    # The gate's narrow probe must be strictly inside the wide one.
+    assert table["pushed_filter"] == {"wide": "Boligtype = '03' AND Tid >= '2026K1'", "narrow": "Boligtype = '03' AND Tid = '2026K3'"}
+    warnings = "\n".join(table["warnings"]).casefold()
+    assert "where on region, boligtype and tid is sent to ssb" in warnings
 
 
 def test_ssb_housing_tables_have_matching_validation_pairs() -> None:
@@ -122,6 +154,7 @@ def test_ssb_housing_tables_have_matching_validation_pairs() -> None:
         assert validation["compare"] == "exact"
         assert validation["limit"] >= 4
         direct_sql, odd_sql = validation["direct_sql"], validation["odd_sql"]
+        # The control query always reads the whole fixed cube with httpfs, also for the API table.
         assert f"'{CSV_URLS[table_id]}'" in direct_sql
         assert "nullstr = ['..', '.', ':']" in direct_sql
         for column, column_type in COLUMNS[table_id].items():
@@ -178,7 +211,7 @@ def test_ssb_housing_warnings_cover_comparability_nulls_codes_and_break() -> Non
 
     quarterly = "\n".join(tables["price_per_sqm_quarterly"]["warnings"]).casefold()
     assert "too few sales" in quarterly
-    assert "nullstr" in quarterly
+    assert "reads them as null" in quarterly
     assert "ns 3940:2023" in quarterly
 
     annual = "\n".join(tables["price_per_sqm_annual_2002_2024"]["warnings"]).casefold()
