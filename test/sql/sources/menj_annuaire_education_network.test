@@ -1,0 +1,61 @@
+# name: test/sql/sources/menj_annuaire_education_network.test
+# description: menj.annuaire-education source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The facade goes through the source-controlled sql reader that drops the
+# GEOMETRY position column from the Opendatasoft Parquet export.
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.menj.latest.%'
+ORDER BY table_reference;
+----
+odd.menj.latest.establishments	sql
+
+# Every facade scan downloads the whole on-the-fly export (about 13 s), so keep
+# the number of queries small. 70 columns: the 71 upstream fields minus position.
+query I
+SELECT count(*)
+FROM (DESCRIBE SELECT * FROM odd.menj.latest.establishments);
+----
+70
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT identifiant_de_l_etablissement, type_etablissement, code_departement, code_commune,
+                      ecole_maternelle, voie_generale, latitude, longitude, date_ouverture, code_nature
+               FROM odd.menj.latest.establishments);
+----
+identifiant_de_l_etablissement	VARCHAR
+type_etablissement	VARCHAR
+code_departement	VARCHAR
+code_commune	VARCHAR
+ecole_maternelle	BIGINT
+voie_generale	VARCHAR
+latitude	DOUBLE
+longitude	DOUBLE
+date_ouverture	DATE
+code_nature	BIGINT
+
+# Upstream republishes the register daily, so assert invariants that survive a
+# refresh: tens of thousands of UAIs, every row has a UAI and a 3-character
+# département code with leading zero, écoles dominate, Paris is '075', and the
+# directory includes overseas départements and services next to schools.
+query I
+SELECT count(*) > 60000
+   AND count(*) FILTER (WHERE identifiant_de_l_etablissement IS NULL) = 0
+   AND count(*) FILTER (WHERE length(code_departement) <> 3) = 0
+   AND count(*) FILTER (WHERE type_etablissement = 'Ecole') > count(*) FILTER (WHERE type_etablissement <> 'Ecole')
+   AND count(*) FILTER (WHERE code_departement = '075' AND type_etablissement = 'Lycée' AND statut_public_prive = 'Public') > 100
+   AND count(*) FILTER (WHERE code_departement >= '971') > 1000
+   AND count(*) FILTER (WHERE type_etablissement = 'Service Administratif') > 1000
+   AND count(*) FILTER (WHERE appartenance_education_prioritaire = 'REP+') > 1000
+FROM odd.menj.latest.establishments;
+----
+true
