@@ -28,7 +28,7 @@ def test_school_district_source_declares_census_cartographic_metadata() -> None:
     assert source["authority"] == "U.S. Census Bureau Geography Program"
     assert source["license_url"] == "https://www.census.gov/data/developers/about/terms-of-service.html"
     assert "do not imply census bureau endorsement" in source["attribution"].casefold()
-    assert source["requirements"] == {"duckdb_extensions": ["spatial"]}
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs", "spatial"]}
     assert source["release"]["latest"]["url"] == "https://www2.census.gov/geo/tiger/"
     assert "GENZ" in source["release"]["latest"]["resolve_sql"]
     assert source["release"]["pinned"]["duckdb_setting"] == "census_cartographic_school_district_year"

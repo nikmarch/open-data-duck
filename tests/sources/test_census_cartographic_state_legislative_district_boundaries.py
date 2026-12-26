@@ -27,7 +27,7 @@ def test_state_legislative_district_boundaries_source_metadata() -> None:
     assert source["source_type"] == "other"
     assert source["authority"] == "U.S. Census Bureau Geography Program"
     assert source["license_url"] == "https://www.census.gov/data/developers/about/terms-of-service.html"
-    assert source["requirements"] == {"duckdb_extensions": ["spatial"]}
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs", "spatial"]}
     assert source["release"]["latest"]["method"] == "html-listing"
     assert source["release"]["pinned"]["duckdb_setting"] == SETTING
     assert source["discovery"]["namespace"] == NAMESPACE

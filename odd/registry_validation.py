@@ -8,7 +8,13 @@ import duckdb
 import jsonschema
 
 from odd.registry_model import ValidationError, load_json, load_registry, _mapping_list
-from odd.source_sql_policy import ALLOWED_EXTENSIONS, SourceSqlError, check_source_sql, is_allowed_table
+from odd.source_sql_policy import (
+    ALLOWED_EXTENSIONS,
+    FIXTURE_SOURCE_ID,
+    SourceSqlError,
+    check_source_sql,
+    is_allowed_table,
+)
 
 REQUIRED_TEXT_FIELDS = (("authority",), ("license_url",), ("attribution",))
 
@@ -150,10 +156,12 @@ def _validate_source_sql(source: dict[str, Any], source_path: str) -> list[Valid
     errors: list[ValidationError] = []
     resolve_sql = _nested_get(source, ("release", "latest", "resolve_sql"))
     if isinstance(resolve_sql, str) and resolve_sql.strip():
+        resolve_path = f"{source_path}.release.latest.resolve_sql"
         try:
-            check_source_sql(source_id, resolve_sql)
+            if check_source_sql(source_id, resolve_sql):
+                errors.extend(_validate_discovery_reader_extension(source, resolve_sql, resolve_path))
         except SourceSqlError as error:
-            errors.append(ValidationError(f"{source_path}.release.latest.resolve_sql", str(error)))
+            errors.append(ValidationError(resolve_path, str(error)))
 
     discover_sql = _nested_get(source, ("discovery", "discover_sql"))
     if not isinstance(discover_sql, str) or not discover_sql.strip():
@@ -163,6 +171,7 @@ def _validate_source_sql(source: dict[str, Any], source_path: str) -> list[Valid
     discover_sql = discover_sql.replace("{release}", str(release))
     try:
         if check_source_sql(source_id, discover_sql):
+            errors.extend(_validate_discovery_reader_extension(source, discover_sql, discover_path))
             return errors  # Needs the network; the extension checks the returned rows at run time.
         with duckdb.connect(config={"enable_external_access": "false"}) as connection:
             rows = connection.execute(discover_sql).fetchall()
@@ -181,6 +190,18 @@ def _validate_source_sql(source: dict[str, Any], source_path: str) -> list[Valid
         elif not is_allowed_table(source_id, reader, path):
             errors.append(ValidationError(table_path, f"must pair a listed reader with a remote URL, not {reader} on '{path}'"))
     return errors
+
+
+def _validate_discovery_reader_extension(source: dict[str, Any], sql: str, sql_path: str) -> list[ValidationError]:
+    """Release and discovery SQL runs in an isolated instance that loads only declared extensions.
+
+    zip:// URLs are read by zipfs itself and do not need httpfs.
+    """
+    extensions = _nested_get(source, ("requirements", "duckdb_extensions")) or []
+    names = {extension.get("name") if isinstance(extension, dict) else extension for extension in extensions}
+    if "httpfs" in names or ("zipfs" in names and "'zip://" in sql) or source.get("id") == FIXTURE_SOURCE_ID:
+        return []
+    return [ValidationError(sql_path, "reads a remote URL, so requirements.duckdb_extensions must include httpfs")]
 
 
 def _validate_queryable_contract(source: dict[str, Any], source_path: str) -> list[ValidationError]:
