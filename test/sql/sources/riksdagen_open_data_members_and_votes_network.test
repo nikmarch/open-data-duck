@@ -1,0 +1,78 @@
+# name: test/sql/sources/riksdagen_open_data_members_and_votes_network.test
+# description: riksdagen.open-data.members-and-votes source-specific network facade smoke (report 2024/25:AU10)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+statement ok
+SET VARIABLE riksdagen_votes_release = '2024/25:AU10';
+
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.riksdagen.latest.%';
+----
+odd.riksdagen.latest.member_votes:sql:2024/25:AU10,odd.riksdagen.latest.members:sql:2024/25:AU10
+
+# Report AU10 of riksmöte 2024/25 has six roll-call votes, 349 seats each.
+query IIII
+SELECT count(*), count(DISTINCT votering_id), count(DISTINCT intressent_id), count(*) FILTER (WHERE punkt = 1)
+FROM odd.riksdagen.latest.member_votes;
+----
+2094	6	349	349
+
+query TI
+SELECT rost, count(*) AS n
+FROM odd.riksdagen.latest.member_votes
+WHERE punkt = 1
+GROUP BY rost
+ORDER BY rost;
+----
+Avstår	93
+Frånvarande	45
+Ja	147
+Nej	64
+
+query TTTTTTT
+SELECT rm, beteckning, votering_id::VARCHAR, avser, votering, dok_id, CAST(systemdatum AS DATE)::VARCHAR
+FROM odd.riksdagen.latest.member_votes
+WHERE punkt = 1
+LIMIT 1;
+----
+2024/25	AU10	edadc2b5-0c70-477e-b72e-f28bd5735975	sakfrågan	huvud	HC01AU10	2025-05-14
+
+# Every current member has exactly one seat; the first five in official sort order.
+query IIII
+SELECT count(*), count(DISTINCT intressent_id), count(DISTINCT parti), count(*) FILTER (WHERE status LIKE 'Tjänstgörande%')
+FROM odd.riksdagen.latest.members;
+----
+349	349	8	346
+
+query TTTT
+SELECT tilltalsnamn, efternamn, parti, valkrets
+FROM odd.riksdagen.latest.members
+ORDER BY sorteringsnamn, intressent_id
+LIMIT 5;
+----
+Mohamed	Abdukani	MP	Södermanlands län
+Elias	Aguirre	S	Östergötlands län
+Andreas	Ahlqvist	SD	Hallands län
+Emmy	Ahlstedt	C	Kalmar län
+Fredrik	Ahlstedt	M	Uppsala län
+
+# Nested assignments unnest to one row per uppdrag; every member sits in the chamber (kam).
+query I
+SELECT count(DISTINCT intressent_id) = 349
+FROM odd.riksdagen.latest.members, unnest(uppdrag) AS t(u)
+WHERE u.organ_kod = 'kam' AND u.typ = 'kammaruppdrag';
+----
+true
+
+statement ok
+RESET VARIABLE riksdagen_votes_release;
