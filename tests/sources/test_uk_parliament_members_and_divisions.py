@@ -340,6 +340,7 @@ def test_members_and_divisions_hints_warn_about_paging_rate_limits_and_scope() -
     assert "both houses" in members and "house = 1" in members and "house = 2" in members
     assert "1,459 rows" in members and "650 in house 1 and 809 in house 2" in members
     assert "candidate_mnis_id" in tables["members"]["columns_hint"]["id"]
+    assert "Leave of Absence" in tables["members"]["columns_hint"]["membership_status"]
     assert "1 = House of Commons" in tables["members"]["columns_hint"]["house"]
     assert "Life peer" in tables["members"]["columns_hint"]["membership_from"]
     assert "house (1 commons, 2 lords)" in "\n".join(tables["members"]["ask_for"]).casefold()
