@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from odd.registry import load_sources, render_site_index_html, render_site_sources_html
+from odd.registry_renderers import published_sources
 from odd.registry_renderers import render_site_source_page_html, site_source_page_path
 
 
@@ -432,7 +433,7 @@ def test_pages_source_cards_list_every_table() -> None:
 def test_pages_builder_writes_one_detail_page_per_source(tmp_path: Path) -> None:
     builder = load_pages_builder()
     output_dir = builder.build_site(tmp_path / "site")
-    sources = load_sources(Path("registry/sources.yml"))
+    sources = published_sources(load_sources(Path("registry/sources.yml")))
 
     listing = LinkAndAssetParser()
     listing.feed((output_dir / "sources.html").read_text(encoding="utf-8"))
@@ -566,7 +567,7 @@ def test_pages_json_ld_cannot_break_out_of_script() -> None:
 def test_pages_builder_writes_sitemap(tmp_path: Path) -> None:
     builder = load_pages_builder()
     output_dir = builder.build_site(tmp_path / "site")
-    sources = load_sources(Path("registry/sources.yml"))
+    sources = published_sources(load_sources(Path("registry/sources.yml")))
 
     sitemap = (output_dir / "sitemap.xml").read_text(encoding="utf-8")
     locs = re.findall(r"<loc>(.*?)</loc>", sitemap)
@@ -629,3 +630,51 @@ def test_pages_site_source_is_valid_html() -> None:
         parser.feed(Path("_site/index.html").read_text(encoding="utf-8"))
     finally:
         shutil.rmtree("_site")
+
+
+def test_pages_main_page_shows_catalog_totals_in_page_and_seo(tmp_path: Path) -> None:
+    import json
+
+    output_dir = load_pages_builder().build_site(tmp_path / "site")
+    index = (output_dir / "index.html").read_text(encoding="utf-8")
+    sources_page = (output_dir / "sources.html").read_text(encoding="utf-8")
+
+    def stats(page: str) -> list[str]:
+        return re.findall(r'<ul class="catalog-(?:stats|types)".*?</ul>', page, re.S)
+
+    assert len(stats(index)) == 2
+    assert stats(index) == stats(sources_page)
+
+    source_total, table_total, countries = re.findall(r"<strong>([\d,]+)</strong>", stats(index)[0])
+    totals = f"{source_total} public data sources and {table_total} tables from {countries} countries"
+    parser = LinkAndAssetParser()
+    parser.feed(index)
+    for key in (("name", "description"), ("property", "og:description"), ("name", "twitter:description")):
+        assert totals in parser.meta[key]
+    site = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', index, re.S).group(1))
+    assert site["@type"] == "WebSite"
+    assert totals in site["description"]
+    assert site["mainEntity"]["@type"] == "DataCatalog"
+    assert totals in site["mainEntity"]["description"]
+
+    sources_parser = LinkAndAssetParser()
+    sources_parser.feed(sources_page)
+    assert totals in sources_parser.meta[("name", "description")]
+
+
+def test_pages_site_leaves_out_registry_fixtures(tmp_path: Path) -> None:
+    from odd.source_coverage import is_fixture
+
+    sources = load_sources(Path("registry/sources.yml"))
+    fixtures = [source for source in sources if is_fixture(source.id)]
+    assert fixtures
+    assert len(published_sources(sources)) == len(sources) - len(fixtures)
+
+    output_dir = load_pages_builder().build_site(tmp_path / "site")
+    listing = (output_dir / "sources.html").read_text(encoding="utf-8")
+    sitemap = (output_dir / "sitemap.xml").read_text(encoding="utf-8")
+    for source in fixtures:
+        page = site_source_page_path(source)
+        assert not (output_dir / page).exists()
+        assert page not in listing
+        assert page not in sitemap
