@@ -21,21 +21,38 @@ requirements:
 tables:
 - id: chronic_disease_indicators
   ref: odd.cdc.latest.chronic_disease_indicators
-  rows_estimate: 983
-  rows_as_of: '2026-12-24'
-  rows_basis: sample
-  description: CDC chronic-disease indicator observations. One row per location, topic,
-    question, stratification, and time period in the bounded Socrata sample.
+  description: CDC chronic-disease indicator observations for every state and territory.
+    One row per location, topic, question, stratification, and time period, with six
+    selected columns. Queries must filter on yearstart; the filter is sent to the Socrata
+    API.
   columns_hint:
-    yearstart: Start year for the indicator observation.
-    locationabbr: U.S. state or territory abbreviation reported by the dataset.
-    topic: Chronic-disease topic grouping.
+    yearstart: Start year for the indicator observation; the required API filter.
+    locationabbr: U.S. state or territory abbreviation reported by the dataset, for example AK; US is the national row.
+    topic: Chronic-disease topic grouping, for example Diabetes or Tobacco.
     question: Indicator question text.
     datavalue: Indicator value; many rows vary by stratification and some values are
       suppressed or null.
     datavalueunit: Unit for datavalue, commonly percent.
+  api:
+    dialect: socrata
+    path: 'https://data.cdc.gov/resource/hksd-2xuw.csv?$select=yearstart,locationabbr,topic,question,datavalue,datavalueunit&$where={where}&$order=:id'
+    filters:
+      yearstart: {type: integer, required: true}
+      locationabbr: {type: text}
+      topic: {type: text}
+      question: {type: text}
+    columns:
+      yearstart: BIGINT
+      locationabbr: VARCHAR
+      topic: VARCHAR
+      question: VARCHAR
+      datavalue: DOUBLE
+      datavalueunit: VARCHAR
+  pushed_filter:
+    wide: yearstart = 2023 AND locationabbr = 'AK'
+    narrow: yearstart = 2023 AND locationabbr = 'AK' AND topic = 'Diabetes'
   ask_for:
-  - year range
+  - year or year range on yearstart
   - location abbreviation or geography
   - topic or question filters
   - stratification fields
@@ -43,12 +60,21 @@ tables:
   warnings:
   - ODbL license obligations are explicit in the Socrata metadata; preserve attribution
     and share-alike review when reusing broadly.
-  - Dataset is a wide Socrata table with repeated rows across stratifications; filter
-    by year, location, topic, and question before broad scans.
-  - Facade is a fixed Alaska 2023 validation sample using selected columns, deterministic
-    ordering, and a 5000-row cap until ODD supports parameterized Socrata paging.
+  - The full hksd-2xuw dataset holds about 399,000 rows (about 54,000 per year) across
+    every location, topic, question and stratification. The ODD facade refuses to run
+    without a yearstart filter (WHERE yearstart = 2023 or a range); direct SODA reads
+    should filter by yearstart and locationabbr and pass $limit (SODA defaults to 1000
+    rows).
+  - 'Filters sent to the API ($where): yearstart, locationabbr, topic and question, with
+    =, IN, BETWEEN, <, <=, >, >= on constants and IS [NOT] NULL, joined with AND. Other
+    columns, OR, LIKE, <> and functions are applied by DuckDB after reading every page
+    that matches the pushed part.'
+  - Rows repeat across stratifications (overall, sex, race/ethnicity, age) and the
+    stratification columns are not in the facade; filter by topic and question before
+    aggregating, or use a direct read with your own $select for the stratification fields.
+  - Facade reads six selected columns in Socrata row order (:id), 50,000 rows per request.
   - 'Smoke sample: Alaska 2023 rows returned row_count=983, topics=14, questions=48
-    on 2026-11-23.'
+    on 2026-12-26.'
   validations:
   - id: odd.cdc.latest.chronic_disease_indicators
     description: Compare the CDC Chronic Disease Indicators Socrata facade with the
@@ -58,19 +84,32 @@ tables:
     order_by:
     - row_count
     limit: 1
-    direct_sql: "LOAD httpfs;\nSELECT count(*) AS row_count,\n       min(yearstart)\
-      \ AS min_year,\n       max(yearstart) AS max_year,\n       count(DISTINCT topic)\
-      \ AS topics,\n       count(DISTINCT question) AS questions\nFROM read_csv_auto('https://data.cdc.gov/resource/hksd-2xuw.csv?$select=yearstart,locationabbr,topic,question,datavalue,datavalueunit&$where=yearstart=2023%20AND%20locationabbr=%27AK%27&$order=topic,question&$limit=5000');\n"
-    odd_sql: "LOAD open_data_duck;\nATTACH ':memory:' AS odd (TYPE open_data_duck);\n\
-      SELECT count(*) AS row_count,\n       min(yearstart) AS min_year,\n       max(yearstart)\
-      \ AS max_year,\n       count(DISTINCT topic) AS topics,\n       count(DISTINCT\
-      \ question) AS questions\nFROM odd.cdc.latest.chronic_disease_indicators;\n"
+    direct_sql: |
+      LOAD httpfs;
+      SELECT count(*) AS row_count,
+             min(yearstart) AS min_year,
+             max(yearstart) AS max_year,
+             count(DISTINCT topic) AS topics,
+             count(DISTINCT question) AS questions
+      FROM read_csv_auto('https://data.cdc.gov/resource/hksd-2xuw.csv?$select=yearstart,locationabbr,topic,question,datavalue,datavalueunit&$where=yearstart=2023%20AND%20locationabbr=%27AK%27&$order=topic,question&$limit=5000');
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT count(*) AS row_count,
+             min(yearstart) AS min_year,
+             max(yearstart) AS max_year,
+             count(DISTINCT topic) AS topics,
+             count(DISTINCT question) AS questions
+      FROM odd.cdc.latest.chronic_disease_indicators
+      WHERE yearstart = 2023
+        AND locationabbr = 'AK';
 release:
   latest:
     method: static-soda-export
     url: https://data.cdc.gov/resource/hksd-2xuw.csv
 discovery:
   namespace: odd.cdc.latest
-  discover_sql: "SELECT 'chronic_disease_indicators' AS name,\n       'read_csv_auto'\
-    \ AS reader,\n       'https://data.cdc.gov/resource/hksd-2xuw.csv?$select=yearstart,locationabbr,topic,question,datavalue,datavalueunit&$where=yearstart=2023%20AND%20locationabbr=%27AK%27&$order=topic,question&$limit=5000'\
-    \ AS path;\n"
+  discover_sql: |
+    SELECT 'chronic_disease_indicators' AS name,
+           'open_data_api_query' AS reader,
+           'https://data.cdc.gov/resource/hksd-2xuw.csv?$select=yearstart,locationabbr,topic,question,datavalue,datavalueunit&$where={where}&$order=:id' AS path;
