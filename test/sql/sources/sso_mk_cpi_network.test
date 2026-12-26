@@ -1,0 +1,68 @@
+# name: test/sql/sources/sso_mk_cpi_network.test
+# description: sso_mk.cpi source-specific network facade smoke (PxWeb API v1 POST + metadata labels)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.sso_mk.latest.cpi_%';
+----
+odd.sso_mk.latest.cpi_by_ecoicop_monthly	sql
+
+statement ok
+CREATE TEMP TABLE cpi AS SELECT * FROM odd.sso_mk.latest.cpi_by_ecoicop_monthly;
+
+# Full cube, one row per key, everything labelled, no gaps.
+query IIIII
+SELECT count(*) = 4 * 14 * count(DISTINCT month),
+       count(*) = count(DISTINCT (month, base_period, coicop_group)),
+       count(DISTINCT month) >= 143,
+       count(*) FILTER (WHERE base_period_name IS NULL OR coicop_group_name IS NULL OR coicop_division = ''),
+       count(*) FILTER (WHERE cpi IS NULL)
+FROM cpi;
+----
+true	true	true	0	0
+
+# MakStat mixes a Cyrillic and a Latin M in its month codes; the facade returns only the Latin one.
+query TI
+SELECT min(month), count(*) FILTER (WHERE NOT regexp_full_match(month, '[0-9]{4}M(0[1-9]|1[0-2])'))
+FROM cpi;
+----
+2015M01	0
+
+# MakStat codes are one higher than the ECOICOP division number.
+query TTT
+SELECT DISTINCT coicop_group, coicop_division, coicop_group_name
+FROM cpi
+WHERE coicop_group IN ('001', '002', '008')
+ORDER BY ALL;
+----
+001	0	Total
+002	01	Food and non-alcoholic beverages
+008	07	Transport
+
+query I
+SELECT count(*)
+FROM cpi
+WHERE coicop_division::INTEGER <> coicop_group::INTEGER - 1;
+----
+0
+
+# Annual change recomputed from the level series, so base_period '03' and '04' mean what the docs say.
+query II
+SELECT count(*) >= 131, max(abs(yoy.cpi - 100 * level.cpi / earlier.cpi)) < 0.2
+FROM cpi AS yoy
+JOIN cpi AS level USING (month, coicop_group)
+JOIN cpi AS earlier
+  ON earlier.coicop_group = yoy.coicop_group
+ AND earlier.month = (left(yoy.month, 4)::INTEGER - 1)::VARCHAR || right(yoy.month, 3)
+WHERE yoy.base_period = '03' AND level.base_period = '04' AND earlier.base_period = '04'
+  AND yoy.coicop_group = '001';
+----
+true	true
