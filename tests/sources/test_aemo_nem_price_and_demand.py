@@ -106,7 +106,7 @@ def test_latest_is_the_previous_calendar_month() -> None:
     resolve_sql = _source()["release"]["latest"]["resolve_sql"]
     assert "read_" not in resolve_sql, "latest needs no network call"
     for today, expected in (("2026-12-26", "202611"), ("2026-01-01", "202512"), ("2026-03-31", "202602")):
-        sql = resolve_sql.replace("today()", f"DATE '{today}'")
+        sql = resolve_sql.replace("make_timestamp(epoch_us(now()))::DATE", f"DATE '{today}'")
         assert duckdb.connect().execute(sql).fetchall() == [(expected,)], today
 
 
