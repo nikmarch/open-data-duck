@@ -1303,3 +1303,98 @@ def test_canary_workflow_runs_hourly_shards_and_still_allows_single_source_dispa
     assert 'args+=(--source "${SOURCE_ID}")' in workflow
     assert 'args+=(--shard "${SHARD}")' in workflow
     assert "SHARD: ${{ inputs.shard }}" in workflow
+
+
+_ALL_BUT_ALPHA = {"bravo.two", "charlie.three"}
+
+
+def _build_with_published(monkeypatch: Any, tmp_path: Path, published: Any, landed_hours_ago: float | None) -> tuple[Any, list[str]]:
+    """Run build_report over _SHARD_REGISTRY; returns the report and the probed SQL."""
+    from datetime import UTC, datetime, timedelta
+
+    def fake_published(install_repository: str, *, timeout_seconds: int = 120) -> set[str]:
+        if isinstance(published, Exception):
+            raise published
+        return published
+
+    def fake_inspect(sql: str, *, setup_sql: Any = None, timeout_seconds: int = 120) -> list[SchemaColumn]:
+        probed.append(sql)
+        if "odd.alpha.latest" in sql:
+            raise RuntimeError('Binder Error: schema "alpha.latest" does not exist')
+        return [SchemaColumn("id", "INTEGER", nullable=True)]
+
+    probed: list[str] = []
+    landed = None if landed_hours_ago is None else datetime.now(UTC) - timedelta(hours=landed_hours_ago)
+    monkeypatch.setattr(canary, "published_source_ids", fake_published)
+    monkeypatch.setattr(canary, "source_landed_at", lambda source_id, *, repo=None: landed)
+    monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", fake_inspect)
+    registry = tmp_path / "sources.yml"
+    registry.write_text(_SHARD_REGISTRY, encoding="utf-8")
+    return canary.build_report(registry, install_repository="https://example.com/ext"), probed
+
+
+def _alpha(report: Any) -> tuple[str, str]:
+    result = next(result for result in report["results"] if result["source_id"] == "alpha.one")
+    return result["status"], result["issues"][0]["classification"]
+
+
+def test_recently_merged_source_missing_from_extension_is_skipped(monkeypatch: Any, tmp_path: Path) -> None:
+    report, probed = _build_with_published(monkeypatch, tmp_path, _ALL_BUT_ALPHA, 1)
+
+    assert _alpha(report) == ("skipped", "not-published-yet")
+    assert report["summary"]["skipped"] == 1 and report["summary"]["breaking"] == 0
+    assert not any("odd.alpha.latest" in sql for sql in probed)
+    assert any("odd.bravo.latest" in sql for sql in probed)
+
+
+@pytest.mark.parametrize("landed_hours_ago", [25, None])
+def test_source_missing_past_grace_or_of_unknown_age_is_breaking(
+    monkeypatch: Any, tmp_path: Path, landed_hours_ago: float | None
+) -> None:
+    report, _ = _build_with_published(monkeypatch, tmp_path, _ALL_BUT_ALPHA, landed_hours_ago)
+
+    # The classification becomes a GitHub label, so it must be one the workflow creates.
+    assert _alpha(report) == ("breaking", "inspection-failed")
+    assert report["summary"]["breaking"] == 1
+
+
+@pytest.mark.parametrize("published", [{"alpha.one", *_ALL_BUT_ALPHA}, RuntimeError("Pages is down")])
+def test_published_source_or_unreadable_list_keeps_missing_schema_breaking(
+    monkeypatch: Any, tmp_path: Path, published: Any
+) -> None:
+    report, probed = _build_with_published(monkeypatch, tmp_path, published, 1)
+
+    assert _alpha(report) == ("breaking", "inspection-failed")
+    assert any("odd.alpha.latest" in sql for sql in probed)
+
+
+def test_sync_leaves_issues_alone_for_unpublished_tables(monkeypatch: Any) -> None:
+    calls: list[list[str]] = []
+    held = _held(11, "Source upstream unreachable: abs")
+    broken = _held(21, "Source contract broken: abs.new")
+    monkeypatch.setattr(canary, "_gh", _fake_gh({"upstream-unreachable": [held], "source-contract-broken": [broken]}, calls))
+    skipped = {
+        **_result("abs.new", "x", "skipped", "abs"),
+        "issues": [{"severity": "info", "classification": "not-published-yet", "message": "not yet"}],
+    }
+
+    assert canary.sync_github_issues({"results": [skipped]}) == []
+    # A sibling source that answers must not close the provider issue on a partial view either.
+    sibling = _result("abs.cpi", "cpi", "ok", "abs")
+    assert canary.sync_github_issues({"results": [skipped, sibling]}) == [
+        "keep #11 (partial run): Source upstream unreachable: abs"
+    ]
+    assert all(call[:2] == ["issue", "list"] for call in calls)
+
+
+def test_source_landed_at_uses_the_oldest_commit(monkeypatch: Any) -> None:
+    import json
+    from datetime import UTC, datetime
+
+    dates = ["2026-12-26T16:19:29Z", "2026-12-20T08:00:00Z"]
+    commits = json.dumps([{"commit": {"committer": {"date": date}}} for date in dates])
+    monkeypatch.setattr(canary, "_gh", lambda args: commits)
+    assert canary.source_landed_at("a.one") == datetime(2026, 12, 20, 8, tzinfo=UTC)
+
+    monkeypatch.setattr(canary, "_gh", lambda args: "[]")
+    assert canary.source_landed_at("a.one") is None

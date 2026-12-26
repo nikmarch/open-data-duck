@@ -11,7 +11,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from queue import Empty
 from typing import Any, Callable, MutableMapping
@@ -39,6 +39,11 @@ UNREACHABLE_LABEL = "upstream-unreachable"
 UNREACHABLE_HOLD_LABEL = "blocked"
 # An upstream that stays unreachable this many daily runs becomes a real contract issue.
 UNREACHABLE_ESCALATION_DAYS = 3
+# The registry comes from `main`, the extension from GitHub Pages, which publishes some minutes
+# after a merge. A source newer than this may be missing from the extension; an older one means
+# publishing is stuck.
+NOT_PUBLISHED_YET = "not-published-yet"
+PUBLISH_GRACE = timedelta(hours=24)
 # GDAL inside the DuckDB spatial extension ships its own libcurl whose compiled-in
 # CA path does not exist on Debian/Ubuntu hosts, so `/vsicurl/` HTTPS opens fail
 # with a bare "Could not open GDAL dataset" unless a CA bundle is pointed at
@@ -167,6 +172,7 @@ def build_report(
     http_proxy: HttpProxy | None = None,
     shard: tuple[int, int] | None = None,
     progress: Callable[[str], None] | None = None,
+    repo: str | None = None,
 ) -> dict[str, Any]:
     """Check every table; `progress` gets one line up front and one per table as it completes.
 
@@ -187,8 +193,18 @@ def build_report(
         scope = f" (shard {shard[0]}/{shard[1]})" if shard else ""
         progress(f"Checking {len(work)} tables from {len({source.id for source, _ in work})} sources with {jobs} jobs{scope}")
 
+    unpublished = _unpublished_sources(
+        {source.id for source, _ in work},
+        install_repository=install_repository,
+        timeout_seconds=table_timeout_seconds,
+        repo=repo,
+        progress=progress,
+    )
+
     def check(item: tuple[Source, dict[str, Any]]) -> tuple[TableContractResult, float]:
         started = time.monotonic()
+        if item[0].id in unpublished:
+            return _unpublished_result(*item, unpublished[item[0].id]), time.monotonic() - started
         result = check_table(
             item[0],
             item[1],
@@ -234,6 +250,106 @@ def build_report(
     if shard is not None:
         report["shard"] = {"index": shard[0], "count": shard[1]}
     return report
+
+
+def published_source_ids(install_repository: str, *, timeout_seconds: int = 120) -> set[str]:
+    """Source ids embedded in the extension that `install_repository` serves right now."""
+    queue: mp.Queue[tuple[str, Any]] = mp.Queue()
+    process = mp.Process(target=_published_source_ids_worker, args=(install_repository, queue))
+    process.start()
+    try:
+        status, payload = _wait_for_worker_result(process, queue, timeout_seconds=timeout_seconds)
+    finally:
+        if process.is_alive():
+            process.terminate()
+        process.join(5)
+    if status != "ok":
+        raise RuntimeError(str(payload))
+    if not payload:
+        raise RuntimeError("the published extension lists no sources")
+    return set(payload)
+
+
+def _published_source_ids_worker(install_repository: str, queue: mp.Queue[tuple[str, Any]]) -> None:
+    try:
+        connection = _import_duckdb().connect(":memory:", config={"allow_unsigned_extensions": "true"})
+        try:
+            connection.execute(f"FORCE INSTALL open_data_duck FROM {_sql_literal(install_repository)}")
+            connection.execute("LOAD open_data_duck")
+            rows = connection.execute("SELECT id FROM open_data_sources()").fetchall()
+        finally:
+            connection.close()
+        queue.put(("ok", [str(row[0]) for row in rows]))
+    except Exception as exc:  # noqa: BLE001 - serialized back to parent process
+        queue.put(("error", str(exc)))
+
+
+def source_landed_at(source_id: str, *, repo: str | None = None) -> datetime | None:
+    """When the source's registry file first landed on the default branch; None when unknown.
+
+    Asks the GitHub API because the workflow checkout is shallow and has no file history.
+    """
+    # `gh` fills {owner}/{repo} from the checkout.
+    path = f"repos/{repo or '{owner}/{repo}'}/commits?path=registry/sources/{quote(source_id)}.yml&per_page=100"
+    try:
+        commits = json.loads(_gh(["api", path]))
+        return datetime.fromisoformat(commits[-1]["commit"]["committer"]["date"].replace("Z", "+00:00"))
+    except (OSError, subprocess.CalledProcessError, ValueError, LookupError, TypeError):
+        return None
+
+
+def _unpublished_sources(
+    source_ids: set[str],
+    *,
+    install_repository: str | None,
+    timeout_seconds: int,
+    repo: str | None,
+    progress: Callable[[str], None] | None,
+) -> dict[str, ContractIssue]:
+    """Selected sources the published extension does not contain, with the verdict for each."""
+    if not install_repository or not source_ids:
+        return {}
+    try:
+        published = published_source_ids(install_repository, timeout_seconds=timeout_seconds)
+    except Exception as exc:  # noqa: BLE001 - without the list every table is checked
+        if progress:
+            progress(f"Could not list published sources, checking every table: {exc}")
+        return {}
+    now = datetime.now(UTC)
+    return {
+        source_id: _unpublished_issue(source_landed_at(source_id, repo=repo), now)
+        for source_id in sorted(source_ids - published)
+    }
+
+
+def _unpublished_issue(landed_at: datetime | None, now: datetime) -> ContractIssue:
+    if landed_at is None:
+        message = "source is missing from the published extension and its merge time is unknown"
+    elif now - landed_at < PUBLISH_GRACE:
+        message = f"source landed on main at {landed_at.isoformat()}; the published extension does not contain it yet"
+        return ContractIssue("info", NOT_PUBLISHED_YET, message)
+    else:
+        message = (
+            f"source landed on main at {landed_at.isoformat()} but is still missing from the published extension; "
+            "check the GitHub Pages workflow"
+        )
+    return ContractIssue("breaking", "inspection-failed", message)
+
+
+def _unpublished_result(source: Source, table: dict[str, Any], issue: ContractIssue) -> TableContractResult:
+    table_ref = str(table["ref"])
+    validation = _table_contract_validation(table) or {}
+    return TableContractResult(
+        source_id=source.id,
+        table_id=str(table.get("id", table_ref.rsplit(".", 1)[-1])),
+        table_ref=table_ref,
+        validation_id=str(validation.get("id", table_ref)),
+        status="breaking" if issue.severity == "breaking" else "skipped",
+        expected_columns=sorted(str(name) for name in table.get("columns_hint", {})),
+        current_columns=[],
+        issues=[issue],
+        error=issue.message,
+    )
 
 
 def _progress_line(done: int, total: int, result: TableContractResult, seconds: float) -> str:
@@ -718,12 +834,17 @@ def sync_github_issues(
     now = now or datetime.now(UTC)
     generated_at = str(report.get("generated_at", ""))
     results = [result for result in report.get("results", []) if isinstance(result, dict) and result.get("table_ref")]
+    # An unpublished table was not checked, so it is no evidence for opening, updating or closing
+    # an issue, and its provider was only partly seen.
+    unpublished = [result for result in results if _primary_label(result) == NOT_PUBLISHED_YET]
+    results = [result for result in results if _primary_label(result) != NOT_PUBLISHED_YET]
     by_provider: dict[str, list[dict[str, Any]]] = {}
     by_source: dict[str, list[dict[str, Any]]] = {}
     for result in results:
         by_provider.setdefault(provider_of(str(result["table_ref"])), []).append(result)
         by_source.setdefault(str(result["source_id"]), []).append(result)
     partial = set(report.get("partial_providers", []))
+    partial |= {provider_of(str(result["table_ref"])) for result in unpublished}
     open_unreachable = _list_issues(repo=repo, label=UNREACHABLE_LABEL)
     for provider, provider_results in by_provider.items():
         actions.extend(
@@ -838,7 +959,7 @@ def _sync_unreachable_provider(
     tracked = _tracked_issues(open_issues, titles)
     unreachable = [result for result in results if result.get("status") == "unreachable"]
     if partial and tracked:
-        # A `--source` run did not see the provider's other sources, so it cannot close or rewrite this.
+        # This run did not see all of the provider's sources, so it cannot close or rewrite this.
         return [f"keep #{issue['number']} (partial run): {issue['title']}" for issue in tracked]
     actions: list[str] = []
     if not unreachable:

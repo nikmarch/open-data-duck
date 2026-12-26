@@ -71,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
         jobs=args.jobs,
         http_proxy=http_proxy,
         shard=args.shard,
+        repo=args.repo,
         progress=lambda line: print(line, flush=True),
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
