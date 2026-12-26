@@ -60,8 +60,11 @@ def test_census_cartographic_sources_use_bounded_shapefile_facades() -> None:
         assert source["source_type"] == "other", source["id"]
         assert source["authority"].startswith("U.S. Census Bureau"), source["id"]
         assert source["license_url"] == "https://www.census.gov/data/developers/about/terms-of-service.html"
-        assert source["requirements"] == {"duckdb_extensions": ["spatial"]}, source["id"]
         latest = source["release"]["latest"]
+        # Release and discovery SQL runs in an isolated instance that loads only declared extensions.
+        reads_url = "read_text(" in latest["resolve_sql"] + source["discovery"]["discover_sql"]
+        extensions = ["httpfs", "spatial"] if reads_url else ["spatial"]
+        assert source["requirements"] == {"duckdb_extensions": extensions}, source["id"]
         assert latest["method"] in {"html-listing", "fixed-latest-available"}, source["id"]
         assert latest["url"].startswith("https://www2.census.gov/geo/tiger/"), source["id"]
         assert "GENZ" in latest["resolve_sql"], source["id"]

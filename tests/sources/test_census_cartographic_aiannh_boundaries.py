@@ -33,7 +33,7 @@ def test_census_cartographic_aiannh_boundaries_declares_additive_facade_metadata
     assert source["status"] == "candidate"
     assert source["source_type"] == "other"
     assert source["authority"] == "U.S. Census Bureau Geography Division"
-    assert source["requirements"] == {"duckdb_extensions": ["spatial"]}
+    assert source["requirements"] == {"duckdb_extensions": ["httpfs", "spatial"]}
     assert source["release"]["pinned"]["duckdb_setting"] == "census_cartographic_aiannh_boundaries_year"
     assert source["discovery"]["namespace"] == "odd.census_cartographic_aiannh_boundaries.latest"
     assert "'st_read' AS reader" in source["discovery"]["discover_sql"]
