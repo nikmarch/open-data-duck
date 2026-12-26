@@ -1,0 +1,72 @@
+# name: test/sql/sources/oecd_agri_outlook_projections_network.test
+# description: oecd.agri-outlook.projections source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT count(*) = 1
+FROM odd.tables
+WHERE table_reference = 'odd.oecd_fao.latest.outlook'
+  AND reader = 'open_data_api_query';
+----
+true
+
+# The required filter is refused before any request is sent.
+statement error
+SELECT count(*) FROM odd.oecd_fao.latest.outlook WHERE COMMODITY = 'CPC_0111';
+----
+<REGEX>:.*odd\.oecd_fao\.latest\.outlook needs a MEASURE filter.*
+
+# One download for all data checks: the OECD API allows about 60 per hour.
+statement ok
+CREATE TEMP TABLE outlook AS
+SELECT *
+FROM odd.oecd_fao.latest.outlook
+WHERE MEASURE IN ('QP', 'WP', 'FO_PC') AND COMMODITY IN ('CPC_0111', 'CPC_EX_BV') AND TIME_PERIOD >= 2024;
+
+query IIIII
+SELECT count(DISTINCT REF_AREA), count(DISTINCT COMMODITY), count(DISTINCT MEASURE), min(TIME_PERIOD), max(TIME_PERIOD)
+FROM outlook;
+----
+46	2	3	2024	2035
+
+query TTTI
+SELECT DISTINCT MEASURE, UNIT_MEASURE, CONVENTION, UNIT_MULT
+FROM outlook
+WHERE COMMODITY = 'CPC_EX_BV'
+ORDER BY MEASURE;
+----
+FO_PC	KG_PS	RW	0
+QP	T	CWE	3
+WP	USD_T	_Z	0
+
+query I
+SELECT count(*)
+FROM (SELECT 1 FROM outlook GROUP BY REF_AREA, COMMODITY, MEASURE, TIME_PERIOD HAVING count(*) > 1);
+----
+0
+
+# World prices exist only for the world row.
+query T
+SELECT DISTINCT REF_AREA FROM outlook WHERE MEASURE = 'WP';
+----
+W
+
+# For wheat and beef, developed plus developing countries equal the world, and so do the six continents.
+query II
+SELECT max(abs(dev / world - 1)) < 0.001, max(abs(continents / world - 1)) < 0.001
+FROM (
+  SELECT sum(OBS_VALUE) FILTER (WHERE REF_AREA = 'W') AS world,
+         sum(OBS_VALUE) FILTER (WHERE REF_AREA IN ('DPDC', 'DPGC')) AS dev,
+         sum(OBS_VALUE) FILTER (WHERE REF_AREA IN ('F', 'S', 'E', 'A2', 'A8', 'O')) AS continents
+  FROM outlook
+  WHERE MEASURE = 'QP'
+  GROUP BY COMMODITY, TIME_PERIOD
+);
+----
+true	true
