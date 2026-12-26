@@ -3487,8 +3487,8 @@ static unique_ptr<GlobalTableFunctionState> FredSeriesInit(ClientContext &contex
 //   - the translator (C++, one per URL dialect) owns quoting and escaping;
 //   - the variables (YAML) say where the rendered filter goes: {where}, {col},
 //     {col:min}, {col:max}.
-// Dialects so far: `socrata` (#1427), `odata` (#1429), `fiscaldata` (#1431) and `pxweb` (#1432);
-// sdmx lands in #1430 as a further ApiDialectTranslator implementation.
+// Dialects: `socrata` (#1427), `odata` (#1429), `fiscaldata` (#1431), `sdmx` (#1430) and `pxweb` (#1432),
+// each an ApiDialectTranslator implementation below.
 
 enum class ApiFilterType : uint8_t { TEXT, INTEGER, DATE, TIMESTAMP, PERIOD };
 
