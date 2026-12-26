@@ -480,6 +480,20 @@ def test_pushed_filter_probe_skips_offline_fixture_hosts(monkeypatch: pytest.Mon
     assert executed == []
 
 
+def test_pushed_filter_plan_reader_follows_the_scan_through_an_in_list_mark_join() -> None:
+    # `geo IN (five or more codes)` becomes HASH_JOIN(MARK) over the scan and a COLUMN_DATA_SCAN of
+    # the literals; the literal side is not a source scan and must not fail the probe (#1528 gate).
+    import duckdb
+
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t AS SELECT 'EA' AS geo UNION ALL SELECT 'DE' UNION ALL SELECT 'XX'")
+    plan = con.execute(
+        "EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM t WHERE geo IN ('EA', 'EU', 'DE', 'FR', 'IT')"
+    ).fetchone()[1]
+    assert "HASH_JOIN" in plan
+    assert gate.scanned_and_matching_rows(plan) == (3, 2)
+
+
 def test_open_data_api_query_tables_declare_pushed_filter() -> None:
     for source in gate.load_sources(REGISTRY):
         for table in source.tables:
