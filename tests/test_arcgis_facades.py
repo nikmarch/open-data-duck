@@ -34,7 +34,7 @@ def _path(source: dict, table: dict) -> str:
 
 
 def test_all_arcgis_tables_are_covered() -> None:
-    assert len(FACADES) == 16
+    assert len(FACADES) == 17
 
 
 @pytest.mark.parametrize(("source", "table"), [f[1:] for f in FACADES], ids=[f[0] for f in FACADES])
