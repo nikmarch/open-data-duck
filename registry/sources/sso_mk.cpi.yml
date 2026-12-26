@@ -1,0 +1,116 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: sso_mk.cpi
+name: State Statistical Office of North Macedonia (SSO, MakStat) consumer price index - monthly CPI by ECOICOP version 2 main group in four base comparisons since January 2015 (table 121_CeniTr_Mk_IndTroZi_ecoicop_ml), keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+categories:
+- economy-labor
+geography:
+- level: country
+  code: MK
+authority: State Statistical Office of the Republic of North Macedonia (Државен завод за статистика), the national statistical office, which compiles the official consumer price index and publishes it in the MakStat PxWeb database (makstat.stat.gov.mk)
+license_url: https://www.stat.mk/en/about-us/policies-and-strategies/open-data
+attribution: "Source: State Statistical Office of the Republic of North Macedonia, MakStat table 121_CeniTr_Mk_IndTroZi_ecoicop_ml. Free reuse with the source indicated; do not present an application as an official cooperation or partnership with the State Statistical Office."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: cpi_by_ecoicop_monthly
+  ref: odd.sso_mk.latest.cpi_by_ecoicop_monthly
+  rows_estimate: 8008
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Monthly consumer price index of North Macedonia by ECOICOP version 2 main group, the whole MakStat table 121_CeniTr_Mk_IndTroZi_ecoicop_ml in one PxWeb POST with English labels joined from the table metadata. One row is one month x one base comparison x one group (Total or one of 13 divisions). 143 months (2015M01-2026M11) x 4 x 14 = 8,008 rows."
+  key_columns:
+  - month
+  - base_period
+  - base_period_name
+  - coicop_group
+  - coicop_division
+  - coicop_group_name
+  - cpi
+  columns_hint:
+    month: "Month as VARCHAR in the form '2026M11', always with a Latin M. Sorts chronologically as text; strptime(month, '%YM%m') gives a timestamp."
+    base_period: "What the index is compared with (VARCHAR): '01' = average of the previous year, '02' = previous month, '03' = same month of the previous year, '04' = average of the year 2025."
+    base_period_name: "Base comparison in English as published (VARCHAR), for example 'Current month / same month of the previous year'."
+    coicop_group: "MakStat group code (VARCHAR): '001' = Total, '002' ... '014' = divisions 01 ... 13. It is one more than the ECOICOP division number; use coicop_division for that."
+    coicop_division: "ECOICOP version 2 division number (VARCHAR), read from the label: '01' = food ... '13' = personal care and miscellaneous, '0' = Total."
+    coicop_group_name: "Group name in English without the number (VARCHAR), for example 'Total', 'Food and non-alcoholic beverages', 'Transport'."
+    cpi: "Consumer price index, base = 100 (DOUBLE, two decimals). The base depends on base_period. Subtract 100 for the percent change."
+  ask_for:
+  - "base comparison: '03' for annual inflation, '02' for the monthly change, '04' for a price level series"
+  - "ECOICOP division, or 'Total' for headline inflation"
+  - "month or range of months (2015M01 onwards)"
+  warnings:
+  - "Always filter base_period: four different indices share the cpi column. An unfiltered average or chart mixes them."
+  - "cpi is an index, not a rate: 103.02 with base_period '03' means prices rose 3.02 percent in 12 months."
+  - "Only base_period '04' (2025 = 100) is a level that can be compared across months. SSO can move this base to a later year; base_period_name shows the current one."
+  - "coicop_group is shifted by one from the ECOICOP number: '002' is division 01 (food), '008' is division 07 (transport). Filter coicop_division to avoid the trap."
+  - "Total sits next to the 13 divisions. The table has no weights, so divisions cannot be averaged into the Total; SSO publishes weights in MakStat table 132_CeniTr_Mk_Ponderi_ml."
+  - "In the API 29 of the 143 month codes, all between 2015 and March 2020, contain a Cyrillic letter that looks like M. The facade converts them to a Latin M. A direct open_data_pxweb_v1_post call must send and compare the original codes."
+  - "Each read sends the full-table POST and a small metadata request for the labels, about 4 s together. Filters apply after the download. The API allows 10 calls per 10 s, so copy the table locally for repeated queries."
+  - "Updated monthly in place; the November 2026 figures were published on 2026-12-07. No NULLs on 2026-12-26."
+  - "This is the national CPI, not the harmonised HICP. MakStat has the HICP (table 250_CeniTr_Mk_Hicp_ml) and a detailed CPI (131_CeniTr_Mk_DetalnoTroZi_ecoicop_ml), which are not in this source."
+  - "Smoke sample on 2026-12-26, Total: monthly change 99.99, 100.37, 100.21 and annual change 102.72, 103.33, 103.02 for 2026M09, 2026M10, 2026M11."
+  validations:
+  - id: odd.sso_mk.latest.cpi_by_ecoicop_monthly
+    description: Compare the total CPI against the previous month and the same month of the previous year for September-November 2026 through a direct PxWeb v1 POST and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT month, base_period, coicop_group, cpi
+      FROM open_data_pxweb_v1_post(
+        'https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Ceni/IndeksTrosZivot/TrosociZivot/121_CeniTr_Mk_IndTroZi_ecoicop_ml.px',
+        '{"query":[{"code":"Месец","selection":{"filter":"item","values":["2026M09","2026M10","2026M11"]}},{"code":"Базен период","selection":{"filter":"item","values":["02","03"]}},{"code":"Главни COICOP групи","selection":{"filter":"item","values":["001"]}}]}'
+      ) AS d(month, base_period, coicop_group, cpi)
+      ORDER BY month, base_period, coicop_group
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month, base_period, coicop_group, cpi
+      FROM odd.sso_mk.latest.cpi_by_ecoicop_monthly
+      WHERE month IN ('2026M09', '2026M10', '2026M11') AND base_period IN ('02', '03') AND coicop_group = '001'
+      ORDER BY month, base_period, coicop_group
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - month
+    - base_period
+    - coicop_group
+    limit: 10
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Ceni/IndeksTrosZivot/TrosociZivot/121_CeniTr_Mk_IndTroZi_ecoicop_ml.px
+discovery:
+  namespace: odd.sso_mk.latest
+  # The full cube is 8,008 cells, far below the 100,000-cell POST cap. The POST
+  # returns codes, so labels come from the table metadata. chr(1052) is the
+  # Cyrillic capital letter that MakStat uses instead of a Latin M in some months.
+  discover_sql: |
+    SELECT 'cpi_by_ecoicop_monthly' AS name,
+           'sql' AS reader,
+           'WITH variables AS (
+              SELECT unnest(variables) AS v
+              FROM read_json(''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Ceni/IndeksTrosZivot/TrosociZivot/121_CeniTr_Mk_IndTroZi_ecoicop_ml.px'',
+                             columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+            ), labels AS (
+              SELECT v.code AS variable, unnest(v."values") AS code, unnest(v."valueTexts") AS label
+              FROM variables
+            )
+            SELECT replace(d.month_code, chr(1052), ''M'') AS month,
+                   d.base_period, b.label AS base_period_name,
+                   d.coicop_group,
+                   regexp_extract(g.label, ''^[0-9]+'') AS coicop_division,
+                   trim(regexp_replace(g.label, ''^[0-9]+'', '''')) AS coicop_group_name,
+                   d.cpi
+            FROM open_data_pxweb_v1_post(
+              ''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Ceni/IndeksTrosZivot/TrosociZivot/121_CeniTr_Mk_IndTroZi_ecoicop_ml.px'',
+              ''{"query":[{"code":"Месец","selection":{"filter":"all","values":["*"]}},{"code":"Базен период","selection":{"filter":"all","values":["*"]}},{"code":"Главни COICOP групи","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(month_code, base_period, coicop_group, cpi)
+            LEFT JOIN labels AS b ON b.variable = ''Базен период'' AND b.code = d.base_period
+            LEFT JOIN labels AS g ON g.variable = ''Главни COICOP групи'' AND g.code = d.coicop_group' AS path;
