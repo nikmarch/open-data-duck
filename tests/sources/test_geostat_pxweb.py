@@ -72,6 +72,8 @@ def test_geostat_is_an_open_pxweb_source() -> None:
     assert "including commercial" in source["attribution"]
     assert source["release"]["latest"] == {"method": "static-pxweb-v1-post-query", "url": BASE_URL}
     assert source["discovery"]["namespace"] == NAMESPACE
+    # The API answers HEAD with 404; without this the metadata GET is never sent.
+    assert source["discovery"]["force_download"] is True
     assert [table["id"] for table in source["tables"]] == list(TABLES)
 
 
