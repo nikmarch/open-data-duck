@@ -1,0 +1,138 @@
+# name: test/sql/sources/bundeswahlleiterin_rws_network.test
+# description: bundeswahlleiterin.rws source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Repräsentative Wahlstatistik "Zeitreihe seit 1953" semicolon CSVs read through the
+# source-controlled SQL reader: '#' preamble dropped, comma decimals parsed, German
+# headers renamed to snake_case English, 'Summe' labels mapped to 'total'.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.bundeswahlleiterin_rws.latest.%';
+----
+odd.bundeswahlleiterin_rws.latest.second_vote_by_age_sex,odd.bundeswahlleiterin_rws.latest.turnout_by_age_sex
+
+# Turnout: year INTEGER, labels VARCHAR, counts BIGINT, percent DOUBLE.
+query TTTTTTTT
+SELECT typeof(election_year), typeof(sex), typeof(age_group), typeof(eligible_voters),
+       typeof(eligible_without_voting_cert), typeof(eligible_with_voting_cert), typeof(voters), typeof(turnout_pct)
+FROM odd.bundeswahlleiterin_rws.latest.turnout_by_age_sex
+LIMIT 1;
+----
+INTEGER	VARCHAR	VARCHAR	BIGINT	BIGINT	BIGINT	BIGINT	DOUBLE
+
+# Republished after each Bundestag election with one more year, so assert invariants that
+# survive the next vintage: 18+ elections, no 1994/1998, three sexes, one national row per
+# year, no source labels left, no NULL core counts.
+query I
+SELECT count(*) >= 561
+   AND count(DISTINCT election_year) >= 18
+   AND min(election_year) = 1953
+   AND max(election_year) >= 2025
+   AND count(*) FILTER (WHERE election_year IN (1994, 1998)) = 0
+   AND count(DISTINCT sex) = 3
+   AND count(*) FILTER (WHERE sex IN ('Summe', 'm', 'w', 'm|d|o') OR age_group = 'Summe') = 0
+   AND count(*) FILTER (WHERE sex = 'total' AND age_group = 'total') = count(DISTINCT election_year)
+   AND count(*) FILTER (WHERE eligible_voters IS NULL OR voters IS NULL OR turnout_pct IS NULL) = 0
+   AND count(*) FILTER (WHERE eligible_with_voting_cert IS NULL AND election_year >= 1961) = 0
+FROM odd.bundeswahlleiterin_rws.latest.turnout_by_age_sex;
+----
+true
+
+# The voting-certificate split adds up to the electorate within rounding for the projected
+# years 2002-2025, except 2013 where the source's own columns disagree in 7 rows (and the
+# national row is stored as 1,13E+07).
+query I
+SELECT count(*) FILTER (WHERE election_year <> 2013 AND abs(eligible_voters - (eligible_without_voting_cert + eligible_with_voting_cert)) > 1) = 0
+   AND count(*) FILTER (WHERE election_year = 2013 AND abs(eligible_voters - (eligible_without_voting_cert + eligible_with_voting_cert)) > 1) = 7
+FROM odd.bundeswahlleiterin_rws.latest.turnout_by_age_sex
+WHERE election_year >= 2002;
+----
+true
+
+# National, youngest and oldest turnout rows for 2021 and 2025, the validation pair.
+query ITTIIIR
+SELECT election_year, sex, age_group, eligible_voters, eligible_with_voting_cert, voters, turnout_pct
+FROM odd.bundeswahlleiterin_rws.latest.turnout_by_age_sex
+WHERE election_year IN (2021, 2025) AND sex = 'total' AND age_group IN ('18-20', '>=70', 'total')
+ORDER BY election_year, age_group;
+----
+2021	total	18-20	1960308	568722	1382344	70.5
+2021	total	>=70	13263648	5604118	9987648	75.3
+2021	total	total	61181072	23341421	46854508	76.6
+2025	total	18-20	1447736	332434	1141347	78.8
+2025	total	>=70	14235004	5156033	11285169	79.3
+2025	total	total	60510631	19564167	49928653	82.5
+
+# Second votes: wide party columns, DOUBLE percent, NULL where a party did not stand.
+query TTTTTTTTTTT
+SELECT typeof(election_year), typeof(sex), typeof(age_group), typeof(spd_pct), typeof(cdu_pct), typeof(gruene_pct),
+       typeof(fdp_pct), typeof(afd_pct), typeof(csu_pct), typeof(linke_pct), typeof(other_pct)
+FROM odd.bundeswahlleiterin_rws.latest.second_vote_by_age_sex
+LIMIT 1;
+----
+INTEGER	VARCHAR	VARCHAR	DOUBLE	DOUBLE	DOUBLE	DOUBLE	DOUBLE	DOUBLE	DOUBLE	DOUBLE
+
+query I
+SELECT count(*) >= 324
+   AND count(DISTINCT election_year) >= 18
+   AND min(election_year) = 1953
+   AND max(election_year) >= 2025
+   AND count(*) FILTER (WHERE election_year IN (1994, 1998)) = 0
+   AND count(DISTINCT sex) = 3
+   AND count(*) FILTER (WHERE sex IN ('Summe', 'm', 'w', 'm|d|o') OR age_group = 'Summe') = 0
+   AND count(*) FILTER (WHERE sex = 'total' AND age_group = 'total') = count(DISTINCT election_year)
+   AND count(*) FILTER (WHERE spd_pct IS NULL OR cdu_pct IS NULL OR fdp_pct IS NULL OR other_pct IS NULL) = 0
+   AND count(*) FILTER (WHERE gruene_pct IS NOT NULL AND election_year < 1980) = 0
+   AND count(*) FILTER (WHERE afd_pct IS NOT NULL AND election_year < 2013) = 0
+   AND count(*) FILTER (WHERE linke_pct IS NOT NULL AND election_year < 1990) = 0
+   AND count(*) FILTER (WHERE csu_pct IS NULL AND election_year >= 1961) = 0
+FROM odd.bundeswahlleiterin_rws.latest.second_vote_by_age_sex;
+----
+true
+
+# Every row's party shares sum to about 100 (shares of valid second votes within the group);
+# only the uncalibrated 1990 male/female projections overshoot, up to 102.6.
+query I
+SELECT bool_and(abs(total - 100.0) < 0.5) FILTER (WHERE election_year <> 1990)
+   AND bool_and(abs(total - 100.0) < 3.0)
+FROM (
+  SELECT election_year,
+         spd_pct + cdu_pct + coalesce(gruene_pct, 0) + fdp_pct + coalesce(afd_pct, 0)
+         + coalesce(csu_pct, 0) + coalesce(linke_pct, 0) + other_pct AS total
+  FROM odd.bundeswahlleiterin_rws.latest.second_vote_by_age_sex
+);
+----
+true
+
+# 2025 by age group (sex = 'total'), the validation pair: Die Linke leads among 18-24,
+# AfD among 35-59, CDU among 60+.
+query ITTRRRR
+SELECT election_year, sex, age_group, spd_pct, cdu_pct, afd_pct, linke_pct
+FROM odd.bundeswahlleiterin_rws.latest.second_vote_by_age_sex
+WHERE election_year = 2025 AND sex = 'total'
+ORDER BY age_group;
+----
+2025	total	18-24	11.3	10.0	19.0	27.3
+2025	total	25-34	11.0	12.2	20.8	17.6
+2025	total	35-44	11.2	17.7	27.1	8.7
+2025	total	45-59	13.7	22.7	25.7	5.9
+2025	total	60-69	19.5	24.9	21.0	5.1
+2025	total	>=60	22.4	29.4	16.0	4.8
+2025	total	>=70	24.9	33.4	11.5	4.5
+2025	total	total	16.4	22.6	20.8	8.8
+
+# Both tables share election years and sexes, so the national rows join one-to-one.
+query I
+SELECT count(*) = 18 AND bool_and(t.turnout_pct > 70 AND s.spd_pct + s.cdu_pct > 35)
+FROM odd.bundeswahlleiterin_rws.latest.turnout_by_age_sex t
+JOIN odd.bundeswahlleiterin_rws.latest.second_vote_by_age_sex s USING (election_year, sex, age_group)
+WHERE t.sex = 'total' AND t.age_group = 'total' AND election_year <= 2025;
+----
+true
