@@ -18,7 +18,9 @@ from typing import Any
 from odd.registry_model import Source
 
 WORLD_MAP = Path(__file__).resolve().parents[1] / "site" / "assets" / "world-map.json"
-REGION_NAMES = {"EU": "European Union", "EUROPE": "Europe"}
+# Places without their own shape on the map; they are only in the Coverage list.
+# XK is a user-assigned code, and the Natural Earth edition used here has no shape for it.
+REGION_NAMES = {"EU": "European Union", "EUROPE": "Europe", "XK": "Kosovo"}
 # (lowest count, legend label); the index is the shade.
 STEPS = ((1, "1"), (2, "2–4"), (5, "5–9"), (10, "10–49"), (50, "50+"))
 # Countries smaller than this on the map also get a dot, or nobody could see or click them.
