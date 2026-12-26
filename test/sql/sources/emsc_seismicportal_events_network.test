@@ -1,0 +1,60 @@
+# name: test/sql/sources/emsc_seismicportal_events_network.test
+# description: emsc.seismicportal.events source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# EMSC FDSN-event text endpoint: HEAD answers 405 and the weak ETag rotates
+# between requests, so the source declares discovery.force_download and the
+# facade reads the 2025 M6+ window whole without a SET in this session.
+query I
+SELECT count(*) = 1
+FROM odd.tables
+WHERE table_reference = 'odd.emsc.x2025.events'
+  AND reader = 'sql';
+----
+true
+
+query TRTT
+SELECT event_id, magnitude, mag_type, location_name
+FROM odd.emsc.x2025.events
+WHERE magnitude >= 7.5
+ORDER BY event_id
+LIMIT 10;
+----
+20250208_0000374	7.6	mw	CAYMAN ISLANDS REGION
+20250328_0000069	7.7	mw	MYANMAR
+20250729_0000311	8.8	mw	OFF EAST COAST OF KAMCHATKA
+20250822_0000057	7.5	mw	DRAKE PASSAGE
+20250918_0000288	7.8	mw	NEAR EAST COAST OF KAMCHATKA
+20251010_0000402	7.6	mw	DRAKE PASSAGE
+20251208_0000252	7.6	mw	HOKKAIDO, JAPAN REGION
+
+# Magnitudes are revised and events are occasionally merged, so assert the
+# shape of the window rather than the exact count: every event is in 2025,
+# M6.0 or above, unique, located, and the time column is a plain UTC TIMESTAMP.
+query I
+SELECT count(*) BETWEEN 140 AND 170
+   AND count(DISTINCT event_id) = count(*)
+   AND min(magnitude) >= 6.0
+   AND max(magnitude) BETWEEN 8.5 AND 9.0
+   AND min(time) >= TIMESTAMP '2025-01-01 00:00:00'
+   AND max(time) < TIMESTAMP '2026-01-01 00:00:00'
+   AND bool_and(latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180)
+   AND bool_and(depth_km IS NOT NULL AND location_name IS NOT NULL)
+   AND typeof(min(time)) = 'TIMESTAMP'
+FROM odd.emsc.x2025.events;
+----
+true
+
+# A second read in the same session must survive the rotating ETag too.
+query I
+SELECT count(*) > 100
+FROM odd.emsc.x2025.events
+WHERE mag_type = 'mw';
+----
+true
