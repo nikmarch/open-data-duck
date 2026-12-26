@@ -1,0 +1,190 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: sdes.sitadel.housing
+name: France SDES Sitadel - dwellings authorised (building permits) and started, number and floor area in m² by year and dwelling type, for 100 départements since 2002 and all communes since 2020, monthly releases, keyless DiDo CSV API, Licence Ouverte 2.0
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: FR
+authority: Service des données et études statistiques (SDES), the official statistical service of the French Ministry for the Ecological Transition, which compiles the Sitadel database from planning-permission forms and publishes it through its DiDo API
+license_url: https://www.etalab.gouv.fr/licence-ouverte-open-licence/
+attribution: "Source: SDES, Sitadel - Logements autorisés et commencés, nombre et surfaces, séries annuelles (données non estimées) (https://www.statistiques.developpement-durable.gouv.fr/catalogue?page=dataset&datasetId=6513ee3a3b05e5cd969c270f), Licence Ouverte / Open Licence 2.0. Give the release month (millésime)."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: departement_annual
+  ref: odd.sdes.latest.departement_annual
+  rows_estimate: 12000
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Dwellings authorised and started in France by year, département and dwelling type, 2002-2025. One row is one year x one département x one dwelling type (or all types), with the number of dwellings and the floor area in m². 24 years x 100 départements x 5 type values = 12,000 rows."
+  columns_hint:
+    ANNEE: "Year of the authorisation or of the start of works (BIGINT, 2002-2025)."
+    DEPARTEMENT_CODE: "Département code (VARCHAR): '01' to '95' with '2A' and '2B' for Corsica, and '971' to '974' overseas. Mayotte ('976') is not in this table."
+    DEPARTEMENT_LIBELLE: "Département name in French, for example 'Gironde'."
+    TYPE_LGT: "Dwelling type: 'Tous Logements' (total), 'Individuel pur' (single house), 'Individuel groupe' (houses in a group scheme), 'Collectif' (apartments) or 'Residence' (serviced residences, for example for students or older people). No accents."
+    LOG_AUT: "Number of dwellings authorised (BIGINT)."
+    LOG_COM: "Number of dwellings started (BIGINT). NULL for the newest year."
+    SDP_AUT: "Floor area of dwellings authorised, in m² (BIGINT)."
+    SDP_COM: "Floor area of dwellings started, in m² (BIGINT). NULL for the newest year."
+  key_columns:
+  - ANNEE
+  - DEPARTEMENT_CODE
+  - TYPE_LGT
+  - LOG_AUT
+  ask_for:
+  - département code or name
+  - year or range of years
+  - authorised (LOG_AUT) or started (LOG_COM), dwellings or floor area
+  - dwelling type, or 'Tous Logements' for the total
+  warnings:
+  - "TYPE_LGT = 'Tous Logements' is the total of the four other types. Filter one value, or exclude the total before you sum."
+  - "These are raw counts by real date, not estimates. They are incomplete because some forms arrive late or never, and recent years are the most incomplete. Do not compare them with the monthly SDES series, which are estimated (DR++ model)."
+  - "LOG_COM and SDP_COM are NULL for all rows of the newest year (2025 in release 2026-11). A fall in starts in the last years can be missing forms, not a real fall."
+  - "latest is the newest monthly release (millésime, 'YYYY-MM') that is already public. Each release publishes the full series again with revised values. SDES deletes old releases (2026-10 answers HTTP 404 on 2026-12-26), so a pin with SET VARIABLE sdes_sitadel_release works for a short time only. Save a copy if you need stable numbers."
+  - "Overlap: anil.rents covers French asking rents, not construction. This is the only source here with French permits and starts below the national level."
+  - "Smoke sample (2026-12-26, DuckDB 2.0.0, release 2026-11): 12,000 rows; France without Mayotte 2024, 315,487 dwellings authorised and 212,703 started; Gironde 2024, 10,763 and 6,173; Paris 2024, 4,068 and 1,299."
+  validations:
+  - id: odd.sdes.latest.departement_annual
+    description: Compare all dwellings and apartments authorised and started in Paris for 2022-2025 through a direct read_csv of the newest public DiDo release and the ODD facade. Both sides look up the release because SDES deletes old ones.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SET force_download = true;
+      SET VARIABLE sdes_csv_url = (
+        SELECT 'https://data.statistiques.developpement-durable.gouv.fr/dido/api/v1/datafiles/a0ae7112-5184-4ad7-842d-87b09fd27df1/csv?millesime=' || max(m.millesime) || '&withColumnName=true&withColumnDescription=false&withColumnUnit=false'
+        FROM (SELECT f.rid AS rid, unnest(f.millesimes) AS m
+              FROM (SELECT unnest(datafiles) AS f
+                    FROM read_json('https://data.statistiques.developpement-durable.gouv.fr/dido/api/v1/datasets/6513ee3a3b05e5cd969c270f',
+                                   columns = {'datafiles': 'STRUCT(rid VARCHAR, millesimes STRUCT(millesime VARCHAR, date_diffusion VARCHAR)[])[]'})))
+        WHERE rid = 'a0ae7112-5184-4ad7-842d-87b09fd27df1' AND CAST(m.date_diffusion AS TIMESTAMP) <= make_timestamp(epoch_us(now()))
+      );
+      SELECT ANNEE, TYPE_LGT, LOG_AUT, LOG_COM, SDP_AUT, SDP_COM
+      FROM read_csv(getvariable('sdes_csv_url'), delim = ';', header = true, types = {'DEPARTEMENT_CODE': 'VARCHAR'})
+      WHERE DEPARTEMENT_CODE = '75' AND TYPE_LGT IN ('Tous Logements', 'Collectif') AND ANNEE BETWEEN 2022 AND 2025
+      ORDER BY ANNEE, TYPE_LGT
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ANNEE, TYPE_LGT, LOG_AUT, LOG_COM, SDP_AUT, SDP_COM
+      FROM odd.sdes.latest.departement_annual
+      WHERE DEPARTEMENT_CODE = '75' AND TYPE_LGT IN ('Tous Logements', 'Collectif') AND ANNEE BETWEEN 2022 AND 2025
+      ORDER BY ANNEE, TYPE_LGT
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - ANNEE
+    - TYPE_LGT
+    limit: 8
+- id: commune_annual_since_2020
+  ref: odd.sdes.latest.commune_annual_since_2020
+  rows_estimate: 1049610
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Dwellings authorised and started in France by year, commune and dwelling type, from 2020 to 2025. One row is one year x one commune x one dwelling type (or all types), with the number of dwellings and the floor area in m². 1,049,610 rows, 34,998 commune codes. SDES also publishes 2002-2019; this table leaves those years out to keep a read near 30 seconds."
+  columns_hint:
+    ANNEE: "Year of the authorisation or of the start of works (BIGINT, 2020-2025)."
+    COMM: "INSEE commune code (VARCHAR, five characters with leading zeros), for example '01001', '2A004', '33063' Bordeaux, '75056' Paris. There is no name column."
+    TYPE_LGT: "Dwelling type: 'Tous Logements' (total), 'Individuel pur' (single house), 'Individuel groupe' (houses in a group scheme), 'Collectif' (apartments) or 'Residence' (serviced residences). No accents."
+    LOG_AUT: "Number of dwellings authorised (BIGINT)."
+    LOG_COM: "Number of dwellings started (BIGINT). NULL for the newest year."
+    SDP_AUT: "Floor area of dwellings authorised, in m² (BIGINT)."
+    SDP_COM: "Floor area of dwellings started, in m² (BIGINT). NULL for the newest year."
+  key_columns:
+  - ANNEE
+  - COMM
+  - TYPE_LGT
+  - LOG_AUT
+  ask_for:
+  - commune as an INSEE code
+  - year or range of years (2020 or later)
+  - authorised (LOG_AUT) or started (LOG_COM), dwellings or floor area
+  - dwelling type, or 'Tous Logements' for the total
+  warnings:
+  - "The table starts in 2020. For 2002-2019 use departement_annual, or read the DiDo CSV directly with a filter such as &COMM=eq:33063 (about 6 seconds for one commune). The full file has 4,336,160 rows and takes 70 to 100 seconds."
+  - "Each query downloads all rows since 2020, about 30 seconds. WHERE filters run in DuckDB after the download. For several queries, first copy the table with CREATE TEMP TABLE ... AS SELECT."
+  - "TYPE_LGT = 'Tous Logements' is the total of the four other types. Filter one value, or exclude the total before you sum."
+  - "Paris and Lyon are in the table twice: as a city ('75056', '69123') and as arrondissements ('75101'-'75120', '69381'-'69389'). Leave out one of the two before you sum communes. Marseille is there only as a city ('13055')."
+  - "Commune sums differ a little from departement_annual (under 0.1 percent a year in 2020-2025), and Mayotte (codes '976..') is only in this table."
+  - "These are raw counts by real date, not estimates. They are incomplete because some forms arrive late or never, and recent years are the most incomplete. Do not compare them with the monthly SDES series, which are estimated (DR++ model)."
+  - "LOG_COM and SDP_COM are NULL for all rows of the newest year (2025 in release 2026-11)."
+  - "latest is the newest monthly release (millésime, 'YYYY-MM') that is already public. SDES deletes old releases, so a pin with SET VARIABLE sdes_sitadel_release works for a short time only."
+  - "Smoke sample (2026-12-26, DuckDB 2.0.0, release 2026-11), all dwellings in 2024: Toulouse (31555) 2,492 authorised and 2,801 started; Bordeaux (33063) 1,256 and 1,462; Marseille (13055) 2,974 and 2,459."
+  validations:
+  - id: odd.sdes.latest.commune_annual_since_2020
+    description: Compare all dwellings authorised and started in Bordeaux, Marseille and Toulouse for 2023 and 2024 through a direct read_csv of the newest public DiDo release, filtered by the API to these communes, and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SET force_download = true;
+      SET VARIABLE sdes_csv_url = (
+        SELECT 'https://data.statistiques.developpement-durable.gouv.fr/dido/api/v1/datafiles/9c90a880-4ba0-49b4-b99d-d7dd6c810dd0/csv?millesime=' || max(m.millesime) || '&withColumnName=true&withColumnDescription=false&withColumnUnit=false&COMM=in:33063,13055,31555'
+        FROM (SELECT f.rid AS rid, unnest(f.millesimes) AS m
+              FROM (SELECT unnest(datafiles) AS f
+                    FROM read_json('https://data.statistiques.developpement-durable.gouv.fr/dido/api/v1/datasets/6513ee3a3b05e5cd969c270f',
+                                   columns = {'datafiles': 'STRUCT(rid VARCHAR, millesimes STRUCT(millesime VARCHAR, date_diffusion VARCHAR)[])[]'})))
+        WHERE rid = '9c90a880-4ba0-49b4-b99d-d7dd6c810dd0' AND CAST(m.date_diffusion AS TIMESTAMP) <= make_timestamp(epoch_us(now()))
+      );
+      SELECT ANNEE, COMM, LOG_AUT, LOG_COM, SDP_AUT, SDP_COM
+      FROM read_csv(getvariable('sdes_csv_url'), delim = ';', header = true, types = {'COMM': 'VARCHAR'})
+      WHERE TYPE_LGT = 'Tous Logements' AND ANNEE BETWEEN 2023 AND 2024
+      ORDER BY ANNEE, COMM
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT ANNEE, COMM, LOG_AUT, LOG_COM, SDP_AUT, SDP_COM
+      FROM odd.sdes.latest.commune_annual_since_2020
+      WHERE COMM IN ('33063', '13055', '31555') AND TYPE_LGT = 'Tous Logements' AND ANNEE BETWEEN 2023 AND 2024
+      ORDER BY ANNEE, COMM
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - ANNEE
+    - COMM
+    limit: 6
+release:
+  latest:
+    method: dido-dataset-millesimes
+    url: https://data.statistiques.developpement-durable.gouv.fr/dido/api/v1/datasets/6513ee3a3b05e5cd969c270f
+    # DiDo lists the next release about a week before it is public and answers
+    # HTTP 400 for it until date_diffusion, so take the newest one already public
+    # for both files.
+    resolve_sql: |
+      SELECT m.millesime AS release
+      FROM (SELECT f.rid AS rid, unnest(f.millesimes) AS m
+            FROM (SELECT unnest(datafiles) AS f
+                  FROM read_json('https://data.statistiques.developpement-durable.gouv.fr/dido/api/v1/datasets/6513ee3a3b05e5cd969c270f',
+                                 columns = {'datafiles': 'STRUCT(rid VARCHAR, millesimes STRUCT(millesime VARCHAR, date_diffusion VARCHAR)[])[]'})))
+      WHERE rid IN ('a0ae7112-5184-4ad7-842d-87b09fd27df1', '9c90a880-4ba0-49b4-b99d-d7dd6c810dd0')
+        AND CAST(m.date_diffusion AS TIMESTAMP) <= make_timestamp(epoch_us(now()))
+      GROUP BY m.millesime
+      HAVING count(DISTINCT rid) = 2
+      ORDER BY release DESC
+      LIMIT 1;
+  pinned:
+    duckdb_setting: sdes_sitadel_release
+    example: '2026-11'
+discovery:
+  namespace: odd.sdes.latest
+  # The dataset JSON carries a live view counter, so its ETag changes on every
+  # request and DuckDB's ranged reads fail. Read every file whole.
+  force_download: true
+  # ANNEE=gte:2020 is a DiDo server-side filter. The unfiltered commune file is
+  # 173 MB, streamed in 70-100 s, too close to the canary's 120 s limit.
+  # chr(59) because source SQL may not contain a semicolon.
+  discover_sql: |
+    SELECT 'departement_annual' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_csv(''https://data.statistiques.developpement-durable.gouv.fr/dido/api/v1/datafiles/a0ae7112-5184-4ad7-842d-87b09fd27df1/csv?millesime={release}&withColumnName=true&withColumnDescription=false&withColumnUnit=false'', delim = chr(59), header = true, columns = {''ANNEE'': ''BIGINT'', ''DEPARTEMENT_CODE'': ''VARCHAR'', ''DEPARTEMENT_LIBELLE'': ''VARCHAR'', ''TYPE_LGT'': ''VARCHAR'', ''LOG_AUT'': ''BIGINT'', ''LOG_COM'': ''BIGINT'', ''SDP_AUT'': ''BIGINT'', ''SDP_COM'': ''BIGINT''})' AS path
+    UNION ALL
+    SELECT 'commune_annual_since_2020',
+           'sql',
+           'SELECT * FROM read_csv(''https://data.statistiques.developpement-durable.gouv.fr/dido/api/v1/datafiles/9c90a880-4ba0-49b4-b99d-d7dd6c810dd0/csv?millesime={release}&withColumnName=true&withColumnDescription=false&withColumnUnit=false&ANNEE=gte:2020'', delim = chr(59), header = true, columns = {''ANNEE'': ''BIGINT'', ''COMM'': ''VARCHAR'', ''TYPE_LGT'': ''VARCHAR'', ''LOG_AUT'': ''BIGINT'', ''LOG_COM'': ''BIGINT'', ''SDP_AUT'': ''BIGINT'', ''SDP_COM'': ''BIGINT''})';
