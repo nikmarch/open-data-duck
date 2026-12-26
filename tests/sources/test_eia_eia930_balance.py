@@ -42,7 +42,7 @@ def test_eia930_declares_six_month_csv_facade() -> None:
     assert "SET VARIABLE eia930_release = '2025_Jul_Dec';" in validation["odd_sql"]
 
 
-def test_eia930_validation_pair_sets_force_download_on_both_sides() -> None:
+def test_eia930_validation_pair_downloads_whole_files_without_a_user_set() -> None:
     """EIA's IIS server answers range requests with the whole file, which makes
     DuckDB httpfs throw `Server sent back more data than expected`. Both sides
     of the pair must opt into a full download so the comparison is reproducible,
@@ -52,11 +52,12 @@ def test_eia930_validation_pair_sets_force_download_on_both_sides() -> None:
     validation = table["validations"][0]
 
     assert "INSTALL httpfs;" in validation["direct_sql"]
+    assert _source()["discovery"]["force_download"] is True
     assert "SET force_download = true;" in validation["direct_sql"]
-    assert "SET force_download = true;" in validation["odd_sql"]
+    assert "force_download" not in validation["odd_sql"]
     warnings = "\n".join(table["warnings"])
-    assert "SET force_download = true;" in warnings
-    assert "more data than expected" in warnings
+    assert "force_download" not in warnings
+    assert "downloads the full" in warnings
 
 
 def test_eia930_discovery_substitutes_release_into_file_name() -> None:

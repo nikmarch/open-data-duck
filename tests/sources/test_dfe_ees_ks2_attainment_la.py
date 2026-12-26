@@ -92,9 +92,11 @@ def test_dfe_ks2_validation_pair_pins_version_and_forces_download() -> None:
     assert f"FROM {REF}" in validation["odd_sql"]
     assert "read_csv" not in validation["odd_sql"]
     assert f"SET VARIABLE {PINNED_SETTING} = '2.0.1';" in validation["odd_sql"]
-    # The API answers HEAD with 404, so both sides must download the body.
+    # The API answers HEAD with 404: the direct control sets force_download, the facade gets
+    # it from discovery.force_download (#1434).
+    assert "SET force_download = true;" in validation["direct_sql"]
+    assert "force_download" not in validation["odd_sql"]
     for sql in (validation["direct_sql"], validation["odd_sql"]):
-        assert "SET force_download = true;" in sql
         assert SELECTED in sql
         assert FILTER in sql
         assert "ORDER BY time_period" in sql
@@ -109,7 +111,7 @@ def test_dfe_ks2_release_resolves_latest_version_from_data_set_metadata() -> Non
     assert "latestVersion.version AS release" in release["latest"]["resolve_sql"]
     assert release["pinned"] == {"duckdb_setting": PINNED_SETTING, "example": "2.0.1"}
     # resolve_sql runs on ODD's discovery connection, which must force_download
-    # because the metadata endpoint also 404s on HEAD.
+    # because the metadata endpoint also 404s on HEAD; the same flag covers the facade read.
     assert source["discovery"]["force_download"] is True
 
 
@@ -225,7 +227,7 @@ def test_dfe_ks2_metadata_covers_caveats() -> None:
         assert column in hints
     assert "TRY_CAST" in hints["expected_standard_pupil_percent"]
     for fragment in (
-        "force_download",
+        "downloaded on every query",
         "'x'",
         "'c'",
         "'z'",

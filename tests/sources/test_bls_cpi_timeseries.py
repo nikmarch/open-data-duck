@@ -165,14 +165,16 @@ def test_bls_cpi_tables_have_matching_validation_pairs() -> None:
         assert tail(direct_sql) == tail(odd_sql)
 
 
-def test_bls_cpi_observations_pair_sets_force_download_on_both_sides() -> None:
-    """cu.data.0.Current answers range requests with the whole 49 MB file, so both
-    sides of the pair must opt into a full download, like the CMS nursing-home CSV."""
+def test_bls_cpi_observations_pair_downloads_whole_files_without_a_user_set() -> None:
+    """cu.data.0.Current answers range requests with the whole 49 MB file. The direct control
+    sets force_download itself; the facade gets it from discovery.force_download (#1434)."""
     observations, series = _source()["tables"]
     (validation,) = observations["validations"]
+    assert _source()["discovery"]["force_download"] is True
     assert "SET force_download = true;" in validation["direct_sql"]
-    assert "SET force_download = true;" in validation["odd_sql"]
-    assert "force_download" in " ".join(observations["warnings"])
+    assert "force_download" not in validation["odd_sql"]
+    assert "force_download" not in " ".join(observations["warnings"])
+    assert "downloads the whole" in " ".join(observations["warnings"])
     # cu.series is small and range-friendly; no forced download there.
     (series_validation,) = series["validations"]
     assert "force_download" not in series_validation["direct_sql"]

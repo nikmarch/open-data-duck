@@ -105,7 +105,8 @@ def test_cbp_encounters_discovery_types_both_rolling_files_through_the_sql_reade
     discover_sql = discovery["discover_sql"]
 
     assert discovery["namespace"] == NAMESPACE
-    assert "force_download" not in discovery
+    # cbp.gov over-answers range requests on -state.csv; the facade downloads whole (#1434).
+    assert discovery["force_download"] is True
     assert discover_sql.count("'sql' AS reader") == 2
     assert discover_sql.strip().count(";") == 1 and discover_sql.strip().endswith(";")
     assert "http://" not in discover_sql
@@ -187,12 +188,12 @@ def test_cbp_encounters_validation_pairs_resolve_the_same_latest_url_as_discover
             assert f"ORDER BY {', '.join(order_by)}" in sql
             assert "LIMIT 10" in sql
 
-    # Only the state file needs force_download on the facade side.
-    assert "SET force_download = true;" not in _table("encounters_by_aor")["validations"][0]["odd_sql"]
-    assert "SET force_download = true;" in _table("encounters_by_state")["validations"][0]["odd_sql"]
+    # The facade never asks the user to SET anything; the source declares the whole-file read.
+    for table_id in ("encounters_by_aor", "encounters_by_state"):
+        assert "force_download" not in _table(table_id)["validations"][0]["odd_sql"]
 
 
-def test_cbp_encounters_warns_about_fiscal_months_rolling_window_revisions_and_force_download() -> None:
+def test_cbp_encounters_warns_about_fiscal_months_rolling_window_and_revisions() -> None:
     aor = _table("encounters_by_aor")
     aor_warnings = "\n".join(aor["warnings"])
     assert "sum(encounter_count)" in aor_warnings
@@ -204,14 +205,15 @@ def test_cbp_encounters_warns_about_fiscal_months_rolling_window_revisions_and_f
     assert "revised month to month" in aor_warnings
     assert "Title 42" in aor_warnings and "March 2020 to May 2023" in aor_warnings
     assert "'OTHER'" in aor_warnings
-    assert "Server sent back more data than expected" in aor_warnings
+    assert "downloads each file whole" in aor_warnings
     assert "bts.border-crossing-entry" in aor_warnings
     assert "Smoke sample on 2026-12-22" in aor_warnings and "4,030,488" in aor_warnings
     assert any("pin" in item for item in aor["ask_for"])
 
     state = _table("encounters_by_state")
     state_warnings = "\n".join(state["warnings"])
-    assert state_warnings.startswith("This file needs `SET force_download = true;`")
+    assert "force_download" not in state_warnings
+    assert "downloads this file whole" in state_warnings
     assert "No component" in state_warnings and "encounters_by_aor" in state_warnings
     assert "Fiscal years start in October" in state_warnings
     assert "Rolling four-fiscal-year window" in state_warnings

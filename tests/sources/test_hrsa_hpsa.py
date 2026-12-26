@@ -69,15 +69,17 @@ def test_hrsa_hpsa_validations_avoid_daily_drifting_columns() -> None:
                 assert drifting not in lowered, (table["id"], drifting)
 
 
-def test_hrsa_hpsa_validation_pairs_set_force_download_on_both_sides() -> None:
-    """data.hrsa.gov backends return different ETags, so ranged reads fail."""
+def test_hrsa_hpsa_validation_pairs_download_whole_files_without_a_user_set() -> None:
+    """data.hrsa.gov backends return different ETags, so ranged reads fail. The direct control
+    sets force_download; the facade gets it from discovery.force_download (#1434)."""
+    assert _source()["discovery"]["force_download"] is True
     for table in _source()["tables"]:
         validation = table["validations"][0]
         assert "INSTALL httpfs;" in validation["direct_sql"]
         assert "SET force_download = true;" in validation["direct_sql"]
-        assert "SET force_download = true;" in validation["odd_sql"]
+        assert "force_download" not in validation["odd_sql"]
         warnings = "\n".join(table["warnings"])
-        assert "SET force_download = true;" in warnings
+        assert "force_download" not in warnings
         assert "ETag" in warnings
         assert "count(DISTINCT hpsa_id)" in warnings
         assert "'Designated', 'Proposed For Withdrawal'" in warnings

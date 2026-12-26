@@ -143,8 +143,10 @@ def test_onpe_tables_have_matching_validation_pairs() -> None:
         assert ("encoding = 'latin-1'" in direct_sql) == (table_id in PRESIDENTIAL)
         assert _select_list(direct_sql) == _select_list(odd_sql)
         assert _after_from(direct_sql) == _after_from(odd_sql)
-        # Only the 277 MB congressional member needs the GET-only fast path.
-        assert ("SET force_download = true;" in odd_sql) == (table_id not in PRESIDENTIAL)
+        # Only the 277 MB congressional member needs the GET-only fast path; the direct control
+        # sets it, the facade gets it from discovery.force_download (#1434).
+        assert ("SET force_download = true;" in direct_sql) == (table_id not in PRESIDENTIAL)
+        assert "force_download" not in odd_sql
 
 
 def test_onpe_hints_and_warnings_cover_ubigeo_snapshot_and_repeated_turnout() -> None:
@@ -169,5 +171,6 @@ def test_onpe_hints_and_warnings_cover_ubigeo_snapshot_and_repeated_turnout() ->
     congress = tables["congress_2021_mesa_list_votes"]
     congress_warnings = "\n".join(congress["warnings"])
     assert "repeat on all 23 rows" in congress_warnings
-    assert "force_download" in congress_warnings
+    assert "force_download" not in congress_warnings
+    assert "downloads the ZIP" in congress_warnings
     assert "N_VOTOS_1" in congress["columns_hint"] and "CODIGO_OP" in congress["columns_hint"]

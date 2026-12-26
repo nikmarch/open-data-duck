@@ -118,8 +118,10 @@ def test_censtatd_trade_tables_have_matching_validation_pairs() -> None:
         direct_sql, odd_sql = validation["direct_sql"], validation["odd_sql"]
         assert f"FROM odd.censtatd_trade.y2025.{table_id}\n" in odd_sql
         assert "read_" not in odd_sql
-        # The host stalls DuckDB's range reads, so both sides force a full download.
-        assert "SET force_download = true;" in odd_sql
+        # The host stalls DuckDB's range reads: the direct control sets force_download, the
+        # facade gets it from discovery.force_download (#1434).
+        assert _source()["discovery"]["force_download"] is True
+        assert "force_download" not in odd_sql
         assert "SET force_download = true;" in direct_sql
         assert "INSTALL excel;" in direct_sql
         assert f"read_xlsx('{BASE_URL}{FILE_PREFIX[table_id]}2025.xlsx', header = true, all_varchar = true)" in direct_sql
@@ -130,7 +132,7 @@ def test_censtatd_trade_tables_have_matching_validation_pairs() -> None:
         assert _select_list(odd_sql).strip() == "SELECT partner, sitc5, unit, quantity, value_hkd_thousand"
 
 
-def test_censtatd_trade_hints_and_warnings_cover_force_download_units_and_partners() -> None:
+def test_censtatd_trade_hints_and_warnings_cover_whole_file_reads_units_and_partners() -> None:
     for table_id, table in _tables().items():
         hints = table["columns_hint"]
         assert "leading zeros" in hints["sitc5"]
@@ -139,7 +141,8 @@ def test_censtatd_trade_hints_and_warnings_cover_force_download_units_and_partne
         assert "CHINESE MAINLAND" in hints["partner"]
 
         warnings = "\n".join(table["warnings"])
-        assert "SET force_download = true;" in warnings
+        assert "force_download" not in warnings
+        assert "downloads the whole" in warnings
         assert "SET VARIABLE censtatd_trade_year = 'y2024'" in warnings
         assert f"odd.censtatd_trade.y2024.{table_id}" in warnings
         assert "thousands of Hong Kong dollars" in warnings

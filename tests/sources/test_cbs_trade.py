@@ -58,7 +58,9 @@ def test_cbs_trade_is_a_cc_by_get_only_odata_source() -> None:
         assert legacy_field not in source
 
 
-def test_cbs_trade_validation_pairs_force_download_and_use_facades() -> None:
+def test_cbs_trade_validation_pairs_download_whole_files_and_use_facades() -> None:
+    # GET-only API: HEAD returns 404. The source declares it; the facade needs no SET (#1434).
+    assert _source()["discovery"]["force_download"] is True
     for table in _source()["tables"]:
         [validation] = table["validations"]
         assert table["ref"] == f"{NAMESPACE}.{table['id']}"
@@ -67,10 +69,9 @@ def test_cbs_trade_validation_pairs_force_download_and_use_facades() -> None:
         assert f"read_json_auto('{TABLE_URLS[table['id']]}')" in validation["direct_sql"]
         assert f"FROM {table['ref']}" in validation["odd_sql"]
         assert "read_json" not in validation["odd_sql"]
-        # GET-only API: HEAD returns 404, so both sides must download.
-        for sql in (validation["direct_sql"], validation["odd_sql"]):
-            assert "SET force_download = true;" in sql
-        assert any("force_download" in warning for warning in table["warnings"])
+        assert "SET force_download = true;" in validation["direct_sql"]
+        assert "force_download" not in validation["odd_sql"]
+        assert not any("force_download" in warning for warning in table["warnings"])
 
 
 def test_cbs_trade_discovery_is_safe_and_bounded() -> None:

@@ -53,17 +53,19 @@ def test_epa_echo_declares_zipfs_exporter_facade() -> None:
     assert "WHERE REGISTRY_ID = '110055421244'" in validation["odd_sql"]
 
 
-def test_epa_echo_validation_pair_sets_force_download_on_both_sides() -> None:
+def test_epa_echo_validation_pair_downloads_whole_files_without_a_user_set() -> None:
     """Ranged zipfs reads of the ~450 MB archive took 27 minutes for one row;
     a full GET download takes about a minute, so both sides opt in and the
     warning tells users to do the same."""
     table = _source()["tables"][0]
     validation = table["validations"][0]
 
+    assert _source()["discovery"]["force_download"] is True
     assert "SET force_download = true;" in validation["direct_sql"]
-    assert "SET force_download = true;" in validation["odd_sql"]
+    assert "force_download" not in validation["odd_sql"]
     warnings = "\n".join(table["warnings"])
-    assert "SET force_download = true;" in warnings
+    assert "force_download" not in warnings
+    assert "downloads the whole" in warnings
 
 
 def test_epa_echo_discovery_reads_member_as_varchar() -> None:

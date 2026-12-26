@@ -134,7 +134,7 @@ def test_energinet_resolve_sql_reads_the_year_of_the_newest_settled_hour(tmp_pat
         assert connection.execute(local_sql).fetchone() == ("2026",)
 
 
-def test_energinet_validation_pair_pins_2024_and_sets_force_download_on_both_sides() -> None:
+def test_energinet_validation_pair_pins_2024_and_downloads_whole_files_without_a_user_set() -> None:
     table = _table()
     (validation,) = table["validations"]
 
@@ -148,7 +148,7 @@ def test_energinet_validation_pair_pins_2024_and_sets_force_download_on_both_sid
     direct_sql, odd_sql = validation["direct_sql"], validation["odd_sql"]
     assert "INSTALL httpfs;" in direct_sql
     assert "SET force_download = true;" in direct_sql
-    assert "SET force_download = true;" in odd_sql
+    assert "force_download" not in odd_sql
     assert "SET VARIABLE energinet_release = '2024';" in odd_sql
     assert f"read_csv('{DOWNLOAD_BASE}&start=2024-01-01&end=2024-01-02'" in direct_sql
     assert "decimal_separator = ','" in direct_sql
@@ -166,8 +166,8 @@ def test_energinet_columns_hint_uses_published_header_names() -> None:
     assert list(table["columns_hint"]) == COLUMNS
 
     warnings = "\n".join(table["warnings"])
-    assert "SET force_download = true;" in warnings
-    assert "HTTP HEAD error" in warnings
+    assert "force_download" not in warnings
+    assert "downloads the yearly window whole" in warnings
     assert "SET VARIABLE energinet_release = '2024';" in warnings
     assert 'odd.energinet."2024".production_consumption_settlement' in warnings
     assert "DK1 + DK2" in warnings

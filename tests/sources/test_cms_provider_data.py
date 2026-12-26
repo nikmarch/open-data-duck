@@ -60,15 +60,17 @@ def test_cms_provider_data_opts_into_odd_http_identity_for_the_cms_host() -> Non
         assert "github.com" not in table["validations"][0]["direct_sql"]
 
 
-def test_cms_provider_data_nursing_home_pair_sets_force_download_on_both_sides() -> None:
-    """The nursing-home CSV answers range requests with the whole file, so both
-    sides of the pair must opt into a full download, like EIA-930."""
+def test_cms_provider_data_nursing_home_pair_downloads_whole_files_without_a_user_set() -> None:
+    """The nursing-home CSV answers range requests with the whole file. The direct control sets
+    force_download; the facade gets it from discovery.force_download (#1434)."""
     source = _source()
     hospital, nursing = source["tables"]
 
+    assert source["discovery"]["force_download"] is True
     assert "SET force_download = true;" in nursing["validations"][0]["direct_sql"]
-    assert "SET force_download = true;" in nursing["validations"][0]["odd_sql"]
-    assert "force_download" in " ".join(nursing["warnings"])
+    assert "force_download" not in nursing["validations"][0]["odd_sql"]
+    assert "force_download" not in " ".join(nursing["warnings"])
+    assert "downloads the whole" in " ".join(nursing["warnings"])
     assert "force_download" not in hospital["validations"][0]["odd_sql"]
 
 

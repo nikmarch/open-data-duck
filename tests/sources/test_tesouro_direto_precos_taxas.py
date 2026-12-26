@@ -98,7 +98,7 @@ def test_tesouro_direto_facade_parses_the_csv_dialect(tmp_path: Path) -> None:
     ]
 
 
-def test_tesouro_direto_validation_pair_runs_the_same_query_with_force_download() -> None:
+def test_tesouro_direto_validation_pair_runs_the_same_query_and_downloads_whole() -> None:
     (validation,) = _table()["validations"]
     assert validation["id"] == TABLE_REF
     assert validation["compare"] == "exact"
@@ -106,6 +106,6 @@ def test_tesouro_direto_validation_pair_runs_the_same_query_with_force_download(
     assert CSV_URL in direct_sql
     assert f"FROM {TABLE_REF}\n" in odd_sql
     assert direct_sql[direct_sql.index("WHERE"):] == odd_sql[odd_sql.index("WHERE"):]
-    for sql in (direct_sql, odd_sql):
-        assert sql.index("SET force_download = true;") < sql.index("SELECT")
-    assert any("SET force_download = true;" in item for item in _table()["warnings"])
+    assert direct_sql.index("SET force_download = true;") < direct_sql.index("SELECT")
+    assert "force_download" not in odd_sql
+    assert not any("force_download" in item for item in _table()["warnings"])

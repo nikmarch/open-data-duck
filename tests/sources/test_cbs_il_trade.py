@@ -101,7 +101,7 @@ def test_cbs_il_trade_tables_carry_row_estimates_and_bounded_sample_warnings() -
         assert ROW_DATE.fullmatch(table["rows_as_of"])
         assert table["rows_estimate"] > 0
         warnings = "\n".join(table["warnings"]).casefold()
-        assert "set force_download = true;" in warnings
+        assert "force_download" not in warnings
         assert "provisional" in warnings
         assert "smoke sample on 2026-12-21" in warnings
     country = "\n".join(_tables()["country_monthly"]["warnings"]).casefold()
@@ -120,7 +120,8 @@ def test_cbs_il_trade_tables_carry_row_estimates_and_bounded_sample_warnings() -
     assert "8,1,2" in balance
 
 
-def test_cbs_il_trade_validation_pairs_force_download_and_read_the_same_url() -> None:
+def test_cbs_il_trade_validation_pairs_download_whole_files_and_read_the_same_url() -> None:
+    assert _source()["discovery"]["force_download"] is True
     for table_id, table in _tables().items():
         [validation] = table["validations"]
         assert validation["id"] == table["ref"]
@@ -130,9 +131,11 @@ def test_cbs_il_trade_validation_pairs_force_download_and_read_the_same_url() ->
         assert f"read_csv_auto('{TABLE_URLS[table_id]}')" in validation["direct_sql"]
         assert f"FROM {table['ref']}" in validation["odd_sql"]
         assert "read_csv" not in validation["odd_sql"]
-        # apis.cbs.gov.il answers HEAD with a JSON stub, so both sides must download.
+        # apis.cbs.gov.il answers HEAD with a JSON stub; the direct control sets force_download,
+        # the facade gets it from the source declaration.
+        assert "SET force_download = true;" in validation["direct_sql"]
+        assert "force_download" not in validation["odd_sql"]
         for sql in (validation["direct_sql"], validation["odd_sql"]):
-            assert "SET force_download = true;" in sql
             assert sql.count("LIMIT") == 1
         limit = re.search(r"LIMIT (\d+);", validation["odd_sql"])
         assert limit is not None and validation["limit"] == int(limit.group(1))

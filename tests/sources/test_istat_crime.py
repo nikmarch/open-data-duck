@@ -91,7 +91,7 @@ def test_istat_crime_tables_have_matching_validation_pairs() -> None:
         url, obs_value_type, limit = TABLES[table["id"]]
         assert table["ref"] == f"{NAMESPACE}.{table['id']}"
         assert table["ask_for"]
-        assert any("force_download" in warning for warning in table["warnings"])
+        assert not any("force_download" in warning for warning in table["warnings"])
         assert any("Smoke sample on 2026-12-19" in warning for warning in table["warnings"])
         assert any("hierarchical" in warning for warning in table["warnings"])
         for column in SDMX_CSV_COLUMNS[:10]:
@@ -109,8 +109,10 @@ def test_istat_crime_tables_have_matching_validation_pairs() -> None:
         assert f"'OBS_VALUE': '{obs_value_type}'" in validation["direct_sql"]
         assert f"FROM {table['ref']}" in validation["odd_sql"]
         assert "read_csv" not in validation["odd_sql"]
+        assert _load_source()["discovery"]["force_download"] is True
+        assert "SET force_download = true;" in validation["direct_sql"]
+        assert "force_download" not in validation["odd_sql"]
         for sql in (validation["direct_sql"], validation["odd_sql"]):
-            assert "SET force_download = true;" in sql
             assert f"SELECT {SELECTED_COLUMNS}" in sql
         assert validation["direct_sql"].split("WHERE", 1)[1] == validation["odd_sql"].split("WHERE", 1)[1]
 

@@ -106,8 +106,11 @@ def test_imf_weo_validation_pair_uses_the_facade_query() -> None:
     assert validation["compare"] == "exact"
     assert " ".join(_facade_sql().split()) in " ".join(validation["direct_sql"].split())
     assert f"FROM {TABLE_REF}\n" in validation["odd_sql"]
-    for sql in (validation["direct_sql"], validation["odd_sql"]):
-        assert "SET force_download = true;" in sql
+    # api.imf.org answers HEAD with 404: the direct control sets force_download, the facade
+    # gets it from discovery.force_download and the caller never SETs anything (#1434).
+    assert _source()["discovery"]["force_download"] is True
+    assert "SET force_download = true;" in validation["direct_sql"]
+    assert "force_download" not in validation["odd_sql"]
 
 
 def test_every_imf_weo_table_carries_the_licence_conditions() -> None:

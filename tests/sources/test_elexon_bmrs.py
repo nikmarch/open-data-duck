@@ -115,5 +115,5 @@ def test_validation_pairs_run_the_same_query_on_both_sides() -> None:
         assert "SET VARIABLE elexon_release = '2026-12-01';" in odd_sql
         assert f"FROM {table['ref']}\n" in odd_sql
         assert "SET force_download = true;" in direct_sql
-        assert "SET force_download = true;" in odd_sql
+        assert "force_download" not in odd_sql
         assert direct_sql[direct_sql.rindex("WHERE ") :] == odd_sql[odd_sql.rindex("WHERE ") :]

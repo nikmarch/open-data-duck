@@ -115,12 +115,13 @@ def test_irs_eo_bmf_columns_hint_matches_published_header_names() -> None:
     assert "ntee" in ask_for
 
 
-def test_irs_eo_bmf_validation_pair_sets_force_download_on_both_sides() -> None:
-    """www.irs.gov answers range requests with the full file, so httpfs needs
-    force_download; the canary replays the odd_sql setup statements."""
+def test_irs_eo_bmf_validation_pair_downloads_whole_files_without_a_user_set() -> None:
+    """www.irs.gov answers range requests with the full file, so httpfs needs force_download.
+    The direct control sets it; the facade gets it from discovery.force_download (#1434)."""
+    assert _source()["discovery"]["force_download"] is True
     table = _source()["tables"][0]
     validation = table["validations"][0]
 
     assert "SET force_download = true;" in validation["direct_sql"]
-    assert "SET force_download = true;" in validation["odd_sql"]
-    assert "SET force_download = true;" in "\n".join(table["warnings"])
+    assert "force_download" not in validation["odd_sql"]
+    assert "force_download" not in "\n".join(table["warnings"])

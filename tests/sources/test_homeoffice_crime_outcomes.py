@@ -118,7 +118,8 @@ def test_homeoffice_crime_outcomes_table_has_a_matching_validation_pair() -> Non
     direct_sql, odd_sql = validation["direct_sql"], validation["odd_sql"]
     assert "FROM odd.homeoffice_crime_outcomes.fy2025_26.outcomes\n" in odd_sql
     assert "read_" not in odd_sql
-    assert "SET force_download = true;" in odd_sql
+    assert _source()["discovery"]["force_download"] is True
+    assert "force_download" not in odd_sql
     assert "SET force_download = true;" in direct_sql
     assert "INSTALL excel;" in direct_sql
 
@@ -132,10 +133,11 @@ def test_homeoffice_crime_outcomes_table_has_a_matching_validation_pair() -> Non
     ) == _after_from(odd_sql)
 
 
-def test_homeoffice_crime_outcomes_warnings_cover_measures_nulls_and_force_download() -> None:
+def test_homeoffice_crime_outcomes_warnings_cover_measures_nulls_and_whole_file_reads() -> None:
     table = _table()
     warnings = "\n".join(table["warnings"])
-    assert "SET force_download = true;" in warnings
+    assert "force_download" not in warnings
+    assert "downloads and parses the whole" in warnings
     assert "Never add them together" in warnings
     assert "NULL here, not 0" in warnings
     assert "SET VARIABLE homeoffice_crime_outcomes_year = 'fy2024_25'" in warnings

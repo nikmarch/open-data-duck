@@ -123,7 +123,7 @@ def _validate_discovery(source: dict[str, Any], source_path: str) -> list[Valida
         errors.append(ValidationError(f"{source_path}.discovery.cache_ttl_seconds", "must be an integer between 1 and 86400 seconds"))
     force_download = discovery.get("force_download")
     if force_download is not None and force_download is not True:
-        errors.append(ValidationError(f"{source_path}.discovery.force_download", "must be true when present; ODD only ever enables it on its own discovery connection"))
+        errors.append(ValidationError(f"{source_path}.discovery.force_download", "must be true when present; ODD applies it itself, on its discovery connection and per host on the facade read path"))
     return errors
 
 
