@@ -121,6 +121,22 @@ def test_validate_checks_resolve_sql_and_extensions() -> None:
     assert [error.path for error in _validate_extensions(source, "s")] == ["s.requirements.duckdb_extensions[1]"]
 
 
+@pytest.mark.parametrize("sql_field", ["resolve_sql", "discover_sql"])
+def test_validate_requires_httpfs_when_release_or_discovery_sql_reads_a_url(sql_field: str) -> None:
+    def paths(extensions: list, url: str = URL) -> list[str]:
+        sql = f"SELECT content FROM read_text('{url}')"
+        block = {"release": {"latest": {"resolve_sql": sql}}}
+        if sql_field == "discover_sql":
+            block = {"discovery": {"discover_sql": sql}}
+        source = {"id": "example.source", "requirements": {"duckdb_extensions": extensions}, **block}
+        return [error.path for error in _validate_source_sql(source, "s") if "must include httpfs" in error.message]
+
+    assert len(paths(["spatial"])) == 1
+    assert paths(["spatial"])[0].endswith(sql_field)
+    assert paths(["httpfs", "spatial"]) == []
+    assert paths([{"name": "zipfs", "repository": "community"}], "zip://https://example.org/a.zip/a.csv") == []
+
+
 @pytest.mark.parametrize(
     "name", ["REMOTE_READERS", "PURE_TABLE_FUNCTIONS", "READER_OPTIONS", "BLOCKED_FUNCTIONS", "ALLOWED_EXTENSIONS"]
 )
