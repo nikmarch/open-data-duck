@@ -1,0 +1,141 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cso.housing
+name: CSO Ireland house price index and new dwelling completions (PxStat HPM09, NDQ05)
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: IE
+authority: Central Statistics Office Ireland (CSO) — Residential Property Price Index and New Dwelling Completions, disseminated through the PxStat open data database (data.cso.ie)
+license_url: https://www.cso.ie/en/aboutus/whoweare/copyrightpolicy/
+attribution: 'Source: Central Statistics Office Ireland, PxStat tables HPM09 / NDQ05, licensed under Creative Commons Attribution 4.0 (CC BY 4.0). The CSO logo is not covered by the licence.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: rppi
+  ref: odd.cso_housing.latest.rppi
+  rows_estimate: 20960
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: CSO PxStat cube HPM09 (Residential Property Price Index, 2015=100) as CSV from the PxStat RESTful ReadDataset API. One row is one month x one of 20 area and dwelling-type series x one of four statistics (the index, or its percentage change over 1, 3 or 12 months), from January 2005.
+  columns_hint:
+    STATISTIC: PxStat statistic code; HPM09C01 = index, HPM09C02 = % change over 1 month, HPM09C03 = % change over 3 months, HPM09C04 = % change over 12 months.
+    Statistic Label: Human-readable statistic label, for example 'Residential Property Price Index'.
+    TLIST(M1): Month as a YYYYMM BIGINT, for example 202610; use it for ordering and range filters.
+    Month: Month label such as '2026 October'.
+    C02803V03373: Series code as VARCHAR with leading zeros; '-' = national all properties, '01' = national houses, '02' = national apartments, '03' = national excluding Dublin, '05' = Dublin, '06' = Dublin houses, '07' = Dublin apartments. The codes have gaps.
+    Type of Residential Property: Series label combining area and dwelling type, for example 'Dublin - apartments' or 'Mid-West - houses'.
+    UNIT: Unit label, 'Base 2015=100' for the index and '%' for the three change statistics.
+    VALUE: Index value or percentage change as DOUBLE; NULL where the series has no value for that month.
+  ask_for:
+  - statistic (HPM09C01 index, or HPM09C02 / HPM09C03 / HPM09C04 for 1, 3 or 12-month % change)
+  - area and dwelling type (C02803V03373 series code, '-' for all residential properties nationally)
+  - month range as YYYYMM values of TLIST(M1)
+  warnings:
+  - Always filter STATISTIC to one code; the VALUE column mixes index levels with percentage changes.
+  - The 20 series overlap (national, national excluding Dublin, Dublin, local authorities and regions); never average or sum across them.
+  - Index levels show change since 2015 within one series, not price levels; a higher index in one area does not mean its homes cost more than in another.
+  - The latest three months are provisional; CSO revises them in place as late stamp duty returns arrive, and the facade always reads the current cube.
+  - Dublin local authority and regional series cover houses only and start in January 2010; their earlier VALUE cells are NULL. Change statistics are also NULL until enough months exist.
+  - Column names contain spaces and parentheses and CSO-internal dimension codes such as C02803V03373; double-quote them in SQL.
+  - The PxStat API answers HEAD with content-length 0, so every read downloads the full ~3 MB cube.
+  - 'Smoke sample on 2026-12-26: 20,960 rows and 8 columns, 200501 to 202610; the national index was 207.0 (2026-06), 208.2, 209.5, 210.4 and 211.1 (2026-10), with a 12-month change of 4.4% in 2026-10.'
+  validations:
+  - id: odd.cso_housing.latest.rppi
+    description: Compare five months of the national index and its 12-month change through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "TLIST(M1)", "C02803V03373", "Type of Residential Property", "STATISTIC", "UNIT", "VALUE"
+      FROM read_csv_auto('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/HPM09/CSV/1.0/en', header = true)
+      WHERE "C02803V03373" = '-' AND "STATISTIC" IN ('HPM09C01', 'HPM09C04') AND "TLIST(M1)" BETWEEN 202606 AND 202610
+      ORDER BY "TLIST(M1)", "STATISTIC"
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "TLIST(M1)", "C02803V03373", "Type of Residential Property", "STATISTIC", "UNIT", "VALUE"
+      FROM odd.cso_housing.latest.rppi
+      WHERE "C02803V03373" = '-' AND "STATISTIC" IN ('HPM09C01', 'HPM09C04') AND "TLIST(M1)" BETWEEN 202606 AND 202610
+      ORDER BY "TLIST(M1)", "STATISTIC"
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - TLIST(M1)
+    - STATISTIC
+    limit: 10
+- id: new_dwelling_completions
+  ref: odd.cso_housing.latest.new_dwelling_completions
+  rows_estimate: 2016
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: CSO PxStat cube NDQ05 (New Dwelling Completion by local authority) as CSV from the PxStat RESTful ReadDataset API. One row is one quarter x one of 31 local authorities, or the Ireland total, with the number of new dwellings completed, from 2011 Q1.
+  columns_hint:
+    STATISTIC: PxStat statistic code; always NDQ05 in this table.
+    STATISTIC Label: Human-readable statistic label, 'New Dwelling Completion'.
+    TLIST(Q1): Quarter as a YYYYQ BIGINT, for example 20263; use it for ordering and range filters.
+    Quarter: Quarter label such as '2026Q3'.
+    C03789V04537: Local authority code as VARCHAR; a GUID-style identifier such as '2ae19629-1433-13a3-e055-000000000001' for Dublin City Council, or '-' for the Ireland total.
+    Local Authority: Local authority name such as 'Dublin City Council' or 'Cork County Council'; 'Ireland' for the total.
+    UNIT: Unit label, always 'Number'.
+    VALUE: New dwellings completed in the quarter as BIGINT.
+  ask_for:
+  - local authority name (or 'Ireland' for the national total)
+  - quarter range as YYYYQ values of TLIST(Q1)
+  warnings:
+  - The Ireland total (C03789V04537 = '-') is a row beside the 31 local authorities; exclude it before summing or the count doubles.
+  - VALUE is a count, not a rate; there is no population or housing stock column.
+  - Completions are derived from ESB domestic electricity connections, dated when the connection is energised, with CSO corrections; reconnections and previously completed homes in unfinished estates are not counted.
+  - All quarters use the Cork City and Cork County boundaries in effect since May 2019.
+  - CSO revises figures in place; the facade always reads the current cube.
+  - Column names contain spaces and parentheses and CSO-internal dimension codes such as C03789V04537; double-quote them in SQL.
+  - The PxStat API answers HEAD with content-length 0, so every read downloads the full ~0.3 MB cube.
+  - 'Smoke sample on 2026-12-26: 2,016 rows and 8 columns, 20111 to 20263; Ireland had 7,856, 8,823 and 10,154 completions in 2026 Q1 to Q3, and Dublin City Council 1,013, 1,280 and 1,214.'
+  validations:
+  - id: odd.cso_housing.latest.new_dwelling_completions
+    description: Compare 2026 Q1 to Q3 completions for Ireland and Dublin City through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "TLIST(Q1)", "C03789V04537", "Local Authority", "UNIT", "VALUE"
+      FROM read_csv_auto('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/NDQ05/CSV/1.0/en', header = true)
+      WHERE "Local Authority" IN ('Ireland', 'Dublin City Council') AND "TLIST(Q1)" BETWEEN 20261 AND 20263
+      ORDER BY "TLIST(Q1)", "Local Authority"
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "TLIST(Q1)", "C03789V04537", "Local Authority", "UNIT", "VALUE"
+      FROM odd.cso_housing.latest.new_dwelling_completions
+      WHERE "Local Authority" IN ('Ireland', 'Dublin City Council') AND "TLIST(Q1)" BETWEEN 20261 AND 20263
+      ORDER BY "TLIST(Q1)", "Local Authority"
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - TLIST(Q1)
+    - Local Authority
+    limit: 6
+release:
+  latest:
+    method: static-pxstat-restful-csv
+    url: https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/HPM09/CSV/1.0/en
+discovery:
+  namespace: odd.cso_housing.latest
+  discover_sql: |
+    SELECT 'rppi' AS name,
+           'read_csv_auto' AS reader,
+           'https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/HPM09/CSV/1.0/en' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"STATISTIC":"VARCHAR","Statistic Label":"VARCHAR","TLIST(M1)":"BIGINT","Month":"VARCHAR","C02803V03373":"VARCHAR","Type of Residential Property":"VARCHAR","UNIT":"VARCHAR","VALUE":"DOUBLE"}}' AS reader_options
+    UNION ALL
+    SELECT 'new_dwelling_completions' AS name,
+           'read_csv_auto' AS reader,
+           'https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/NDQ05/CSV/1.0/en' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"STATISTIC":"VARCHAR","STATISTIC Label":"VARCHAR","TLIST(Q1)":"BIGINT","Quarter":"VARCHAR","C03789V04537":"VARCHAR","Local Authority":"VARCHAR","UNIT":"VARCHAR","VALUE":"BIGINT"}}' AS reader_options
