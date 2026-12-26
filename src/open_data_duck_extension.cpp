@@ -1118,6 +1118,20 @@ static string ResolveAuthenticatedPath(ClientContext &context, const OpenDataSou
 	return StringUtil::Replace(path, source.auth_placeholder, auth_value);
 }
 
+//! With enable_external_access off, spatial refuses every GDAL /vsi path, even one under
+//! allowed_directories. zipfs opens the same archive member and does honor that list. Only
+//! then: without a read cache zipfs is several times slower on large shapefiles.
+static string PathWithoutGdalPrefix(ClientContext &context, const string &path) {
+	static const string GDAL_REMOTE_ZIP = "/vsizip/vsicurl/https://";
+	Value external_access;
+	if (!StringUtil::StartsWith(path, GDAL_REMOTE_ZIP) ||
+	    !context.TryGetCurrentSetting(Identifier("enable_external_access"), external_access) ||
+	    external_access.IsNull() || BooleanValue::Get(external_access.DefaultCastAs(LogicalType::BOOLEAN))) {
+		return path;
+	}
+	return "zip://https://" + path.substr(GDAL_REMOTE_ZIP.size());
+}
+
 static string ResolveAuthenticatedSql(ClientContext &context, const OpenDataSource &source, const string &sql) {
 	if (source.auth_placeholder.empty() || !StringUtil::Contains(sql, source.auth_placeholder)) {
 		return sql;
@@ -6595,7 +6609,8 @@ static unique_ptr<TableRef> OpenDataDuckReplacementScan(ClientContext &context, 
 			ApplySourceForceDownload(context, source, table);
 			auto table_function = make_uniq<TableFunctionRef>();
 			vector<FunctionArgument> children;
-			children.emplace_back(ConstantExpression::String(ResolveAuthenticatedPath(context, source, table.path)));
+			auto path = ResolveAuthenticatedPath(context, source, table.path);
+			children.emplace_back(ConstantExpression::String(PathWithoutGdalPrefix(context, path)));
 			if (StringUtil::Lower(table.reader) == "open_data_api_query") {
 				return ApiQueryReplacement(context, source, table);
 			}

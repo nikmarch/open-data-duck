@@ -50,6 +50,8 @@ Allowed path forms:
 - `zip://https://host/...`
 - `/vsicurl/https://host/...` and `/vsizip/vsicurl/https://host/...` for `ST_Read`
 
+With `enable_external_access = false`, DuckDB refuses GDAL `/vsi` paths. ODD then reads `/vsizip/vsicurl/https://host/...` as `zip://https://host/...`. Load `zipfs` and add `zip://https://` to `allowed_directories` before turning external access off.
+
 Exceptions, listed by source:
 
 - `gdelt.events` may use plain `http` for `data.gdeltproject.org`.
