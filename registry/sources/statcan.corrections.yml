@@ -1,0 +1,220 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.corrections
+name: Statistics Canada adult correctional services, average counts in provincial, territorial and federal programs (Tables 35-10-0154-01, 35-10-0155-01)
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: CA
+authority: Statistics Canada (Statistique Canada), Canadian Centre for Justice and Community Safety Statistics, Corrections Key Indicator Report and Canadian Correctional Services Survey, Government of Canada
+license_url: https://www.statcan.gc.ca/en/reference/licence
+attribution: "Source: Statistics Canada, Table 35-10-0154-01 Average counts of adults in provincial and territorial correctional programs; Table 35-10-0155-01 Average counts of offenders in federal programs, Canada and regions. Reproduced and distributed on an 'as is' basis with the permission of Statistics Canada."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: provincial_correctional_counts
+  ref: odd.statcan.latest.provincial_correctional_counts
+  rows_estimate: 6844
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Statistics Canada Table 35-10-0154-01 average counts of adults in provincial and territorial correctional programs, read from the official full-table CSV ZIP. One row is one fiscal year (April to March, 1978/1979 to the latest annual release) x one geography (the Provinces and Territories total, the 13 provinces and territories, or the pre-1999 Northwest Territories including Nunavut series) x one of 11 measures (remand, sentenced and other custody, total actual-in, on-register, probation, conditional sentences, provincial parole, total community supervision, and incarceration and probation rates per 100,000 adults), with the value, the StatCan vector id and coordinate, and status/symbol/terminated flags. About 6,800 rows.
+  columns_hint:
+    REF_DATE: Fiscal year (April 1 to March 31) as a string such as 2023/2024; the table starts at 1978/1979.
+    GEO: Geography label; Provinces and Territories (the total of reporting jurisdictions), a province or territory such as Ontario, or Northwest Territories including Nunavut.
+    DGUID: Statistics Canada dissemination geography unique identifier such as 2021A000235 for Ontario; null for Northwest Territories including Nunavut.
+    Custodial and community supervision: Measure label, for example Remand, actual-in count, Sentenced, actual-in count, Total actual-in count, Probation, community supervision, or Incarceration rates per 100,000 adults. The column name contains spaces and must be double-quoted in SQL.
+    UOM: Unit of measure label; Persons for counts, Rate for the rates per 100,000 adults.
+    UOM_ID: Statistics Canada numeric unit-of-measure identifier (249 = Persons, 257 = Rate).
+    SCALAR_FACTOR: Scalar factor label; units for every row of this table.
+    SCALAR_ID: Statistics Canada numeric scalar factor identifier.
+    VECTOR: Statistics Canada vector id such as v21536859 for the Ontario total actual-in count; the stable time-series key.
+    COORDINATE: Dotted member coordinate (geography.measure) such as 7.1, kept as VARCHAR because 7.1 and 7.10 are different members.
+    VALUE: Average count of persons or rate per 100,000 adults as DOUBLE, depending on UOM; null when STATUS is .. (not available).
+    STATUS: Statistics Canada status flag; .. (not available) or empty.
+    SYMBOL: Statistics Canada symbol flag; empty for this table.
+    TERMINATED: t for the ended Northwest Territories including Nunavut series, otherwise empty; kept as VARCHAR.
+    DECIMALS: Number of decimals published for VALUE (1 for counts, 2 for rates).
+  ask_for:
+  - geography as the Provinces and Territories total or one province or territory
+  - measure as custody (remand, sentenced, other, total actual-in), community supervision (probation, conditional sentence, provincial parole), or a rate per 100,000 adults
+  - fiscal-year range such as 2018/2019 to 2023/2024
+  - whether rows with a null VALUE (STATUS ..) should be dropped
+  - limit
+  warnings:
+  - Values are average counts of people on a given day (custody) or at month end (community supervision), not admissions or distinct people in the year; never sum them across fiscal years.
+  - The measure column mixes components, totals and rates; Total actual-in count already contains remand, sentenced and other statuses, and Total community supervision count already contains probation, conditional sentences and provincial parole, so never sum across measures.
+  - Provinces and Territories covers only the jurisdictions that reported that year, so its trend is affected by missing provinces (for example Alberta in 2013/2014 and Newfoundland and Labrador in 2021/2022); never add it to the province rows.
+  - About 1,300 of the 6,800 rows have STATUS .. (not available) and a null VALUE; coverage differs by jurisdiction, year and measure, so filter VALUE IS NOT NULL before averaging.
+  - Northwest Territories including Nunavut is a terminated series ending in 1998/1999; Statistics Canada says later Northwest Territories data cannot be compared with it.
+  - Nova Scotia, Prince Edward Island, Ontario and Alberta moved to the Canadian Correctional Services Survey in 2023/2024 (British Columbia in 2017/2018), and definitions differ between jurisdictions; compare across years and provinces with caution.
+  - Adults in provincial and territorial programs only; people in federal penitentiaries or under federal supervision are in odd.statcan.latest.federal_correctional_counts.
+  - Statistics Canada full-table downloads are ZIP archives containing one CSV per table; ODD uses DuckDB community zipfs behind the facade to read 35100154.csv from 35100154-eng.zip.
+  - The measure column name contains spaces and must be double-quoted as "Custodial and community supervision".
+  - COORDINATE and TERMINATED are pinned to VARCHAR because autodetection turns coordinates such as 1.1 and 1.10 into the same DOUBLE and TERMINATED into BOOLEAN.
+  - The ZIP is refreshed with each annual release and earlier years can be revised; run direct and ODD comparisons in the same session.
+  - Statistics Canada Open Licence allows use, reproduction, publication, distribution and sale with attribution; reproduce the required attribution statement.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  - "Overlap: statcan.crime covers police-reported incidents and persons charged in Canada, a different stage of the justice system; prefer this source for custody, probation and parole populations."
+  validations:
+  - id: odd.statcan.latest.provincial_correctional_counts
+    description: Compare Ontario custody counts and incarceration rate for 2021/2022 and 2022/2023 through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT REF_DATE, GEO, "Custodial and community supervision" AS measure, VECTOR, VALUE
+      FROM read_csv(
+        'zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100154-eng.zip/35100154.csv',
+        header = true,
+        columns = {
+          'REF_DATE': 'VARCHAR', 'GEO': 'VARCHAR', 'DGUID': 'VARCHAR', 'Custodial and community supervision': 'VARCHAR', 'UOM': 'VARCHAR',
+          'UOM_ID': 'INTEGER', 'SCALAR_FACTOR': 'VARCHAR', 'SCALAR_ID': 'INTEGER', 'VECTOR': 'VARCHAR', 'COORDINATE': 'VARCHAR',
+          'VALUE': 'DOUBLE', 'STATUS': 'VARCHAR', 'SYMBOL': 'VARCHAR', 'TERMINATED': 'VARCHAR', 'DECIMALS': 'INTEGER'
+        }
+      )
+      WHERE GEO = 'Ontario'
+        AND REF_DATE IN ('2021/2022', '2022/2023')
+        AND "Custodial and community supervision" IN (
+          'Remand, actual-in count',
+          'Sentenced, actual-in count',
+          'Total actual-in count',
+          'Incarceration rates per 100,000 adults'
+        )
+      ORDER BY REF_DATE, measure
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT REF_DATE, GEO, "Custodial and community supervision" AS measure, VECTOR, VALUE
+      FROM odd.statcan.latest.provincial_correctional_counts
+      WHERE GEO = 'Ontario'
+        AND REF_DATE IN ('2021/2022', '2022/2023')
+        AND "Custodial and community supervision" IN (
+          'Remand, actual-in count',
+          'Sentenced, actual-in count',
+          'Total actual-in count',
+          'Incarceration rates per 100,000 adults'
+        )
+      ORDER BY REF_DATE, measure
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - REF_DATE
+    - measure
+    limit: 10
+- id: federal_correctional_counts
+  ref: odd.statcan.latest.federal_correctional_counts
+  rows_estimate: 2112
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Statistics Canada Table 35-10-0155-01 average counts of offenders in federal programs, read from the official full-table CSV ZIP. One row is one fiscal year (April to March, 1978/1979 to the latest annual release) x one geography (Canada or one of the five Correctional Service Canada regions, Atlantic, Quebec, Ontario, Prairie and Pacific) x one of 8 measures (actual-in, on-register, day parole, full parole, statutory release, long term supervision, total community supervision, and the incarceration rate per 100,000 adults), with the value, the StatCan vector id and coordinate, and status/symbol/terminated flags. About 2,100 rows.
+  columns_hint:
+    REF_DATE: Fiscal year (April 1 to March 31) as a string such as 2023/2024; the table starts at 1978/1979.
+    GEO: Geography label; Canada, Atlantic Region, Quebec Region, Ontario Region, Prairie Region, or Pacific Region.
+    DGUID: Statistics Canada dissemination geography unique identifier; null for the Quebec, Ontario and Pacific regions.
+    Custodial and community supervision: Measure label, for example Actual-in count, Day parole, community supervision, Statutory release, community supervision, or Incarceration rates per 100,000 adults. The column name contains spaces and must be double-quoted in SQL.
+    UOM: Unit of measure label; Persons for counts, Rate for the rates per 100,000 adults.
+    UOM_ID: Statistics Canada numeric unit-of-measure identifier (249 = Persons, 257 = Rate).
+    SCALAR_FACTOR: Scalar factor label; units for every row of this table.
+    SCALAR_ID: Statistics Canada numeric scalar factor identifier.
+    VECTOR: Statistics Canada vector id such as v21536947 for the Canada actual-in count; the stable time-series key.
+    COORDINATE: Dotted member coordinate (geography.measure) such as 1.1, kept as VARCHAR to match the other StatCan full-table facades.
+    VALUE: Average count of persons or rate per 100,000 adults as DOUBLE, depending on UOM; null when STATUS is .. (not available).
+    STATUS: Statistics Canada status flag; .. (not available) or empty.
+    SYMBOL: Statistics Canada symbol flag; empty for this table.
+    TERMINATED: t when a series is terminated, otherwise empty; empty for every row of the current release and kept as VARCHAR.
+    DECIMALS: Number of decimals published for VALUE (1 for counts, 2 for rates).
+  ask_for:
+  - geography as Canada or one Correctional Service Canada region
+  - measure as custody (actual-in), community supervision (day parole, full parole, statutory release, long term supervision), or the incarceration rate per 100,000 adults
+  - fiscal-year range such as 2018/2019 to 2023/2024
+  - whether rows with a null VALUE (STATUS ..) should be dropped
+  - limit
+  warnings:
+  - Values are average counts of people, not admissions or distinct people in the year; never sum them across fiscal years.
+  - The measure column mixes components, totals and rates; Total community supervision count already contains day parole, full parole, statutory release and long term supervision, so never sum across measures.
+  - Canada is the national total of the five regions, calculated separately from raw numbers, so it may differ slightly from their sum; never sum across GEO.
+  - Community supervision measures are not available for 2023/2024; every such row has STATUS .. and a null VALUE.
+  - On-register counts are not available for 1993/1994 and from 1998/1999 onward; use Actual-in count for a continuous custody series.
+  - Correctional Service Canada regions are not provinces; the Prairie Region also serves Ontario west of Thunder Bay and the Northwest Territories, the Ontario Region serves Nunavut since 1999, and the Pacific Region includes Yukon.
+  - Series breaks in 2013/2014 (temporary absences and deportation holds moved from community to custody counts) and 2023/2024 (new survey) affect comparisons across years.
+  - Federal programs only; remand, provincial sentences and probation are in odd.statcan.latest.provincial_correctional_counts.
+  - Statistics Canada full-table downloads are ZIP archives containing one CSV per table; ODD uses DuckDB community zipfs behind the facade to read 35100155.csv from 35100155-eng.zip.
+  - The measure column name contains spaces and must be double-quoted as "Custodial and community supervision".
+  - COORDINATE and TERMINATED are pinned to VARCHAR to match the other StatCan full-table facades.
+  - The ZIP is refreshed with each annual release and earlier years can be revised; run direct and ODD comparisons in the same session.
+  - Statistics Canada Open Licence allows use, reproduction, publication, distribution and sale with attribution; reproduce the required attribution statement.
+  - zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform.
+  validations:
+  - id: odd.statcan.latest.federal_correctional_counts
+    description: Compare Canada federal custody, community supervision and incarceration rate for 2021/2022 and 2022/2023 through the direct zipfs CSV reader and the ODD facade.
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT REF_DATE, GEO, "Custodial and community supervision" AS measure, VECTOR, VALUE
+      FROM read_csv(
+        'zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100155-eng.zip/35100155.csv',
+        header = true,
+        columns = {
+          'REF_DATE': 'VARCHAR', 'GEO': 'VARCHAR', 'DGUID': 'VARCHAR', 'Custodial and community supervision': 'VARCHAR', 'UOM': 'VARCHAR',
+          'UOM_ID': 'INTEGER', 'SCALAR_FACTOR': 'VARCHAR', 'SCALAR_ID': 'INTEGER', 'VECTOR': 'VARCHAR', 'COORDINATE': 'VARCHAR',
+          'VALUE': 'DOUBLE', 'STATUS': 'VARCHAR', 'SYMBOL': 'VARCHAR', 'TERMINATED': 'VARCHAR', 'DECIMALS': 'INTEGER'
+        }
+      )
+      WHERE GEO = 'Canada'
+        AND REF_DATE IN ('2021/2022', '2022/2023')
+        AND "Custodial and community supervision" IN (
+          'Actual-in count',
+          'Total community supervision count',
+          'Incarceration rates per 100,000 adults'
+        )
+      ORDER BY REF_DATE, measure
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT REF_DATE, GEO, "Custodial and community supervision" AS measure, VECTOR, VALUE
+      FROM odd.statcan.latest.federal_correctional_counts
+      WHERE GEO = 'Canada'
+        AND REF_DATE IN ('2021/2022', '2022/2023')
+        AND "Custodial and community supervision" IN (
+          'Actual-in count',
+          'Total community supervision count',
+          'Incarceration rates per 100,000 adults'
+        )
+      ORDER BY REF_DATE, measure
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - REF_DATE
+    - measure
+    limit: 10
+release:
+  latest:
+    method: static-zip-member
+    url: https://www150.statcan.gc.ca/n1/tbl/csv/35100154-eng.zip
+discovery:
+  namespace: odd.statcan.latest
+  discover_sql: |
+    SELECT 'provincial_correctional_counts' AS name,
+           'read_csv' AS reader,
+           'zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100154-eng.zip/35100154.csv' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"REF_DATE":"VARCHAR","GEO":"VARCHAR","DGUID":"VARCHAR","Custodial and community supervision":"VARCHAR","UOM":"VARCHAR","UOM_ID":"INTEGER","SCALAR_FACTOR":"VARCHAR","SCALAR_ID":"INTEGER","VECTOR":"VARCHAR","COORDINATE":"VARCHAR","VALUE":"DOUBLE","STATUS":"VARCHAR","SYMBOL":"VARCHAR","TERMINATED":"VARCHAR","DECIMALS":"INTEGER"}}' AS reader_options
+    UNION ALL
+    SELECT 'federal_correctional_counts',
+           'read_csv',
+           'zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100155-eng.zip/35100155.csv',
+           NULL,
+           '{"header":true,"columns":{"REF_DATE":"VARCHAR","GEO":"VARCHAR","DGUID":"VARCHAR","Custodial and community supervision":"VARCHAR","UOM":"VARCHAR","UOM_ID":"INTEGER","SCALAR_FACTOR":"VARCHAR","SCALAR_ID":"INTEGER","VECTOR":"VARCHAR","COORDINATE":"VARCHAR","VALUE":"DOUBLE","STATUS":"VARCHAR","SYMBOL":"VARCHAR","TERMINATED":"VARCHAR","DECIMALS":"INTEGER"}}';
