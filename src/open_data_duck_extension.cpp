@@ -5921,9 +5921,16 @@ static bool ApiQueryNextPage(ClientContext &context, const ApiQueryBindData &bin
 			// Header labels are the provider's (SDMX-CSV `LAST UPDATE`, `OBS_VALUE`): the declared
 			// api.columns name the fields in order, and the field count must agree.
 			if (state.page.header.size() != bind_data.names.size()) {
-				throw IOException("open_data_duck: %s API response has %llu columns; api.columns declares %llu",
+				// Quote the header: a 200 whose body is a provider notice rather than CSV (seen from
+				// Eurostat under load) shows up here as a one-column response.
+				auto header = StringUtil::Join(state.page.header, ",");
+				if (header.size() > 200) {
+					header = header.substr(0, 200) + "...";
+				}
+				throw IOException("open_data_duck: %s API response has %llu columns; api.columns declares %llu "
+				                  "(response header: '%s')",
 				                  bind_data.ref, (unsigned long long)state.page.header.size(),
-				                  (unsigned long long)bind_data.names.size());
+				                  (unsigned long long)bind_data.names.size(), header);
 			}
 			for (idx_t field = 0; field < state.page.header.size(); field++) {
 				state.field_index.push_back(field);

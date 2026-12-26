@@ -234,6 +234,10 @@ def scan(connection: duckdb.DuckDBPyConnection, resource: FakeSdmx, sql: str, **
 
 
 def expected(resource: FakeSdmx, sql: str) -> list[tuple]:
+    """What the facade should return: the fixture's `coicop18` default (TOTAL) applies whenever the
+    query does not filter that dimension, exactly as the registry default does on the real table."""
+    if "coicop18" not in sql:
+        sql = sql.replace(" WHERE ", " WHERE coicop18 = 'TOTAL' AND ", 1)
     return local_copy(resource).execute(sql.format(t="local")).fetchall()
 
 
@@ -324,10 +328,11 @@ def test_codes_are_case_sensitive_and_sent_as_written(connection, serve) -> None
     assert resource.keys() == ["M.rch_a.TOTAL."]
 
 
-@pytest.mark.parametrize("code", ["EA+DE", "EA.DE", "EA/DE", "EA DE", "EA'", "O''MALLEY", ""])
+@pytest.mark.parametrize("code", ["EA+DE", "EA.DE", "EA/DE", "EA DE", "EA'", "O'MALLEY", ""])
 def test_codes_that_would_change_the_key_grammar_stay_in_duckdb(connection, serve, code: str) -> None:
     resource = serve(FakeSdmx())
-    sql = f"SELECT count(*) FROM {{t}} WHERE {UNIT} AND geo = '{code}'"
+    literal = code.replace("'", "''")
+    sql = f"SELECT count(*) FROM {{t}} WHERE {UNIT} AND geo = '{literal}'"
     assert scan(connection, resource, sql) == [(0,)]
     # geo falls back to its default (every geo); the odd code is applied by DuckDB only.
     assert resource.keys() == ["M.RCH_A.TOTAL."]
@@ -335,8 +340,17 @@ def test_codes_that_would_change_the_key_grammar_stay_in_duckdb(connection, serv
 
 def test_unsafe_optional_filters_stay_in_duckdb(connection, serve) -> None:
     resource = serve(FakeSdmx())
-    sql = f"SELECT count(*) FROM {{t}} WHERE {UNIT} AND (geo = 'EA' OR geo = 'DE') AND coicop18 <> 'TOTAL'"
+    sql = f"SELECT count(*) FROM {{t}} WHERE {UNIT} AND (geo = 'EA' OR geo = 'DE') AND obs_flag IS NULL"
     assert scan(connection, resource, sql) == expected(resource, sql)
+    assert resource.keys() == ["M.RCH_A.TOTAL."]
+
+
+def test_unpushable_filter_on_a_defaulted_slot_still_sends_the_default(connection, serve) -> None:
+    """A slot needs a value; `<>` cannot be rendered, so the registry default goes out and the
+    predicate is applied to what comes back. The registry warning documents this narrowing."""
+    resource = serve(FakeSdmx())
+    sql = f"SELECT count(*) FROM {{t}} WHERE {UNIT} AND coicop18 <> 'TOTAL'"
+    assert scan(connection, resource, sql) == [(0,)]
     assert resource.keys() == ["M.RCH_A.TOTAL."]
 
 
