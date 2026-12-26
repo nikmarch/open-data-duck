@@ -1,0 +1,58 @@
+# name: test/sql/sources/nbs_md_trade_network.test
+# description: nbs_md.trade source-specific network facade smoke (PxWeb API v1 POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The host answers bursts with HTTP 429, so read each cube once and check the local copy.
+statement ok
+CREATE TEMP TABLE md_exports AS FROM odd.nbs_md.latest.exports_by_country_annual;
+
+statement ok
+CREATE TEMP TABLE md_imports AS FROM odd.nbs_md.latest.imports_by_country_annual;
+
+query IIII
+SELECT count(*) = count(DISTINCT country_code) * count(DISTINCT year) AS full_cube,
+       count(DISTINCT country_code) >= 89 AS all_partners,
+       min(year) = '1997' AS starts_1997,
+       max(year) >= '2025' AS has_2025
+FROM md_exports;
+----
+true	true	true	true
+
+query IIII
+SELECT count(*) = count(DISTINCT country_code) * count(DISTINCT year) AS full_cube,
+       count(DISTINCT country_code) >= 107 AS all_partners,
+       min(year) = '1997' AS starts_1997,
+       max(year) >= '2025' AS has_2025
+FROM md_imports;
+----
+true	true	true	true
+
+# The CIS, EU and other-countries groups add up to the Total. This fails if the codes move.
+query I
+SELECT bool_and(abs(total - parts) < 1)
+FROM (
+    SELECT sum(exports_thousand_usd) FILTER (WHERE country_code = '0') AS total,
+           sum(exports_thousand_usd) FILTER (WHERE country_code IN ('1', '13', '42')) AS parts
+    FROM md_exports GROUP BY year
+    UNION ALL
+    SELECT sum(imports_thousand_usd) FILTER (WHERE country_code = '0'),
+           sum(imports_thousand_usd) FILTER (WHERE country_code IN ('1', '13', '43'))
+    FROM md_imports GROUP BY year
+);
+----
+true
+
+# Ukraine moves from code 11 (CIS) to a second code in 2024.
+query II
+SELECT (SELECT count(exports_thousand_usd) FROM md_exports
+        WHERE (country_code = '11' AND year = '2023') OR (country_code = '87' AND year = '2024')),
+       (SELECT count(imports_thousand_usd) FROM md_imports
+        WHERE (country_code = '11' AND year = '2023') OR (country_code = '104' AND year = '2024'));
+----
+2	2
