@@ -14,6 +14,8 @@ on:
       - odd/**
       - schema/**
       - test/sql/**
+      - scripts/source_pr_gate.py
+      - .github/workflows/extension-sqllogictest.yml
       # Source-only PRs run here too: the distribution build skips its in-container
       # sqllogictests on pull requests, so this warm-ccache build is the PR's native proof.
   push:
@@ -101,11 +103,109 @@ jobs:
           ccache --set-config=max_size=750M
           ccache --zero-stats
 
+      # OVERRIDE_GIT_DESCRIBE: the submodule checkout has no tags, so DuckDB would stamp the
+      # binaries with the bare commit hash and the released duckdb v2.0.0 package (used by the
+      # Source PR gate) would refuse to load the extension. The submodule is pinned to the
+      # v2.0.0 commit, so the stamp is truthful.
+      - name: Build release extension (no test hooks)
+        env:
+          EXT_FLAGS: -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          OVERRIDE_GIT_DESCRIBE: v2.0.0
+        run: make release GEN=ninja
+
+      - name: Upload native Linux x64 extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: open_data_duck-native-linux_amd64
+          path: build/release/extension/open_data_duck/open_data_duck.duckdb_extension
+          if-no-files-found: error
+          retention-days: 3
+
+      # Rebuilds only the two extension objects with ODD_TEST_HOOKS; DuckDB itself is unchanged.
       - name: Run extension sqllogictests
         env:
           EXT_FLAGS: -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          OVERRIDE_GIT_DESCRIBE: v2.0.0
         run: make test-extension-sql GEN=ninja
 
       - name: Print ccache stats
         if: always()
         run: ccache --show-stats
+
+  source-pr-gate:
+    # Same job name as before (zarbazan-infra auto-merge requires it by name). Runs the PR's
+    # own validation pairs and the canary schema probe against the extension built above.
+    name: Source PR gate (validation pairs + canary probe)
+    runs-on: ubuntu-latest
+    needs: duckdb-extension-sqllogictest
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      - name: Download native Linux x64 extension artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: open_data_duck-native-linux_amd64
+          path: extension-artifact
+
+      - name: Stage custom extension repository built from this PR
+        run: |
+          test -f extension-artifact/open_data_duck.duckdb_extension
+          mkdir -p custom-extension-repository/v2.0.0/linux_amd64
+          gzip -c extension-artifact/open_data_duck.duckdb_extension \
+            > custom-extension-repository/v2.0.0/linux_amd64/open_data_duck.duckdb_extension.gz
+
+      - name: Test ArcGIS paging and API WHERE pushdown against local fake servers
+        env:
+          ODD_EXTENSION_PATH: extension-artifact/open_data_duck.duckdb_extension
+        run: uv run pytest -q tests/test_arcgis_paged_reader.py tests/test_api_query_reader.py
+
+      - name: Expose system CA bundle at rdf extension's libcurl path
+        # The rdf community extension's bundled libcurl (read_sparql) only looks
+        # at /etc/pki/tls/certs/ca-bundle.crt and /etc/ssl/cert.pem and ignores
+        # SSL_CERT_FILE / CURL_CA_BUNDLE. Ubuntu has neither path. Remove once
+        # upstream (nonodename/duck_rdf) sets CURLOPT_CAINFO.
+        run: |
+          sudo mkdir -p /etc/pki/tls/certs
+          sudo ln -sf /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt
+
+      - name: Gate sources changed by this PR
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          # Keyed sources (auth.env_var). Empty on fork PRs, which keeps the skip.
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          CENSUS_API_KEY: ${{ secrets.CENSUS_API_KEY }}
+          BLS_API_KEY: ${{ secrets.BLS_API_KEY }}
+        run: |
+          git fetch --no-tags origin "${BASE_REF}"
+          uv run python scripts/source_pr_gate.py \
+            --base "origin/${BASE_REF}" \
+            --install-repository "${PWD}/custom-extension-repository" \
+            --table-timeout-seconds 180 \
+            --allow-empty \
+            --report source-pr-gate.json
+
+      - name: Upload source PR gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-pr-gate-report
+          path: source-pr-gate.json
+          if-no-files-found: ignore

@@ -122,6 +122,19 @@ def test_sqllogictest_ccache_is_restore_only_on_pull_requests() -> None:
     assert by_action["actions/cache/restore@v4"]["with"]["key"] == by_action["actions/cache@v4"]["with"]["key"]
 
 
+def test_distribution_pipeline_runs_on_main_and_only_on_engine_pull_requests() -> None:
+    # Source-only PRs get their native build and Source PR gate from
+    # extension-sqllogictest.yml; the manylinux build runs for C++/build/registry-generator
+    # changes and for every push to main.
+    triggers = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))[True]
+    paths = triggers["pull_request"]["paths"]
+
+    assert triggers["push"] == {"branches": ["main"]}
+    assert {"src/**", "CMakeLists.txt", "Makefile", "extension_config.cmake", "duckdb", "extension-ci-tools"} <= set(paths)
+    assert {"odd/extension_registry.py", "odd/registry_model.py"} <= set(paths)
+    assert not [path for path in paths if path.startswith(("registry", "test"))]
+
+
 def test_distribution_pipeline_skips_in_container_tests_on_pull_requests() -> None:
     # PRs get their native sqllogictest proof from extension-sqllogictest.yml; the ~3 minute
     # in-container rerun stays on pushes to main only.
