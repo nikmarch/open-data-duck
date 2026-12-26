@@ -3487,8 +3487,8 @@ static unique_ptr<GlobalTableFunctionState> FredSeriesInit(ClientContext &contex
 //   - the translator (C++, one per URL dialect) owns quoting and escaping;
 //   - the variables (YAML) say where the rendered filter goes: {where}, {col},
 //     {col:min}, {col:max}.
-// Dialects so far: `socrata` (#1427), `odata` (#1429) and `fiscaldata` (#1431); sdmx/pxweb
-// land in #1430 and #1432 as further ApiDialectTranslator implementations.
+// Dialects so far: `socrata` (#1427), `odata` (#1429), `fiscaldata` (#1431) and `pxweb` (#1432);
+// sdmx lands in #1430 as a further ApiDialectTranslator implementation.
 
 enum class ApiFilterType : uint8_t { TEXT, INTEGER, DATE, TIMESTAMP, PERIOD };
 
@@ -3524,6 +3524,14 @@ static constexpr idx_t API_QUERY_MAX_IN_LIST = 100;
 static constexpr idx_t API_QUERY_MAX_WHERE_LENGTH = 1500;
 //! Rows the bind-time schema sniff reads when the registry declares no api.columns.
 static constexpr idx_t API_QUERY_SNIFF_ROWS = 200;
+//! Most requests one scan may send when a dialect splits a selection (pxweb cell cap).
+static constexpr idx_t API_QUERY_MAX_REQUESTS = 500;
+//! Longest request URL a split selection may render; longer ones are split further. SSB
+//! answers 404 above about 2,100 characters (measured 2,084 ok / 2,105 not), so a full
+//! Region list (375 codes) is sent in two requests.
+static constexpr idx_t API_QUERY_MAX_URL_LENGTH = 1900;
+
+struct ApiQueryBindData;
 
 //! Renders pushed filters for one URL grammar. Quoting and escaping live only here.
 class ApiDialectTranslator {
@@ -3559,6 +3567,28 @@ public:
 	//! Whether HTTP 404 on a page after the first means "no more rows" rather than an error.
 	//! Fiscal Data answers 404 Not Found for a page past the end; nothing marks the last full page.
 	virtual bool NotFoundEndsPaging() const {
+		return false;
+	}
+	//! Whether {col:min}/{col:max} variables exist in this grammar.
+	virtual bool SupportsBounds() const {
+		return true;
+	}
+	//! Whether the schema may be sniffed from a sample when api.columns is absent.
+	virtual bool SupportsSchemaSniff() const {
+		return true;
+	}
+	//! Dialect-specific template rules beyond reserved/required parameters; throws for a bad one.
+	virtual void CheckTemplate(const string &url, const string &ref) const {
+	}
+	//! Text a non-text cell carries for "no value" (PxWeb `..`); the scan reads it as NULL.
+	virtual bool IsNullToken(const string &text) const {
+		return false;
+	}
+	//! Dialects that do not page by offset build every request URL up front from the pushed
+	//! filters (pxweb: metadata code lists split under the cell cap). Returns false when the
+	//! dialect pages with PageParameters instead; `urls` may be empty when no row can match.
+	virtual bool SelectionRequests(ClientContext &context, const ApiQueryBindData &bind_data,
+	                               vector<string> &urls) const {
 		return false;
 	}
 };
@@ -4134,6 +4164,274 @@ private:
 	}
 };
 
+//! PxWeb API v2 CSV selection (SSB, SCB, StatFin, CSB, Hagstofa, Statistics Estonia ...):
+//! `valueCodes[Region]={Region}&valueCodes[Tid]={Tid}` where each variable is a comma list of
+//! value codes (no quoting: codes are plain identifiers; `*` selects everything). Every query
+//! dimension has one variable. The answer is one CSV, not pages, and the server refuses a
+//! selection above its cell cap (SSB 800k, SCB 150k), so the reader resolves the pushed filters
+//! against the table metadata into exact code lists and splits the largest dimension until
+//! every request fits `page_size` cells. A code the metadata does not know is dropped (the API
+//! answers 400 `Non-existent value` instead of an empty result), and a filter that leaves no
+//! code sends no request at all. Text ranges are compared on the metadata's ordered code list,
+//! so `Tid BETWEEN '2024K1' AND '2024K4'` works for period codes whose text order is the time
+//! order (which SSB/SCB codes follow). Cells with `..`, `.`, `:` or `-` read as NULL.
+class PxWebTranslator : public ApiDialectTranslator {
+public:
+	string Name() const override {
+		return "pxweb";
+	}
+	bool SupportsWhere() const override {
+		return false;
+	}
+	bool SupportsBounds() const override {
+		return false;
+	}
+	bool SupportsSchemaSniff() const override {
+		// A sample would need a selection; the registry declares api.columns instead.
+		return false;
+	}
+
+	bool BareValue(const ApiFilterSpec &spec, const Value &value, string &bare) const override {
+		if (value.IsNull()) {
+			return false;
+		}
+		string text;
+		if (value.type().id() == LogicalTypeId::VARCHAR) {
+			text = StringValue::Get(value);
+		} else if (value.type().IsIntegral() && (spec.type == ApiFilterType::TEXT ||
+		                                         spec.type == ApiFilterType::PERIOD || spec.type == ApiFilterType::INTEGER)) {
+			text = value.ToString();
+		} else {
+			return false;
+		}
+		if (text.empty()) {
+			return false;
+		}
+		for (auto c : text) {
+			// A value code is a token: letters, digits and a few punctuation marks. Anything
+			// that could be read as selection syntax (`*`, `,`, `(`, `)`, `[`, `]`) or as a
+			// URL delimiter is refused instead of escaped; PxWeb has no quoting.
+			const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+			                c == '-' || c == '.' || c == ':' || c == '+' || c == '/' || c == ' ' ||
+			                static_cast<unsigned char>(c) >= 0x80;
+			if (!ok) {
+				return false;
+			}
+		}
+		bare = text;
+		return true;
+	}
+
+	bool Literal(const ApiFilterSpec &spec, const Value &value, string &literal) const override {
+		return BareValue(spec, value, literal);
+	}
+
+	string ListSeparator() const override {
+		return ",";
+	}
+
+	//! Conditions only decide whether a required filter is bounded; the request body is built
+	//! by SelectionRequests from the metadata. Rendered as `code=a,b` for the length budget.
+	vector<string> Conditions(const ApiFilterSpec &spec, const ApiPushedFilter &filter) const override {
+		vector<string> conditions;
+		for (auto &values : filter.value_sets) {
+			if (values.empty() || values.size() > API_QUERY_MAX_IN_LIST) {
+				continue;
+			}
+			vector<string> codes;
+			for (auto &value : values) {
+				string code;
+				if (!BareValue(spec, value, code)) {
+					codes.clear();
+					break;
+				}
+				codes.push_back(std::move(code));
+			}
+			if (!codes.empty()) {
+				conditions.push_back(spec.param + "=" + StringUtil::Join(codes, ","));
+			}
+		}
+		string bound;
+		if (!filter.lower.IsNull() && BareValue(spec, filter.lower, bound)) {
+			conditions.push_back(spec.param + (filter.lower_inclusive ? ">=" : ">") + bound);
+		}
+		if (!filter.upper.IsNull() && BareValue(spec, filter.upper, bound)) {
+			conditions.push_back(spec.param + (filter.upper_inclusive ? "<=" : "<") + bound);
+		}
+		// IS [NOT] NULL: dimension codes are never NULL, nothing to send.
+		return conditions;
+	}
+
+	string Join(const vector<string> &conditions) const override {
+		return StringUtil::Join(conditions, "&");
+	}
+
+	bool IsNullTest(const string &condition) const override {
+		return false;
+	}
+
+	string Tautology() const override {
+		return "*";
+	}
+
+	string PageParameters(idx_t limit, idx_t offset) const override {
+		// Not paged; SelectionRequests builds every URL. Never appended.
+		return string();
+	}
+
+	string DefaultOrder(const string &url) const override {
+		return string();
+	}
+
+	vector<string> ReservedParameters() const override {
+		return {};
+	}
+
+	vector<string> RequiredParameters() const override {
+		return {"outputFormat", "outputFormatParams"};
+	}
+
+	//! Cells per request. 50,000 stays well under every known host's maxDataCells (SSB 800,000,
+	//! SCB 150,000, StatFin 120,000), so a selection is split only when it is really wide.
+	idx_t DefaultPageSize() const override {
+		return API_QUERY_MAX_PAGE_SIZE;
+	}
+
+	void CheckTemplate(const string &url, const string &ref) const override {
+		if (!StringUtil::Contains(url, "/data?") && !StringUtil::Contains(url, "/data&")) {
+			throw InvalidInputException("open_data_duck: %s pxweb template must be a /tables/<id>/data URL", ref);
+		}
+		if (!StringUtil::Contains(StringUtil::Lower(url), "outputformat=csv")) {
+			throw InvalidInputException("open_data_duck: %s pxweb template must set outputFormat=csv", ref);
+		}
+		if (!StringUtil::Contains(url, "UseCodes")) {
+			throw InvalidInputException("open_data_duck: %s pxweb template must set outputFormatParams=UseCodes so "
+			                            "that the facade shows the codes the filters select",
+			                            ref);
+		}
+	}
+
+	bool IsNullToken(const string &text) const override {
+		return text == ".." || text == "." || text == ":" || text == "-" || text == "...";
+	}
+
+	bool SelectionRequests(ClientContext &context, const ApiQueryBindData &bind_data,
+	                       vector<string> &urls) const override;
+};
+
+struct PxWebDimension {
+	string code;
+	//! Value codes in the metadata's order.
+	vector<string> codes;
+};
+
+//! The query dimensions of a PxWeb table from `<data url path>/metadata?lang=..&outputFormat=json-stat2`
+//! (JSON-stat 2: `dimension.<code>.category.index` is code -> position). Cached per table URL
+//! and process: metadata changes when a table gets a new period, which the next session sees.
+static vector<PxWebDimension> PxWebTableDimensions(ClientContext &context, const string &metadata_url) {
+	static std::mutex cache_lock;
+	static unordered_map<string, vector<PxWebDimension>> cache;
+	{
+		std::lock_guard<std::mutex> guard(cache_lock);
+		auto cached = cache.find(metadata_url);
+		if (cached != cache.end()) {
+			return cached->second;
+		}
+	}
+	// No Accept header: SCB answers 404 to Accept: text/csv on the metadata route.
+	auto body = HttpRequestBody(context, "PxWeb metadata", metadata_url);
+	if (body.size() >= 3 && static_cast<unsigned char>(body[0]) == 0xEF &&
+	    static_cast<unsigned char>(body[1]) == 0xBB && static_cast<unsigned char>(body[2]) == 0xBF) {
+		body.erase(0, 3);
+	}
+	JSONParseError error;
+	auto document = JSONDocument::TryParse(body.c_str(), body.size(), error);
+	if (!document || !document->GetRoot().IsObject()) {
+		throw IOException("open_data_duck: PxWeb metadata at '%s' is not a JSON object", metadata_url);
+	}
+	auto root = document->GetRoot();
+	vector<string> order = JsonStringArray(root, "id");
+	auto dimensions = root.GetMember("dimension");
+	if (order.empty() || !dimensions.IsValid() || !dimensions.IsObject()) {
+		throw IOException("open_data_duck: PxWeb metadata at '%s' has no JSON-stat dimension list", metadata_url);
+	}
+	vector<PxWebDimension> result;
+	for (auto &code : order) {
+		auto dimension = dimensions.GetMember(code);
+		if (!dimension.IsValid() || !dimension.IsObject()) {
+			throw IOException("open_data_duck: PxWeb metadata at '%s' lists dimension '%s' without a definition",
+			                  metadata_url, code);
+		}
+		auto category = dimension.GetMember("category");
+		auto index = category.IsValid() && category.IsObject() ? category.GetMember("index") : JSONValue();
+		PxWebDimension entry;
+		entry.code = code;
+		if (index.IsValid() && index.IsObject()) {
+			vector<std::pair<int64_t, string>> positions;
+			index.IterateObject([&](const string &value_code, JSONValue position) {
+				int64_t at = positions.size();
+				if (position.IsValid() && position.GetType() == JSONValueType::SIGNED_INTEGER) {
+					at = position.GetSignedInteger();
+				} else if (position.IsValid() && position.GetType() == JSONValueType::UNSIGNED_INTEGER) {
+					at = int64_t(position.GetUnsignedInteger());
+				}
+				positions.emplace_back(at, value_code);
+			});
+			std::sort(positions.begin(), positions.end());
+			for (auto &position : positions) {
+				entry.codes.push_back(position.second);
+			}
+		} else if (index.IsValid() && index.IsArray()) {
+			index.IterateArray([&](JSONValue item) {
+				if (item.IsString()) {
+					entry.codes.push_back(item.GetString());
+				}
+			});
+		}
+		if (entry.codes.empty()) {
+			throw IOException("open_data_duck: PxWeb metadata at '%s' lists no values for dimension '%s'",
+			                  metadata_url, code);
+		}
+		result.push_back(std::move(entry));
+	}
+	std::lock_guard<std::mutex> guard(cache_lock);
+	cache[metadata_url] = result;
+	return result;
+}
+
+//! `<scheme://host/.../tables/<id>/metadata?lang=..&outputFormat=json-stat2` for a data URL template.
+static string PxWebMetadataUrl(const string &url_template) {
+	auto question = url_template.find('?');
+	auto path = question == string::npos ? url_template : url_template.substr(0, question);
+	if (!StringUtil::EndsWith(path, "/data")) {
+		throw InvalidInputException("open_data_duck: pxweb template path must end in /data: %s", path);
+	}
+	string lang;
+	if (question != string::npos) {
+		for (auto &part : StringUtil::Split(url_template.substr(question + 1), '&')) {
+			if (StringUtil::StartsWith(part, "lang=")) {
+				lang = part;
+			}
+		}
+	}
+	auto metadata = path.substr(0, path.size() - 5) + "/metadata?";
+	if (!lang.empty()) {
+		metadata += lang + "&";
+	}
+	return metadata + "outputFormat=json-stat2";
+}
+
+//! Whether a `>`, `>=`, `<`, `<=` bound on a text code is sent: only for codes that sort as text
+//! the way the metadata orders them (period codes), never for region codes where '0' < '03'.
+static bool PxWebCodesSortAsText(const vector<string> &codes) {
+	for (idx_t i = 1; i < codes.size(); i++) {
+		if (!(codes[i - 1] < codes[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
 //! The translator for a dialect name. Dialects in the registry enum without a translator
 //! yet are refused at bind time with the follow-up issue that adds them.
 static const ApiDialectTranslator &GetApiDialectTranslator(const string &dialect, const string &version) {
@@ -4141,11 +4439,15 @@ static const ApiDialectTranslator &GetApiDialectTranslator(const string &dialect
 	static const ODataTranslator odata_v4(true);
 	static const ODataTranslator odata_v3(false);
 	static const FiscalDataTranslator fiscaldata;
+	static const PxWebTranslator pxweb;
 	if (dialect == "socrata") {
 		return socrata;
 	}
 	if (dialect == "fiscaldata") {
 		return fiscaldata;
+	}
+	if (dialect == "pxweb") {
+		return pxweb;
 	}
 	if (dialect == "odata") {
 		if (version.empty() || version == "v4") {
@@ -4157,9 +4459,9 @@ static const ApiDialectTranslator &GetApiDialectTranslator(const string &dialect
 		throw InvalidInputException("open_data_duck: open_data_api_query() odata version '%s' is not v3 or v4",
 		                            version);
 	}
-	if (dialect == "sdmx" || dialect == "pxweb") {
+	if (dialect == "sdmx") {
 		throw InvalidInputException("open_data_duck: open_data_api_query() dialect '%s' is not implemented yet "
-		                            "(tracked in #1430 and #1432)",
+		                            "(tracked in #1430)",
 		                            dialect);
 	}
 	throw InvalidInputException("open_data_duck: open_data_api_query() unknown dialect '%s'", dialect);
@@ -4685,7 +4987,12 @@ static unique_ptr<FunctionData> ApiQueryBind(ClientContext &context, TableFuncti
 			throw InvalidInputException("open_data_duck: %s URL template variable '{%s}' names no declared api filter",
 			                            result->ref, placeholder.name);
 		}
+		if (!placeholder.bound.empty() && !translator.SupportsBounds()) {
+			throw InvalidInputException("open_data_duck: %s dialect '%s' has no {%s} variable; use {%s}", result->ref,
+			                            result->dialect, placeholder.name, placeholder.column);
+		}
 	}
+	translator.CheckTemplate(result->url_template, result->ref);
 	for (auto &parameter : translator.ReservedParameters()) {
 		if (StringUtil::Contains(result->url_template, parameter + "=")) {
 			throw InvalidInputException("open_data_duck: %s URL template must not set %s; the reader pages itself",
@@ -4701,6 +5008,10 @@ static unique_ptr<FunctionData> ApiQueryBind(ClientContext &context, TableFuncti
 	}
 
 	if (result->names.empty()) {
+		if (!translator.SupportsSchemaSniff()) {
+			throw InvalidInputException("open_data_duck: %s dialect '%s' tables must declare api.columns", result->ref,
+			                            result->dialect);
+		}
 		// No api.columns: learn the schema from a small unfiltered sample.
 		auto url = ApiRenderTemplate(*result, translator, string(), [&]() {
 			unordered_map<string, string> variables;
@@ -4902,10 +5213,14 @@ struct ApiQueryGlobalState : public GlobalTableFunctionState {
 	}
 
 	vector<column_t> column_ids;
-	//! Rendered URL without paging parameters.
+	//! Rendered URL without paging parameters (offset-paged dialects).
 	string base_url;
 	idx_t page_size = 0;
 	idx_t next_offset = 0;
+	//! Dialects that build every request up front (pxweb): the URLs, in order.
+	bool selection = false;
+	vector<string> requests;
+	idx_t next_request = 0;
 	bool finished = false;
 	ApiCsvPage page;
 	idx_t page_row = 0;
@@ -4944,6 +5259,24 @@ static Value ApiDefaultValue(const ApiQueryBindData &bind_data, const ApiFilterS
 		                            spec.column, spec.default_value, ApiFilterLogicalType(spec.type).ToString());
 	}
 	return std::move(*value);
+}
+
+//! Throws for a required filter the pushed conditions do not bound (NULL tests do not count).
+//! For dialects whose conditions are not sent as text (pxweb builds code lists instead).
+static void ApiCheckRequiredFilters(const ApiQueryBindData &bind_data, const ApiDialectTranslator &translator) {
+	for (idx_t index = 0; index < bind_data.filters.size(); index++) {
+		auto &spec = bind_data.filters[index];
+		if (!spec.required) {
+			continue;
+		}
+		bool bounded = false;
+		for (auto &condition : translator.Conditions(spec, bind_data.pushed[index])) {
+			bounded = bounded || !translator.IsNullTest(condition);
+		}
+		if (!bounded) {
+			throw InvalidInputException(ApiRequiredFilterError(bind_data, spec));
+		}
+	}
 }
 
 //! The request URL for the pushed filters. Throws for a required filter the query does not set.
@@ -5030,13 +5363,238 @@ static string ApiBuildUrl(const ApiQueryBindData &bind_data) {
 	return ApiAppendParameters(url, translator.DefaultOrder(url));
 }
 
+//===--------------------------------------------------------------------===//
+// PxWeb selection: metadata code lists, split under the cell cap
+//===--------------------------------------------------------------------===//
+
+//! Value codes a dimension's `valueCodes[...]` carries in the template itself, e.g.
+//! `valueCodes%5BContentsCode%5D=KvPris%2COmsetninger` -> 2, `%2A` -> every code. 0 = not set.
+static idx_t PxWebTemplateSelectionSize(const string &url_template, const PxWebDimension &dimension) {
+	auto question = url_template.find('?');
+	if (question == string::npos) {
+		return 0;
+	}
+	for (auto &part : StringUtil::Split(url_template.substr(question + 1), '&')) {
+		auto equals = part.find('=');
+		if (equals == string::npos) {
+			continue;
+		}
+		auto name = StringUtil::URLDecode(part.substr(0, equals));
+		if (name != "valueCodes[" + dimension.code + "]") {
+			continue;
+		}
+		auto selection = StringUtil::URLDecode(part.substr(equals + 1));
+		if (StringUtil::StartsWith(selection, "{")) {
+			return 0;
+		}
+		idx_t count = 0;
+		for (auto &item : StringUtil::Split(selection, ',')) {
+			auto lower = StringUtil::Lower(item);
+			if (item == "*" || StringUtil::StartsWith(lower, "from(") || StringUtil::StartsWith(lower, "to(") ||
+			    StringUtil::Contains(item, "*") || StringUtil::Contains(item, "?")) {
+				// Wildcards and open ranges: assume everything.
+				return dimension.codes.size();
+			}
+			if (StringUtil::StartsWith(lower, "top(") || StringUtil::StartsWith(lower, "range(")) {
+				auto open = item.find('(');
+				auto close = item.find(')');
+				auto inner = close == string::npos ? item.substr(open + 1) : item.substr(open + 1, close - open - 1);
+				auto arguments = StringUtil::Split(inner, ',');
+				if (StringUtil::StartsWith(lower, "top(") && !arguments.empty()) {
+					count += idx_t(std::max<int64_t>(1, std::atoll(arguments[0].c_str())));
+				} else {
+					return dimension.codes.size();
+				}
+				continue;
+			}
+			count++;
+		}
+		return MinValue<idx_t>(MaxValue<idx_t>(count, 1), dimension.codes.size());
+	}
+	return 0;
+}
+
+bool PxWebTranslator::SelectionRequests(ClientContext &context, const ApiQueryBindData &bind_data,
+                                        vector<string> &urls) const {
+	// Fails without touching the network; an unset optional dimension selects everything below.
+	ApiCheckRequiredFilters(bind_data, *this);
+	auto dimensions = PxWebTableDimensions(context, PxWebMetadataUrl(bind_data.url_template));
+
+	// Per declared filter: the exact codes the request selects, in metadata order.
+	struct Selection {
+		idx_t filter_index = DConstants::INVALID_INDEX;
+		vector<string> codes;
+		//! Codes in the whole dimension; a request selecting all of them renders `*`.
+		idx_t dimension_size = 0;
+	};
+	vector<Selection> selections;
+	idx_t fixed_cells = 1;
+	for (auto &dimension : dimensions) {
+		idx_t filter_index = DConstants::INVALID_INDEX;
+		for (idx_t index = 0; index < bind_data.filters.size(); index++) {
+			if (bind_data.filters[index].param == dimension.code) {
+				filter_index = index;
+			}
+		}
+		if (filter_index == DConstants::INVALID_INDEX) {
+			// Fixed in the template (ContentsCode, say) or eliminated by the server.
+			auto size = PxWebTemplateSelectionSize(bind_data.url_template, dimension);
+			fixed_cells *= MaxValue<idx_t>(size, 1);
+			continue;
+		}
+		auto &spec = bind_data.filters[filter_index];
+		auto filter = bind_data.pushed[filter_index];
+		if (filter.value_sets.empty() && filter.lower.IsNull() && filter.upper.IsNull() && spec.has_default) {
+			filter.value_sets.push_back({ApiDefaultValue(bind_data, spec)});
+		}
+		Selection selection;
+		selection.filter_index = filter_index;
+		selection.dimension_size = dimension.codes.size();
+		// Start from every code, then intersect with each pushed condition. A pushed value the
+		// metadata does not know simply selects nothing (the API would answer 400 for it).
+		unordered_set<string> allowed(dimension.codes.begin(), dimension.codes.end());
+		for (auto &values : filter.value_sets) {
+			if (values.empty() || values.size() > API_QUERY_MAX_IN_LIST) {
+				continue;
+			}
+			unordered_set<string> wanted;
+			bool renderable = true;
+			for (auto &value : values) {
+				string code;
+				if (!BareValue(spec, value, code)) {
+					renderable = false;
+					break;
+				}
+				wanted.insert(code);
+			}
+			if (!renderable) {
+				continue;
+			}
+			for (auto it = allowed.begin(); it != allowed.end();) {
+				it = wanted.count(*it) ? std::next(it) : allowed.erase(it);
+			}
+		}
+		const bool ordered = PxWebCodesSortAsText(dimension.codes);
+		string bound;
+		if (ordered && !filter.lower.IsNull() && BareValue(spec, filter.lower, bound)) {
+			for (auto it = allowed.begin(); it != allowed.end();) {
+				const bool keep = filter.lower_inclusive ? *it >= bound : *it > bound;
+				it = keep ? std::next(it) : allowed.erase(it);
+			}
+		}
+		if (ordered && !filter.upper.IsNull() && BareValue(spec, filter.upper, bound)) {
+			for (auto it = allowed.begin(); it != allowed.end();) {
+				const bool keep = filter.upper_inclusive ? *it <= bound : *it < bound;
+				it = keep ? std::next(it) : allowed.erase(it);
+			}
+		}
+		for (auto &code : dimension.codes) {
+			if (allowed.count(code)) {
+				selection.codes.push_back(code);
+			}
+		}
+		if (selection.codes.empty()) {
+			// Nothing can match: no request.
+			urls.clear();
+			return true;
+		}
+		selections.push_back(std::move(selection));
+	}
+	for (idx_t index = 0; index < bind_data.filters.size(); index++) {
+		bool matched = false;
+		for (auto &selection : selections) {
+			matched = matched || selection.filter_index == index;
+		}
+		if (!matched) {
+			vector<string> known;
+			for (auto &dimension : dimensions) {
+				known.push_back(dimension.code);
+			}
+			throw InvalidInputException("open_data_duck: %s api filter '%s' (param '%s') is not a dimension of the "
+			                            "PxWeb table; the metadata lists: %s",
+			                            bind_data.ref, bind_data.filters[index].column, bind_data.filters[index].param,
+			                            StringUtil::Join(known, ", "));
+		}
+	}
+
+	// Split the largest selection until every request fits the cell cap and the URL budget.
+	const idx_t cap = MaxValue<idx_t>(bind_data.page_size, fixed_cells);
+	struct Request {
+		vector<vector<string>> codes; // per selection
+	};
+	Request whole;
+	for (auto &selection : selections) {
+		whole.codes.push_back(selection.codes);
+	}
+	std::deque<Request> pending;
+	pending.push_back(std::move(whole));
+	vector<Request> ready;
+	auto render = [&](const Request &request) {
+		unordered_map<string, string> variables;
+		for (idx_t i = 0; i < selections.size(); i++) {
+			auto &spec = bind_data.filters[selections[i].filter_index];
+			// The whole dimension is `*`: shorter than listing every code, which matters for
+			// the host's URL length limit.
+			if (request.codes[i].size() == selections[i].dimension_size && request.codes[i].size() > 1) {
+				variables[spec.column] = "%2A";
+				continue;
+			}
+			vector<string> encoded;
+			for (auto &code : request.codes[i]) {
+				encoded.push_back(StringUtil::URLEncode(code));
+			}
+			variables[spec.column] = StringUtil::Join(encoded, ListSeparator());
+		}
+		return ApiRenderTemplate(bind_data, *this, string(), variables);
+	};
+	while (!pending.empty()) {
+		auto request = std::move(pending.front());
+		pending.pop_front();
+		idx_t cells = fixed_cells;
+		idx_t largest = DConstants::INVALID_INDEX;
+		for (idx_t i = 0; i < request.codes.size(); i++) {
+			cells *= request.codes[i].size();
+			if (largest == DConstants::INVALID_INDEX || request.codes[i].size() > request.codes[largest].size()) {
+				largest = i;
+			}
+		}
+		const bool splittable = largest != DConstants::INVALID_INDEX && request.codes[largest].size() > 1;
+		if ((cells > cap || render(request).size() > API_QUERY_MAX_URL_LENGTH) && splittable) {
+			auto &codes = request.codes[largest];
+			Request first = request, second = request;
+			first.codes[largest].assign(codes.begin(), codes.begin() + codes.size() / 2);
+			second.codes[largest].assign(codes.begin() + codes.size() / 2, codes.end());
+			pending.push_back(std::move(first));
+			pending.push_back(std::move(second));
+			if (pending.size() + ready.size() > API_QUERY_MAX_REQUESTS) {
+				throw InvalidInputException(
+				    "open_data_duck: %s selection needs more than %llu requests under the API's cell limit; add a "
+				    "narrower filter (e.g. WHERE %s)",
+				    bind_data.ref, (unsigned long long)API_QUERY_MAX_REQUESTS, Stripped(bind_data.example));
+			}
+			continue;
+		}
+		ready.push_back(std::move(request));
+	}
+	for (auto &request : ready) {
+		urls.push_back(render(request));
+	}
+	return true;
+}
+
 static unique_ptr<GlobalTableFunctionState> ApiQueryInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind_data = input.bind_data->Cast<ApiQueryBindData>();
 	auto state = make_uniq<ApiQueryGlobalState>();
 	state->column_ids = input.column_ids;
 	state->page_size = bind_data.page_size;
-	// Built here, before any request: a missing required filter fails without touching the network.
-	state->base_url = ApiBuildUrl(bind_data);
+	auto &translator = GetApiDialectTranslator(bind_data.dialect, bind_data.version);
+	// Built here, before any data request: a missing required filter fails without touching the network.
+	if (translator.SelectionRequests(context, bind_data, state->requests)) {
+		state->selection = true;
+		state->finished = state->requests.empty();
+	} else {
+		state->base_url = ApiBuildUrl(bind_data);
+	}
 	return std::move(state);
 }
 
@@ -5045,11 +5603,17 @@ static bool ApiQueryNextPage(ClientContext &context, const ApiQueryBindData &bin
 		return false;
 	}
 	auto &translator = GetApiDialectTranslator(bind_data.dialect, bind_data.version);
-	auto url = ApiAppendParameters(state.base_url, translator.PageParameters(state.page_size, state.next_offset));
+	string url;
+	if (state.selection) {
+		url = state.requests[state.next_request++];
+		state.finished = state.next_request >= state.requests.size();
+	} else {
+		url = ApiAppendParameters(state.base_url, translator.PageParameters(state.page_size, state.next_offset));
+	}
 	// Only a page after the first may end with 404: the first page's 404 is a real error
 	// (unknown dataset or field) and must be reported.
 	bool not_found = false;
-	const bool tolerate_not_found = translator.NotFoundEndsPaging() && state.next_offset > 0;
+	const bool tolerate_not_found = !state.selection && translator.NotFoundEndsPaging() && state.next_offset > 0;
 	auto body = ApiGetBody(context, url, tolerate_not_found ? &not_found : nullptr);
 	if (not_found) {
 		state.page = ApiCsvPage();
@@ -5060,8 +5624,10 @@ static bool ApiQueryNextPage(ClientContext &context, const ApiQueryBindData &bin
 	state.page = ParseApiCsv(body, url);
 	state.page_row = 0;
 	if (state.page.header.empty()) {
-		// An empty body is an empty result.
-		state.finished = true;
+		// An empty body is an empty result for this request.
+		if (!state.selection) {
+			state.finished = true;
+		}
 		return false;
 	}
 	if (state.field_index.empty()) {
@@ -5082,7 +5648,7 @@ static bool ApiQueryNextPage(ClientContext &context, const ApiQueryBindData &bin
 	const auto rows = state.page.rows.size();
 	state.next_offset += rows;
 	// A short page is the last one.
-	if (rows < state.page_size) {
+	if (!state.selection && rows < state.page_size) {
 		state.finished = true;
 	}
 	return rows > 0;
@@ -5091,8 +5657,9 @@ static bool ApiQueryNextPage(ClientContext &context, const ApiQueryBindData &bin
 static void ApiQueryScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind_data = data_p.bind_data->Cast<ApiQueryBindData>();
 	auto &state = data_p.global_state->Cast<ApiQueryGlobalState>();
+	auto &translator = GetApiDialectTranslator(bind_data.dialect, bind_data.version);
 	while (state.page_row >= state.page.rows.size()) {
-		if (!ApiQueryNextPage(context, bind_data, state)) {
+		if (!ApiQueryNextPage(context, bind_data, state) && state.finished) {
 			return;
 		}
 	}
@@ -5108,7 +5675,7 @@ static void ApiQueryScan(ClientContext &context, TableFunctionInput &data_p, Dat
 			}
 			auto &cell = row[state.field_index[column_id]];
 			auto &type = bind_data.types[column_id];
-			if (cell.is_null) {
+			if (cell.is_null || (type.id() != LogicalTypeId::VARCHAR && translator.IsNullToken(cell.text))) {
 				vector.Append(Value(type));
 				continue;
 			}

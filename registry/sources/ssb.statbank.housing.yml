@@ -75,7 +75,7 @@ tables:
   rows_estimate: 10500
   rows_as_of: '2026-12-24'
   rows_basis: full
-  description: Average price in NOK per square metre of usable floor area and number of sales of existing dwellings, quarterly from 2025K1, for the whole country, every county and every municipality, from SSB StatBank table 14310. One row is one of 375 regions x one of 4 dwelling types x one quarter; 10,500 rows through 2026K3, 4,212 with a price and 8,036 with a sales count.
+  description: Average price in NOK per square metre of usable floor area and number of sales of existing dwellings, quarterly from 2025K1, for the whole country, every county and every municipality, from SSB StatBank table 14310 through the PxWebApi v2 CSV endpoint; WHERE filters on Region, Boligtype and Tid are sent to SSB so only the selected cells are downloaded. One row is one of 375 regions x one of 4 dwelling types x one quarter; 10,500 rows through 2026K3, 4,212 with a price and 8,036 with a sales count.
   columns_hint:
     Region: "Region code as VARCHAR: '0' whole country; 2-digit county code ('03' Oslo, '11' Rogaland, '46' Vestland, '50' Trøndelag, '21' Svalbard); 4-digit 2024 municipality code ('0301' Oslo, '1103' Stavanger, '4601' Bergen, '5001' Trondheim)."
     Boligtype: "Dwelling type as VARCHAR: '00' total, '01' detached houses, '02' row houses, '03' multi-dwelling (apartments)."
@@ -86,9 +86,26 @@ tables:
   - municipality or county code(s) (Region, '0' for the whole country)
   - dwelling type (Boligtype '00'-'03')
   - quarter(s) (Tid, '2025K1' onward)
+  api:
+    dialect: pxweb
+    path: 'https://data.ssb.no/api/pxwebapi/v2/tables/14310/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D={Region}&valueCodes%5BBoligtype%5D={Boligtype}&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D={Tid}&stub=Region,Boligtype,Tid&heading=ContentsCode'
+    filters:
+      Region: {type: text}
+      Boligtype: {type: text}
+      Tid: {type: period}
+    columns:
+      Region: VARCHAR
+      Boligtype: VARCHAR
+      Tid: VARCHAR
+      KvPris: BIGINT
+      Omsetninger: BIGINT
+  pushed_filter:
+    wide: Boligtype = '03' AND Tid >= '2026K1'
+    narrow: Boligtype = '03' AND Tid = '2026K3'
   warnings:
+  - "WHERE on Region, Boligtype and Tid is sent to SSB (=, IN, and BETWEEN / >= / <= on Tid); only the selected cells are downloaded, and a query without a WHERE reads the whole 10,500-row cube. Other columns are filtered in DuckDB after the download."
   - "Region '0' and the 2-digit county rows are already totals of the municipality rows; never SUM across all Region values (the municipality sales add up to the national count, 24,662 for all dwellings in 2026K3)."
-  - "KvPris is NULL when there were too few sales to publish a price, so many small municipalities carry only a sales count (4,212 of 10,500 rows have a price); NULL is suppressed, not zero. SSB writes '.' and ':' in those cells and the facade reads them as NULL via nullstr."
+  - "KvPris is NULL when there were too few sales to publish a price, so many small municipalities carry only a sales count (4,212 of 10,500 rows have a price); NULL is suppressed, not zero. SSB writes '.', ':' and '..' in those cells and the facade reads them as NULL."
   - "The average price per m² is not weighted for dwelling quality or location within the municipality; compare movements with dwelling_price_index_quarterly, not with this average."
   - "This series starts in 2025 on the NS 3940:2023 usable floor area definition and continues price_per_sqm_annual_2002_2024; do not splice the two without noting the definition break."
   - 'URL query brackets and wildcards must stay percent-encoded (%5B, %5D, %2A): a literal * makes DuckDB treat the HTTP URL as a glob and fail.'
@@ -96,7 +113,7 @@ tables:
   - 'Smoke sample on 2026-12-20 (DuckDB 2.0.0): 10,500 rows, 375 regions, 7 quarters 2025K1-2026K3, about 5 s; multi-dwelling 2026K3: whole country 71,644 NOK/m² (14,233 sales), Oslo 0301 101,568 (4,570), Bergen 4601 73,406 (1,302), Trondheim 5001 61,301 (1,106).'
   validations:
   - id: odd.ssb_statbank.latest.price_per_sqm_quarterly
-    description: Compare 2026K3 multi-dwelling price per m² and sales for the whole country, Oslo, Bergen and Trondheim through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade.
+    description: Compare 2026K3 multi-dwelling price per m² and sales for the whole country, Oslo, Bergen and Trondheim through direct httpfs read_csv on the PxWebApi v2 CSV endpoint and the ODD facade, which sends the same selection to SSB.
     release: latest
     direct_sql: |
       LOAD httpfs;
@@ -182,10 +199,12 @@ release:
     source_release: '2026-10-12'
 discovery:
   namespace: odd.ssb_statbank.latest
-  # Three fixed PxWebApi v2 CSV queries with outputFormatParams=UseCodes so every
-  # dimension column is an ASCII code. SSB writes '.' (not applicable) and ':'
-  # (confidential) in numeric cells, so nullstr covers both plus the SCB-style
-  # '..'. All three full cubes are far below the 800,000-cell request cap.
+  # PxWebApi v2 CSV queries with outputFormatParams=UseCodes so every dimension
+  # column is an ASCII code. SSB writes '.' (not applicable) and ':' (confidential)
+  # in numeric cells, so nullstr covers both plus the SCB-style '..'. The two fixed
+  # cubes are far below the 800,000-cell request cap; price_per_sqm_quarterly is
+  # read through open_data_api_query, which fills {Region}/{Boligtype}/{Tid} from
+  # the user's WHERE (issue #1432) and reads the same null markers itself.
   discover_sql: |
     SELECT 'dwelling_price_index_quarterly' AS name,
            'read_csv' AS reader,
@@ -194,10 +213,10 @@ discovery:
            '{"header":true,"nullstr":["..",".",":"],"columns":{"Region":"VARCHAR","Boligtype":"VARCHAR","Tid":"VARCHAR","Boligindeks":"DOUBLE","SesJustBoligindeks":"DOUBLE"}}' AS reader_options
     UNION ALL
     SELECT 'price_per_sqm_quarterly',
-           'read_csv',
-           'https://data.ssb.no/api/pxwebapi/v2/tables/14310/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BBoligtype%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Boligtype,Tid&heading=ContentsCode',
+           'open_data_api_query',
+           'https://data.ssb.no/api/pxwebapi/v2/tables/14310/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D={Region}&valueCodes%5BBoligtype%5D={Boligtype}&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D={Tid}&stub=Region,Boligtype,Tid&heading=ContentsCode',
            NULL,
-           '{"header":true,"nullstr":["..",".",":"],"columns":{"Region":"VARCHAR","Boligtype":"VARCHAR","Tid":"VARCHAR","KvPris":"BIGINT","Omsetninger":"BIGINT"}}'
+           NULL
     UNION ALL
     SELECT 'price_per_sqm_annual_2002_2024',
            'read_csv',
