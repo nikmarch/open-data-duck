@@ -1,0 +1,96 @@
+# name: test/sql/sources/stortinget_open_data_representatives_network.test
+# description: stortinget.open-data.representatives source-specific network facade smoke (session 2025-2026, period 2025-2029)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+statement ok
+SET VARIABLE stortinget_release = '2025-2026';
+
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.stortinget.latest.%';
+----
+odd.stortinget.latest.cases:sql:2025-2026,odd.stortinget.latest.representatives:sql:2025-2026
+
+# Period 2025-2029 seats 169 representatives from nine parties; Oslo and Akershus elect 20 each.
+query IIIII
+SELECT count(*), count(DISTINCT id), count(DISTINCT parti_id), count(*) FILTER (WHERE fylke = 'Oslo'), count(DISTINCT stortingsperiode_id)
+FROM odd.stortinget.latest.representatives;
+----
+169	169	9	20	1
+
+query TTTTTT
+SELECT id, fornavn, etternavn, fylke, parti_id, parti
+FROM odd.stortinget.latest.representatives
+WHERE fylke = 'Oslo'
+ORDER BY id
+LIMIT 5;
+----
+AGNVIL	Agnes Nærland	Viljugrein	Oslo	A	Arbeiderpartiet
+AICS	Aina	Stenersen	Oslo	FrP	Fremskrittspartiet
+ARIHER	Arild	Hermstad	Oslo	MDG	Miljøpartiet De Grønne
+BJMO	Bjørnar	Moxnes	Oslo	R	Rødt
+FROJAC	Frode	Jacobsen	Oslo	A	Arbeiderpartiet
+
+# /Date(ms+0100)/ strings become local DATEs; kjoenn is labelled like the XML export.
+query TTTT
+SELECT kjoenn, CAST(foedselsdato AS VARCHAR), CAST(doedsdato AS VARCHAR), stortingsperiode_id
+FROM odd.stortinget.latest.representatives
+WHERE id = 'ABIR';
+----
+mann	1975-11-05	NULL	2025-2029
+
+query I
+SELECT string_agg(kjoenn, ',' ORDER BY kjoenn) = 'kvinne,mann'
+FROM (SELECT DISTINCT kjoenn FROM odd.stortinget.latest.representatives);
+----
+true
+
+# Session 2025-2026 has well over 600 cases; the 42 constitutional amendment proposals are frozen.
+query IIII
+SELECT count(*) > 600, count(*) = count(DISTINCT id), count(*) FILTER (WHERE dokumentgruppe = 'grunnlovsforslag'), count(DISTINCT sesjon_id)
+FROM odd.stortinget.latest.cases;
+----
+true	true	42	1
+
+query ITTT
+SELECT id, korttittel, komite_id, henvisning
+FROM odd.stortinget.latest.cases
+WHERE dokumentgruppe = 'grunnlovsforslag'
+ORDER BY id
+LIMIT 3;
+----
+93233	Grunnlovsforslag om ny § 103 (om rett til frivillig å avbryte eget svangerskap)	KONTROLL	Dokument 12:1 (2022-2023)
+99311	Grunnlovsforslag om § 95 nytt tredje ledd (om at staten ikke skal kunne skatte- og avgiftsbelegge rettslig arbeid som utføres i forbindelse med saker som skal behandles av domstolene)	KONTROLL	Dokument 12:2 (2023-2024)
+99312	Grunnlovsforslag om endring i § 98 (om forbud mot uforholdsmessig inngrep overfor den enkelte)	KONTROLL	Dokument 12:3 (2023-2024)
+
+# Integer codes are labelled; nothing falls outside the documented lists for this session.
+query I
+SELECT count(*) FILTER (WHERE type NOT IN ('budsjett', 'alminneligsak', 'lovsak')
+                           OR status NOT IN ('behandlet', 'til_behandling', 'mottatt', 'trukket', 'bortfalt')
+                           OR dokumentgruppe NOT IN ('ikke_spesifisert', 'proposisjon', 'melding', 'redegjorelse', 'representantforslag', 'grunnlovsforslag', 'dokumentserien', 'innstillingssaker', 'innberetning'))
+FROM odd.stortinget.latest.cases;
+----
+0
+
+# Proposers of a motion join the representatives table on the person code.
+query TTT
+SELECT p.id, p.navn, r.parti
+FROM odd.stortinget.latest.cases AS c, unnest(c.forslagstillere) AS t(p)
+JOIN odd.stortinget.latest.representatives AS r ON r.id = p.id
+WHERE c.id = 93233
+ORDER BY p.id
+LIMIT 1;
+----
+ABIR	Abid Raja	Venstre
+
+statement ok
+RESET VARIABLE stortinget_release;
