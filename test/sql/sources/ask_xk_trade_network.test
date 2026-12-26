@@ -1,0 +1,95 @@
+# name: test/sql/sources/ask_xk_trade_network.test
+# description: ask_xk.trade source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Each facade is read once into a temp table.
+statement ok
+CREATE TEMP TABLE annual AS SELECT * FROM odd.ask_xk.latest.trade_by_partner_annual;
+
+statement ok
+CREATE TEMP TABLE exports AS SELECT * FROM odd.ask_xk.latest.exports_by_partner_monthly;
+
+statement ok
+CREATE TEMP TABLE imports AS SELECT * FROM odd.ask_xk.latest.imports_by_partner_monthly;
+
+# Full cubes, one row per key, every partner and flow labelled.
+query IIII
+SELECT count(*) = 2 * count(DISTINCT partner_code) * count(DISTINCT year),
+       count(*) = count(DISTINCT (partner_code, year, flow)),
+       min(year) = '2010' AND max(year) >= '2025',
+       count(*) FILTER (WHERE partner_code IS NULL OR flow IS NULL)
+FROM annual;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) = count(DISTINCT partner_code) * count(DISTINCT month),
+       count(*) = count(DISTINCT (partner_code, month)),
+       min(month) = '2010M01' AND max(month) >= '2026M11',
+       count(*) FILTER (WHERE partner_code IS NULL)
+FROM exports;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) = count(DISTINCT partner_code) * count(DISTINCT month),
+       count(*) = count(DISTINCT (partner_code, month)),
+       min(month) = '2010M01' AND max(month) >= '2026M11',
+       count(*) FILTER (WHERE partner_code IS NULL)
+FROM imports;
+----
+true	true	true	0
+
+# Codes and names are split, in all three tables.
+query TT
+SELECT DISTINCT partner_code, partner
+FROM (
+    SELECT partner_code, partner FROM annual
+    UNION ALL SELECT partner_code, partner FROM exports
+    UNION ALL SELECT partner_code, partner FROM imports
+)
+WHERE partner_code IN ('DE', 'ME', 'XC', 'XS', 'ZZ')
+ORDER BY partner_code;
+----
+DE	GERMANY
+ME	Montenegro
+XC	CEUTA
+XS	SERBIA 06/2005
+ZZ	NULL
+
+query TT
+SELECT DISTINCT flow_code, flow FROM annual ORDER BY flow_code;
+----
+0	import
+1	export
+
+# Kosovo imports far more than it exports, and the monthly tables add up to the matching
+# annual flow. This fails if a flow label or a monthly table is swapped.
+query II
+WITH yearly AS (
+    SELECT year,
+           sum(value_thousand_eur) FILTER (WHERE flow = 'import') AS import_value,
+           sum(value_thousand_eur) FILTER (WHERE flow = 'export') AS export_value
+    FROM annual
+    WHERE year IN ('2016', '2019', '2022')
+    GROUP BY year
+), monthly AS (
+    SELECT i.year, i.value AS import_value, e.value AS export_value
+    FROM (SELECT left(month, 4) AS year, sum(value_thousand_eur) AS value FROM imports GROUP BY ALL) AS i
+    JOIN (SELECT left(month, 4) AS year, sum(value_thousand_eur) AS value FROM exports GROUP BY ALL) AS e USING (year)
+)
+SELECT count(*),
+       bool_and(abs(m.import_value / y.import_value - 1) < 0.01 AND abs(m.export_value / y.export_value - 1) < 0.01
+                AND y.import_value > 5 * y.export_value)
+FROM yearly AS y
+JOIN monthly AS m USING (year);
+----
+3	true
