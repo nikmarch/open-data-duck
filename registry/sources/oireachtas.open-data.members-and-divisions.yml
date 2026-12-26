@@ -1,0 +1,245 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: oireachtas.open-data.members-and-divisions
+name: Houses of the Oireachtas (Ireland) Open Data API — members of the 34th Dáil and 27th Seanad with party and constituency, every division (recorded vote) of both houses with Tá/Níl/Staon tallies and outcome, and the per-member votes
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: IE
+authority: Houses of the Oireachtas Service (Tithe an Oireachtais), Ireland — official Open Data API (api.oireachtas.ie) that feeds oireachtas.ie itself; members, memberships and divisions as recorded by the Dáil and Seanad
+license_url: https://www.oireachtas.ie/en/open-data/license
+attribution: "Source: Houses of the Oireachtas Open Data API (https://api.oireachtas.ie/), Oireachtas (Open Data) PSI Licence incorporating CC BY 4.0. Changes: ODD flattens the nested member/membership and division/tallies JSON into one row per membership, one row per division and one row per member vote, snake_cases the keys (memberCode -> member_code, taVotes.tally -> ta_votes) and picks the current party of a membership."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: members
+  ref: odd.oireachtas.latest.members
+  rows_estimate: 237
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Members of the current houses - the 34th Dáil (elected 2024-11-29) and the 27th Seanad (2025) - from /v1/members?chamber_id=<house URI>&limit=1000. One row is one membership of one member in one house term, with the member code and names, house, membership start and end dates, the current party of that membership (the party whose date range is still open, otherwise the last one) plus the full party history, the constituency (Dáil) or vocational panel / university / Taoiseach's nominees (Seanad), the ministerial or house offices held, and the date of death (176 TDs and 61 Senators, 237 rows, on 2026-12-26).
+  columns_hint:
+    member_code: "Oireachtas member code such as 'Ivana-Bacik.S.2007-07-23' (name, house letter D/S of first election, first election date); stable across terms and the join key to division_votes.member_code. Unique within one house term."
+    full_name: "Member's display name, for example 'Aengus Ó Snodaigh'; first_name and last_name are the parts."
+    house: "House term label: '34th Dáil' or '27th Seanad'. house_code is 'dail' or 'seanad' and house_no the term number (INTEGER 34 or 27)."
+    membership_start: "First day of this membership in this house term (DATE); membership_end is NULL while the membership is live and set when the member left (resigned, elected President, moved house)."
+    party: "Current party of this membership: the party entry whose end date is NULL, otherwise the last one; 'Independent' for non-party members. party_code is the API code such as 'Fianna_Fáil' or 'Sinn_Féin'."
+    party_history: "Every party of this membership in order (VARCHAR[]); longer than one when the member changed party or lost the whip, for example ['Social Democrats', 'Independent', 'Social Democrats']."
+    constituency: "Dáil constituency such as 'Dublin South-Central' or 'Cavan-Monaghan'; for Senators the vocational panel ('Industrial and Commercial Panel'), university ('National University of Ireland') or 'Nominated by the Taoiseach'. represent_type is 'constituency' or 'panel' and constituency_code the hyphenated API code."
+    offices: "Offices held during this membership (VARCHAR[]), for example 'Minister for Finance', 'Ceann Comhairle', 'Cathaoirleach'; empty list for backbenchers."
+    date_of_death: "Date of death (DATE), NULL for living members."
+    uri: "Member URI https://data.oireachtas.ie/ie/oireachtas/member/id/<member_code>."
+  ask_for:
+  - house (Dáil or Seanad; the facade covers the current 34th Dáil and 27th Seanad only)
+  - party
+  - constituency or Seanad panel
+  - member name or member code
+  - whether to include members whose membership has ended (membership_end IS NOT NULL)
+  - limit
+  warnings:
+  - "The facade is a fixed sample of the two current house terms: /v1/members for chamber_id house/dail/34 and house/seanad/27 with limit=1000 (176 TDs and 61 Senators on 2026-12-26). Earlier Dáileanna and Seanaid need a direct read_json call with their house URI (for example house/dail/33); the API caps limit at 1,000 and pages with skip."
+  - "One row is one membership, not one person: a member who sat in both houses has one row per house term, and ODD explodes the nested memberships array. Within one house term member_code is unique."
+  - "party is the current party of the membership (the party whose end date is NULL, else the last); party_history keeps every party in order, so filter on party_history when you need everyone who was ever in a party during the term."
+  - "The current houses include ended memberships (membership_end IS NOT NULL): on 2026-12-26 two TDs and one Senator had left (election as President, by-election to the Dáil). Filter membership_end IS NULL for sitting members."
+  - "gender is blank for every row in the API, so the facade does not expose it; committees are not flattened."
+  - "The API answers HEAD and GET with HTTP 200 (application/json, no Content-Length). Each call takes about 1-2 s. Membership and office data change when members resign, move or are appointed, so run direct and ODD comparisons in the same session."
+  - "Smoke sample: on 2026-12-26 the 34th Dáil had 176 rows (Fianna Fáil 48, Fine Gael 39, Sinn Féin 39, Independent 16, Social Democrats 12, Labour Party 11) and the 27th Seanad 61 rows; first five by member_code: Aengus-Ó-Snodaigh.D.2002-06-06, Aidan-Davitt.S.2016-04-25, Aidan-Farrelly.D.2024-11-29, Aindrias-Moynihan.D.2016-10-03, Aisling-Dempsey.D.2024-11-29."
+  validations:
+  - id: odd.oireachtas.latest.members
+    description: Compare the first five 34th Dáil members by member code through direct httpfs read_json plus unnest of results and memberships and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT r.member.memberCode AS member_code, r.member.fullName AS full_name,
+             m.membership.house.showAs AS house,
+             coalesce(list_filter(m.membership.parties, lambda p: p.party.dateRange."end" IS NULL)[1], m.membership.parties[-1]).party.showAs AS party,
+             m.membership.represents[1].represent.showAs AS constituency
+      FROM (SELECT unnest(results) AS r
+            FROM read_json('https://api.oireachtas.ie/v1/members?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fdail%2F34&limit=1000',
+                           columns = {results: 'STRUCT(member STRUCT(memberCode VARCHAR, fullName VARCHAR, memberships STRUCT(membership STRUCT(house STRUCT(showAs VARCHAR), parties STRUCT(party STRUCT(dateRange STRUCT("start" DATE, "end" DATE), showAs VARCHAR))[], represents STRUCT(represent STRUCT(showAs VARCHAR))[]))[]))[]'})),
+           unnest(r.member.memberships) AS t(m)
+      ORDER BY member_code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT member_code, full_name, house, party, constituency
+      FROM odd.oireachtas.latest.members
+      WHERE house = '34th Dáil'
+      ORDER BY member_code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - member_code
+    limit: 5
+- id: divisions
+  ref: odd.oireachtas.latest.divisions
+  rows_estimate: 760
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Every division (recorded vote) of the 34th Dáil and the 27th Seanad from /v1/divisions?chamber_id=<house URI>&limit=1000 (pages skip=0 and skip=1000). One row is one division with its date, house, vote id, subject and debate title, whether it was on a bill, the Tá (yes), Níl (no) and Staon (abstain) tallies, the outcome (Carried or Lost), the tellers and the debate URI (499 Dáil and 261 Seanad divisions, 760 rows, 2024-12-18 to 2026-12-18 on 2026-12-26).
+  columns_hint:
+    division_date: "Sitting day of the division (DATE)."
+    house: "House term label '34th Dáil' or '27th Seanad'; house_code is 'dail' or 'seanad', house_no the term number (INTEGER)."
+    vote_id: "Division id such as 'vote_204'. Not unique on its own: Dáil ids restart each session (dail vote_162 exists on 2024-12-18, 2025-11-18 and 2026-06-30) and Seanad ids restart every sitting day (vote_1, vote_2); (house_code, division_date, vote_id) is unique and uri is the unique key."
+    outcome: "'Carried' or 'Lost'; 8 of 499 Dáil divisions carry the upstream placeholder '_' (no outcome recorded) on 2026-12-26. Compare ta_votes > nil_votes when you need a derived result."
+    category: "'Division' for every row of the current terms."
+    is_bill: "TRUE when the division was on a bill stage (BOOLEAN)."
+    subject: "Question as put, often generic ('Amendment put: ', 'Question put: ') - use debate_title for context."
+    debate_title: "Title of the debate the division belongs to, for example 'Health (Waiting Lists) Bill 2024: Second Stage (Resumed) [Private Members]' or 'Taoiseach a Ainmniú - Nomination of Taoiseach'."
+    ta_votes: "Tá (yes) tally (BIGINT); nil_votes is Níl (no) and staon_votes is Staon (abstain). There is no yesVotes key in the API - these are the Irish names. staon_votes is NULL for every Seanad division (the Seanad record carries no Staon tally) and 0 or more for the Dáil."
+    tellers: "Teller text, for example 'Tellers: Tá, Deputies ...; Níl, Deputies ...'."
+    debate_uri: "Akoma Ntoso debate record URI for the sitting day (https://data.oireachtas.ie/akn/ie/debateRecord/<house>/<date>/debate/main)."
+    uri: "Division URI https://data.oireachtas.ie/ie/oireachtas/division/house/<house_code>/<house_no>/<date>/<vote_id>; join key to division_votes.division_uri."
+  ask_for:
+  - house (Dáil or Seanad)
+  - date range within the current terms (2024-12-18 onwards for the Dáil, 2025-02-13 for the Seanad)
+  - outcome (Carried or Lost)
+  - whether only bill divisions (is_bill)
+  - debate title keyword
+  - limit
+  warnings:
+  - "The facade is a fixed sample of the two current house terms: /v1/divisions for chamber_id house/dail/34 and house/seanad/27, limit=1000 with skip=0 and skip=1000 listed (760 divisions on 2026-12-26, the second pages empty until a term passes 1,000 divisions). Other terms or committee divisions need a direct read_json call: the chamber=dail filter also returns select committee divisions, the chamber_id house URI does not."
+  - "Tallies use the Irish names of the API: ta_votes is Tá (yes), nil_votes is Níl (no), staon_votes is Staon (abstain). There is no yesVotes key upstream. staon_votes is NULL on all 261 Seanad divisions (no Staon tally in the Seanad record), so use coalesce(staon_votes, 0) when summing across houses; outcome is the placeholder '_' on 8 Dáil divisions."
+  - "vote_id is not unique: Dáil ids restart each session and Seanad ids restart every sitting day, so always pair vote_id with division_date and house_code, or use uri. subject is usually generic ('Amendment put: '); debate_title names the bill or motion. The per-member votes are in division_votes, joined on uri = division_uri."
+  - "New divisions are appended after every sitting day, so row counts and the latest date move; run direct and ODD comparisons in the same session. The API caps limit at 1,000 per call (HTTP 422 above) and answers HEAD and GET with 200."
+  - "Smoke sample: on 2026-12-26 the 34th Dáil had 499 divisions (2024-12-18 to 2026-12-16) and the 27th Seanad 261 (2025-02-13 to 2026-12-18); the first Dáil division vote_162 on 2024-12-18 (Nomination of Taoiseach) was Lost 44 Tá / 110 Níl / 14 Staon."
+  validations:
+  - id: odd.oireachtas.latest.divisions
+    description: Compare the December 2024 34th Dáil divisions (the two Nomination of Taoiseach day votes) by division URI through direct httpfs read_json plus unnest of results and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT d.division.date AS division_date, d.division.voteId AS vote_id, d.division.outcome AS outcome,
+             d.division.tallies.taVotes.tally AS ta_votes, d.division.tallies.nilVotes.tally AS nil_votes, d.division.tallies.staonVotes.tally AS staon_votes,
+             d.division.uri AS uri
+      FROM (SELECT unnest(results) AS d
+            FROM read_json('https://api.oireachtas.ie/v1/divisions?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fdail%2F34&limit=1000',
+                           columns = {results: 'STRUCT(division STRUCT("date" DATE, voteId VARCHAR, outcome VARCHAR, uri VARCHAR, tallies STRUCT(taVotes STRUCT(tally BIGINT), nilVotes STRUCT(tally BIGINT), staonVotes STRUCT(tally BIGINT))))[]'}))
+      WHERE d.division.date BETWEEN DATE '2024-12-01' AND DATE '2024-12-31'
+      ORDER BY uri
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT division_date, vote_id, outcome, ta_votes, nil_votes, staon_votes, uri
+      FROM odd.oireachtas.latest.divisions
+      WHERE house_code = 'dail' AND division_date BETWEEN DATE '2024-12-01' AND DATE '2024-12-31'
+      ORDER BY uri
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - uri
+    limit: 5
+- id: division_votes
+  ref: odd.oireachtas.latest.division_votes
+  rows_estimate: 84702
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Per-member votes of every division of the 34th Dáil and 27th Seanad, exploded from the tallies.taVotes/nilVotes/staonVotes member lists of the same /v1/divisions pages as the divisions table. One row is one member's vote in one division - Tá (yes), Níl (no) or Staon (abstain) - with the division URI, date, house and vote id, the member code and the member's 'Surname, First name.' label (84,702 votes by 234 members across 760 divisions on 2026-12-26).
+  columns_hint:
+    division_uri: "Division URI, join key to divisions.uri; division_date, house_code and vote_id repeat the division's date, house ('dail' or 'seanad') and vote id (vote_id alone is not unique - pair it with division_date and house_code)."
+    vote: "Irish vote label as recorded: 'Tá' (yes), 'Níl' (no) or 'Staon' (abstain)."
+    vote_en: "English equivalent of vote: 'yes', 'no' or 'abstain'."
+    member_code: "Oireachtas member code such as 'Ivana-Bacik.S.2007-07-23'; join key to members.member_code (members.house_code = division_votes.house_code for the term)."
+    member_name: "Member label as recorded on the division, 'Surname, First name.' with a trailing full stop, for example 'Bacik, Ivana.'."
+  ask_for:
+  - member code or member name (join to members for party and constituency)
+  - house (Dáil or Seanad)
+  - vote (Tá, Níl or Staon, or vote_en yes/no/abstain)
+  - date range or division URI
+  - limit
+  warnings:
+  - "Only members who voted appear; absent members have no row, so attendance is votes per division versus the house size (174-176 for the Dáil, 60 for the Seanad). Staon rows exist for 28 of 760 divisions (153 votes, all Dáil) on 2026-12-26; the Seanad record has no Staon list."
+  - "The facade reads the same two house terms as divisions (34th Dáil and 27th Seanad, limit=1000 with skip=0 and skip=1000). Each division carries its full member lists, so the Dáil page is about 14 MB and the Seanad page about 2 MB; a facade scan takes a few seconds."
+  - "member_name is the division-record label 'Surname, First name.' and differs from members.full_name ('First name Surname'); join on member_code instead."
+  - "Per-member votes are not reproducible as party-line votes without the members table: join members on member_code and house_code to get party and constituency, and remember party may have changed during the term (members.party_history)."
+  - "New divisions are appended after every sitting day, so counts move; run direct and ODD comparisons in the same session."
+  - "Smoke sample: on 2026-12-26 the facade had 43,657 Tá, 40,892 Níl and 153 Staon votes by 234 distinct member codes; in the 2024-12-18 Nomination of Taoiseach division (vote_162) the 14 Staon votes came from ten Social Democrats, two Aontú, one People Before Profit-Solidarity and one Independent deputy."
+  validations:
+  - id: odd.oireachtas.latest.division_votes
+    description: Compare the Staon (abstain) votes of the 2024-12-18 Dáil Nomination of Taoiseach division (vote_162 of that day), ordered by member code, through direct httpfs read_json plus unnest of the staonVotes member list and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT d.division.uri AS division_uri, 'Staon' AS vote, m.member.memberCode AS member_code, m.member.showAs AS member_name
+      FROM (SELECT unnest(results) AS d
+            FROM read_json('https://api.oireachtas.ie/v1/divisions?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fdail%2F34&limit=1000',
+                           columns = {results: 'STRUCT(division STRUCT("date" DATE, voteId VARCHAR, uri VARCHAR, tallies STRUCT(staonVotes STRUCT(members STRUCT(member STRUCT(showAs VARCHAR, memberCode VARCHAR))[]))))[]'})),
+           unnest(d.division.tallies.staonVotes.members) AS t(m)
+      WHERE d.division.date = DATE '2024-12-18' AND d.division.voteId = 'vote_162'
+      ORDER BY member_code
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT division_uri, vote, member_code, member_name
+      FROM odd.oireachtas.latest.division_votes
+      WHERE house_code = 'dail' AND division_date = DATE '2024-12-18' AND vote_id = 'vote_162' AND vote = 'Staon'
+      ORDER BY member_code
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - member_code
+    limit: 20
+release:
+  latest:
+    method: static-oireachtas-api-current-terms
+    url: https://api.oireachtas.ie/v1/members?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fdail%2F34&limit=1000
+discovery:
+  namespace: odd.oireachtas.latest
+  # Keyless JSON API (HEAD and GET 200) capped at limit=1000 per call. The
+  # facades list the two current house terms (34th Dáil, 27th Seanad) and, for
+  # divisions, the skip=0 and skip=1000 pages of each, then unnest the nested
+  # results with an explicit column schema so inference cannot flip types
+  # (dateOfDeath is all-NULL today) and committee sub-structures stay out.
+  discover_sql: |
+    SELECT name, 'sql' AS reader, path
+    FROM (VALUES
+      ('members',
+       'SELECT r.member.memberCode AS member_code, r.member.fullName AS full_name, r.member.firstName AS first_name, r.member.lastName AS last_name,
+               m.membership.house.showAs AS house, m.membership.house.houseCode AS house_code, CAST(m.membership.house.houseNo AS INTEGER) AS house_no,
+               m.membership.dateRange."start" AS membership_start, m.membership.dateRange."end" AS membership_end,
+               coalesce(list_filter(m.membership.parties, lambda p: p.party.dateRange."end" IS NULL)[1], m.membership.parties[-1]).party.showAs AS party,
+               coalesce(list_filter(m.membership.parties, lambda p: p.party.dateRange."end" IS NULL)[1], m.membership.parties[-1]).party.partyCode AS party_code,
+               list_transform(m.membership.parties, lambda p: p.party.showAs) AS party_history,
+               m.membership.represents[1].represent.showAs AS constituency, m.membership.represents[1].represent.representCode AS constituency_code,
+               m.membership.represents[1].represent.representType AS represent_type,
+               list_transform(m.membership.offices, lambda o: o.office.officeName.showAs) AS offices,
+               r.member.dateOfDeath AS date_of_death, r.member.uri AS uri
+        FROM (SELECT unnest(results) AS r
+              FROM read_json([''https://api.oireachtas.ie/v1/members?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fdail%2F34&limit=1000'',
+                              ''https://api.oireachtas.ie/v1/members?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fseanad%2F27&limit=1000''],
+                             columns = {results: ''STRUCT(member STRUCT(memberCode VARCHAR, fullName VARCHAR, firstName VARCHAR, lastName VARCHAR, dateOfDeath DATE, uri VARCHAR, memberships STRUCT(membership STRUCT(dateRange STRUCT("start" DATE, "end" DATE), house STRUCT(showAs VARCHAR, houseNo VARCHAR, houseCode VARCHAR), parties STRUCT(party STRUCT(dateRange STRUCT("start" DATE, "end" DATE), partyCode VARCHAR, showAs VARCHAR))[], represents STRUCT(represent STRUCT(representType VARCHAR, representCode VARCHAR, showAs VARCHAR))[], offices STRUCT(office STRUCT(officeName STRUCT(showAs VARCHAR)))[]))[]))[]''})),
+             unnest(r.member.memberships) AS t(m)'),
+      ('divisions',
+       'SELECT d.division."date" AS division_date, d.division.house.showAs AS house, d.division.house.houseCode AS house_code, CAST(d.division.house.houseNo AS INTEGER) AS house_no,
+               d.division.voteId AS vote_id, d.division.outcome AS outcome, d.division.category AS category, d.division.isBill AS is_bill,
+               d.division.subject.showAs AS subject, d.division.debate.showAs AS debate_title,
+               d.division.tallies.taVotes.tally AS ta_votes, d.division.tallies.nilVotes.tally AS nil_votes, d.division.tallies.staonVotes.tally AS staon_votes,
+               d.division.tellers AS tellers, d.division.debate.uri AS debate_uri, d.division.uri AS uri
+        FROM (SELECT unnest(results) AS d
+              FROM read_json([''https://api.oireachtas.ie/v1/divisions?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fdail%2F34&limit=1000'',
+                              ''https://api.oireachtas.ie/v1/divisions?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fdail%2F34&limit=1000&skip=1000'',
+                              ''https://api.oireachtas.ie/v1/divisions?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fseanad%2F27&limit=1000'',
+                              ''https://api.oireachtas.ie/v1/divisions?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fseanad%2F27&limit=1000&skip=1000''],
+                             columns = {results: ''STRUCT(division STRUCT("date" DATE, category VARCHAR, isBill BOOLEAN, house STRUCT(showAs VARCHAR, houseCode VARCHAR, houseNo VARCHAR), voteId VARCHAR, outcome VARCHAR, uri VARCHAR, subject STRUCT(showAs VARCHAR), tellers VARCHAR, debate STRUCT(showAs VARCHAR, uri VARCHAR), tallies STRUCT(taVotes STRUCT(tally BIGINT), nilVotes STRUCT(tally BIGINT), staonVotes STRUCT(tally BIGINT))))[]''}))'),
+      ('division_votes',
+       'SELECT d.division.uri AS division_uri, d.division."date" AS division_date, d.division.house.houseCode AS house_code, d.division.voteId AS vote_id,
+               v.vote, v.vote_en, m.member.memberCode AS member_code, m.member.showAs AS member_name
+        FROM (SELECT unnest(results) AS d
+              FROM read_json([''https://api.oireachtas.ie/v1/divisions?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fdail%2F34&limit=1000'',
+                              ''https://api.oireachtas.ie/v1/divisions?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fdail%2F34&limit=1000&skip=1000'',
+                              ''https://api.oireachtas.ie/v1/divisions?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fseanad%2F27&limit=1000'',
+                              ''https://api.oireachtas.ie/v1/divisions?chamber_id=https%3A%2F%2Fdata.oireachtas.ie%2Fie%2Foireachtas%2Fhouse%2Fseanad%2F27&limit=1000&skip=1000''],
+                             columns = {results: ''STRUCT(division STRUCT("date" DATE, house STRUCT(houseCode VARCHAR), voteId VARCHAR, uri VARCHAR, tallies STRUCT(taVotes STRUCT(members STRUCT(member STRUCT(showAs VARCHAR, memberCode VARCHAR))[]), nilVotes STRUCT(members STRUCT(member STRUCT(showAs VARCHAR, memberCode VARCHAR))[]), staonVotes STRUCT(members STRUCT(member STRUCT(showAs VARCHAR, memberCode VARCHAR))[]))))[]''})),
+             (VALUES (''Tá'', ''yes''), (''Níl'', ''no''), (''Staon'', ''abstain'')) AS v(vote, vote_en),
+             unnest(CASE v.vote_en WHEN ''yes'' THEN d.division.tallies.taVotes.members WHEN ''no'' THEN d.division.tallies.nilVotes.members ELSE d.division.tallies.staonVotes.members END) AS t(m)')
+    ) AS t(name, path);
