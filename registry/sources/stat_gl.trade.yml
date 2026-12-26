@@ -1,0 +1,152 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: stat_gl.trade
+name: Statistics Greenland (StatBank) external trade in goods - exports and imports by partner country, year and quarter 2010-2026 (table IEXLAND) and monthly trade balance since 1993 (table IEXBALMND), in thousand DKK, keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+categories:
+- trade
+geography:
+- level: country
+  code: GL
+authority: Statistics Greenland (Naatsorsueqqissaartarfik / Grønlands Statistik), the national statistical office of Greenland, which compiles trade in goods from Greenlandic customs records and the Danish export and import systems and publishes it in the StatBank PxWeb database (bank.stat.gl)
+license_url: https://www.stat.gl/en/about/statbank.html
+attribution: "Source: Statistics Greenland, StatBank tables IEXLAND / IEXBALMND"
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: trade_by_country
+  ref: odd.stat_gl.latest.trade_by_country
+  rows_estimate: 37570
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "StatBank table IEXLAND 'Total external trade by imports and exports, country', the whole table in one PxWeb POST. One row is one year x one flow (import or export) x one partner country x one quarter or the whole year, with the value in thousand DKK. 17 years (2010-2026) x 2 flows x 221 partners x 5 periods = 37,570 rows."
+  columns_hint:
+    year: "Calendar year as VARCHAR ('2010' to '2026')."
+    flow: "Flow code as VARCHAR: '1' import, '2' export."
+    country: "Partner country as VARCHAR, mostly ISO 3166-1 alpha-2 (DK Denmark, IS Iceland, CN China). Other codes: XC Ceuta, XI Northern Ireland, XK Kosovo, XS Serbia, AN Netherlands Antilles, Z1 unspecified countries."
+    quarter: "'0' is the whole year; '1' to '4' are the quarters (VARCHAR)."
+    value_thousand_dkk: "Value of goods in thousand Danish kroner (DOUBLE). NULL where the publisher prints '...' (no information available)."
+  key_columns:
+  - year
+  - flow
+  - country
+  - quarter
+  - value_thousand_dkk
+  ask_for:
+  - partner country (ISO alpha-2 code, for example DK, IS, CN)
+  - year or year range (2010-2026)
+  - import or export
+  - whole year or a quarter
+  warnings:
+  - "quarter = '0' is the whole year. Filter to '0' or to '1'-'4', never both, or a sum counts the trade twice."
+  - "Many values are NULL ('...' = no information available), so a sum over partners can be lower than the published total. Exports to China in 2024 are NULL, for example. Use trade_balance_monthly for Greenland's totals."
+  - "There is no row for all partners together."
+  - "The newest year is partial: its whole-year row covers only the quarters published so far. The latest figures are preliminary and can be revised."
+  - "Values are thousand DKK, not DKK and not USD. Imports are CIF (they include transport and insurance to Greenland) and exports are FOB."
+  - "Export values changed in 2019: fish exporters moved from internal settlement prices to market prices. Take care when you compare exports before and after 2019."
+  - "Statistics Denmark's figures (dst.statbank.trade) do not include Greenland. This table is Greenland's own trade, and Denmark is a partner country in it."
+  - "The host does not answer HEAD requests. One read is one POST for the whole table, about 10 seconds; filters run afterwards."
+  validations:
+  - id: odd.stat_gl.latest.trade_by_country
+    description: Compare whole-year imports and exports with Denmark, Iceland, China and the United States in 2024 and 2025 between a small direct request and the ODD table.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT "time" AS year, "transaction" AS flow, "country", "quarter",
+             "Total external trade by imports and exports, country" AS value_thousand_dkk
+      FROM open_data_pxweb_v1_post(
+        'https://bank.stat.gl/api/v1/en/Greenland/IE/IE10/IEXLAND.px',
+        '{"query":[{"code":"time","selection":{"filter":"item","values":["2024","2025"]}},{"code":"transaction","selection":{"filter":"all","values":["*"]}},{"code":"country","selection":{"filter":"item","values":["DK","IS","CN","US"]}},{"code":"quarter","selection":{"filter":"item","values":["0"]}}]}'
+      )
+      ORDER BY year, flow, country
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, flow, country, quarter, value_thousand_dkk
+      FROM odd.stat_gl.latest.trade_by_country
+      WHERE year IN ('2024', '2025') AND country IN ('DK', 'IS', 'CN', 'US') AND quarter = '0'
+      ORDER BY year, flow, country
+      LIMIT 16;
+    compare: exact
+    order_by:
+    - year
+    - flow
+    - country
+    limit: 16
+- id: trade_balance_monthly
+  ref: odd.stat_gl.latest.trade_balance_monthly
+  rows_estimate: 1428
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "StatBank table IEXBALMND 'Trade balance', the whole table in one PxWeb POST. One row is one year (from 1993) x one month or the whole year x one of import, export and balance, with the value in thousand DKK for all partner countries together."
+  columns_hint:
+    year: "Calendar year as VARCHAR ('1993' to '2026')."
+    month: "'0' is the whole year; '1' to '12' are the months (VARCHAR)."
+    flow: "'1' import, '2' export, '3' balance (export minus import) (VARCHAR)."
+    value_thousand_dkk: "Value in thousand Danish kroner (DOUBLE). A negative balance is a deficit."
+  key_columns:
+  - year
+  - month
+  - flow
+  - value_thousand_dkk
+  ask_for:
+  - year or year range (from 1993)
+  - month, or the whole year
+  - import, export or balance
+  warnings:
+  - "month = '0' is the whole year. Filter to '0' or to the months, never both, before a sum."
+  - "The newest year is partial: its whole-year row covers only the months published so far. The latest figures are preliminary and can be revised."
+  - "flow '3' is export minus import. Do not add it to the other two."
+  - "Values are thousand DKK. Imports are CIF and exports are FOB."
+  - "Export values changed in 2019: fish exporters moved from internal settlement prices to market prices. Take care when you compare exports before and after 2019."
+  validations:
+  - id: odd.stat_gl.latest.trade_balance_monthly
+    description: Compare whole-year imports, exports and balance for 2024 and 2025 between a small direct request and the ODD table.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT "time" AS year, "month", "transaction" AS flow, "Trade balance" AS value_thousand_dkk
+      FROM open_data_pxweb_v1_post(
+        'https://bank.stat.gl/api/v1/en/Greenland/IE/IE10/IEXBALMND.px',
+        '{"query":[{"code":"month","selection":{"filter":"item","values":["0"]}},{"code":"transaction","selection":{"filter":"all","values":["*"]}},{"code":"time","selection":{"filter":"item","values":["2024","2025"]}}]}'
+      )
+      ORDER BY year, month, flow
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, month, flow, value_thousand_dkk
+      FROM odd.stat_gl.latest.trade_balance_monthly
+      WHERE year IN ('2024', '2025') AND month = '0'
+      ORDER BY year, month, flow
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - year
+    - month
+    - flow
+    limit: 6
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://bank.stat.gl/api/v1/en/Greenland/IE/IE10/
+discovery:
+  namespace: odd.stat_gl.latest
+  # The host rejects HEAD on table URLs with HTTP 400.
+  force_download: true
+  # The value columns are named after the table titles, so both tables rename them.
+  discover_sql: |
+    SELECT 'trade_by_country' AS name,
+           'sql' AS reader,
+           'SELECT "time" AS year, "transaction" AS flow, "country", "quarter", "Total external trade by imports and exports, country" AS value_thousand_dkk FROM open_data_pxweb_v1_post(''https://bank.stat.gl/api/v1/en/Greenland/IE/IE10/IEXLAND.px'', ''{"query":[{"code":"time","selection":{"filter":"all","values":["*"]}},{"code":"transaction","selection":{"filter":"all","values":["*"]}},{"code":"country","selection":{"filter":"all","values":["*"]}},{"code":"quarter","selection":{"filter":"all","values":["*"]}}]}'')' AS path
+    UNION ALL
+    SELECT 'trade_balance_monthly',
+           'sql',
+           'SELECT "time" AS year, "month", "transaction" AS flow, "Trade balance" AS value_thousand_dkk FROM open_data_pxweb_v1_post(''https://bank.stat.gl/api/v1/en/Greenland/IE/IE10/IEXBALMND.px'', ''{"query":[{"code":"month","selection":{"filter":"all","values":["*"]}},{"code":"transaction","selection":{"filter":"all","values":["*"]}},{"code":"time","selection":{"filter":"all","values":["*"]}}]}'')';
