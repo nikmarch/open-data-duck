@@ -1,0 +1,239 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: noaa.ndbc.latest-observations
+name: NOAA NDBC buoy and C-MAN station observations (latest and last 45 days)
+status: candidate
+source_type: other
+categories:
+- oceans-marine
+- weather-climate-hazards
+geography:
+- level: global
+authority: NOAA National Weather Service, National Data Buoy Center (NDBC)
+license_url: https://www.weather.gov/disclaimer
+attribution: "NOAA National Data Buoy Center (https://www.ndbc.noaa.gov/), accessed <date>. U.S. government work in the public domain; do not claim it as your own or imply NOAA/NWS endorsement."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: latest_obs
+  ref: odd.noaa_ndbc.latest.latest_obs
+  rows_estimate: 807
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Latest marine weather report from every active station NDBC distributes, including US moored buoys, C-MAN coastal stations and partner buoys worldwide. One row is the most recent observation of one station.
+  columns_hint:
+    station_id: Station identifier as text, a WMO number such as 46042 or a C-MAN style code such as FPSN7. Upper-case it for the realtime2 table.
+    lat: Station latitude in decimal degrees, north positive.
+    lon: Station longitude in decimal degrees, east positive.
+    obs_time_utc: Observation time in UTC (TIMESTAMP), built from the published year, month, day, hour and minute columns.
+    wdir_degt: Direction the wind comes from, degrees clockwise from true north.
+    wspd_ms: Average wind speed in m/s, over 8 minutes on buoys and 2 minutes at land stations.
+    gst_ms: Peak 5- or 8-second gust speed in m/s.
+    wvht_m: Significant wave height in meters, the average of the highest third of the waves in a 20-minute sample.
+    dpd_s: Dominant wave period in seconds (the period with the most wave energy).
+    apd_s: Average wave period in seconds.
+    mwd_degt: Direction the waves at the dominant period come from, degrees from true north.
+    pres_hpa: Sea level pressure in hPa.
+    ptdy_hpa: Pressure change in hPa over the three hours before the observation; negative means falling.
+    atmp_c: Air temperature in degrees Celsius.
+    wtmp_c: Sea surface (or lake surface) temperature in degrees Celsius.
+    dewp_c: Dew point temperature in degrees Celsius.
+    vis_nmi: Visibility in nautical miles. Buoys only report 0 to 1.6.
+    tide_ft: Water level in feet (not meters) above or below Mean Lower Low Water.
+  ask_for:
+  - station ids, or a latitude/longitude box
+  - variable of interest (wind, waves, pressure, air or water temperature)
+  - how old an observation may be
+  warnings:
+  - The file is replaced every few minutes and keeps no history. Results change between runs; use realtime2 for the last 45 days of a station.
+  - Stations report at different times, up to about 3 hours apart. Filter on obs_time_utc before comparing stations.
+  - Most stations report only some variables. Missing values are published as MM and are NULL here, so count non-null values before averaging.
+  - Units are mixed as published. Wind is m/s, visibility is nautical miles and tide is feet.
+  - Values passed automated quality checks only; they are not the post-processed archive.
+  - NDBC asks users to keep retrievals to a minimum. Copy the table into a temp table when running several queries.
+  validations:
+  - id: odd.noaa_ndbc.latest.latest_obs
+    description: Compare the position and column types of three long-running stations through direct read_text parsing and the ODD facade. Measured values are left out because the file is replaced every few minutes.
+    release: latest
+    source_release: '46042'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT f[1] AS station_id,
+             TRY_CAST(f[2] AS DOUBLE) AS lat,
+             TRY_CAST(f[3] AS DOUBLE) AS lon,
+             typeof(try_strptime(array_to_string(f[4:8], ' '), '%Y %m %d %H %M')) AS obs_time_type,
+             typeof(TRY_CAST(f[16] AS DOUBLE)) AS pres_type
+      FROM (
+        SELECT regexp_split_to_array(trim(line), ' +') AS f
+        FROM (
+          SELECT unnest(string_split(content, chr(10))) AS line
+          FROM read_text('https://www.ndbc.noaa.gov/data/latest_obs/latest_obs.txt')
+        )
+        WHERE trim(line) <> '' AND line NOT LIKE '#%'
+      )
+      WHERE f[1] IN ('46042', '51001', '62081')
+      ORDER BY station_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT station_id, lat, lon,
+             typeof(obs_time_utc) AS obs_time_type,
+             typeof(pres_hpa) AS pres_type
+      FROM odd.noaa_ndbc.latest.latest_obs
+      WHERE station_id IN ('46042', '51001', '62081')
+      ORDER BY station_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - station_id
+    limit: 5
+- id: realtime2
+  ref: odd.noaa_ndbc.latest.realtime2
+  rows_estimate: 6565
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Standard meteorological observations of the last 45 days for the selected stations, read from NDBC's one-file-per-station realtime2 directory. One row is one station at one observation time, every 10 minutes to hourly depending on the station. Defaults to buoy 46042 (Monterey, California); pick other stations with SET VARIABLE noaa_ndbc_stations.
+  columns_hint:
+    station_id: Station identifier in upper case, taken from the file name, such as 46042 or FPSN7.
+    obs_time_utc: Observation time in UTC (TIMESTAMP), built from the published year, month, day, hour and minute columns.
+    wdir_degt: Direction the wind comes from, degrees clockwise from true north.
+    wspd_ms: Average wind speed in m/s, over 8 minutes on buoys and 2 minutes at land stations.
+    gst_ms: Peak 5- or 8-second gust speed in m/s.
+    wvht_m: Significant wave height in meters, the average of the highest third of the waves in a 20-minute sample.
+    dpd_s: Dominant wave period in seconds (the period with the most wave energy).
+    apd_s: Average wave period in seconds.
+    mwd_degt: Direction the waves at the dominant period come from, degrees from true north.
+    pres_hpa: Sea level pressure in hPa.
+    ptdy_hpa: Pressure change in hPa over the three hours before the observation; negative means falling.
+    atmp_c: Air temperature in degrees Celsius.
+    wtmp_c: Sea surface (or lake surface) temperature in degrees Celsius.
+    dewp_c: Dew point temperature in degrees Celsius.
+    vis_nmi: Visibility in nautical miles. Buoys only report 0 to 1.6.
+    tide_ft: Water level in feet (not meters) above or below Mean Lower Low Water.
+  ask_for:
+  - station id list (look up ids and positions in odd.noaa_ndbc.latest.latest_obs)
+  - time window within the last 45 days
+  - variable of interest (wind, waves, pressure, air or water temperature)
+  warnings:
+  - "Station selection: the facade reads one file per selected station and defaults to 46042. Choose stations with SET VARIABLE noaa_ndbc_stations = '46042,51001' or the quoted ref odd.noaa_ndbc.\"51001\".realtime2. A WHERE filter on station_id does not load other stations."
+  - An inactive or unknown station fails the whole query with HTTP 404, and a few stations in latest_obs have no realtime2 file. Keep the list small.
+  - Only about 45 days are kept, and older rows drop off as new ones arrive.
+  - Wave columns are usually filled once an hour or less while wind is every 10 minutes, so most rows have NULL waves. Missing values are published as MM and are NULL here.
+  - Units are mixed as published. Wind is m/s, visibility is nautical miles and tide is feet.
+  - The file has no coordinates. Join latest_obs on upper(station_id) for latitude and longitude.
+  - Values passed automated quality checks only; they are not the post-processed archive.
+  validations:
+  - id: odd.noaa_ndbc.latest.realtime2
+    description: Compare the first five observations of buoy 46042 on the day ten days ago through direct read_text parsing and the ODD facade. A settled day keeps both reads equal while new rows arrive.
+    release: latest
+    source_release: '46042'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT obs_time_utc,
+             TRY_CAST(f[6] AS INTEGER) AS wdir_degt,
+             TRY_CAST(f[7] AS DOUBLE) AS wspd_ms,
+             TRY_CAST(f[13] AS DOUBLE) AS pres_hpa,
+             TRY_CAST(f[15] AS DOUBLE) AS wtmp_c
+      FROM (
+        SELECT f, try_strptime(array_to_string(f[1:5], ' '), '%Y %m %d %H %M') AS obs_time_utc
+        FROM (
+          SELECT regexp_split_to_array(trim(line), ' +') AS f
+          FROM (
+            SELECT unnest(string_split(content, chr(10))) AS line
+            FROM read_text('https://www.ndbc.noaa.gov/data/realtime2/46042.txt')
+          )
+          WHERE trim(line) <> '' AND line NOT LIKE '#%'
+        )
+      )
+      WHERE obs_time_utc >= make_timestamp(epoch_us(now()))::DATE - 10
+      ORDER BY obs_time_utc
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT obs_time_utc, wdir_degt, wspd_ms, pres_hpa, wtmp_c
+      FROM odd.noaa_ndbc.latest.realtime2
+      WHERE station_id = '46042' AND obs_time_utc >= make_timestamp(epoch_us(now()))::DATE - 10
+      ORDER BY obs_time_utc
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - obs_time_utc
+    limit: 5
+release:
+  latest:
+    method: static-station-sample
+    url: https://www.ndbc.noaa.gov/data/realtime2/
+    resolve_sql: SELECT '46042' AS release;
+  pinned:
+    duckdb_setting: noaa_ndbc_stations
+    example: 46042,51001
+discovery:
+  namespace: odd.noaa_ndbc.latest
+  # The release slot carries the comma-separated station selection for realtime2.
+  # Discovery keeps only A-Z, 0-9 and commas, then builds one URL per station.
+  discover_sql: |
+    WITH stations AS (
+      SELECT '[' || array_to_string([chr(39) || 'https://www.ndbc.noaa.gov/data/realtime2/' || station || '.txt' || chr(39) FOR station IN string_split(regexp_replace(upper('{release}'), '[^A-Z0-9,]', '', 'g'), ',') IF station <> ''], ', ') || ']' AS files
+    )
+    SELECT 'latest_obs' AS name,
+           'sql' AS reader,
+           'SELECT f[1] AS station_id,
+                   TRY_CAST(f[2] AS DOUBLE) AS lat,
+                   TRY_CAST(f[3] AS DOUBLE) AS lon,
+                   try_strptime(array_to_string(f[4:8], '' ''), ''%Y %m %d %H %M'') AS obs_time_utc,
+                   TRY_CAST(f[9] AS INTEGER) AS wdir_degt,
+                   TRY_CAST(f[10] AS DOUBLE) AS wspd_ms,
+                   TRY_CAST(f[11] AS DOUBLE) AS gst_ms,
+                   TRY_CAST(f[12] AS DOUBLE) AS wvht_m,
+                   TRY_CAST(f[13] AS DOUBLE) AS dpd_s,
+                   TRY_CAST(f[14] AS DOUBLE) AS apd_s,
+                   TRY_CAST(f[15] AS INTEGER) AS mwd_degt,
+                   TRY_CAST(f[16] AS DOUBLE) AS pres_hpa,
+                   TRY_CAST(f[17] AS DOUBLE) AS ptdy_hpa,
+                   TRY_CAST(f[18] AS DOUBLE) AS atmp_c,
+                   TRY_CAST(f[19] AS DOUBLE) AS wtmp_c,
+                   TRY_CAST(f[20] AS DOUBLE) AS dewp_c,
+                   TRY_CAST(f[21] AS DOUBLE) AS vis_nmi,
+                   TRY_CAST(f[22] AS DOUBLE) AS tide_ft
+            FROM (
+              SELECT regexp_split_to_array(trim(line), '' +'') AS f
+              FROM (
+                SELECT unnest(string_split(content, chr(10))) AS line
+                FROM read_text(''https://www.ndbc.noaa.gov/data/latest_obs/latest_obs.txt'')
+              )
+              WHERE trim(line) <> '''' AND line NOT LIKE ''#%''
+            )' AS path
+    UNION ALL
+    SELECT 'realtime2' AS name,
+           'sql' AS reader,
+           'SELECT station_id,
+                   try_strptime(array_to_string(f[1:5], '' ''), ''%Y %m %d %H %M'') AS obs_time_utc,
+                   TRY_CAST(f[6] AS INTEGER) AS wdir_degt,
+                   TRY_CAST(f[7] AS DOUBLE) AS wspd_ms,
+                   TRY_CAST(f[8] AS DOUBLE) AS gst_ms,
+                   TRY_CAST(f[9] AS DOUBLE) AS wvht_m,
+                   TRY_CAST(f[10] AS DOUBLE) AS dpd_s,
+                   TRY_CAST(f[11] AS DOUBLE) AS apd_s,
+                   TRY_CAST(f[12] AS INTEGER) AS mwd_degt,
+                   TRY_CAST(f[13] AS DOUBLE) AS pres_hpa,
+                   TRY_CAST(f[18] AS DOUBLE) AS ptdy_hpa,
+                   TRY_CAST(f[14] AS DOUBLE) AS atmp_c,
+                   TRY_CAST(f[15] AS DOUBLE) AS wtmp_c,
+                   TRY_CAST(f[16] AS DOUBLE) AS dewp_c,
+                   TRY_CAST(f[17] AS DOUBLE) AS vis_nmi,
+                   TRY_CAST(f[19] AS DOUBLE) AS tide_ft
+            FROM (
+              SELECT station_id, regexp_split_to_array(trim(line), '' +'') AS f
+              FROM (
+                SELECT regexp_extract(filename, ''([A-Z0-9]+)[.]txt$'', 1) AS station_id,
+                       unnest(string_split(content, chr(10))) AS line
+                FROM read_text(' || files || ')
+              )
+              WHERE trim(line) <> '''' AND line NOT LIKE ''#%''
+            )' AS path
+    FROM stations;
