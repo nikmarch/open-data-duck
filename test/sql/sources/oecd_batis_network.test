@@ -1,0 +1,73 @@
+# name: test/sql/sources/oecd_batis_network.test
+# description: oecd.batis source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT count(*) = 1
+FROM odd.tables
+WHERE table_reference = 'odd.oecd_batis.latest.batis_bilateral'
+  AND reader = 'open_data_api_query';
+----
+true
+
+# Both required filters are refused before any request is sent.
+statement error
+SELECT count(*) FROM odd.oecd_batis.latest.batis_bilateral WHERE ADJUSTMENT = 'B';
+----
+<REGEX>:.*odd\.oecd_batis\.latest\.batis_bilateral needs a REF_AREA filter.*
+
+statement error
+SELECT count(*) FROM odd.oecd_batis.latest.batis_bilateral WHERE REF_AREA = 'FRA';
+----
+<REGEX>:.*odd\.oecd_batis\.latest\.batis_bilateral needs a ADJUSTMENT filter.*
+
+# One download for all data checks: the OECD API allows about 60 per hour.
+statement ok
+CREATE TEMP TABLE batis AS
+SELECT *
+FROM odd.oecd_batis.latest.batis_bilateral
+WHERE REF_AREA IN ('FRA', 'GBR') AND COUNTERPART_AREA IN ('FRA', 'GBR', 'W')
+  AND ADJUSTMENT IN ('B', 'F', 'N') AND TIME_PERIOD BETWEEN 2022 AND 2023;
+
+query IIIII
+SELECT count(DISTINCT ADJUSTMENT), count(DISTINCT TRADE_FLOW), count(DISTINCT SERVICE), min(TIME_PERIOD), max(TIME_PERIOD)
+FROM batis;
+----
+3	2	31	2022	2023
+
+query TTTTI
+SELECT DISTINCT PRODUCT_TYPE, FREQ, UNIT_MEASURE, CURRENCY, UNIT_MULT
+FROM batis;
+----
+S	A	USD_EXC	USD	6
+
+query I
+SELECT count(*)
+FROM (SELECT 1 FROM batis GROUP BY REF_AREA, COUNTERPART_AREA, TRADE_FLOW, SERVICE, ADJUSTMENT, TIME_PERIOD HAVING count(*) > 1);
+----
+0
+
+# Balanced exports equal the partner's balanced imports: 2 directions x 31 services x 2 years.
+query II
+SELECT count(*), max(abs(x.OBS_VALUE - m.OBS_VALUE)) < 0.001
+FROM batis x
+JOIN batis m ON x.REF_AREA = m.COUNTERPART_AREA AND x.COUNTERPART_AREA = m.REF_AREA
+  AND x.SERVICE = m.SERVICE AND x.TIME_PERIOD = m.TIME_PERIOD
+WHERE x.TRADE_FLOW = 'X' AND m.TRADE_FLOW = 'M' AND x.ADJUSTMENT = 'B' AND m.ADJUSTMENT = 'B';
+----
+124	true
+
+# Editions revise values, so check the size of a known flow, not its decimals.
+query I
+SELECT OBS_VALUE BETWEEN 25000 AND 40000
+FROM batis
+WHERE REF_AREA = 'FRA' AND COUNTERPART_AREA = 'GBR' AND TRADE_FLOW = 'X'
+  AND SERVICE = 'S' AND ADJUSTMENT = 'B' AND TIME_PERIOD = 2023;
+----
+true
