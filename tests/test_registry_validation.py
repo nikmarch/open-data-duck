@@ -815,7 +815,7 @@ def test_cdc_nchs_leading_causes_source_exposes_bounded_socrata_facade_validatio
     assert "ranked_deaths_2017" in validation["odd_sql"]
 
 
-def test_cdc_chronic_disease_indicators_source_exposes_bounded_socrata_facade_validation() -> None:
+def test_cdc_chronic_disease_indicators_source_exposes_api_backed_socrata_facade_validation() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "socrata.cdc.chronic-disease-indicators")
 
@@ -824,19 +824,29 @@ def test_cdc_chronic_disease_indicators_source_exposes_bounded_socrata_facade_va
     assert source["license_url"] == "https://opendatacommons.org/licenses/odbl/1.0/"
     assert source["release"]["latest"]["method"] == "static-soda-export"
     assert source["discovery"]["namespace"] == "odd.cdc.latest"
-    assert "hksd-2xuw.csv?$select=yearstart,locationabbr,topic,question,datavalue,datavalueunit" in source["discovery"]["discover_sql"]
-    assert "$where=yearstart=2023%20AND%20locationabbr=%27AK%27" in source["discovery"]["discover_sql"]
+    assert "'open_data_api_query' AS reader" in source["discovery"]["discover_sql"]
+    assert "hksd-2xuw.csv?$select=yearstart,locationabbr,topic,question,datavalue,datavalueunit&$where={where}" in source["discovery"]["discover_sql"]
+    assert "$limit" not in source["discovery"]["discover_sql"]
     table = source["tables"][0]
     assert table["id"] == "chronic_disease_indicators"
     assert table["ref"] == "odd.cdc.latest.chronic_disease_indicators"
+    assert table["api"]["dialect"] == "socrata"
+    assert table["api"]["filters"]["yearstart"] == {"type": "integer", "required": True}
+    assert table["api"]["filters"]["locationabbr"] == {"type": "text"}
+    assert table["api"]["columns"]["datavalue"] == "DOUBLE"
+    assert table["pushed_filter"]["wide"] == "yearstart = 2023 AND locationabbr = 'AK'"
+    assert table["pushed_filter"]["narrow"].startswith(table["pushed_filter"]["wide"])
     assert "location abbreviation or geography" in table["ask_for"]
     assert any("row_count=983" in warning for warning in table["warnings"])
-    assert any("parameterized Socrata paging" in warning for warning in table["warnings"])
+    assert any("Filters sent to the API" in warning for warning in table["warnings"])
+    assert not any("parameterized Socrata paging" in warning for warning in table["warnings"])
     assert table["columns_hint"]["datavalue"].startswith("Indicator value")
     validation = table["validations"][0]
     assert validation["id"] == table["ref"]
     assert "read_csv_auto('https://data.cdc.gov/resource/hksd-2xuw.csv" in validation["direct_sql"]
+    assert "$where=yearstart=2023%20AND%20locationabbr=%27AK%27" in validation["direct_sql"]
     assert "FROM odd.cdc.latest.chronic_disease_indicators" in validation["odd_sql"]
+    assert "WHERE yearstart = 2023" in validation["odd_sql"]
     assert "count(DISTINCT topic)" in validation["odd_sql"]
 
 
@@ -1022,7 +1032,7 @@ def test_fema_openfema_ihp_valid_registrations_uses_bounded_api_csv_facade() -> 
     assert "all_varchar = false" in validation["direct_sql"]
 
 
-def test_chicago_building_permits_source_exposes_bounded_socrata_facade_validation() -> None:
+def test_chicago_building_permits_source_exposes_api_backed_socrata_facade_validation() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "socrata.chicago.building-permits")
 
@@ -1031,19 +1041,31 @@ def test_chicago_building_permits_source_exposes_bounded_socrata_facade_validati
     assert source["license_url"] == "https://www.chicago.gov/city/en/narr/foia/data_disclaimer.html"
     assert source["release"]["latest"]["method"] == "static-soda-export"
     assert source["discovery"]["namespace"] == "odd.chicago.latest"
+    assert "'open_data_api_query' AS reader" in source["discovery"]["discover_sql"]
     assert "ydr8-5enu.csv?$select=id,permit_,permit_type" in source["discovery"]["discover_sql"]
-    assert "$where=issue_date%20between%20%272024-01-01T00:00:00%27" in source["discovery"]["discover_sql"]
+    assert "&$where={where}&$order=id' AS path" in source["discovery"]["discover_sql"]
+    assert "$limit" not in source["discovery"]["discover_sql"]
     table = source["tables"][0]
     assert table["id"] == "building_permits"
     assert table["ref"] == "odd.chicago.latest.building_permits"
+    assert table["api"]["dialect"] == "socrata"
+    assert table["api"]["filters"]["issue_date"] == {"type": "timestamp", "required": True}
+    assert table["api"]["filters"]["community_area"] == {"type": "integer"}
+    assert table["api"]["columns"]["issue_date"] == "TIMESTAMP"
+    assert table["api"]["columns"]["reported_cost"] == "DOUBLE"
+    assert table["api"]["columns"]["community_area"] == "BIGINT"
+    assert "community_area = 32" in table["pushed_filter"]["wide"]
+    assert "issue_date < TIMESTAMP '2024-02-01'" in table["pushed_filter"]["narrow"]
     assert "community area or ward/geography filter" in table["ask_for"]
-    assert any("row_count=287" in warning for warning in table["warnings"])
+    assert any("row_count=277" in warning for warning in table["warnings"])
+    assert any("Filters sent to the API" in warning for warning in table["warnings"])
     assert any("City disclaimer" in warning for warning in table["warnings"])
     assert table["columns_hint"]["permit_"] == "City permit number."
     validation = table["validations"][0]
     assert validation["id"] == table["ref"]
     assert "read_csv_auto('https://data.cityofchicago.org/resource/ydr8-5enu.csv" in validation["direct_sql"]
     assert "FROM odd.chicago.latest.building_permits" in validation["odd_sql"]
+    assert "WHERE issue_date >= TIMESTAMP '2024-01-01'" in validation["odd_sql"]
     assert "reported_cost_sum" in validation["odd_sql"]
 
 

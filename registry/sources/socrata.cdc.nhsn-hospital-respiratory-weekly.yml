@@ -18,13 +18,10 @@ requirements:
 tables:
 - id: nhsn_hospital_respiratory_weekly
   ref: odd.cdc.latest.nhsn_hospital_respiratory_weekly
-  rows_estimate: 3484
-  rows_as_of: '2026-12-24'
-  rows_basis: sample
-  description: NHSN weekly hospital capacity and respiratory-admission metrics. One row is one jurisdiction (state, territory, HHS region, or USA) for one week-ending date, with inpatient and ICU bed capacity/occupancy and new COVID-19, influenza, and RSV hospital admissions, in the bounded calendar-year 2025 Socrata sample.
+  description: NHSN weekly hospital capacity and respiratory-admission metrics from August 2020 to the latest week. One row is one jurisdiction (state, territory, HHS region, or USA) for one week-ending date, with inpatient and ICU bed capacity/occupancy and new COVID-19, influenza, and RSV hospital admissions. A WHERE on weekendingdate or jurisdiction is sent to the Socrata API; without one the facade pages through the whole table (about 22,000 rows).
   columns_hint:
-    weekendingdate: Saturday week-ending date as a Socrata floating timestamp string such as 2025-01-04T00:00:00.000; cast to DATE or TIMESTAMP.
-    jurisdiction: Two-letter state or territory code, HHS region label such as Region 4, or USA for the national total.
+    weekendingdate: Saturday week-ending date as a TIMESTAMP (midnight); filter with a half-open range such as weekendingdate >= TIMESTAMP '2025-01-01' AND weekendingdate < TIMESTAMP '2026-01-01'.
+    jurisdiction: Two-letter state or territory code, HHS region label such as Region 4, or USA for the national total; sent to the API when filtered with = or IN.
     numinptbeds: Total inpatient beds reported for the week, as a numeric-looking string.
     numinptbedsocc: Occupied inpatient beds reported for the week.
     numicubeds: Total adult and pediatric ICU beds reported for the week.
@@ -34,6 +31,27 @@ tables:
     totalconfrsvnewadm: New hospital admissions with laboratory-confirmed RSV during the week.
     pctinptbedsocc: Percent of inpatient beds occupied, as a numeric-looking string with variable decimals.
     pcticubedsocc: Percent of ICU beds occupied, as a numeric-looking string with variable decimals.
+  api:
+    dialect: socrata
+    path: 'https://data.cdc.gov/resource/ua7e-t2fy.csv?$select=weekendingdate,jurisdiction,numinptbeds,numinptbedsocc,numicubeds,numicubedsocc,totalconfc19newadm,totalconfflunewadm,totalconfrsvnewadm,pctinptbedsocc,pcticubedsocc&$where={where}&$order=weekendingdate,jurisdiction'
+    filters:
+      weekendingdate: {type: timestamp}
+      jurisdiction: {type: text}
+    columns:
+      weekendingdate: TIMESTAMP
+      jurisdiction: VARCHAR
+      numinptbeds: VARCHAR
+      numinptbedsocc: VARCHAR
+      numicubeds: VARCHAR
+      numicubedsocc: VARCHAR
+      totalconfc19newadm: VARCHAR
+      totalconfflunewadm: VARCHAR
+      totalconfrsvnewadm: VARCHAR
+      pctinptbedsocc: VARCHAR
+      pcticubedsocc: VARCHAR
+  pushed_filter:
+    wide: weekendingdate >= TIMESTAMP '2025-01-01' AND weekendingdate < TIMESTAMP '2026-01-01'
+    narrow: weekendingdate >= TIMESTAMP '2025-01-01' AND weekendingdate < TIMESTAMP '2026-01-01' AND jurisdiction = 'AK'
   ask_for:
   - jurisdiction codes, HHS regions, or USA national total
   - week-ending date range
@@ -42,18 +60,19 @@ tables:
   - result limit and ordering
   warnings:
   - The upstream dataset has about 322 columns including age-stratified admissions and percent-of-hospitals-reporting fields; the facade ships a curated 11-column $select, so use a direct SODA read with your own $select for other columns.
-  - All values are exported as strings; use all_varchar = true then cast explicitly (numeric columns look like 1392.0, percent columns like 71.2600).
+  - 'Filters sent to the API ($where): weekendingdate and jurisdiction, with =, IN, BETWEEN, <, <=, >, >= on constants and IS [NOT] NULL, joined with AND. Other columns, OR, LIKE, <> and functions are applied by DuckDB after reading every page that matches the pushed part. No WHERE reads the whole table, about 22,000 rows in one 50,000-row page.'
+  - Metric values are read as text (declared api.columns) so they match the upstream export; cast explicitly with TRY_CAST (numeric columns look like 1392.0, percent columns like 71.2600). Direct reads need all_varchar = true for the same result.
   - Reporting regimes changed over time; HHS Protect history was back-filled from August 2020, reporting was voluntary between May 2024 and November 2024 so coverage dips, and mandatory NHSN reporting resumed in November 2024.
   - jurisdiction mixes states/territories with HHS Region labels and a USA total; filter before summing or you will double count.
-  - The facade is a fixed calendar-year 2025 sample (week-ending 2025-01-04 through 2025-12-27, all jurisdictions, 10000-row cap) until ODD supports parameterized Socrata paging; other weeks need the matching $where in a direct read. A new week is appended upstream every Friday and past weeks may be revised.
-  - 'Smoke sample: calendar-year 2025 returned 3484 rows, 67 jurisdictions, 52 week-ending dates on 2026-12-12; the first row ordered by weekendingdate, jurisdiction is AK on 2025-01-04 with numinptbeds 1392.0.'
+  - A new week is appended upstream every Friday and past weeks may be revised, so counts for a recent week can change between reads.
+  - 'Smoke sample: calendar-year 2025 returned 3484 rows, 67 jurisdictions, 52 week-ending dates on 2026-12-26; the first row ordered by weekendingdate, jurisdiction is AK on 2025-01-04 with numinptbeds 1392.0.'
   validations:
   - id: odd.cdc.latest.nhsn_hospital_respiratory_weekly
-    description: Compare the first five calendar-year 2025 NHSN weekly hospital respiratory rows through direct httpfs read_csv_auto over the bounded SODA export and the ODD facade.
+    description: Compare the first five calendar-year 2025 NHSN weekly hospital respiratory rows through direct httpfs read_csv_auto over the bounded SODA export and the ODD facade with the same calendar-year WHERE.
     release: latest
     direct_sql: |
       LOAD httpfs;
-      SELECT weekendingdate, jurisdiction, numinptbeds, numinptbedsocc, numicubeds, numicubedsocc, totalconfc19newadm, totalconfflunewadm, totalconfrsvnewadm, pctinptbedsocc, pcticubedsocc
+      SELECT CAST(weekendingdate AS TIMESTAMP) AS weekendingdate, jurisdiction, numinptbeds, numinptbedsocc, numicubeds, numicubedsocc, totalconfc19newadm, totalconfflunewadm, totalconfrsvnewadm, pctinptbedsocc, pcticubedsocc
       FROM read_csv_auto(
         'https://data.cdc.gov/resource/ua7e-t2fy.csv?$select=weekendingdate,jurisdiction,numinptbeds,numinptbedsocc,numicubeds,numicubedsocc,totalconfc19newadm,totalconfflunewadm,totalconfrsvnewadm,pctinptbedsocc,pcticubedsocc&$where=weekendingdate%20between%20%272025-01-04T00:00:00%27%20and%20%272025-12-27T00:00:00%27&$order=weekendingdate,jurisdiction&$limit=10000',
         header = true,
@@ -66,6 +85,8 @@ tables:
       ATTACH ':memory:' AS odd (TYPE open_data_duck);
       SELECT weekendingdate, jurisdiction, numinptbeds, numinptbedsocc, numicubeds, numicubedsocc, totalconfc19newadm, totalconfflunewadm, totalconfrsvnewadm, pctinptbedsocc, pcticubedsocc
       FROM odd.cdc.latest.nhsn_hospital_respiratory_weekly
+      WHERE weekendingdate >= TIMESTAMP '2025-01-01'
+        AND weekendingdate < TIMESTAMP '2026-01-01'
       ORDER BY weekendingdate, jurisdiction
       LIMIT 5;
     compare: exact
@@ -81,7 +102,5 @@ discovery:
   namespace: odd.cdc.latest
   discover_sql: |
     SELECT 'nhsn_hospital_respiratory_weekly' AS name,
-           'read_csv_auto' AS reader,
-           'https://data.cdc.gov/resource/ua7e-t2fy.csv?$select=weekendingdate,jurisdiction,numinptbeds,numinptbedsocc,numicubeds,numicubedsocc,totalconfc19newadm,totalconfflunewadm,totalconfrsvnewadm,pctinptbedsocc,pcticubedsocc&$where=weekendingdate%20between%20%272025-01-04T00:00:00%27%20and%20%272025-12-27T00:00:00%27&$order=weekendingdate,jurisdiction&$limit=10000' AS path,
-           NULL AS layer,
-           '{"header":true,"all_varchar":true}' AS reader_options;
+           'open_data_api_query' AS reader,
+           'https://data.cdc.gov/resource/ua7e-t2fy.csv?$select=weekendingdate,jurisdiction,numinptbeds,numinptbedsocc,numicubeds,numicubedsocc,totalconfc19newadm,totalconfflunewadm,totalconfrsvnewadm,pctinptbedsocc,pcticubedsocc&$where={where}&$order=weekendingdate,jurisdiction' AS path;
