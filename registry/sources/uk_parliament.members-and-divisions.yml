@@ -1,0 +1,192 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: uk_parliament.members-and-divisions
+name: UK Parliament Members API and Commons Votes API — current MPs and peers (650 Commons, 809 Lords) and every House of Commons division of the 2024 Parliament (2024-07-04 to 2026-12-31) with aye and no counts
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: GB
+authority: UK Parliament, Parliamentary Digital Service (developer.parliament.uk) — Members API (members-api.parliament.uk, the Members' Names Information Service) and Commons Votes API (commonsvotes-api.parliament.uk), the data behind members.parliament.uk and votes.parliament.uk
+license_url: https://www.parliament.uk/site-information/copyright-parliament/open-parliament-licence/
+attribution: "Contains Parliamentary information licensed under the Open Parliament Licence v3.0. Source: UK Parliament Members API and Commons Votes API (https://developer.parliament.uk/). Cite the API and the access date."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: members
+  ref: odd.uk_parliament_members.latest.members
+  rows_estimate: 1459
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Current members of both Houses of the UK Parliament from the Members API (Members/Search?IsCurrentMember=true, every 20-row page). One row is one sitting member - 650 MPs (house 1, House of Commons) and 809 peers (house 2, House of Lords) on 2026-12-26 - with the MNIS member id, list, display, full-title and address forms of the name, gender, latest party (id, name, abbreviation, independent flag), house, what the seat is from (constituency for MPs; Life peer, Life Peer (judicial) or Bishops for peers), the start of the current house membership and the current membership status (description, active flag, status start date).
+  columns_hint:
+    id: "Members' Names Information Service (MNIS) member id (BIGINT), unique and stable across elections; joins uk_parliament.election_results general_election_candidacies.candidate_mnis_id and the MemberId in Commons Votes division member lists."
+    name_list_as: "Surname-first list form such as 'Abbott, Ms Diane' or 'May of Maidenhead, Baroness'."
+    name_display_as: "Display form such as 'Ms Diane Abbott', 'Dame Meg Hillier' or 'Baroness May of Maidenhead'; the usual column to show."
+    name_full_title: "Full title such as 'Rt Hon Diane Abbott MP' or 'The Rt Hon. the Baroness May of Maidenhead'."
+    name_address_as: "Form of address such as 'Ms Abbott'; NULL for many peers."
+    gender: "'M' or 'F' as recorded by Parliament."
+    party_id: "MNIS party id (BIGINT); 15 Labour, 4 Conservative, 17 Liberal Democrat, 8 Independent."
+    party_name: "Latest party name such as Labour, Conservative, Liberal Democrat, Labour (Co-op), Independent, Scottish National Party, Reform UK, Green Party, Crossbench (Lords), Bishops (Lords). Spelled out, not the abbreviation."
+    party_abbreviation: "Party abbreviation such as Lab, Con, LD, Ind, SNP, RUK, Green, XB; matches main_party_abbreviation in uk_parliament.election_results for most parties (Labour (Co-op) members carry Lab there)."
+    party_is_independent: "TRUE when the member sits as an independent (BOOLEAN)."
+    house: "1 = House of Commons (MPs), 2 = House of Lords (peers) (BIGINT). Always filter on it: the table holds both Houses."
+    membership_from: "For MPs the Westminster constituency name such as 'Hackney North and Stoke Newington' (name only, no ONS GSS code; join uk_parliament.election_results on constituency_name); for peers the peerage type: 'Life peer', 'Life Peer (judicial)' or 'Bishops'."
+    membership_from_id: "MNIS id of the constituency or peerage type (BIGINT)."
+    membership_start_date: "Start of the member's current house membership (TIMESTAMP at midnight; cast to DATE). For MPs re-elected without a break this is their first election, for example 1987-06-11 for Diane Abbott."
+    membership_status: "Status text: 'Current Member' for 1,441 of 1,459 members on 2026-12-26; the others are 'Leave of Absence' (15 peers), 'Disqualified' (2) and 'Suspended' (1)."
+    membership_status_is_active: "TRUE for 'Current Member' (BOOLEAN); FALSE for the 18 members on leave of absence, disqualified or suspended."
+    membership_status_start_date: "Start of the current status (TIMESTAMP); for most MPs the 2024-07-04 general election."
+  ask_for:
+  - house (1 Commons, 2 Lords)
+  - constituency or peerage type (membership_from), member name or MNIS id
+  - party (party_name or party_abbreviation)
+  - whether to count only fully active members (membership_status_is_active)
+  - limit
+  warnings:
+  - "The Members API caps a search page at 20 rows and has no bulk download, so every query of this facade reads 80 page URLs (Members/Search?IsCurrentMember=true&take=20&skip=0 to skip=1580, about 160 HTTP requests, 2-4 s); filter and aggregate in one query instead of scanning it repeatedly. The 1,600-row headroom covers 650 MPs plus up to 950 peers (809 on 2026-12-26); if count(*) ever returns 1600 the Lords have outgrown it and the registry needs a larger range."
+  - "parliament.uk rate-limits the API gateway shared by the Members and Commons Votes APIs: a burst of a few thousand requests within an hour answers HTTP 429 with Retry-After of up to an hour for both hosts. A handful of facade queries per hour is fine; a loop over members or divisions is not. Direct reads should use the API's own filters (Location=, Name=, House=) instead of paging everything."
+  - "Both Houses are in one table: house = 1 for the 650 MPs and house = 2 for the 809 peers. membership_from is a constituency for MPs but a peerage type (Life peer, Life Peer (judicial), Bishops) for peers, so filter on house before grouping by it."
+  - "This is the live membership (IsCurrentMember=true) and changes with by-elections, peerage creations, retirements and deaths; former members, membership history, contact details, committee memberships and portraits are other Members API endpoints and are not in this facade. Run direct and ODD comparisons in the same session."
+  - "membership_status_is_active is FALSE for 18 of 1,459 members on 2026-12-26 (15 peers on Leave of Absence, 2 Disqualified, 1 Suspended); filter on it when counting members who can vote."
+  - "The facade declares the Members API JSON shape explicitly (read_json columns = {items: 'STRUCT(value STRUCT(...))[]'}) and flattens items[].value into 17 snake_case columns; a key the API renames would surface as a NULL column, not a bind error. thumbnailUrl portraits and the HATEOAS links are left out."
+  - "Smoke sample: on 2026-12-26 the 80 pages returned 1,459 rows with 1,459 distinct ids, 650 in house 1 and 809 in house 2 (556 women); Commons parties Labour 362, Conservative 118, Liberal Democrat 72, Labour (Co-op) 43, Independent 11, SNP 8; Lords by membership_from Life peer 778, Bishops 25, Life Peer (judicial) 6; membership_from LIKE 'Hackney%' gives 172 Ms Diane Abbott (Lab, since 1987-06-11) and 1524 Dame Meg Hillier (Lab, since 2005-05-05)."
+  validations:
+  - id: odd.uk_parliament_members.latest.members
+    description: Compare the two Hackney MPs through a direct Members API Location search (read_json plus unnest of items) and the ODD facade filtered on membership_from, ordered by MNIS id.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT m.value.id AS id,
+             m.value.nameDisplayAs AS name_display_as,
+             m.value.latestParty.abbreviation AS party_abbreviation,
+             m.value.latestHouseMembership.house AS house,
+             m.value.latestHouseMembership.membershipFrom AS membership_from,
+             m.value.latestHouseMembership.membershipStartDate AS membership_start_date
+      FROM (
+        SELECT unnest(items) AS m
+        FROM read_json('https://members-api.parliament.uk/api/Members/Search?Location=Hackney&IsCurrentMember=true&take=20&skip=0',
+                       columns = {items: 'STRUCT(value STRUCT(id BIGINT, nameDisplayAs VARCHAR, latestParty STRUCT(abbreviation VARCHAR), latestHouseMembership STRUCT(house BIGINT, membershipFrom VARCHAR, membershipStartDate TIMESTAMP)))[]'})
+      )
+      WHERE m.value.latestHouseMembership.house = 1
+        AND m.value.latestHouseMembership.membershipFrom LIKE 'Hackney%'
+      ORDER BY id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id, name_display_as, party_abbreviation, house, membership_from, membership_start_date
+      FROM odd.uk_parliament_members.latest.members
+      WHERE house = 1
+        AND membership_from LIKE 'Hackney%'
+      ORDER BY id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - id
+    limit: 5
+- id: commons_divisions
+  ref: odd.uk_parliament_members.latest.commons_divisions
+  rows_estimate: 689
+  rows_as_of: '2026-12-26'
+  rows_basis: sample
+  description: House of Commons divisions (recorded votes) of the 2024 Parliament from the Commons Votes API, as a fixed window from the 2024-07-04 general election to 2026-12-31 (divisions.json/search with startDate, endDate and every 25-row page). One row is one division with its id, date and time, division number in the session, title (the motion, bill stage or amendment), aye and no counts, whether it was a deferred division and when the publication was last updated (689 divisions on 2026-12-26, ids 1827 to 2537; 73 in 2024, 322 in 2025, 294 in 2026).
+  columns_hint:
+    division_id: "Commons Votes division id (BIGINT), unique and increasing with time; 1827 is the first division of the 2024 Parliament (2024-07-22). Use it in https://commonsvotes-api.parliament.uk/data/division/<id>.json for the per-member aye and no lists."
+    division_date: "Date and time the division was called (TIMESTAMP, London local time); cast to DATE to group by sitting day."
+    number: "Division number within the parliamentary session (BIGINT); restarts at 1 each session, so it is not unique across the window."
+    title: "Title of the division such as \"King's Speech (Motion for an Address): Amendment (h)\" or 'Great British Energy Bill: Reasoned Amendment to Second Reading'; free text, search it with ILIKE."
+    aye_count: "Number of members voting Aye (BIGINT); tellers are not counted."
+    no_count: "Number of members voting No (BIGINT). aye_count > no_count means the motion or amendment passed."
+    is_deferred: "TRUE for a deferred division (decided by ballot paper on a later Wednesday rather than in the lobbies) (BOOLEAN)."
+    publication_updated: "When the division record was last updated by the House (TIMESTAMP)."
+  ask_for:
+  - date window within 2024-07-04 to 2026-12-31 (other dates need a direct read)
+  - title keyword (ILIKE) or division id
+  - whether deferred divisions should be excluded
+  - limit
+  warnings:
+  - "The facade is a fixed bounded window - every House of Commons division from 2024-07-04 (the 2024 general election) to 2026-12-31 (startDate and endDate on the search endpoint, 689 divisions on 2026-12-26). Divisions before July 2024 (the archive starts 2016-03-09, 2,475 divisions in total) or after 2026 need a direct read_json call against divisions.json/search with your own queryParameters.startDate/endDate and every 25-row page listed (queryParameters.take=25&queryParameters.skip=0, 25, 50, ...); divisions.json/searchTotalResults with the same dates returns the count to page to."
+  - "Each query reads 30 page URLs (skip=0 to skip=725, about 60 HTTP requests, 1-3 s). The window is closed, so the two spare pages only catch late additions; parliament.uk rate-limits the API gateway shared by the Commons Votes and Members APIs (HTTP 429 with Retry-After of up to an hour after a burst of a few thousand requests), so do not loop over divisions."
+  - "Only the division-level counts are here. The per-member aye and no lists (MemberId, Name, Party, MemberFrom, ProxyName) and the tellers come from one call per division - https://commonsvotes-api.parliament.uk/data/division/<division_id>.json, for example 1838 (Great British Energy Bill reasoned amendment) has 94 ayes and 347 noes - and are not in this facade; MemberId joins members.id."
+  - "House of Lords divisions are a different API (lordsvotes-api.parliament.uk) and are not included. number restarts each session; use division_id as the key."
+  - "The facade declares the JSON shape explicitly (read_json columns) and keeps 8 columns; the English-votes-for-English-laws fields (EVELType, EVELCountry, DoubleMajorityAyeCount, DoubleMajorityNoCount) are empty for every division since 2021 and are left out. A key the API renames would surface as a NULL column, not a bind error."
+  - "Smoke sample: on 2026-12-26 the window returned 689 rows with 689 distinct ids from 1827 (2024-07-22 21:59) to 2537 (2026-12-16 20:18); July 2024 holds 6 divisions, the first five being 1827 King's Speech Amendment (h) 111/390, 1828 Amendment (l) 117/384, 1829 Amendment (d) 103/363, 1830 Amendment (k) 85/382 and 1831 the draft Criminal Justice Act 2003 (Requisite and Minimum Custodial Periods) Order 2024 323/81."
+  validations:
+  - id: odd.uk_parliament_members.latest.commons_divisions
+    description: Compare the first five divisions of the 2024 Parliament (July 2024) through a direct Commons Votes API date-window search (read_json) and the ODD facade filtered on division_date, ordered by division id.
+    release: latest
+    source_release: "2024-07-04..2026-12-31"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT DivisionId AS division_id, Date AS division_date, Number AS number, Title AS title, AyeCount AS aye_count, NoCount AS no_count
+      FROM read_json('https://commonsvotes-api.parliament.uk/data/divisions.json/search?queryParameters.startDate=2024-07-04&queryParameters.endDate=2024-07-31&queryParameters.take=25&queryParameters.skip=0',
+                     columns = {DivisionId: 'BIGINT', Date: 'TIMESTAMP', Number: 'BIGINT', Title: 'VARCHAR', AyeCount: 'BIGINT', NoCount: 'BIGINT'})
+      ORDER BY division_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT division_id, division_date, number, title, aye_count, no_count
+      FROM odd.uk_parliament_members.latest.commons_divisions
+      WHERE division_date >= DATE '2024-07-04' AND division_date < DATE '2024-08-01'
+      ORDER BY division_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - division_id
+    limit: 5
+release:
+  latest:
+    method: static-api-pages
+    url: https://members-api.parliament.uk/api/Members/Search?IsCurrentMember=true&take=20&skip=0
+discovery:
+  namespace: odd.uk_parliament_members.latest
+  # Keyless GET JSON APIs with small fixed page sizes (Members 20, Commons Votes 25)
+  # and no bulk download: each facade lists every page URL through
+  # list_transform(range(...)) with headroom and reads it with an explicit
+  # read_json column schema, so the column list and types stay stable and an
+  # empty headroom page contributes no rows. The Members page nests each member
+  # under items[].value; the divisions search answers a flat array.
+  discover_sql: |
+    SELECT name, 'sql' AS reader, path
+    FROM (VALUES
+      ('members',
+       'SELECT m.value.id AS id,
+               m.value.nameListAs AS name_list_as,
+               m.value.nameDisplayAs AS name_display_as,
+               m.value.nameFullTitle AS name_full_title,
+               m.value.nameAddressAs AS name_address_as,
+               m.value.gender AS gender,
+               m.value.latestParty.id AS party_id,
+               m.value.latestParty.name AS party_name,
+               m.value.latestParty.abbreviation AS party_abbreviation,
+               m.value.latestParty.isIndependentParty AS party_is_independent,
+               m.value.latestHouseMembership.house AS house,
+               m.value.latestHouseMembership.membershipFrom AS membership_from,
+               m.value.latestHouseMembership.membershipFromId AS membership_from_id,
+               m.value.latestHouseMembership.membershipStartDate AS membership_start_date,
+               m.value.latestHouseMembership.membershipStatus.statusDescription AS membership_status,
+               m.value.latestHouseMembership.membershipStatus.statusIsActive AS membership_status_is_active,
+               m.value.latestHouseMembership.membershipStatus.statusStartDate AS membership_status_start_date
+        FROM (
+          SELECT unnest(items) AS m
+          FROM read_json(list_transform(range(0, 1600, 20), lambda s: ''https://members-api.parliament.uk/api/Members/Search?IsCurrentMember=true&take=20&skip='' || s),
+                         columns = {items: ''STRUCT(value STRUCT(id BIGINT, nameListAs VARCHAR, nameDisplayAs VARCHAR, nameFullTitle VARCHAR, nameAddressAs VARCHAR, latestParty STRUCT(id BIGINT, name VARCHAR, abbreviation VARCHAR, isIndependentParty BOOLEAN), gender VARCHAR, latestHouseMembership STRUCT(membershipFrom VARCHAR, membershipFromId BIGINT, house BIGINT, membershipStartDate TIMESTAMP, membershipStatus STRUCT(statusIsActive BOOLEAN, statusDescription VARCHAR, statusStartDate TIMESTAMP))))[]''})
+        )'),
+      ('commons_divisions',
+       'SELECT DivisionId AS division_id,
+               Date AS division_date,
+               Number AS number,
+               Title AS title,
+               AyeCount AS aye_count,
+               NoCount AS no_count,
+               IsDeferred AS is_deferred,
+               PublicationUpdated AS publication_updated
+        FROM read_json(list_transform(range(0, 750, 25), lambda s: ''https://commonsvotes-api.parliament.uk/data/divisions.json/search?queryParameters.startDate=2024-07-04&queryParameters.endDate=2026-12-31&queryParameters.take=25&queryParameters.skip='' || s),
+                       columns = {DivisionId: ''BIGINT'', Date: ''TIMESTAMP'', PublicationUpdated: ''TIMESTAMP'', Number: ''BIGINT'', IsDeferred: ''BOOLEAN'', Title: ''VARCHAR'', AyeCount: ''BIGINT'', NoCount: ''BIGINT''})')
+    ) AS t(name, path);

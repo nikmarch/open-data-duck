@@ -1,0 +1,88 @@
+# name: test/sql/sources/uk_parliament_members_and_divisions_network.test
+# description: uk_parliament.members-and-divisions source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Keyless UK Parliament JSON APIs with small fixed page sizes (Members 20,
+# Commons Votes 25): each facade lists every page URL with headroom through
+# list_transform(range(...)) and reads it with an explicit read_json schema.
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.uk_parliament_members.latest.%'
+ORDER BY table_reference;
+----
+odd.uk_parliament_members.latest.commons_divisions	sql
+odd.uk_parliament_members.latest.members	sql
+
+# The two Hackney constituencies: long-serving Labour MPs whose MNIS ids and
+# first-election dates do not change.
+query ITTITT
+SELECT id, name_display_as, party_abbreviation, house, membership_from, membership_start_date::DATE
+FROM odd.uk_parliament_members.latest.members
+WHERE house = 1
+  AND membership_from LIKE 'Hackney%'
+ORDER BY id
+LIMIT 5;
+----
+172	Ms Diane Abbott	Lab	1	Hackney North and Stoke Newington	1987-06-11
+1524	Dame Meg Hillier	Lab	1	Hackney South and Shoreditch	2005-05-05
+
+# Live membership: the Commons has 650 seats (a few may be vacant between a
+# by-election writ and the poll), the Lords between 750 and 950 peers, every
+# id is unique and the headroom was not exhausted.
+query I
+SELECT count(*) FILTER (WHERE house = 1) BETWEEN 630 AND 650
+   AND count(*) FILTER (WHERE house = 2) BETWEEN 750 AND 950
+   AND count(*) < 1600
+   AND count(DISTINCT id) = count(*)
+   AND count(*) FILTER (WHERE house NOT IN (1, 2)) = 0
+FROM odd.uk_parliament_members.latest.members;
+----
+true
+
+query I
+SELECT count(*)
+FROM (DESCRIBE SELECT * FROM odd.uk_parliament_members.latest.members);
+----
+17
+
+# The first five divisions of the 2024 Parliament (King's Speech amendments
+# and a sentencing order, July 2024) are finished records.
+query ITITII
+SELECT division_id, division_date, number, title, aye_count, no_count
+FROM odd.uk_parliament_members.latest.commons_divisions
+WHERE division_date >= DATE '2024-07-04' AND division_date < DATE '2024-08-01'
+ORDER BY division_id
+LIMIT 5;
+----
+1827	2024-07-22 21:59:00	1	King's Speech (Motion for an Address): Amendment (h)	111	390
+1828	2024-07-23 18:59:00	2	King's Speech (Motion for an Address): Amendment (l)	117	384
+1829	2024-07-23 19:15:00	3	King's Speech (Motion for an Address): Amendment (d)	103	363
+1830	2024-07-23 19:30:00	4	King's Speech (Motion for an Address): Amendment (k)	85	382
+1831	2024-07-25 13:08:00	5	The draft Criminal Justice Act 2003 (Requisite and Minimum Custodial Periods) Order 2024	323	81
+
+# The window grows while the 2024 Parliament sits (689 divisions on
+# 2026-12-26), stays inside its dates, and keeps unique increasing ids.
+query I
+SELECT count(*) BETWEEN 689 AND 750
+   AND count(DISTINCT division_id) = count(*)
+   AND min(division_id) = 1827
+   AND min(division_date) >= TIMESTAMP '2024-07-04'
+   AND max(division_date) < TIMESTAMP '2027-01-01'
+FROM odd.uk_parliament_members.latest.commons_divisions;
+----
+true
+
+query I
+SELECT count(*)
+FROM (DESCRIBE SELECT * FROM odd.uk_parliament_members.latest.commons_divisions);
+----
+8
