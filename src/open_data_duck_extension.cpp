@@ -3473,8 +3473,8 @@ static unique_ptr<GlobalTableFunctionState> FredSeriesInit(ClientContext &contex
 //   - the translator (C++, one per URL dialect) owns quoting and escaping;
 //   - the variables (YAML) say where the rendered filter goes: {where}, {col},
 //     {col:min}, {col:max}.
-// Only the `socrata` dialect exists so far; odata/sdmx/fiscaldata/pxweb land in
-// #1429-#1432 as further ApiDialectTranslator implementations.
+// Dialects so far: `socrata` (#1427) and `odata` (#1429); sdmx/fiscaldata/pxweb land in
+// #1430-#1432 as further ApiDialectTranslator implementations.
 
 enum class ApiFilterType : uint8_t { TEXT, INTEGER, DATE, TIMESTAMP, PERIOD };
 
@@ -3526,6 +3526,8 @@ public:
 	virtual string ListSeparator() const = 0;
 	//! Conditions for one column, in the dialect's grammar. Never more restrictive than `filter`.
 	virtual vector<string> Conditions(const ApiFilterSpec &spec, const ApiPushedFilter &filter) const = 0;
+	//! Whether a rendered condition is a NULL test; those do not satisfy a required filter.
+	virtual bool IsNullTest(const string &condition) const = 0;
 	//! Joins conditions; all dialects so far are AND-only.
 	virtual string Join(const vector<string> &conditions) const = 0;
 	//! Predicate that matches every row, used when {where} sits inside a larger parameter value.
@@ -3536,6 +3538,10 @@ public:
 	virtual string DefaultOrder(const string &url) const = 0;
 	//! Parameters the template must not set itself because the reader owns them.
 	virtual vector<string> ReservedParameters() const = 0;
+	//! Parameters the template must set itself, because the reader cannot supply them.
+	virtual vector<string> RequiredParameters() const = 0;
+	//! Rows per page when the registry sets no page_size; never above API_QUERY_MAX_PAGE_SIZE.
+	virtual idx_t DefaultPageSize() const = 0;
 };
 
 //! Socrata SoQL ($where): `col = 'x'`, `col IN ('a','b')`, `col >= '2024-01-01T00:00:00.000'`,
@@ -3694,6 +3700,10 @@ public:
 		return StringUtil::Join(conditions, " AND ");
 	}
 
+	bool IsNullTest(const string &condition) const override {
+		return StringUtil::EndsWith(condition, " IS NULL") || StringUtil::EndsWith(condition, " IS NOT NULL");
+	}
+
 	string Tautology() const override {
 		return "1=1";
 	}
@@ -3709,18 +3719,253 @@ public:
 	vector<string> ReservedParameters() const override {
 		return {"$limit", "$offset"};
 	}
+
+	vector<string> RequiredParameters() const override {
+		return {};
+	}
+
+	idx_t DefaultPageSize() const override {
+		return API_QUERY_MAX_PAGE_SIZE;
+	}
+};
+
+//! OData $filter (OpenFEMA, CBS StatLine, Statistics Netherlands, BCB): `col eq 'x'`,
+//! `col in ('a','b')` (v4; v3 services get an `or` chain), `col ge 2012-01-01T00:00:00Z`,
+//! `col eq null`, joined with lowercase `and`. Text is quoted with `'` doubled; integers are
+//! bare; dates and timestamps are bare ISO literals in UTC (v4) or `datetime'...'` (v3).
+//! Text ranges are not sent: collation differs between services and DuckDB.
+class ODataTranslator : public ApiDialectTranslator {
+public:
+	explicit ODataTranslator(bool in_lists) : in_lists(in_lists) {
+	}
+
+	string Name() const override {
+		return "odata";
+	}
+	bool SupportsWhere() const override {
+		return true;
+	}
+
+	bool BareValue(const ApiFilterSpec &spec, const Value &value, string &bare) const override {
+		if (value.IsNull()) {
+			return false;
+		}
+		switch (spec.type) {
+		case ApiFilterType::TEXT:
+		case ApiFilterType::PERIOD: {
+			if (value.type().IsIntegral()) {
+				// An upstream text field read as an integer column: the decimal digits are the
+				// text, which assumes the API stores no leading zeros.
+				bare = value.ToString();
+				return true;
+			}
+			if (value.type().id() != LogicalTypeId::VARCHAR) {
+				return false;
+			}
+			auto &text = StringValue::Get(value);
+			bool blank = true;
+			for (auto c : text) {
+				if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) {
+					return false;
+				}
+				blank = blank && c == ' ';
+			}
+			if (blank) {
+				// Blank text is not sent: CSV answers cannot tell an empty string from NULL.
+				return false;
+			}
+			bare = text;
+			return true;
+		}
+		case ApiFilterType::INTEGER:
+			if (!value.type().IsIntegral()) {
+				return false;
+			}
+			bare = value.ToString();
+			return true;
+		case ApiFilterType::DATE: {
+			if (value.type().id() != LogicalTypeId::DATE) {
+				return false;
+			}
+			auto date = value.GetValue<date_t>();
+			if (!date.IsFinite()) {
+				return false;
+			}
+			int32_t year, month, day;
+			Date::Convert(date, year, month, day);
+			if (year < 1 || year > 9999) {
+				return false;
+			}
+			bare = StringUtil::Format("%04d-%02d-%02d", year, month, day);
+			return true;
+		}
+		case ApiFilterType::TIMESTAMP: {
+			if (value.type().id() != LogicalTypeId::TIMESTAMP) {
+				return false;
+			}
+			auto timestamp = value.GetValue<timestamp_t>();
+			if (!timestamp.IsFinite()) {
+				return false;
+			}
+			date_t date;
+			dtime_t time;
+			Timestamp::Convert(timestamp, date, time);
+			int32_t year, month, day, hour, minute, second, micros;
+			Date::Convert(date, year, month, day);
+			Time::Convert(time, hour, minute, second, micros);
+			// Services keep milliseconds at most. A finer bound would be rounded, and
+			// rounding an upper bound down drops rows.
+			if (year < 1 || year > 9999 || micros % 1000 != 0) {
+				return false;
+			}
+			bare = StringUtil::Format("%04d-%02d-%02dT%02d:%02d:%02d", year, month, day, hour, minute, second);
+			if (micros != 0) {
+				bare += StringUtil::Format(".%03d", micros / 1000);
+			}
+			return true;
+		}
+		default:
+			return false;
+		}
+	}
+
+	bool Literal(const ApiFilterSpec &spec, const Value &value, string &literal) const override {
+		string bare;
+		if (!BareValue(spec, value, bare)) {
+			return false;
+		}
+		switch (spec.type) {
+		case ApiFilterType::INTEGER:
+			literal = bare;
+			return true;
+		case ApiFilterType::DATE:
+			// v4: `2012-01-01`; v3 has no date literal, so the day starts at midnight.
+			literal = in_lists ? bare : "datetime'" + bare + "T00:00:00'";
+			return true;
+		case ApiFilterType::TIMESTAMP:
+			// Facade timestamps are UTC wall-clock values; v4 literals need the Z.
+			literal = in_lists ? bare + "Z" : "datetime'" + bare + "'";
+			return true;
+		default:
+			literal = "'" + StringUtil::Replace(bare, "'", "''") + "'";
+			return true;
+		}
+	}
+
+	string ListSeparator() const override {
+		return ",";
+	}
+
+	vector<string> Conditions(const ApiFilterSpec &spec, const ApiPushedFilter &filter) const override {
+		vector<string> conditions;
+		for (auto &values : filter.value_sets) {
+			if (values.empty() || values.size() > API_QUERY_MAX_IN_LIST) {
+				continue;
+			}
+			vector<string> literals;
+			for (auto &value : values) {
+				string literal;
+				if (!Literal(spec, value, literal)) {
+					literals.clear();
+					break;
+				}
+				literals.push_back(std::move(literal));
+			}
+			if (literals.empty()) {
+				continue;
+			}
+			if (literals.size() == 1) {
+				conditions.push_back(spec.param + " eq " + literals[0]);
+			} else if (in_lists) {
+				conditions.push_back(spec.param + " in (" + StringUtil::Join(literals, ",") + ")");
+			} else {
+				vector<string> alternatives;
+				for (auto &literal : literals) {
+					alternatives.push_back(spec.param + " eq " + literal);
+				}
+				conditions.push_back("(" + StringUtil::Join(alternatives, " or ") + ")");
+			}
+		}
+		const bool ordered = spec.type != ApiFilterType::TEXT && spec.type != ApiFilterType::PERIOD;
+		string literal;
+		if (ordered && !filter.lower.IsNull() && Literal(spec, filter.lower, literal)) {
+			conditions.push_back(spec.param + (filter.lower_inclusive ? " ge " : " gt ") + literal);
+		}
+		if (ordered && !filter.upper.IsNull() && Literal(spec, filter.upper, literal)) {
+			conditions.push_back(spec.param + (filter.upper_inclusive ? " le " : " lt ") + literal);
+		}
+		if (filter.is_null) {
+			conditions.push_back(spec.param + " eq null");
+		}
+		if (filter.is_not_null) {
+			conditions.push_back(spec.param + " ne null");
+		}
+		return conditions;
+	}
+
+	string Join(const vector<string> &conditions) const override {
+		return StringUtil::Join(conditions, " and ");
+	}
+
+	bool IsNullTest(const string &condition) const override {
+		return StringUtil::EndsWith(condition, " eq null") || StringUtil::EndsWith(condition, " ne null");
+	}
+
+	string Tautology() const override {
+		return "true";
+	}
+
+	string PageParameters(idx_t limit, idx_t offset) const override {
+		return "$top=" + to_string(limit) + "&$skip=" + to_string(offset);
+	}
+
+	string DefaultOrder(const string &url) const override {
+		// No service-wide row id exists, so the template must carry its own $orderby.
+		return string();
+	}
+
+	vector<string> ReservedParameters() const override {
+		return {"$top", "$skip"};
+	}
+
+	vector<string> RequiredParameters() const override {
+		return {"$orderby"};
+	}
+
+	idx_t DefaultPageSize() const override {
+		// OpenFEMA documents a $top cap of 10,000 and CBS StatLine pages at 10,000. A page larger
+		// than a service's cap would come back short and be taken for the last one, so the
+		// default stays at the documented cap even where a service happens to return more.
+		return 10000;
+	}
+
+private:
+	//! v4 renders IN lists as `col in (...)`; v3 services reject that and get an `or` chain.
+	bool in_lists;
 };
 
 //! The translator for a dialect name. Dialects in the registry enum without a translator
 //! yet are refused at bind time with the follow-up issue that adds them.
-static const ApiDialectTranslator &GetApiDialectTranslator(const string &dialect) {
+static const ApiDialectTranslator &GetApiDialectTranslator(const string &dialect, const string &version) {
 	static const SocrataTranslator socrata;
+	static const ODataTranslator odata_v4(true);
+	static const ODataTranslator odata_v3(false);
 	if (dialect == "socrata") {
 		return socrata;
 	}
-	if (dialect == "odata" || dialect == "sdmx" || dialect == "fiscaldata" || dialect == "pxweb") {
+	if (dialect == "odata") {
+		if (version.empty() || version == "v4") {
+			return odata_v4;
+		}
+		if (version == "v3") {
+			return odata_v3;
+		}
+		throw InvalidInputException("open_data_duck: open_data_api_query() odata version '%s' is not v3 or v4",
+		                            version);
+	}
+	if (dialect == "sdmx" || dialect == "fiscaldata" || dialect == "pxweb") {
 		throw InvalidInputException("open_data_duck: open_data_api_query() dialect '%s' is not implemented yet "
-		                            "(tracked in #1429-#1432)",
+		                            "(tracked in #1430-#1432)",
 		                            dialect);
 	}
 	throw InvalidInputException("open_data_duck: open_data_api_query() unknown dialect '%s'", dialect);
@@ -3799,13 +4044,16 @@ struct ApiQueryBindData : public TableFunctionData {
 	//! URL template with {where}/{col} variables; auth placeholders are already resolved.
 	string url_template;
 	string dialect;
+	//! Dialect option, e.g. odata `v3`/`v4`; empty means the dialect's default.
+	string version;
 	//! Facade reference for error messages, e.g. odd.chicago.latest.crimes.
 	string ref;
 	//! WHERE example for the required-filter error, from the table's pushed_filter.narrow.
 	string example;
 	//! Auth placeholder left in the template when the source key is optional and unset.
 	string auth_placeholder;
-	idx_t page_size = API_QUERY_MAX_PAGE_SIZE;
+	//! Rows per request; the registry's page_size or the dialect's default.
+	idx_t page_size = 0;
 	vector<string> names;
 	vector<LogicalType> types;
 	vector<ApiFilterSpec> filters;
@@ -3944,7 +4192,20 @@ static string ApiGetBody(ClientContext &context, const string &url) {
 				JSONParseError parse_error;
 				auto document = JSONDocument::TryParse(response->body.c_str(), response->body.size(), parse_error);
 				if (document && document->GetRoot().IsObject()) {
+					// Socrata: {"message": ...}; OpenFEMA: {"error": [{"message": ...}]};
+					// OData v4: {"error": {"message": ...}}.
 					auto message = JsonString(document->GetRoot(), "message");
+					auto error_value = document->GetRoot().GetMember("error");
+					if (message.empty() && error_value.IsValid() && error_value.IsObject()) {
+						message = JsonString(error_value, "message");
+					}
+					if (message.empty() && error_value.IsValid() && error_value.IsArray()) {
+						error_value.IterateArray([&](JSONValue item) {
+							if (message.empty() && item.IsObject()) {
+								message = JsonString(item, "message");
+							}
+						});
+					}
 					if (!message.empty()) {
 						error += ": " + message;
 					}
@@ -4109,13 +4370,15 @@ static void ApiQueryParseOptions(ClientContext &context, const string &options_j
 	result.ref = JsonString(root, "ref");
 	result.example = JsonString(root, "example");
 	result.auth_placeholder = JsonString(root, "auth_placeholder");
-	auto page_size = JsonNonNegativeInteger(root, "page_size", int64_t(API_QUERY_MAX_PAGE_SIZE));
-	if (page_size <= 0 || idx_t(page_size) > API_QUERY_MAX_PAGE_SIZE) {
+	auto page_size = JsonNonNegativeInteger(root, "page_size", 0);
+	if (page_size < 0 || idx_t(page_size) > API_QUERY_MAX_PAGE_SIZE) {
 		throw InvalidInputException("open_data_duck: open_data_api_query() page_size must be between 1 and %llu",
 		                            (unsigned long long)API_QUERY_MAX_PAGE_SIZE);
 	}
+	// 0: the dialect's default, applied once the translator is known.
 	result.page_size = idx_t(page_size);
 	result.dialect = JsonString(api, "dialect");
+	result.version = JsonString(api, "version");
 	if (result.ref.empty()) {
 		result.ref = "open_data_api_query()";
 	}
@@ -4194,7 +4457,10 @@ static unique_ptr<FunctionData> ApiQueryBind(ClientContext &context, TableFuncti
 		throw InvalidInputException("open_data_duck: open_data_api_query() only accepts https:// URL templates");
 	}
 	ApiQueryParseOptions(context, StringValue::Get(input.inputs[1]), *result);
-	auto &translator = GetApiDialectTranslator(result->dialect);
+	auto &translator = GetApiDialectTranslator(result->dialect, result->version);
+	if (result->page_size == 0) {
+		result->page_size = translator.DefaultPageSize();
+	}
 
 	// Every variable must be renderable: {where} for dialects that take a whole predicate,
 	// {col}/{col:min}/{col:max} for declared filters. Anything else is a registry error,
@@ -4222,6 +4488,13 @@ static unique_ptr<FunctionData> ApiQueryBind(ClientContext &context, TableFuncti
 	for (auto &parameter : translator.ReservedParameters()) {
 		if (StringUtil::Contains(result->url_template, parameter + "=")) {
 			throw InvalidInputException("open_data_duck: %s URL template must not set %s; the reader pages itself",
+			                            result->ref, parameter);
+		}
+	}
+	for (auto &parameter : translator.RequiredParameters()) {
+		if (!StringUtil::Contains(result->url_template, parameter + "=")) {
+			throw InvalidInputException("open_data_duck: %s URL template must set %s so that pages neither overlap "
+			                            "nor skip rows",
 			                            result->ref, parameter);
 		}
 	}
@@ -4474,8 +4747,9 @@ static Value ApiDefaultValue(const ApiQueryBindData &bind_data, const ApiFilterS
 
 //! The request URL for the pushed filters. Throws for a required filter the query does not set.
 static string ApiBuildUrl(const ApiQueryBindData &bind_data) {
-	auto &translator = GetApiDialectTranslator(bind_data.dialect);
-	string where;
+	auto &translator = GetApiDialectTranslator(bind_data.dialect, bind_data.version);
+	vector<string> sent;
+	idx_t where_length = 0;
 	unordered_set<string> seen;
 	vector<bool> bounded(bind_data.filters.size(), false);
 	unordered_map<string, string> variables;
@@ -4492,12 +4766,14 @@ static string ApiBuildUrl(const ApiQueryBindData &bind_data) {
 			if (!seen.insert(condition).second) {
 				continue;
 			}
-			auto encoded = StringUtil::URLEncode((where.empty() ? string() : string(" AND ")) + condition);
-			if (where.size() + encoded.size() > API_QUERY_MAX_WHERE_LENGTH) {
+			// Measured as the dialect joins and URL-encodes it; the joiner is counted with the condition.
+			auto encoded = StringUtil::URLEncode(translator.Join({string(), condition}));
+			if (where_length + encoded.size() > API_QUERY_MAX_WHERE_LENGTH) {
 				continue;
 			}
-			where += encoded;
-			if (!StringUtil::EndsWith(condition, " IS NULL") && !StringUtil::EndsWith(condition, " IS NOT NULL")) {
+			where_length += encoded.size();
+			sent.push_back(condition);
+			if (!translator.IsNullTest(condition)) {
 				bounded[index] = true;
 			}
 		}
@@ -4548,6 +4824,7 @@ static string ApiBuildUrl(const ApiQueryBindData &bind_data) {
 			}
 		}
 	}
+	auto where = sent.empty() ? string() : StringUtil::URLEncode(translator.Join(sent));
 	auto url = ApiRenderTemplate(bind_data, translator, where, variables);
 	return ApiAppendParameters(url, translator.DefaultOrder(url));
 }
@@ -4566,7 +4843,7 @@ static bool ApiQueryNextPage(ClientContext &context, const ApiQueryBindData &bin
 	if (state.finished) {
 		return false;
 	}
-	auto &translator = GetApiDialectTranslator(bind_data.dialect);
+	auto &translator = GetApiDialectTranslator(bind_data.dialect, bind_data.version);
 	auto url = ApiAppendParameters(state.base_url, translator.PageParameters(state.page_size, state.next_offset));
 	state.page = ParseApiCsv(ApiGetBody(context, url), url);
 	state.page_row = 0;

@@ -73,6 +73,57 @@ def test_socrata_template_must_not_page_itself(tmp_path: Path) -> None:
     assert any("must not set $limit" in error for error in _errors(tmp_path, source))
 
 
+def _odata_fixture() -> dict:
+    source = _fixture()
+    api = _api_table(source)["api"]
+    api["dialect"] = "odata"
+    api["path"] = "https://api-query-fixture.invalid/odata/Fixture.csv?$select=id,name,date&$filter={where}&$orderby=id"
+    return source
+
+
+def test_odata_fixture_is_valid(tmp_path: Path) -> None:
+    assert _errors(tmp_path, _odata_fixture()) == []
+
+
+@pytest.mark.parametrize("parameter", ["$top", "$skip"])
+def test_odata_template_must_not_page_itself(tmp_path: Path, parameter: str) -> None:
+    source = _odata_fixture()
+    _api_table(source)["api"]["path"] += f"&{parameter}=10"
+    assert any(f"must not set {parameter}" in error for error in _errors(tmp_path, source))
+
+
+def test_odata_template_must_carry_orderby(tmp_path: Path) -> None:
+    source = _odata_fixture()
+    _api_table(source)["api"]["path"] = "https://api-query-fixture.invalid/odata/Fixture.csv?$filter={where}"
+    assert any("must set $orderby" in error for error in _errors(tmp_path, source))
+
+
+@pytest.mark.parametrize("version", ["v3", "v4"])
+def test_odata_version_is_v3_or_v4(tmp_path: Path, version: str) -> None:
+    source = _odata_fixture()
+    _api_table(source)["api"]["version"] = version
+    assert _errors(tmp_path, source) == []
+    _api_table(source)["api"]["version"] = "v2"
+    assert _errors(tmp_path, source)
+
+
+def test_version_is_only_for_odata(tmp_path: Path) -> None:
+    source = _fixture()
+    _api_table(source)["api"]["version"] = "v4"
+    assert any("api.version: is only for the odata dialect" in error for error in _errors(tmp_path, source))
+
+
+def test_api_filter_names_may_be_camel_case(tmp_path: Path) -> None:
+    """OData services name fields in camelCase (OpenFEMA yearOfLoss); the filter key is the facade column."""
+    source = _odata_fixture()
+    api = _api_table(source)["api"]
+    api["filters"]["lossYear"] = {"type": "integer"}
+    api["columns"]["lossYear"] = "BIGINT"
+    assert _errors(tmp_path, source) == []
+    api["filters"]["loss-year"] = {"type": "integer"}
+    assert _errors(tmp_path, source)
+
+
 def test_api_filter_types_are_a_closed_list(tmp_path: Path) -> None:
     source = _fixture()
     _api_table(source)["api"]["filters"]["name"] = {"type": "string"}
