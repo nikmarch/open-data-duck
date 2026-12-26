@@ -344,9 +344,13 @@ def scanned_and_matching_rows(plan_json: str) -> tuple[int, int]:
         node = node["children"][0]
     matching = node["intermediate_rows"]
     while node.get("children"):
-        if len(node["children"]) != 1:
+        # DuckDB rewrites `col IN (five or more values)` into a MARK hash join against an
+        # in-memory COLUMN_DATA_SCAN of the literals. That operand is not a source scan,
+        # so follow the other input instead of treating the join as two scans.
+        children = [child for child in node["children"] if child["type"] != "COLUMN_DATA_SCAN"]
+        if len(children) != 1:
             raise ValueError(f"expected a plan with one scan, found {node['type']} with {len(node['children'])} inputs")
-        node = node["children"][0]
+        node = children[0]
     return node["intermediate_rows"], matching
 
 
