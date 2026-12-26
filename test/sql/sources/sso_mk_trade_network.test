@@ -1,0 +1,75 @@
+# name: test/sql/sources/sso_mk_trade_network.test
+# description: sso_mk.trade source-specific network facade smoke (PxWeb API v1 POST + metadata labels)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.sso_mk.latest.%'
+ORDER BY table_reference;
+----
+odd.sso_mk.latest.trade_by_country_monthly_eur	sql
+odd.sso_mk.latest.trade_by_country_monthly_kg	sql
+odd.sso_mk.latest.trade_by_country_monthly_mkd	sql
+odd.sso_mk.latest.trade_by_country_monthly_usd	sql
+
+statement ok
+CREATE TEMP TABLE eur AS SELECT * FROM odd.sso_mk.latest.trade_by_country_monthly_eur;
+
+statement ok
+CREATE TEMP TABLE mkd AS SELECT * FROM odd.sso_mk.latest.trade_by_country_monthly_mkd;
+
+# Full cube, one row per key, every code labelled, code prefix removed from names.
+query IIIII
+SELECT count(*) = 2 * count(DISTINCT partner_code) * count(DISTINCT month),
+       count(*) = count(DISTINCT (flow_code, partner_code, month)),
+       count(DISTINCT month) >= 166,
+       count(*) FILTER (WHERE flow IS NULL OR partner IS NULL),
+       count(*) FILTER (WHERE starts_with(partner, partner_code || ' '))
+FROM eur;
+----
+true	true	true	0	0
+
+query TTT
+SELECT DISTINCT flow_code, flow, partner
+FROM eur
+WHERE partner_code IN ('00', 'DE')
+ORDER BY ALL;
+----
+0	export	Germany
+0	export	Total
+1	import	Germany
+1	import	Total
+
+# Partners add up to the Total row, apart from rounding.
+query I
+SELECT count(*)
+FROM (
+    SELECT flow, month
+    FROM eur
+    GROUP BY flow, month
+    HAVING abs(sum(value_eur) FILTER (WHERE partner_code <> '00') - max(value_eur) FILTER (WHERE partner_code = '00')) > 1000
+);
+----
+0
+
+# The denar trades near 61.5 per euro, so this proves each table reads its own measure.
+query II
+SELECT count(*) >= 164, bool_and(m.value_mkd / e.value_eur BETWEEN 60 AND 63)
+FROM eur AS e
+JOIN mkd AS m USING (flow_code, partner_code, month)
+WHERE partner_code = '00' AND m.value_mkd IS NOT NULL;
+----
+true	true
+
+# Denar values start in 2020.
+query T
+SELECT min(month) FROM mkd WHERE value_mkd IS NOT NULL;
+----
+2020M01
