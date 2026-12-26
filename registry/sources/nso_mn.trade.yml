@@ -1,0 +1,167 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: nso_mn.trade
+name: National Statistics Office of Mongolia (NSO, 1212.mn) foreign trade - annual goods exports and imports by partner country 2005-2025 in thousand USD (tables DT_NSO_1400_006V3 / DT_NSO_1400_010V3), CC BY 4.0, keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+categories:
+- trade
+geography:
+- level: country
+  code: MN
+authority: National Statistics Office of Mongolia (NSO), the national statistical office; foreign trade statistics compiled from General Department of Customs of Mongolia declarations and disseminated through the 1212.mn PxWeb database (data.1212.mn)
+license_url: https://www.1212.mn/en/terms_of_use
+attribution: "Source: National Statistics Office of Mongolia (1212.mn), tables DT_NSO_1400_006V3 / DT_NSO_1400_010V3, CC BY 4.0. Primary data: General Department of Customs of Mongolia. Indicate any changes."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: exports_by_country_annual
+  ref: odd.nso_mn.latest.exports_by_country_annual
+  rows_estimate: 2646
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "NSO table DT_NSO_1400_006V3 'EXPORTS, by country and year', the whole cube in one PxWeb POST with the English country names and calendar years joined from the table metadata. One row is Mongolia's goods exports to one partner (a country, a region subtotal or the Total) in one year, in thousand US dollars. 126 partner codes x 21 years (2005-2025) = 2,646 rows."
+  columns_hint:
+    country_code: "Position of the partner in this table as VARCHAR ('0' = Total). Not an ISO code, and it differs between the two tables: China is '46' here and '50' in imports_by_country_annual. Use it only to tell apart rows that share a country name."
+    country: "Partner name in English as published, with leading spaces trimmed (VARCHAR): 'Total', region subtotals such as 'Asia', and countries such as 'China', 'Russian Federation', 'Republic of Korea', 'USA'. Not unique."
+    year_code: "Position of the year in the table as VARCHAR, newest first ('0' = 2025 ... '20' = 2005 on 2026-12-26). Filter on year instead."
+    year: Calendar year (INTEGER, 2005-2025).
+    exports_thousand_usd: Value of goods exports in thousand US dollars (DOUBLE).
+  ask_for:
+  - partner country by its English name as published, or 'Total'
+  - year or year range (2005-2025)
+  warnings:
+  - "Rows mix the Total, region subtotals and countries, so never sum the whole column. 'Total', 'Europe', 'Asia', 'Africa', 'America' and the first 'Australia' row (code 118) are aggregates; so are 'Countries of EU', 'Other countries of Europe', 'Other countries of Asia' and the North-Eastern and South-Eastern Asia rows."
+  - "country is not unique: 'Other' appears three times (codes 41, 83, 99: rest of Europe, Asia, Africa) and 'Australia' twice (118 = the region, 119 = the country). Add country_code when you need exactly one of them."
+  - "country_code and year_code are positions, not identifiers: China is '46' here and '50' in imports, the Russian Federation is '37' here and '41' in imports, and year_code '0' is the newest year. Join exports to imports on country and year, never on the codes."
+  - "Names are kept as published. Puerto Rico is in Cyrillic even in the English table, and the North-Eastern and South-Eastern Asia names contain a Cyrillic letter, so select those rows by country_code. Spellings such as 'Kirgizstan' and 'Moldavia' are NSO's."
+  - "Values are thousand US dollars. 685 of the 2,646 cells are NULL (15 in 2024, none in 2025) and another 287 are 0; treat NULL as not published, not as zero."
+  - "Exports are recorded by the recipient country, or the country where the goods are used, consumed or processed, so partner figures differ from the mirror data of the other country."
+  - "Annual release, revised in place. The PX file is stamped LAST-UPDATED 2026-04-14."
+  - "Each facade read is one metadata GET and one POST for the full cube, about 1-2 s. Filter on the facade columns after the read. The API allows 1,000,000 cells per query and 1,000 calls per 100 s."
+  - "Overlap: unctad.trade_matrix, cepii.baci and imf.imts include Mongolia in global matrices; this is Mongolia's own official partner series."
+  - "Smoke sample on 2026-12-26 (thousand USD): 2025 Total 15,761,147.13, China 14,095,261.47, Switzerland 1,089,184.25, Russian Federation 60,651.80; 2024 Total 15,783,377.91, China 14,420,678.66."
+  validations:
+  - id: odd.nso_mn.latest.exports_by_country_annual
+    description: Compare Mongolia's 2024 and 2025 exports in total and to China, the Russian Federation and Switzerland through the direct PxWeb v1 metadata GET plus POST and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Foreign%20Trade/EXPORTS,%20IMPORTS,%20by%20country/DT_NSO_1400_006V3.px')
+      ), countries AS (
+        SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = 'Улс орон'
+      ), years AS (
+        SELECT unnest(v."values") AS code, CAST(unnest(v.valueTexts) AS INTEGER) AS label FROM meta WHERE v.code = 'Он'
+      )
+      SELECT d."Улс орон" AS country_code, c.label AS country, d."Он" AS year_code, y.label AS year,
+             d."EXPORTS, by country and year" AS exports_thousand_usd
+      FROM open_data_pxweb_v1_post(
+        'https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Foreign%20Trade/EXPORTS,%20IMPORTS,%20by%20country/DT_NSO_1400_006V3.px',
+        '{"query":[{"code":"Улс орон","selection":{"filter":"all","values":["*"]}},{"code":"Он","selection":{"filter":"all","values":["*"]}}]}'
+      ) AS d
+      LEFT JOIN countries AS c ON c.code = d."Улс орон"
+      LEFT JOIN years AS y ON y.code = d."Он"
+      WHERE c.label IN ('Total', 'China', 'Russian Federation', 'Switzerland') AND y.label IN (2024, 2025)
+      ORDER BY country, year
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT country_code, country, year_code, year, exports_thousand_usd
+      FROM odd.nso_mn.latest.exports_by_country_annual
+      WHERE country IN ('Total', 'China', 'Russian Federation', 'Switzerland') AND year IN (2024, 2025)
+      ORDER BY country, year
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - country
+    - year
+    limit: 10
+- id: imports_by_country_annual
+  ref: odd.nso_mn.latest.imports_by_country_annual
+  rows_estimate: 3024
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "NSO table DT_NSO_1400_010V3 'IMPORTS, by country and year', the whole cube in one PxWeb POST with the English country names and calendar years joined from the table metadata. One row is Mongolia's goods imports from one partner (a country, a region subtotal or the Total) in one year, in thousand US dollars. 144 partner codes x 21 years (2005-2025) = 3,024 rows."
+  columns_hint:
+    country_code: "Position of the partner in this table as VARCHAR ('0' = Total). Not an ISO code, and it differs between the two tables: China is '50' here and '46' in exports_by_country_annual. Use it only to tell apart rows that share a country name."
+    country: "Partner name in English as published, with leading spaces trimmed (VARCHAR): 'Total', region subtotals such as 'Asia', and countries such as 'China', 'Russian Federation', 'Japan', 'USA'. Not unique."
+    year_code: "Position of the year in the table as VARCHAR, newest first ('0' = 2025 ... '20' = 2005 on 2026-12-26). Filter on year instead."
+    year: Calendar year (INTEGER, 2005-2025).
+    imports_thousand_usd: Value of goods imports in thousand US dollars (DOUBLE).
+  ask_for:
+  - partner country by its English name as published, or 'Total'
+  - year or year range (2005-2025)
+  warnings:
+  - "Rows mix the Total, region subtotals and countries, so never sum the whole column. 'Total', 'Europe', 'Asia', 'Africa', 'America' and the first 'Australia' row (code 138) are aggregates; so are 'Countries of EU', 'Other countries of Europe', 'Other countries of Asia' and the North-Eastern and South-Eastern Asia rows."
+  - "country is not unique: 'Other' appears six times (codes 45, 63, 89, 110, 137, 143), 'Australia' twice (138 = the region, 139 = the country) and 'Dominican Republic' twice (117 and 123, with different values and no explanation from NSO). Add country_code when you need exactly one of them."
+  - "country_code and year_code are positions, not identifiers: China is '50' here and '46' in exports, the Russian Federation is '41' here and '37' in exports, and year_code '0' is the newest year. Join imports to exports on country and year, never on the codes."
+  - "Names are kept as published. The North-Eastern and South-Eastern Asia names contain a Cyrillic letter, so select those rows by country_code. Spellings such as 'Kirgizstan' and 'Moldavia' are NSO's."
+  - "Values are thousand US dollars. 180 of the 3,024 cells are NULL (all in 2005-2010) and another 137 are 0; treat NULL as not published, not as zero."
+  - "Imports are recorded by the exporting country, or the country where the international transport of the goods begins, so partner figures differ from the mirror data of the other country."
+  - "Annual release, revised in place. The PX file is still stamped LAST-UPDATED 2025-04-15 although it already holds 2025, so do not rely on that stamp."
+  - "Each facade read is one metadata GET and one POST for the full cube, about 1-2 s. Filter on the facade columns after the read. The API allows 1,000,000 cells per query and 1,000 calls per 100 s."
+  - "Overlap: unctad.trade_matrix, cepii.baci and imf.imts include Mongolia in global matrices; this is Mongolia's own official partner series."
+  - "Smoke sample on 2026-12-26 (thousand USD): 2025 Total 11,393,820.34, China 4,655,641.77, Russian Federation 2,785,488.96, Japan 1,094,792.76; 2024 Total 11,614,658.56, China 4,672,473.60."
+  validations:
+  - id: odd.nso_mn.latest.imports_by_country_annual
+    description: Compare Mongolia's 2024 and 2025 imports in total and from China, the Russian Federation and Japan through the direct PxWeb v1 metadata GET plus POST and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Foreign%20Trade/EXPORTS,%20IMPORTS,%20by%20country/DT_NSO_1400_010V3.px')
+      ), countries AS (
+        SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = 'Улс орон'
+      ), years AS (
+        SELECT unnest(v."values") AS code, CAST(unnest(v.valueTexts) AS INTEGER) AS label FROM meta WHERE v.code = 'Он'
+      )
+      SELECT d."Улс орон" AS country_code, c.label AS country, d."Он" AS year_code, y.label AS year,
+             d."IMPORTS, by country and year" AS imports_thousand_usd
+      FROM open_data_pxweb_v1_post(
+        'https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Foreign%20Trade/EXPORTS,%20IMPORTS,%20by%20country/DT_NSO_1400_010V3.px',
+        '{"query":[{"code":"Улс орон","selection":{"filter":"all","values":["*"]}},{"code":"Он","selection":{"filter":"all","values":["*"]}}]}'
+      ) AS d
+      LEFT JOIN countries AS c ON c.code = d."Улс орон"
+      LEFT JOIN years AS y ON y.code = d."Он"
+      WHERE c.label IN ('Total', 'China', 'Russian Federation', 'Japan') AND y.label IN (2024, 2025)
+      ORDER BY country, year
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT country_code, country, year_code, year, imports_thousand_usd
+      FROM odd.nso_mn.latest.imports_by_country_annual
+      WHERE country IN ('Total', 'China', 'Russian Federation', 'Japan') AND year IN (2024, 2025)
+      ORDER BY country, year
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - country
+    - year
+    limit: 10
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Foreign%20Trade/EXPORTS,%20IMPORTS,%20by%20country/
+discovery:
+  namespace: odd.nso_mn.latest
+  # PxWeb rows carry only positional codes, and the positions differ between the
+  # two tables and move when a year is added. Each facade therefore joins the
+  # labels from the table metadata (GET on the same URL) to the POSTed cube.
+  discover_sql: |
+    SELECT 'exports_by_country_annual' AS name,
+           'sql' AS reader,
+           'WITH meta AS (SELECT unnest(variables) AS v FROM read_json(''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Foreign%20Trade/EXPORTS,%20IMPORTS,%20by%20country/DT_NSO_1400_006V3.px'')), countries AS (SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = ''Улс орон''), years AS (SELECT unnest(v."values") AS code, CAST(unnest(v.valueTexts) AS INTEGER) AS label FROM meta WHERE v.code = ''Он'') SELECT d."Улс орон" AS country_code, c.label AS country, d."Он" AS year_code, y.label AS year, d."EXPORTS, by country and year" AS exports_thousand_usd FROM open_data_pxweb_v1_post(''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Foreign%20Trade/EXPORTS,%20IMPORTS,%20by%20country/DT_NSO_1400_006V3.px'', ''{"query":[{"code":"Улс орон","selection":{"filter":"all","values":["*"]}},{"code":"Он","selection":{"filter":"all","values":["*"]}}]}'') AS d LEFT JOIN countries AS c ON c.code = d."Улс орон" LEFT JOIN years AS y ON y.code = d."Он"' AS path
+    UNION ALL
+    SELECT 'imports_by_country_annual',
+           'sql',
+           'WITH meta AS (SELECT unnest(variables) AS v FROM read_json(''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Foreign%20Trade/EXPORTS,%20IMPORTS,%20by%20country/DT_NSO_1400_010V3.px'')), countries AS (SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = ''Улс орон''), years AS (SELECT unnest(v."values") AS code, CAST(unnest(v.valueTexts) AS INTEGER) AS label FROM meta WHERE v.code = ''Он'') SELECT d."Улс орон" AS country_code, c.label AS country, d."Он" AS year_code, y.label AS year, d."IMPORTS, by country and year" AS imports_thousand_usd FROM open_data_pxweb_v1_post(''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Foreign%20Trade/EXPORTS,%20IMPORTS,%20by%20country/DT_NSO_1400_010V3.px'', ''{"query":[{"code":"Улс орон","selection":{"filter":"all","values":["*"]}},{"code":"Он","selection":{"filter":"all","values":["*"]}}]}'') AS d LEFT JOIN countries AS c ON c.code = d."Улс орон" LEFT JOIN years AS y ON y.code = d."Он"';
