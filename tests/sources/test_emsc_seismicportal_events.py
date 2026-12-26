@@ -154,7 +154,8 @@ def test_emsc_events_hints_warn_about_the_window_the_etag_and_revisions() -> Non
     warnings = "\n".join(table["warnings"])
     assert "fixed bounded window" in warnings and "152 rows" in warnings
     assert "1.6M events" in warnings
-    assert "weak ETag" in warnings and "force_download" in warnings
+    assert "weak ETag" in warnings and "downloads each answer whole" in warnings
+    assert "force_download" not in warnings, "the engine owns force_download; warnings must not tell the user to SET it"
     assert "HEAD answers 405" in warnings
     assert "revised for hours to days" in warnings
     assert "mag_type varies" in warnings
