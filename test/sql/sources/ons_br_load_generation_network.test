@@ -1,0 +1,113 @@
+# name: test/sql/sources/ons_br_load_generation_network.test
+# description: ons_br.load-generation source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The two tables share the odd.ons_br.latest namespace with ons_br.reservoirs.
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference IN ('odd.ons_br.latest.daily_load_by_subsystem', 'odd.ons_br.latest.hourly_generation_by_plant')
+ORDER BY table_reference;
+----
+odd.ons_br.latest.daily_load_by_subsystem	sql
+odd.ons_br.latest.hourly_generation_by_plant	sql
+
+# The facade casts the text-typed 2000-2021 value column to one DOUBLE column.
+query TT
+SELECT column_name, data_type
+FROM (DESCRIBE SELECT * FROM odd.ons_br.latest.daily_load_by_subsystem)
+WHERE column_name IN ('din_instante', 'val_cargaenergiamwmed')
+ORDER BY column_name;
+----
+din_instante	TIMESTAMP
+val_cargaenergiamwmed	DOUBLE
+
+statement ok
+CREATE TEMP TABLE load AS SELECT * FROM odd.ons_br.latest.daily_load_by_subsystem;
+
+# Four subsystems on every day since 2000; a yearly file missing from the glob shows up here.
+# The 13 blank values ONS published in 2013-2015 come through as NULL.
+query IIIII
+SELECT count(*) >= 39417,
+       count(*) = count(DISTINCT (id_subsistema, din_instante::DATE)),
+       count(*) = 4 * (datediff('day', min(din_instante)::DATE, max(din_instante)::DATE) + 1),
+       min(din_instante) = TIMESTAMP '2000-01-01',
+       count(*) FILTER (WHERE val_cargaenergiamwmed IS NULL) BETWEEN 1 AND 20
+FROM load;
+----
+true	true	true	true	true
+
+# The codes are not padded here, unlike the reservoirs table.
+query T
+SELECT string_agg(DISTINCT '[' || id_subsistema || ']', ',' ORDER BY '[' || id_subsistema || ']')
+FROM load;
+----
+[N],[NE],[S],[SE]
+
+query TTR
+SELECT id_subsistema, nom_subsistema, round(val_cargaenergiamwmed, 2)
+FROM load
+WHERE din_instante = TIMESTAMP '2025-12-01'
+ORDER BY id_subsistema;
+----
+N	Norte	8948.96
+NE	Nordeste	13843.47
+S	Sul	15464.94
+SE	Sudeste/Centro-Oeste	49317.68
+
+# Generation: one closed month, pinned through the file-name columns. Every row of the
+# file is in that month, val_geracao is DOUBLE, and the five plant types are present.
+query TT
+SELECT column_name, data_type
+FROM (DESCRIBE SELECT * FROM odd.ons_br.latest.hourly_generation_by_plant)
+WHERE column_name IN ('val_geracao', 'file_year', 'file_month')
+ORDER BY column_name;
+----
+file_month	INTEGER
+file_year	INTEGER
+val_geracao	DOUBLE
+
+statement ok
+CREATE TEMP TABLE gen AS
+SELECT * FROM odd.ons_br.latest.hourly_generation_by_plant
+WHERE file_year = 2026 AND file_month = 11;
+
+query IIIII
+SELECT count(*) = 497856,
+       count(*) FILTER (WHERE din_instante < TIMESTAMP '2026-11-01' OR din_instante >= TIMESTAMP '2026-12-01'),
+       count(DISTINCT nom_usina) BETWEEN 600 AND 800,
+       count(DISTINCT id_ons) BETWEEN 500 AND 700,
+       count(*) FILTER (WHERE id_ons IS NULL AND cod_modalidadeoperacao NOT LIKE 'Pequenas Usinas%')
+FROM gen;
+----
+true	0	true	true	0
+
+query TR
+SELECT nom_tipousina, round(sum(val_geracao), 1)
+FROM gen
+WHERE din_instante >= TIMESTAMP '2026-11-01' AND din_instante < TIMESTAMP '2026-11-02'
+GROUP BY nom_tipousina
+ORDER BY nom_tipousina;
+----
+EOLIELÉTRICA	302846.0
+FOTOVOLTAICA	336138.4
+HIDROELÉTRICA	891276.4
+NUCLEAR	32552.8
+TÉRMICA	215128.3
+
+# An older file that stores val_geracao as text reads through the same facade; Angra 1 and 2 are the two nuclear units.
+query TTR
+SELECT id_ons, nom_usina, round(val_geracao, 3)
+FROM odd.ons_br.latest.hourly_generation_by_plant
+WHERE file_year = 2024 AND file_month = 1
+  AND din_instante = TIMESTAMP '2024-01-01 12:00' AND nom_tipousina = 'NUCLEAR'
+ORDER BY id_ons;
+----
+RJUTN1	Angra I	649.855
+RJUTN2	Angra II	1355.13

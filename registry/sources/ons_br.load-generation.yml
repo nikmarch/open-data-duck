@@ -1,0 +1,161 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ons_br.load-generation
+name: "ONS Brazil electricity load and generation: daily average load of the four grid subsystems since 2000, and hourly generation of every ONS-dispatched power plant and wind or solar cluster since 2000"
+status: candidate
+source_type: parquet
+categories:
+- energy
+geography:
+- level: country
+  code: BR
+authority: "Operador Nacional do Sistema Elétrico (ONS), Brazil's national electricity grid operator, open data portal dados.ons.org.br"
+license_url: https://opendefinition.org/licenses/cc-by/
+attribution: "Operador Nacional do Sistema Elétrico (ONS), Carga de Energia Diária (https://dados.ons.org.br/dataset/carga-energia) and Geração por Usina em base horária (https://dados.ons.org.br/dataset/geracao-usina-2), CC BY. Changes: ODD casts the text-typed value column of the 2000 to 2021 files to DOUBLE; blank values become NULL."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: daily_load_by_subsystem
+  ref: odd.ons_br.latest.daily_load_by_subsystem
+  rows_estimate: 39417
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Electricity load (demand) met by Brazil's interconnected grid. One row is one grid subsystem on one day, from 2000-01-01, with the average load of the day in MW (MWmed). Four rows per day: N, NE, S and SE."
+  columns_hint:
+    id_subsistema: "Subsystem code: N North, NE Northeast, S South, SE Southeast/Central-West. Not padded, so id_subsistema = 'S' works."
+    nom_subsistema: "Subsystem name in Portuguese: Norte, Nordeste, Sul, Sudeste/Centro-Oeste."
+    din_instante: "TIMESTAMP of the day at midnight, for example 2025-12-01 00:00:00. One row has a stray second (2013-02-02 00:00:01), so group or filter on din_instante::DATE."
+    val_cargaenergiamwmed: "Average load over the day in MW (MWmed, megawatt médio) as DOUBLE. Multiply by 24 for the day's energy in MWh. NULL on 13 days in 2013 to 2015 where ONS published a blank."
+  key_columns:
+  - id_subsistema
+  - din_instante
+  - val_cargaenergiamwmed
+  ask_for:
+  - subsystem (N, NE, S, SE) or all of Brazil
+  - date range
+  - average MW or daily MWh (MWmed times 24)
+  warnings:
+  - "License: CC BY, as stated on the ONS dataset page, which gives no version number. Credit Operador Nacional do Sistema Elétrico (ONS) and say if you changed the data."
+  - "val_cargaenergiamwmed is an average power over the day in MW (MWmed), not energy. Daily energy in MWh is val_cargaenergiamwmed * 24; do not sum MWmed values over days without that factor."
+  - "For all of Brazil sum the four subsystems of the same day. The Southeast/Central-West is about 55% of the load."
+  - "din_instante is a TIMESTAMP, not a DATE, and one 2013 row carries 00:00:01. Compare or group on din_instante::DATE."
+  - "The 2000 to 2021 files store the value as text; ODD casts it to DOUBLE. Blank values (13 rows) become NULL, so use count(val_cargaenergiamwmed), not count(*), when averaging."
+  - "ONS checks the data again after publication, so recent values can be revised. The current year file is rewritten daily. Save a copy if you need to reproduce a result."
+  - "The subsystems are grid areas, not the official regions of Brazil: SE also covers the Central-West. id_subsistema here is not padded, unlike odd.ons_br.latest.stored_energy_by_subsystem."
+  validations:
+  - id: odd.ons_br.latest.daily_load_by_subsystem
+    description: Compare the average load of the four subsystems on 2025-12-01 through the direct 2025 Parquet file and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - id_subsistema
+    limit: 4
+    direct_sql: |
+      LOAD httpfs;
+      SELECT id_subsistema, nom_subsistema, din_instante,
+             round(val_cargaenergiamwmed, 2) AS load_mwmed
+      FROM read_parquet('https://ons-aws-prod-opendata.s3.amazonaws.com/dataset/carga_energia_di/CARGA_ENERGIA_2025.parquet')
+      WHERE din_instante = TIMESTAMP '2025-12-01'
+      ORDER BY id_subsistema
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id_subsistema, nom_subsistema, din_instante,
+             round(val_cargaenergiamwmed, 2) AS load_mwmed
+      FROM odd.ons_br.latest.daily_load_by_subsystem
+      WHERE din_instante = TIMESTAMP '2025-12-01'
+      ORDER BY id_subsistema
+      LIMIT 4;
+- id: hourly_generation_by_plant
+  ref: odd.ons_br.latest.hourly_generation_by_plant
+  rows_estimate: 88386494
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Verified hourly generation of the power plants ONS dispatches or monitors, from 2000-01-01. One row is one plant (usina) or one wind, solar or small-plant cluster in one hour, with subsystem, state, dispatch class, plant type, fuel, plant name, ONS id, ANEEL plant id (CEG) and average generation in MW. About 500,000 rows and 690 plants per month. Distributed generation is not here; see odd.aneel.latest.mmgd_installations for that register."
+  columns_hint:
+    din_instante: "TIMESTAMP of the start of the hour, for example 2026-11-01 13:00:00. Filter it together with file_year (and file_month from 2022): the files carry no statistics for this column, so a din_instante filter alone reads every file."
+    id_subsistema: "Grid subsystem code: N, NE, S, SE. Not padded."
+    nom_subsistema: "Subsystem name in Portuguese: NORTE, NORDESTE, SUL, SUDESTE."
+    id_estado: "Two-letter state code, for example SP, BA, MG; 27 states. NULL on some cluster rows."
+    nom_estado: "State name in Portuguese."
+    cod_modalidadeoperacao: "Dispatch class: 'TIPO I' (dispatched by ONS), 'TIPO II-A', 'TIPO II-B', 'TIPO III' (programmed or monitored), 'Conjunto de Usinas' (a wind, solar or small-plant cluster reported as one row), 'Pequenas Usinas (Tipo III)' and 'Pequenas Usinas (MMGD)' (totals of small plants per state that have no ONS id)."
+    nom_tipousina: "Plant type: HIDROELÉTRICA, TÉRMICA, EOLIELÉTRICA (wind), FOTOVOLTAICA (solar), NUCLEAR."
+    nom_tipocombustivel: "Fuel or primary source: Hidráulica, Eólica, Fotovoltaica, Nuclear, Gás, Carvão, Biomassa, Óleo Combustível, Óleo Diesel, Resíduos Industriais, Multi-Combustível Diesel/Óleo, Outras Multi-Combustível."
+    nom_usina: "Plant or cluster name as ONS writes it, for example 'ITAIPU 60 HZ', 'ANGRA 1', 'CONJ. BAHIA SOLAR'. Spelling changes over the years; prefer id_ons or ceg for joins."
+    id_ons: "ONS plant id, for example RJUTN1 for Angra 1. NULL on 'Pequenas Usinas' total rows (about 17% of rows in a recent month)."
+    ceg: "ANEEL plant id (Código Único do Empreendimento de Geração), for example UTN.UR.RJ.000100-7.01. '-' on cluster and small-plant rows; two ONS ids can share one CEG (Itaipu 50 Hz and 60 Hz)."
+    val_geracao: "Average generation in the hour in MW (MWmed) as DOUBLE. Summing over the hours of a day gives MWh. NULL where ONS published a blank, and rarely slightly negative (plant consumption)."
+    file_year: "INTEGER year of the Parquet file the row comes from, added by ODD; equals year(din_instante). Filter on it to read only that year's files."
+    file_month: "INTEGER month of the Parquet file the row comes from, added by ODD; equals month(din_instante) from 2022 and NULL for 2000 to 2021, which are yearly files. Filter file_year and file_month together to read one 5 MB month."
+  key_columns:
+  - din_instante
+  - id_subsistema
+  - nom_tipousina
+  - nom_usina
+  - file_year
+  ask_for:
+  - year and month (file_year, file_month), ideally one month (about 500,000 rows)
+  - plant type, fuel, state or plant name
+  - hourly rows or a daily/monthly total
+  warnings:
+  - "License: CC BY, as stated on the ONS dataset page, which gives no version number. Credit Operador Nacional do Sistema Elétrico (ONS) and say if you changed the data."
+  - "88 million rows since 2000 in 82 Parquet files (one per year to 2021, one per month from 2022). Always add file_year = <year> (and file_month = <month> for 2022 onwards) to the WHERE clause: that reads only the matching files, about 5 MB for a month and 30 to 100 MB for a year. A filter on din_instante alone reads all 750 MB, because the files have no statistics for that column."
+  - "val_geracao is average power in the hour in MW (MWmed); the sum over 24 hourly rows is the day's MWh. The files up to April 2026 store it as text; ODD casts it to DOUBLE and blanks become NULL (about 0.3% of rows)."
+  - "Rows are not one per plant per hour: wind and solar parks are mostly reported as clusters ('Conjunto de Usinas'), and small plants come as one total per state and type ('Pequenas Usinas'), with id_ons NULL. Count plants with count(DISTINCT id_ons), not count(DISTINCT nom_usina)."
+  - "Only plants dispatched or monitored by ONS (the national grid). Rooftop and other distributed generation is not here; odd.aneel.latest.mmgd_installations lists those installations (capacity, not output)."
+  - "A plant can have two rows in one hour: Itaipu is split into 50 Hz and 60 Hz halves (two id_ons, one ceg), and one name can belong to two ONS ids in different states. Group by id_ons, not nom_usina."
+  - "ONS checks the data again after publication, so recent values can be revised. The current month file is rewritten daily. Save a copy if you need to reproduce a result."
+  - "Column names and category values are Portuguese; filter with the exact spellings and accents in columns_hint, for example nom_tipousina = 'EOLIELÉTRICA'."
+  validations:
+  - id: odd.ons_br.latest.hourly_generation_by_plant
+    description: Compare the generation by plant type on 2026-11-01 (sum of the 24 hourly MWmed values, equal to MWh) through the direct 2026-11 Parquet file and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - nom_tipousina
+    limit: 5
+    direct_sql: |
+      LOAD httpfs;
+      SELECT nom_tipousina, round(sum(val_geracao), 1) AS mwh
+      FROM read_parquet('https://ons-aws-prod-opendata.s3.amazonaws.com/dataset/geracao_usina_2_ho/GERACAO_USINA-2_2026_11.parquet')
+      WHERE din_instante >= TIMESTAMP '2026-11-01' AND din_instante < TIMESTAMP '2026-11-02'
+      GROUP BY nom_tipousina
+      ORDER BY nom_tipousina
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT nom_tipousina, round(sum(val_geracao), 1) AS mwh
+      FROM odd.ons_br.latest.hourly_generation_by_plant
+      WHERE file_year = 2026 AND file_month = 11
+        AND din_instante >= TIMESTAMP '2026-11-01' AND din_instante < TIMESTAMP '2026-11-02'
+      GROUP BY nom_tipousina
+      ORDER BY nom_tipousina
+      LIMIT 5;
+release:
+  latest:
+    method: yearly-and-monthly-parquet-files
+    url: https://dados.ons.org.br/dataset/carga-energia
+discovery:
+  namespace: odd.ons_br.latest
+  # Load: one file per year. Generation: one file per year to 2021, one per month from
+  # 2022 (https://dados.ons.org.br/dataset/geracao-usina-2). The globs pick up new periods
+  # without a registry change. The value column is text in the older files and DOUBLE in
+  # the newer ones, so the facade is a query: union_by_name reconciles the schemas and
+  # TRY_CAST gives one DOUBLE column, with blanks as NULL. din_instante is INT96 without
+  # Parquet statistics, so a date filter cannot skip files or row groups; file_year and
+  # file_month, taken from the file name, are the columns that prune the 82 files.
+  discover_sql: |
+    SELECT 'daily_load_by_subsystem' AS name,
+           'sql' AS reader,
+           'SELECT * REPLACE (TRY_CAST(val_cargaenergiamwmed AS DOUBLE) AS val_cargaenergiamwmed)
+            FROM read_parquet(''s3://ons-aws-prod-opendata/dataset/carga_energia_di/CARGA_ENERGIA_*.parquet'', union_by_name = true)' AS path
+    UNION ALL
+    SELECT 'hourly_generation_by_plant' AS name,
+           'sql' AS reader,
+           'SELECT * EXCLUDE (filename) REPLACE (TRY_CAST(val_geracao AS DOUBLE) AS val_geracao),
+                   CAST(regexp_extract(filename, ''GERACAO_USINA-2_([0-9]{4})'', 1) AS INTEGER) AS file_year,
+                   TRY_CAST(regexp_extract(filename, ''GERACAO_USINA-2_[0-9]{4}_([0-9]{2})'', 1) AS INTEGER) AS file_month
+            FROM read_parquet(''s3://ons-aws-prod-opendata/dataset/geracao_usina_2_ho/GERACAO_USINA-2_*.parquet'', union_by_name = true, filename = true)' AS path;
