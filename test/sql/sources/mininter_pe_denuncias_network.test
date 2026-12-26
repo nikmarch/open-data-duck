@@ -1,0 +1,59 @@
+# name: test/sql/sources/mininter_pe_denuncias_network.test
+# description: mininter_pe.denuncias source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Peru MININTER yearly police-complaint CSVs unioned through the source-controlled
+# SQL reader: Spanish headers renamed to English, UBIGEO zero-padded to 6 digits.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.mininter_pe.latest.%';
+----
+odd.mininter_pe.latest.police_complaints_district_monthly
+
+query TTTTTTTT
+SELECT typeof(year), typeof(month), typeof(department), typeof(province), typeof(district),
+       typeof(ubigeo), typeof(modality), typeof(complaints)
+FROM odd.mininter_pe.latest.police_complaints_district_monthly
+LIMIT 1;
+----
+INTEGER	INTEGER	VARCHAR	VARCHAR	VARCHAR	VARCHAR	VARCHAR	BIGINT
+
+# Closed years are stable: 2025 Arequipa, January, by modality (the validation pair).
+query ITI
+SELECT month, modality, sum(complaints) AS complaints
+FROM odd.mininter_pe.latest.police_complaints_district_monthly
+WHERE year = 2025 AND department = 'AREQUIPA' AND month = 1
+GROUP BY ALL
+ORDER BY modality;
+----
+1	Estafa	223
+1	Extorsión	39
+1	Hurto	790
+1	Otros	2165
+1	Robo	217
+1	Secuestro	4
+1	Violencia contra la mujer e integrantes	1262
+
+# Invariants that survive the monthly refresh of the current-year file: every year
+# since 2018 is present, 7 modalities, 6-digit UBIGEOs (Amazonas keeps its leading 0),
+# 12 months in every closed year and no NULL keys.
+query I
+SELECT min(year) = 2018
+   AND max(year) >= 2026
+   AND count(DISTINCT year) = max(year) - 2017
+   AND count(DISTINCT modality) = 7
+   AND count(*) FILTER (WHERE length(ubigeo) <> 6) = 0
+   AND count(*) FILTER (WHERE ubigeo LIKE '01%') > 0
+   AND count(DISTINCT month) FILTER (WHERE year = 2025) = 12
+   AND count(*) FILTER (WHERE department IS NULL OR ubigeo IS NULL OR modality IS NULL OR complaints IS NULL) = 0
+   AND min(complaints) >= 1
+FROM odd.mininter_pe.latest.police_complaints_district_monthly;
+----
+true
