@@ -1,0 +1,310 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: folketinget.oda.votes
+name: Folketinget (Danish Parliament) Open Data ODA — parliamentary divisions of the 2023-24 session, every member's vote in the Finance Act 2024 final division, and the current members with party, sex and birth date, keyless OData JSON
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: DK
+authority: Folketinget (the Danish Parliament), Folketingets åbne data (ODA) OData service at oda.ft.dk — the parliament's own system of record for cases, meetings, divisions, member votes and actors since the 2004-05 session
+license_url: https://www.ft.dk/da/dokumenter/aabne_data
+attribution: "Kilde: Folketinget, Folketingets åbne data (https://oda.ft.dk/). Folketinget grants a worldwide, free, non-exclusive right to copy, distribute, publish, modify and combine the data, commercially or not; name the source, do not imply Folketinget endorsement and do not use the Folketinget logo."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: votes
+  ref: odd.folketinget.latest.votes
+  rows_estimate: 556
+  rows_as_of: '2026-12-26'
+  rows_basis: sample
+  description: Parliamentary divisions (Afstemning) of the Folketing's 2023-24 session (Periode 160, 2023-10-03 to 2024-10-01) as a fixed bounded sample of 556 divisions in 45 plenary meetings. One row is one recorded division with its meeting date, division type (final passage, motion for a resolution, amendment), whether it was adopted, the free-text conclusion with party tallies, and the case it belongs to (case number such as L 1, case title, reading). Joined server-side to Møde, Afstemningstype and Sagstrin/Sag through OData $expand.
+  columns_hint:
+    id: "ODA division id (BIGINT), unique and stable; member_votes.vote_id joins to it."
+    vote_number: "Division number within the meeting (BIGINT, Afstemning.nummer)."
+    meeting_id: "ODA meeting id (BIGINT, Afstemning.mødeid)."
+    meeting_date: "Plenary meeting start timestamp (TIMESTAMP, Møde.dato, Danish local time); cast to DATE for grouping by sitting day."
+    meeting_number: "Meeting number within the session as text (VARCHAR, Møde.nummer), for example '104'."
+    period_id: "ODA session id (BIGINT, Møde.periodeid); 160 is the 2023-24 session for every row of this facade."
+    vote_type_id: "Afstemningstype id (BIGINT): 1 Endelig vedtagelse (final passage of a bill), 2 Udvalgsindstilling (committee recommendation), 3 Forslag til vedtagelse (motion for a resolution), 4 Ændringsforslag (amendment)."
+    vote_type: "Danish name of the division type (VARCHAR), for example 'Endelig vedtagelse'."
+    adopted: "TRUE when the motion carried (BOOLEAN, Afstemning.vedtaget)."
+    conclusion: "Danish free text of the result with party tallies (VARCHAR), such as 'Forslaget blev vedtaget. For stemte 106 (S, V, ...), imod stemte 6 (EL ...), hverken for eller imod stemte 0.' Use member_votes for structured counts."
+    note: "Optional comment (VARCHAR, Afstemning.kommentar); usually NULL or empty."
+    case_step_id: "ODA case step id (BIGINT, Afstemning.sagstrinid)."
+    case_step: "Reading or step the division belongs to (VARCHAR, Sagstrin.titel), for example '3. behandling' (third reading) or '2. behandling'."
+    case_number: "Case number (VARCHAR, Sag.nummer): L = bill (lovforslag), B = motion for a parliamentary resolution, V = motion for a resolution on a debate, F = interpellation; 'L 1' is the Finance Act."
+    case_title: "Danish case title (VARCHAR, Sag.titel), for example 'Forslag til finanslov for finansåret 2024.'"
+    updated_at: "Last upstream update of the division row (TIMESTAMP, Afstemning.opdateringsdato)."
+  ask_for:
+  - session (this facade is the 2023-24 session; other sessions need a direct read with another Møde/periodeid)
+  - meeting date or date range
+  - division type (final passage, amendment, motion)
+  - case number or words from the case title
+  - adopted or rejected
+  - limit
+  warnings:
+  - "The facade is a fixed bounded sample: the 556 divisions whose meeting belongs to session 160 (2023-24), fetched as six 100-row pages ($top=100 is the ODA page cap, $skip 0 to 500). Other sessions need a direct read_json against https://oda.ft.dk/api/Afstemning with your own $filter (for example M%C3%B8de/periodeid eq 163 for 2024-25) and every $skip page listed; the full table holds about 10,700 divisions since 2004."
+  - "Inside DuckDB paths the OData $ must be written %24 and the Danish ø in Møde, mødeid and Aktør must be percent-encoded (M%C3%B8de, m%C3%B8deid, Akt%C3%B8r); the facade already does this."
+  - "Party tallies live only in the Danish free text of conclusion; join member_votes (one division at a time) for structured counts. Older divisions use a different wording ('Vedtaget\\n\\n108 stemmer for forslaget ...')."
+  - "meeting_date is Danish local time without an offset and meeting_number is text; the same meeting_id can host up to 94 divisions (the 2024 Finance Act third reading on 2023-12-13 alone had 12)."
+  - "The facade declares the column list and types explicitly (read_json columns) so an empty trailing page or a missing optional key does not change the schema; Møde/Afstemningstype/Sagstrin fields arrive through OData $expand and are flattened to snake_case English names."
+  - "oda.ft.dk answers HEAD with HTTP 405 and GET with 200 (no Content-Length, no Accept-Ranges); DuckDB 2.0.0 httpfs falls back to GET today, so the facade reads without any session setting. A stricter HEAD probe in a future httpfs build would break the facade until the source declares the GET-only download mode."
+  - "Overlap: dst.statbank.folketing holds Statistics Denmark's Folketing election results; this source holds the parliament's own roll-call activity. Prefer ODA for how members voted, StatBank for how voters voted."
+  - "Smoke sample (2026-12-26): 556 divisions, 556 distinct ids, 45 meetings from 2023-10-05 to 2024-06-25, 258 adopted; by type 338 final passages, 33 motions for a resolution, 185 amendments; case L 1 (Finance Act 2024) had 12 divisions, the last (id 9471, 2023-12-14) adopted 106 to 6."
+  validations:
+  - id: odd.folketinget.latest.votes
+    description: Compare the 2024 Finance Act (case L 1) divisions of the 2023-24 session, ordered by id, through direct httpfs read_json of the six ODA pages and the ODD facade.
+    release: latest
+    source_release: '2023-24'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT v.id,
+             v.nummer AS vote_number,
+             v."Møde".dato AS meeting_date,
+             v.Afstemningstype.type AS vote_type,
+             v.vedtaget AS adopted,
+             v.Sagstrin.Sag.nummer AS case_number,
+             v.Sagstrin.titel AS case_step
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json(['https://oda.ft.dk/api/Afstemning?%24filter=M%C3%B8de/periodeid%20eq%20160&%24expand=M%C3%B8de,Afstemningstype,Sagstrin/Sag&%24select=id,nummer,typeid,vedtaget,konklusion,kommentar,m%C3%B8deid,sagstrinid,opdateringsdato,M%C3%B8de/dato,M%C3%B8de/nummer,M%C3%B8de/periodeid,Afstemningstype/type,Sagstrin/titel,Sagstrin/Sag/nummer,Sagstrin/Sag/titel&%24orderby=id&%24format=json&%24top=100&%24skip=0',
+                        'https://oda.ft.dk/api/Afstemning?%24filter=M%C3%B8de/periodeid%20eq%20160&%24expand=M%C3%B8de,Afstemningstype,Sagstrin/Sag&%24select=id,nummer,typeid,vedtaget,konklusion,kommentar,m%C3%B8deid,sagstrinid,opdateringsdato,M%C3%B8de/dato,M%C3%B8de/nummer,M%C3%B8de/periodeid,Afstemningstype/type,Sagstrin/titel,Sagstrin/Sag/nummer,Sagstrin/Sag/titel&%24orderby=id&%24format=json&%24top=100&%24skip=100',
+                        'https://oda.ft.dk/api/Afstemning?%24filter=M%C3%B8de/periodeid%20eq%20160&%24expand=M%C3%B8de,Afstemningstype,Sagstrin/Sag&%24select=id,nummer,typeid,vedtaget,konklusion,kommentar,m%C3%B8deid,sagstrinid,opdateringsdato,M%C3%B8de/dato,M%C3%B8de/nummer,M%C3%B8de/periodeid,Afstemningstype/type,Sagstrin/titel,Sagstrin/Sag/nummer,Sagstrin/Sag/titel&%24orderby=id&%24format=json&%24top=100&%24skip=200',
+                        'https://oda.ft.dk/api/Afstemning?%24filter=M%C3%B8de/periodeid%20eq%20160&%24expand=M%C3%B8de,Afstemningstype,Sagstrin/Sag&%24select=id,nummer,typeid,vedtaget,konklusion,kommentar,m%C3%B8deid,sagstrinid,opdateringsdato,M%C3%B8de/dato,M%C3%B8de/nummer,M%C3%B8de/periodeid,Afstemningstype/type,Sagstrin/titel,Sagstrin/Sag/nummer,Sagstrin/Sag/titel&%24orderby=id&%24format=json&%24top=100&%24skip=300',
+                        'https://oda.ft.dk/api/Afstemning?%24filter=M%C3%B8de/periodeid%20eq%20160&%24expand=M%C3%B8de,Afstemningstype,Sagstrin/Sag&%24select=id,nummer,typeid,vedtaget,konklusion,kommentar,m%C3%B8deid,sagstrinid,opdateringsdato,M%C3%B8de/dato,M%C3%B8de/nummer,M%C3%B8de/periodeid,Afstemningstype/type,Sagstrin/titel,Sagstrin/Sag/nummer,Sagstrin/Sag/titel&%24orderby=id&%24format=json&%24top=100&%24skip=400',
+                        'https://oda.ft.dk/api/Afstemning?%24filter=M%C3%B8de/periodeid%20eq%20160&%24expand=M%C3%B8de,Afstemningstype,Sagstrin/Sag&%24select=id,nummer,typeid,vedtaget,konklusion,kommentar,m%C3%B8deid,sagstrinid,opdateringsdato,M%C3%B8de/dato,M%C3%B8de/nummer,M%C3%B8de/periodeid,Afstemningstype/type,Sagstrin/titel,Sagstrin/Sag/nummer,Sagstrin/Sag/titel&%24orderby=id&%24format=json&%24top=100&%24skip=500'],
+                       columns = {value: 'STRUCT("Møde" STRUCT(dato TIMESTAMP, nummer VARCHAR, periodeid BIGINT), Afstemningstype STRUCT(type VARCHAR), Sagstrin STRUCT(titel VARCHAR, Sag STRUCT(nummer VARCHAR, titel VARCHAR)), id BIGINT, nummer BIGINT, typeid BIGINT, vedtaget BOOLEAN, konklusion VARCHAR, kommentar VARCHAR, "mødeid" BIGINT, sagstrinid BIGINT, opdateringsdato TIMESTAMP)[]'})
+      )
+      WHERE v.Sagstrin.Sag.nummer = 'L 1'
+      ORDER BY v.id
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id, vote_number, meeting_date, vote_type, adopted, case_number, case_step
+      FROM odd.folketinget.latest.votes
+      WHERE case_number = 'L 1'
+      ORDER BY id
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - id
+    limit: 12
+- id: member_votes
+  ref: odd.folketinget.latest.member_votes
+  rows_estimate: 178
+  rows_as_of: '2026-12-26'
+  rows_basis: sample
+  description: Individual member votes (Stemme) in one division as a fixed bounded sample - division 9471, the final passage of the Finance Act for 2024 (case L 1, third reading, 2023-12-14), 178 rows. One row is one member's recorded position (for, against, absent, abstain) in that division with the member's ODA actor id and name, joined server-side to Aktør and Stemmetype through OData $expand. The full Stemme table holds about 1.86 million rows since 2004.
+  columns_hint:
+    id: "ODA member-vote id (BIGINT), unique."
+    vote_id: "Division id (BIGINT, Stemme.afstemningid); 9471 for every row of this facade, joins to votes.id."
+    actor_id: "ODA actor id of the member (BIGINT, Stemme.aktørid); joins to members.id for members still sitting."
+    actor_name: "Member's full name (VARCHAR, Aktør.navn); first_name and last_name split it."
+    first_name: "Member's given names (VARCHAR, Aktør.fornavn)."
+    last_name: "Member's family name (VARCHAR, Aktør.efternavn)."
+    vote_type_id: "Stemmetype id (BIGINT): 1 For, 2 Imod (against), 3 Fravær (absent), 4 Hverken for eller imod (abstain)."
+    vote_type: "Danish name of the position (VARCHAR), for example 'For' or 'Fravær'."
+    vote_cast: "English position derived from vote_type_id (VARCHAR): for, against, absent or abstain."
+    updated_at: "Last upstream update of the member-vote row (TIMESTAMP, Stemme.opdateringsdato)."
+  ask_for:
+  - division id (this facade is division 9471; other divisions need a direct read with another afstemningid)
+  - position (for, against, absent, abstain)
+  - member name or actor id
+  - limit
+  warnings:
+  - "The facade is a fixed bounded sample: the 178 member votes of division 9471 (Finance Act 2024 final passage), fetched as two 100-row pages. Other divisions need a direct read_json against https://oda.ft.dk/api/Stemme with $filter=afstemningid eq <votes.id> and $skip=0 plus $skip=100 (a full division is 178 or 179 rows, so two pages always suffice); the full table is about 1.86 million rows and must never be read unfiltered."
+  - "Every sitting member gets a row in every division, including absentees (vote_type_id 3), so count rows WHERE vote_cast IN ('for', 'against', 'abstain') for the number who actually voted; division 9471 has 106 for, 6 against and 66 absent."
+  - "actor_id joins to members.id only for members still sitting when the members facade is read (116 of the 178 voters of 2023-12-14 on 2026-12-26); the others have left the Folketing and sit in the unfiltered Aktør table."
+  - "Inside DuckDB paths the OData $ must be written %24 and the ø in aktørid and Aktør must be percent-encoded (akt%C3%B8rid, Akt%C3%B8r); the facade already does this."
+  - "oda.ft.dk answers HEAD with HTTP 405 and GET with 200 (no Content-Length, no Accept-Ranges); DuckDB 2.0.0 httpfs falls back to GET today, so the facade reads without any session setting. A stricter HEAD probe in a future httpfs build would break the facade until the source declares the GET-only download mode."
+  - "Smoke sample (2026-12-26): 178 rows, 178 distinct ids and actors, ids 2150936 to 2151113, 106 for, 6 against, 66 absent, 0 abstain; matches the division's conclusion text 'For stemte 106 ..., imod stemte 6 ...'."
+  validations:
+  - id: odd.folketinget.latest.member_votes
+    description: Compare the members who voted against the Finance Act 2024 final passage (division 9471), ordered by id, through direct httpfs read_json of the two ODA pages and the ODD facade.
+    release: latest
+    source_release: '2023-24'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT v.id,
+             v.afstemningid AS vote_id,
+             v."aktørid" AS actor_id,
+             v."Aktør".navn AS actor_name,
+             v.typeid AS vote_type_id,
+             v.Stemmetype.type AS vote_type
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json(['https://oda.ft.dk/api/Stemme?%24filter=afstemningid%20eq%209471&%24expand=Akt%C3%B8r,Stemmetype&%24select=id,typeid,afstemningid,akt%C3%B8rid,opdateringsdato,Akt%C3%B8r/navn,Akt%C3%B8r/fornavn,Akt%C3%B8r/efternavn,Stemmetype/type&%24orderby=id&%24format=json&%24top=100&%24skip=0',
+                        'https://oda.ft.dk/api/Stemme?%24filter=afstemningid%20eq%209471&%24expand=Akt%C3%B8r,Stemmetype&%24select=id,typeid,afstemningid,akt%C3%B8rid,opdateringsdato,Akt%C3%B8r/navn,Akt%C3%B8r/fornavn,Akt%C3%B8r/efternavn,Stemmetype/type&%24orderby=id&%24format=json&%24top=100&%24skip=100'],
+                       columns = {value: 'STRUCT("Aktør" STRUCT(navn VARCHAR, fornavn VARCHAR, efternavn VARCHAR), Stemmetype STRUCT(type VARCHAR), id BIGINT, typeid BIGINT, afstemningid BIGINT, "aktørid" BIGINT, opdateringsdato TIMESTAMP)[]'})
+      )
+      WHERE v.typeid = 2
+      ORDER BY v.id
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id, vote_id, actor_id, actor_name, vote_type_id, vote_type
+      FROM odd.folketinget.latest.member_votes
+      WHERE vote_type_id = 2
+      ORDER BY id
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - id
+    limit: 10
+- id: members
+  ref: odd.folketinget.latest.members
+  rows_estimate: 247
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: Current members of the Folketing and their sitting substitutes - the Aktør rows of type Person whose biography XML carries status 1 (247 on 2026-12-26) - with party short name and full party name, sex, birth date, profession, education level and the ODA start and end dates, parsed from the biografi XML. One row is one person. Refreshed continuously upstream; the four 100-row pages cover up to 400 people.
+  columns_hint:
+    id: "ODA actor id (BIGINT, Aktør.id); member_votes.actor_id joins to it."
+    name: "Full name (VARCHAR, Aktør.navn)."
+    first_name: "Given names (VARCHAR, Aktør.fornavn)."
+    last_name: "Family name (VARCHAR, Aktør.efternavn)."
+    party: "Parliamentary group short name from the biography (VARCHAR): S, V, SF, M, KF, DF, LA, RV, EL, DD, ALT, BP, plus Greenlandic and Faroese parties (IA, N, JF, SP) and UFG for members outside the groups."
+    party_name: "Full party name from the biography (VARCHAR), for example 'Socialdemokratiet'."
+    title: "Current roles from the biography, semicolon separated (VARCHAR), for example 'Medlem af Folketinget', 'Medlem af Folketinget;Minister', 'Stedfortræder' (sitting substitute) or 'Fhv. stedfortræder'."
+    sex: "'Mand' or 'Kvinde' (VARCHAR), as published by the Folketing."
+    born: "Date of birth (DATE) parsed from the biography's dd-mm-yyyy text; NULL for the few biographies without it."
+    profession: "Self-reported profession from the biography (VARCHAR, Danish)."
+    education_level: "Statistics Denmark education level code from the biography (VARCHAR): Grundskole, Gymnasial, Erhvervsfaglig, KVU, MVU, LVU, Forskeruddannelse."
+    start_date: "Start of the current Aktør validity (TIMESTAMP, Aktør.startdato); NULL for long-serving members."
+    end_date: "End of the current Aktør validity (TIMESTAMP, Aktør.slutdato); NULL while sitting."
+    updated_at: "Last upstream update of the actor row (TIMESTAMP, Aktør.opdateringsdato)."
+  ask_for:
+  - party
+  - sex, age or birth year
+  - role (member, minister, substitute)
+  - name
+  warnings:
+  - "The facade covers people currently flagged active (biography status 1): the 179 members plus sitting and some former substitutes (title 'Stedfortræder' / 'Fhv. stedfortræder'), 247 rows on 2026-12-26. Filter title LIKE 'Medlem af Folketinget%' for seated members. Former members, party groups, committees and ministries are in the 18,400-row Aktør table and need a direct read with your own $filter."
+  - "party, party_name, title, sex, born, profession and education_level are regex-extracted from the biografi XML blob the Folketing publishes; they are as current as the biography, not as the vote. A member who changed party keeps only the current party here."
+  - "The members list changes with every election, substitution and resignation (rows_estimate moves), while votes and member_votes are frozen samples from 2023-24; only 116 of the 178 voters in member_votes still appear here."
+  - "Inside DuckDB paths the OData $ must be written %24 and Aktør must be Akt%C3%B8r; the status filter is substringof('<status>1</status>', biografi) with the angle brackets percent-encoded; the facade already does this."
+  - "oda.ft.dk answers HEAD with HTTP 405 and GET with 200 (no Content-Length, no Accept-Ranges); DuckDB 2.0.0 httpfs falls back to GET today, so the facade reads without any session setting. A stricter HEAD probe in a future httpfs build would break the facade until the source declares the GET-only download mode."
+  - "Smoke sample (2026-12-26): 247 people, 129 men and 118 women, every row with a party (S 51, V 26, SF 26, KF 21, DF 20, M 19, RV 17, EL 17, LA 17, DD 10, ALT 5, UFG 5 ...), 7 without a birth date; Nicolai Wammen (id 12, S, born 1971-02-07) is the lowest id."
+  validations:
+  - id: odd.folketinget.latest.members
+    description: Compare the Socialdemokratiet members with the five lowest actor ids through direct httpfs read_json of the four ODA pages (with the same biography regexes) and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT v.id,
+             v.navn AS name,
+             nullif(regexp_extract(v.biografi, '<partyShortname>([^<]*)</partyShortname>', 1), '') AS party,
+             nullif(regexp_extract(v.biografi, '<sex>([^<]*)</sex>', 1), '') AS sex,
+             CAST(try_strptime(nullif(regexp_extract(v.biografi, '<born>([^<]*)</born>', 1), ''), '%d-%m-%Y') AS DATE) AS born
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json(['https://oda.ft.dk/api/Akt%C3%B8r?%24filter=typeid%20eq%205%20and%20substringof(%27%3Cstatus%3E1%3C/status%3E%27,biografi)&%24select=id,navn,fornavn,efternavn,biografi,startdato,slutdato,opdateringsdato&%24orderby=id&%24format=json&%24top=100&%24skip=0',
+                        'https://oda.ft.dk/api/Akt%C3%B8r?%24filter=typeid%20eq%205%20and%20substringof(%27%3Cstatus%3E1%3C/status%3E%27,biografi)&%24select=id,navn,fornavn,efternavn,biografi,startdato,slutdato,opdateringsdato&%24orderby=id&%24format=json&%24top=100&%24skip=100',
+                        'https://oda.ft.dk/api/Akt%C3%B8r?%24filter=typeid%20eq%205%20and%20substringof(%27%3Cstatus%3E1%3C/status%3E%27,biografi)&%24select=id,navn,fornavn,efternavn,biografi,startdato,slutdato,opdateringsdato&%24orderby=id&%24format=json&%24top=100&%24skip=200',
+                        'https://oda.ft.dk/api/Akt%C3%B8r?%24filter=typeid%20eq%205%20and%20substringof(%27%3Cstatus%3E1%3C/status%3E%27,biografi)&%24select=id,navn,fornavn,efternavn,biografi,startdato,slutdato,opdateringsdato&%24orderby=id&%24format=json&%24top=100&%24skip=300'],
+                       columns = {value: 'STRUCT(id BIGINT, navn VARCHAR, fornavn VARCHAR, efternavn VARCHAR, biografi VARCHAR, startdato TIMESTAMP, slutdato TIMESTAMP, opdateringsdato TIMESTAMP)[]'})
+      )
+      WHERE party = 'S'
+      ORDER BY v.id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT id, name, party, sex, born
+      FROM odd.folketinget.latest.members
+      WHERE party = 'S'
+      ORDER BY id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - id
+    limit: 5
+release:
+  latest:
+    method: static-api-sample
+    url: https://oda.ft.dk/api/
+    source_release: '2023-24'
+discovery:
+  namespace: odd.folketinget.latest
+  # GET-only OData v3 JSON API (HEAD 405) paged at a fixed $top=100: every
+  # $skip page of each bounded slice is listed explicitly and the `value`
+  # array is unnested with an explicit column schema, so an empty trailing
+  # page or a missing optional key cannot change the facade shape. Related
+  # entities arrive through $expand and are flattened to English snake_case.
+  discover_sql: |
+    SELECT name, 'sql' AS reader, path
+    FROM (VALUES
+      ('votes',
+       'SELECT v.id,
+               v.nummer AS vote_number,
+               v."mødeid" AS meeting_id,
+               v."Møde".dato AS meeting_date,
+               v."Møde".nummer AS meeting_number,
+               v."Møde".periodeid AS period_id,
+               v.typeid AS vote_type_id,
+               v.Afstemningstype.type AS vote_type,
+               v.vedtaget AS adopted,
+               v.konklusion AS conclusion,
+               v.kommentar AS note,
+               v.sagstrinid AS case_step_id,
+               v.Sagstrin.titel AS case_step,
+               v.Sagstrin.Sag.nummer AS case_number,
+               v.Sagstrin.Sag.titel AS case_title,
+               v.opdateringsdato AS updated_at
+        FROM (
+          SELECT unnest(value) AS v
+          FROM read_json([''https://oda.ft.dk/api/Afstemning?%24filter=M%C3%B8de/periodeid%20eq%20160&%24expand=M%C3%B8de,Afstemningstype,Sagstrin/Sag&%24select=id,nummer,typeid,vedtaget,konklusion,kommentar,m%C3%B8deid,sagstrinid,opdateringsdato,M%C3%B8de/dato,M%C3%B8de/nummer,M%C3%B8de/periodeid,Afstemningstype/type,Sagstrin/titel,Sagstrin/Sag/nummer,Sagstrin/Sag/titel&%24orderby=id&%24format=json&%24top=100&%24skip=0'',
+                          ''https://oda.ft.dk/api/Afstemning?%24filter=M%C3%B8de/periodeid%20eq%20160&%24expand=M%C3%B8de,Afstemningstype,Sagstrin/Sag&%24select=id,nummer,typeid,vedtaget,konklusion,kommentar,m%C3%B8deid,sagstrinid,opdateringsdato,M%C3%B8de/dato,M%C3%B8de/nummer,M%C3%B8de/periodeid,Afstemningstype/type,Sagstrin/titel,Sagstrin/Sag/nummer,Sagstrin/Sag/titel&%24orderby=id&%24format=json&%24top=100&%24skip=100'',
+                          ''https://oda.ft.dk/api/Afstemning?%24filter=M%C3%B8de/periodeid%20eq%20160&%24expand=M%C3%B8de,Afstemningstype,Sagstrin/Sag&%24select=id,nummer,typeid,vedtaget,konklusion,kommentar,m%C3%B8deid,sagstrinid,opdateringsdato,M%C3%B8de/dato,M%C3%B8de/nummer,M%C3%B8de/periodeid,Afstemningstype/type,Sagstrin/titel,Sagstrin/Sag/nummer,Sagstrin/Sag/titel&%24orderby=id&%24format=json&%24top=100&%24skip=200'',
+                          ''https://oda.ft.dk/api/Afstemning?%24filter=M%C3%B8de/periodeid%20eq%20160&%24expand=M%C3%B8de,Afstemningstype,Sagstrin/Sag&%24select=id,nummer,typeid,vedtaget,konklusion,kommentar,m%C3%B8deid,sagstrinid,opdateringsdato,M%C3%B8de/dato,M%C3%B8de/nummer,M%C3%B8de/periodeid,Afstemningstype/type,Sagstrin/titel,Sagstrin/Sag/nummer,Sagstrin/Sag/titel&%24orderby=id&%24format=json&%24top=100&%24skip=300'',
+                          ''https://oda.ft.dk/api/Afstemning?%24filter=M%C3%B8de/periodeid%20eq%20160&%24expand=M%C3%B8de,Afstemningstype,Sagstrin/Sag&%24select=id,nummer,typeid,vedtaget,konklusion,kommentar,m%C3%B8deid,sagstrinid,opdateringsdato,M%C3%B8de/dato,M%C3%B8de/nummer,M%C3%B8de/periodeid,Afstemningstype/type,Sagstrin/titel,Sagstrin/Sag/nummer,Sagstrin/Sag/titel&%24orderby=id&%24format=json&%24top=100&%24skip=400'',
+                          ''https://oda.ft.dk/api/Afstemning?%24filter=M%C3%B8de/periodeid%20eq%20160&%24expand=M%C3%B8de,Afstemningstype,Sagstrin/Sag&%24select=id,nummer,typeid,vedtaget,konklusion,kommentar,m%C3%B8deid,sagstrinid,opdateringsdato,M%C3%B8de/dato,M%C3%B8de/nummer,M%C3%B8de/periodeid,Afstemningstype/type,Sagstrin/titel,Sagstrin/Sag/nummer,Sagstrin/Sag/titel&%24orderby=id&%24format=json&%24top=100&%24skip=500''],
+                         columns = {value: ''STRUCT("Møde" STRUCT(dato TIMESTAMP, nummer VARCHAR, periodeid BIGINT), Afstemningstype STRUCT(type VARCHAR), Sagstrin STRUCT(titel VARCHAR, Sag STRUCT(nummer VARCHAR, titel VARCHAR)), id BIGINT, nummer BIGINT, typeid BIGINT, vedtaget BOOLEAN, konklusion VARCHAR, kommentar VARCHAR, "mødeid" BIGINT, sagstrinid BIGINT, opdateringsdato TIMESTAMP)[]''})
+        )'),
+      ('member_votes',
+       'SELECT v.id,
+               v.afstemningid AS vote_id,
+               v."aktørid" AS actor_id,
+               v."Aktør".navn AS actor_name,
+               v."Aktør".fornavn AS first_name,
+               v."Aktør".efternavn AS last_name,
+               v.typeid AS vote_type_id,
+               v.Stemmetype.type AS vote_type,
+               CASE v.typeid WHEN 1 THEN ''for'' WHEN 2 THEN ''against'' WHEN 3 THEN ''absent'' WHEN 4 THEN ''abstain'' END AS vote_cast,
+               v.opdateringsdato AS updated_at
+        FROM (
+          SELECT unnest(value) AS v
+          FROM read_json([''https://oda.ft.dk/api/Stemme?%24filter=afstemningid%20eq%209471&%24expand=Akt%C3%B8r,Stemmetype&%24select=id,typeid,afstemningid,akt%C3%B8rid,opdateringsdato,Akt%C3%B8r/navn,Akt%C3%B8r/fornavn,Akt%C3%B8r/efternavn,Stemmetype/type&%24orderby=id&%24format=json&%24top=100&%24skip=0'',
+                          ''https://oda.ft.dk/api/Stemme?%24filter=afstemningid%20eq%209471&%24expand=Akt%C3%B8r,Stemmetype&%24select=id,typeid,afstemningid,akt%C3%B8rid,opdateringsdato,Akt%C3%B8r/navn,Akt%C3%B8r/fornavn,Akt%C3%B8r/efternavn,Stemmetype/type&%24orderby=id&%24format=json&%24top=100&%24skip=100''],
+                         columns = {value: ''STRUCT("Aktør" STRUCT(navn VARCHAR, fornavn VARCHAR, efternavn VARCHAR), Stemmetype STRUCT(type VARCHAR), id BIGINT, typeid BIGINT, afstemningid BIGINT, "aktørid" BIGINT, opdateringsdato TIMESTAMP)[]''})
+        )'),
+      ('members',
+       'SELECT v.id,
+               v.navn AS name,
+               v.fornavn AS first_name,
+               v.efternavn AS last_name,
+               nullif(regexp_extract(v.biografi, ''<partyShortname>([^<]*)</partyShortname>'', 1), '''') AS party,
+               nullif(regexp_extract(v.biografi, ''<party>([^<]*)</party>'', 1), '''') AS party_name,
+               nullif(regexp_extract(v.biografi, ''<formattedTitle>([^<]*)</formattedTitle>'', 1), '''') AS title,
+               nullif(regexp_extract(v.biografi, ''<sex>([^<]*)</sex>'', 1), '''') AS sex,
+               CAST(try_strptime(nullif(regexp_extract(v.biografi, ''<born>([^<]*)</born>'', 1), ''''), ''%d-%m-%Y'') AS DATE) AS born,
+               nullif(regexp_extract(v.biografi, ''<profession>([^<]*)</profession>'', 1), '''') AS profession,
+               nullif(regexp_extract(v.biografi, ''<educationStatistic>([^<]*)</educationStatistic>'', 1), '''') AS education_level,
+               v.startdato AS start_date,
+               v.slutdato AS end_date,
+               v.opdateringsdato AS updated_at
+        FROM (
+          SELECT unnest(value) AS v
+          FROM read_json([''https://oda.ft.dk/api/Akt%C3%B8r?%24filter=typeid%20eq%205%20and%20substringof(%27%3Cstatus%3E1%3C/status%3E%27,biografi)&%24select=id,navn,fornavn,efternavn,biografi,startdato,slutdato,opdateringsdato&%24orderby=id&%24format=json&%24top=100&%24skip=0'',
+                          ''https://oda.ft.dk/api/Akt%C3%B8r?%24filter=typeid%20eq%205%20and%20substringof(%27%3Cstatus%3E1%3C/status%3E%27,biografi)&%24select=id,navn,fornavn,efternavn,biografi,startdato,slutdato,opdateringsdato&%24orderby=id&%24format=json&%24top=100&%24skip=100'',
+                          ''https://oda.ft.dk/api/Akt%C3%B8r?%24filter=typeid%20eq%205%20and%20substringof(%27%3Cstatus%3E1%3C/status%3E%27,biografi)&%24select=id,navn,fornavn,efternavn,biografi,startdato,slutdato,opdateringsdato&%24orderby=id&%24format=json&%24top=100&%24skip=200'',
+                          ''https://oda.ft.dk/api/Akt%C3%B8r?%24filter=typeid%20eq%205%20and%20substringof(%27%3Cstatus%3E1%3C/status%3E%27,biografi)&%24select=id,navn,fornavn,efternavn,biografi,startdato,slutdato,opdateringsdato&%24orderby=id&%24format=json&%24top=100&%24skip=300''],
+                         columns = {value: ''STRUCT(id BIGINT, navn VARCHAR, fornavn VARCHAR, efternavn VARCHAR, biografi VARCHAR, startdato TIMESTAMP, slutdato TIMESTAMP, opdateringsdato TIMESTAMP)[]''})
+        )')
+    ) AS t(name, path);

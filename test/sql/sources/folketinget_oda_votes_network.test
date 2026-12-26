@@ -1,0 +1,112 @@
+# name: test/sql/sources/folketinget_oda_votes_network.test
+# description: folketinget.oda.votes source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT count(*) = 3
+FROM odd.tables
+WHERE table_reference IN (
+  'odd.folketinget.latest.votes',
+  'odd.folketinget.latest.member_votes',
+  'odd.folketinget.latest.members'
+)
+  AND reader = 'sql';
+----
+true
+
+# Fixed sample: the 556 divisions of the 2023-24 session (Periode 160), six pages.
+query IIIIII
+SELECT count(*),
+       count(DISTINCT id),
+       count(DISTINCT meeting_id),
+       bool_and(period_id = 160),
+       min(CAST(meeting_date AS DATE)),
+       max(CAST(meeting_date AS DATE))
+FROM odd.folketinget.latest.votes;
+----
+556	556	45	true	2023-10-05	2024-06-25
+
+query ITI
+SELECT vote_type_id, vote_type, count(*)
+FROM odd.folketinget.latest.votes
+GROUP BY ALL
+ORDER BY vote_type_id;
+----
+1	Endelig vedtagelse	338
+3	Forslag til vedtagelse	33
+4	Ændringsforslag	185
+
+# The Finance Act 2024 (L 1): twelve divisions, the last one the final passage.
+query IITTT
+SELECT id, vote_number, CAST(meeting_date AS DATE), vote_type, case_step
+FROM odd.folketinget.latest.votes
+WHERE case_number = 'L 1' AND adopted
+ORDER BY id DESC
+LIMIT 1;
+----
+9471	121	2023-12-14	Endelig vedtagelse	3. behandling, 2. del,
+
+# Fixed sample: every member's position in division 9471, two pages.
+query IIII
+SELECT count(*),
+       count(DISTINCT id),
+       count(DISTINCT actor_id),
+       bool_and(vote_id = 9471)
+FROM odd.folketinget.latest.member_votes;
+----
+178	178	178	true
+
+query TI
+SELECT vote_cast, count(*)
+FROM odd.folketinget.latest.member_votes
+GROUP BY ALL
+ORDER BY vote_cast;
+----
+absent	66
+against	6
+for	106
+
+query IT
+SELECT actor_id, actor_name
+FROM odd.folketinget.latest.member_votes
+WHERE vote_cast = 'against'
+ORDER BY id
+LIMIT 2;
+----
+15777	Pelle Dragsted
+667	Søren Egge Rasmussen
+
+# Live list of active members: counts move with substitutions, so assert shape only.
+query I
+SELECT count(*) BETWEEN 179 AND 400
+   AND count(*) = count(DISTINCT id)
+   AND count(*) FILTER (WHERE party IS NULL) = 0
+   AND count(*) FILTER (WHERE sex NOT IN ('Mand', 'Kvinde')) = 0
+   AND count(*) FILTER (WHERE title LIKE 'Medlem af Folketinget%') >= 150
+   AND count(DISTINCT party) >= 10
+FROM odd.folketinget.latest.members;
+----
+true
+
+query TTTT
+SELECT name, party, party_name, sex
+FROM odd.folketinget.latest.members
+WHERE id = 12;
+----
+Nicolai Wammen	S	Socialdemokratiet	Mand
+
+# The two 2023-24 samples join to the live member list on actor id.
+query I
+SELECT count(*) > 50
+FROM odd.folketinget.latest.member_votes AS mv
+JOIN odd.folketinget.latest.members AS m ON m.id = mv.actor_id;
+----
+true
