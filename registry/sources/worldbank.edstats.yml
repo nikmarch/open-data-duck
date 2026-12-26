@@ -1,0 +1,219 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: worldbank.edstats
+name: World Bank Education Statistics (EdStats) bulk CSV - 3,665 education indicators (enrolment, completion, PISA/TIMSS/PIRLS learning outcomes, expenditure, attainment projections to 2100) for 242 countries and aggregates, frozen January 2023 snapshot
+status: candidate
+source_type: other
+categories:
+- education
+geography:
+- level: global
+authority: World Bank Group, Education Global Practice and Development Data Group — Education Statistics (EdStats) database, compiled from UNESCO Institute for Statistics, OECD (PISA), IEA (TIMSS, PIRLS), household surveys, Barro-Lee and Wittgenstein Centre projections
+license_url: https://datacatalog.worldbank.org/public-licenses?fragment=cc
+attribution: 'The World Bank, Education Statistics (EdStats), https://datacatalog.worldbank.org/search/dataset/0038480, CC BY 4.0, accessed <date>. Do not imply World Bank endorsement; the series table Source column names the originating agency (UIS, OECD, IEA, ...) for each indicator. Dataset terms: https://www.worldbank.org/ext/en/legal/terms-conditions/datasets'
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: indicators
+  ref: odd.worldbank_edstats.x2023.indicators
+  rows_estimate: 5082201
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: EdStats observations in long layout. One row is one country or aggregate (country_code) for one education indicator (indicator_code) in one year (year) with a non-null value; the facade unpivots the wide EdStatsData.csv year columns (1970-2017 yearly, then 2020, 2025 ... 2100 five-yearly projection columns) inside the frozen EdStats_CSV.zip archive and drops the empty trailing column.
+  columns_hint:
+    country_code: ISO3 country code (BRA, IND) or World Bank aggregate code (WLD, SSF, LMC); join country and filter Region IS NOT NULL to keep only economies.
+    country_name: Country or aggregate name as published in EdStatsData.csv (Country Name).
+    indicator_code: EdStats series code, for example SE.PRM.ENRR (gross primary enrolment ratio), SE.SEC.CMPT.LO.ZS (lower secondary completion rate), LO.PISA.MAT (PISA mean mathematics score), PRJ.MYS.15UP.MF (projected mean years of schooling, 15+); definitions live in the series table (Series Code).
+    indicator_name: Indicator name as published in EdStatsData.csv (Indicator Name).
+    year: INTEGER year cast from the wide column header; 1970-2017 are yearly observation columns, 2020 and 2025-2100 (five-yearly) exist only for projection series.
+    value: DOUBLE observation in the indicator's own unit (percent, score points, years, current US$, headcount); rows with an empty cell in the wide file are dropped by the unpivot.
+  ask_for:
+  - indicator code (resolve keywords such as PISA, completion, enrolment through the series table first)
+  - country or aggregate code (ISO3 or World Bank aggregate)
+  - year range, and whether projection years (2020 and later) should be excluded
+  - whether aggregates (regions, income groups) should be excluded
+  - limit
+  warnings:
+  - "The facade is long: 5,082,201 non-null observations for 242 countries/aggregates x 3,665 indicators (886,930 wide rows); always filter indicator_code and country_code, an unfiltered scan returns millions of rows."
+  - "Frozen snapshot: the World Bank last rebuilt EdStats_CSV.zip on 2023-01-18 and most observation series end in 2017 or earlier; for current enrolment and completion values prefer unesco_uis.sdg or worldbank.wdi.indicators (SE.* series), use EdStats for learning-assessment (LO.*), attainment (BAR.*, UIS.*) and projection (PRJ.*) series."
+  - "Years 2020 and 2025-2100 hold 874,412 projection rows (PRJ.* Wittgenstein Centre attainment and population-by-education projections), which are model outputs, not observations; filter year <= 2017 for observed data."
+  - Regions and income groups (WLD, SSF, LMC, ...) are mixed with countries; join country on country_code and filter Region IS NOT NULL for countries only.
+  - Empty cells in the wide EdStatsData.csv are not emitted as rows, so a missing (country, indicator, year) means no published value, not zero.
+  - Each cold query downloads the roughly 39 MB EdStats_CSV.zip archive through DuckDB community zipfs (first bind about 10 s, later queries about 2-3 s in the same session).
+  - "The wide file mixes numeric and empty projection columns, so the facade reads every column as text (all_varchar) and casts year to INTEGER and value to DOUBLE; copy all_varchar = true in direct reads before UNPIVOT."
+  - "Smoke sample (2026-12-26): gross primary enrolment SE.PRM.ENRR for BRA 2014 111.06, BRA 2015 115.34, FRA 2010 108.26, FRA 2014 105.36, IND 2010 109.18, IND 2014 107.92, IND 2015 108.60, NGA 2010 84.72; PISA maths LO.PISA.MAT FIN 2015 511.08, USA 2015 469.63."
+  validations:
+  - id: odd.worldbank_edstats.x2023.indicators
+    description: Compare gross primary enrolment ratio (SE.PRM.ENRR) for Brazil, France, India and Nigeria in 2010, 2014 and 2015 through the direct zipfs CSV reader with the same UNPIVOT and the ODD long facade.
+    release: x2023
+    source_release: '2023-01-18'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT country_code, indicator_code, CAST(year AS INTEGER) AS year, CAST(value AS DOUBLE) AS value
+      FROM (
+        UNPIVOT (
+          SELECT "Country Code" AS country_code, "Indicator Code" AS indicator_code, * EXCLUDE ("Country Name", "Country Code", "Indicator Name", "Indicator Code", column69)
+          FROM read_csv('zip://https://databankfiles.worldbank.org/public/ddpext_download/EdStats_CSV.zip/EdStatsData.csv', header = true, all_varchar = true)
+        )
+        ON COLUMNS('^[0-9][0-9][0-9][0-9]$')
+        INTO NAME year VALUE value
+      )
+      WHERE indicator_code = 'SE.PRM.ENRR' AND country_code IN ('BRA', 'FRA', 'IND', 'NGA') AND year IN ('2010', '2014', '2015')
+      ORDER BY country_code, year
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT country_code, indicator_code, year, value
+      FROM odd.worldbank_edstats.x2023.indicators
+      WHERE indicator_code = 'SE.PRM.ENRR' AND country_code IN ('BRA', 'FRA', 'IND', 'NGA') AND year IN (2010, 2014, 2015)
+      ORDER BY country_code, year
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - country_code
+    - year
+    limit: 8
+- id: series
+  ref: odd.worldbank_edstats.x2023.series
+  rows_estimate: 3665
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: EdStats series metadata from EdStatsSeries.csv. One row is one indicator (Series Code) with its Topic (Learning Outcomes, Attainment, Education Equality, Primary, Secondary, Tertiary, Teachers, Expenditures, ...), name, short and long definitions, unit, periodicity, aggregation method, originating Source and License Type.
+  columns_hint:
+    Series Code: EdStats indicator code, joins indicators.indicator_code.
+    Topic: "EdStats topic: Learning Outcomes (1,046 series), Attainment (733), Education Equality (426), Secondary (256), Primary (248), Population (213), Tertiary (158), Teachers (137), Expenditures (93), SABER policy topics, Literacy, and others."
+    Indicator Name: "Indicator name, for example 'PISA: Mean performance on the mathematics scale'."
+    Short definition: Short definition text; often null.
+    Long definition: Full indicator definition text.
+    Unit of measure: Unit of measure; often null.
+    Periodicity: Publication periodicity (Annual, or the assessment cycle for learning outcomes); often null.
+    Aggregation method: How regional and income-group aggregates are computed (Weighted average, Sum, ...); often null.
+    Source: Originating agency, for example 'UNESCO Institute for Statistics' or 'OECD Programme for International Student Assessment (PISA)'.
+    License Type: Per-series license text; mostly null in this snapshot, check Source for third-party assessment programmes.
+  ask_for:
+  - keyword or topic to search in Indicator Name / Topic
+  - indicator code to look up
+  warnings:
+  - 3,665 rows in the frozen 2023-01-18 snapshot; the data360 successor database (WB_EDSTATS) carries newer series that are not in this file.
+  - Column names contain spaces and must be double-quoted in SQL ("Series Code", "Indicator Name").
+  - The file ends with an empty trailing column named column20 by DuckDB; ignore it.
+  - Each cold query downloads the roughly 39 MB EdStats_CSV.zip archive through DuckDB community zipfs; the series member itself is small.
+  validations:
+  - id: odd.worldbank_edstats.x2023.series
+    description: Compare series code, topic, name and source for gross primary enrolment and PISA mathematics through the direct zipfs CSV reader and the ODD facade.
+    release: x2023
+    source_release: '2023-01-18'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT "Series Code", Topic, "Indicator Name", Source
+      FROM read_csv('zip://https://databankfiles.worldbank.org/public/ddpext_download/EdStats_CSV.zip/EdStatsSeries.csv', header = true)
+      WHERE "Series Code" IN ('SE.PRM.ENRR', 'LO.PISA.MAT')
+      ORDER BY "Series Code"
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "Series Code", Topic, "Indicator Name", Source
+      FROM odd.worldbank_edstats.x2023.series
+      WHERE "Series Code" IN ('SE.PRM.ENRR', 'LO.PISA.MAT')
+      ORDER BY "Series Code"
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - Series Code
+    limit: 2
+- id: country
+  ref: odd.worldbank_edstats.x2023.country
+  rows_estimate: 241
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: EdStats country and aggregate metadata from EdStatsCountry.csv. One row is one country or aggregate (Country Code) with names, Region, Income Group, Lending category, currency and statistical-system notes; 27 aggregate rows carry a null Region.
+  columns_hint:
+    Country Code: ISO3 country code or World Bank aggregate code, joins indicators.country_code.
+    Short Name: Short country name, for example Brazil.
+    Long Name: Official long name, for example Federative Republic of Brazil.
+    2-alpha code: ISO2 code.
+    Region: World Bank region (Latin America & Caribbean, Sub-Saharan Africa, ...); null for aggregates such as WLD or LMC.
+    Income Group: World Bank income classification at the 2023 snapshot (Low income, Lower middle income, Upper middle income, High income); null for aggregates.
+    Lending category: IDA, IBRD, Blend, or null.
+    Currency Unit: National currency name.
+  ask_for:
+  - country code or name
+  - region or income group filter
+  warnings:
+  - 241 rows in the frozen 2023-01-18 snapshot, of which 27 are aggregates with null Region (WLD, LMC, SSF, ...); filter Region IS NOT NULL for countries only. The indicators table has 242 distinct country_code values, so one code may be missing here.
+  - Income groups reflect the 2023 snapshot, not the current World Bank classification.
+  - Column names contain spaces and must be double-quoted in SQL ("Country Code", "Income Group"); the file ends with an empty trailing column named column31 by DuckDB.
+  - Each cold query downloads the roughly 39 MB EdStats_CSV.zip archive through DuckDB community zipfs; the country member itself is small.
+  validations:
+  - id: odd.worldbank_edstats.x2023.country
+    description: Compare code, short name, region and income group for one country and one aggregate through the direct zipfs CSV reader and the ODD facade.
+    release: x2023
+    source_release: '2023-01-18'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT "Country Code", "Short Name", Region, "Income Group"
+      FROM read_csv('zip://https://databankfiles.worldbank.org/public/ddpext_download/EdStats_CSV.zip/EdStatsCountry.csv', header = true)
+      WHERE "Country Code" IN ('BRA', 'WLD')
+      ORDER BY "Country Code"
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "Country Code", "Short Name", Region, "Income Group"
+      FROM odd.worldbank_edstats.x2023.country
+      WHERE "Country Code" IN ('BRA', 'WLD')
+      ORDER BY "Country Code"
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - Country Code
+    limit: 2
+release:
+  latest:
+    method: static-frozen-worldbank-edstats-csv-zip
+    url: https://databankfiles.worldbank.org/public/ddpext_download/EdStats_CSV.zip
+    resolve_sql: |
+      SELECT '2023' AS release;
+discovery:
+  namespace: odd.worldbank_edstats.x2023
+  # indicators goes through the sql reader so the wide year columns (1970-2017
+  # yearly, 2020 and 2025-2100 five-yearly projections) are unpivoted into
+  # (country_code, indicator_code, year, value). The wide file mixes numeric and
+  # empty columns, so every column is read as text and cast after the unpivot;
+  # the empty trailing column69 is excluded. series and country are small lookup
+  # members read directly.
+  discover_sql: |
+    WITH members(name, reader, path) AS (
+      VALUES ('indicators', 'sql',
+              'SELECT "Country Code" AS country_code,
+                      "Country Name" AS country_name,
+                      "Indicator Code" AS indicator_code,
+                      "Indicator Name" AS indicator_name,
+                      CAST(year AS INTEGER) AS year,
+                      CAST(value AS DOUBLE) AS value
+               FROM (
+                 UNPIVOT (SELECT * EXCLUDE (column69) FROM read_csv(''zip://https://databankfiles.worldbank.org/public/ddpext_download/EdStats_CSV.zip/EdStatsData.csv'', header = true, all_varchar = true))
+                 ON COLUMNS(''^[0-9][0-9][0-9][0-9]$'')
+                 INTO NAME year VALUE value
+               )'),
+             ('series', 'read_csv', 'zip://https://databankfiles.worldbank.org/public/ddpext_download/EdStats_CSV.zip/EdStatsSeries.csv'),
+             ('country', 'read_csv', 'zip://https://databankfiles.worldbank.org/public/ddpext_download/EdStats_CSV.zip/EdStatsCountry.csv')
+    )
+    SELECT name, reader, path, NULL AS layer,
+           CASE WHEN reader = 'read_csv' THEN '{"header":true}' END AS reader_options
+    FROM members
+    ORDER BY name;
