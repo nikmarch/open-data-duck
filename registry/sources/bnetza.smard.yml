@@ -1,0 +1,182 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: bnetza.smard
+name: "Bundesnetzagentur SMARD — Germany hourly electricity generation by technology (wind onshore / offshore, photovoltaics, biomass, hydro, lignite, hard coal, natural gas, pumped storage, other) and total grid load, one week per release, 2015–present, keyless static JSON, CC BY 4.0"
+status: candidate
+source_type: other
+categories:
+- energy
+geography:
+- level: country
+  code: DE
+authority: "Bundesnetzagentur (German Federal Network Agency), SMARD electricity market data platform (smard.de). Generation and load figures come from the German TSOs via ENTSO-E and are checked by the Bundesnetzagentur before publication."
+license_url: https://www.smard.de/en/datennutzung
+attribution: "Bundesnetzagentur | SMARD.de, CC BY 4.0 (https://www.smard.de/en/datennutzung). Changes: ODD converts the millisecond epoch of each point to a UTC TIMESTAMP, stacks one JSON file per generation technology into one table and names the technologies in English. Wholesale prices on SMARD are under a separate licensing review (HEDWIG proceedings) and are not part of this source."
+requirements:
+  duckdb_extensions:
+  - httpfs
+release:
+  latest:
+    method: smard-chart-data-index
+    url: https://www.smard.de/app/chart_data/410/DE/index_hour.json
+    # SMARD stores one JSON file per filter and week. The index lists the start
+    # of every week as milliseconds since the epoch, at local midnight on Monday
+    # (CET or CEST). The release is that Monday as a date: adding two hours
+    # before the cast lands on the Monday in both winter and summer time.
+    resolve_sql: |
+      SELECT strftime(CAST(make_timestamp(max(CAST(ts AS BIGINT)) * 1000) + INTERVAL 2 HOUR AS DATE), '%Y-%m-%d') AS release
+      FROM (SELECT unnest(timestamps) AS ts FROM read_json('https://www.smard.de/app/chart_data/410/DE/index_hour.json'))
+  pinned:
+    duckdb_setting: bnetza_smard_release
+    example: '2025-12-22'
+discovery:
+  namespace: odd.bnetza_smard.latest
+  # The week file is named after the same millisecond timestamp, so discovery
+  # looks the release Monday up in the index and builds the file URLs from it.
+  # Nuclear (filter 1224) ended in April 2023 and has no files after January
+  # 2024, so it is left out: one missing file would fail the whole read.
+  discover_sql: |
+    WITH week AS (
+      SELECT CAST(CAST(ts AS BIGINT) AS VARCHAR) AS ms
+      FROM (SELECT unnest(timestamps) AS ts FROM read_json('https://www.smard.de/app/chart_data/410/DE/index_hour.json'))
+      WHERE CAST(make_timestamp(CAST(ts AS BIGINT) * 1000) + INTERVAL 2 HOUR AS DATE) = DATE '{release}'
+    )
+    SELECT 'generation_hourly' AS name,
+           'sql' AS reader,
+           'SELECT filter_id,
+                   CASE filter_id
+                     WHEN ''1223'' THEN ''lignite''
+                     WHEN ''1225'' THEN ''wind_offshore''
+                     WHEN ''1226'' THEN ''hydro''
+                     WHEN ''1227'' THEN ''other_conventional''
+                     WHEN ''1228'' THEN ''other_renewable''
+                     WHEN ''4066'' THEN ''biomass''
+                     WHEN ''4067'' THEN ''wind_onshore''
+                     WHEN ''4068'' THEN ''photovoltaics''
+                     WHEN ''4069'' THEN ''hard_coal''
+                     WHEN ''4070'' THEN ''pumped_storage''
+                     WHEN ''4071'' THEN ''natural_gas''
+                   END AS technology,
+                   make_timestamp(CAST(point[1] AS BIGINT) * 1000) AS ts_utc,
+                   point[2] AS mwh
+            FROM (
+              SELECT split_part(parse_filename(filename), ''_'', 1) AS filter_id, unnest(series) AS point
+              FROM read_json(list_transform([''1223'', ''1225'', ''1226'', ''1227'', ''1228'', ''4066'', ''4067'', ''4068'', ''4069'', ''4070'', ''4071''],
+                                            lambda f: ''https://www.smard.de/app/chart_data/'' || f || ''/DE/'' || f || ''_DE_hour_' || ms || '.json''),
+                             filename = true)
+            )' AS path
+    FROM week
+    UNION ALL
+    SELECT 'load_hourly' AS name,
+           'sql' AS reader,
+           'SELECT make_timestamp(CAST(point[1] AS BIGINT) * 1000) AS ts_utc,
+                   point[2] AS mwh
+            FROM (SELECT unnest(series) AS point
+                  FROM read_json(''https://www.smard.de/app/chart_data/410/DE/410_DE_hour_' || ms || '.json''))' AS path
+    FROM week
+tables:
+- id: generation_hourly
+  ref: odd.bnetza_smard.latest.generation_hourly
+  rows_estimate: 1848
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  key_columns: [filter_id, technology, ts_utc, mwh]
+  description: "Realised electricity generation in Germany for one week, by technology, in MWh per hour. One row is one hour x one technology; a full week is 11 technologies x 168 hours = 1,848 rows. One release is one week starting Monday 00:00 German local time."
+  columns_hint:
+    filter_id: "VARCHAR SMARD filter id of the technology: 1223 lignite, 1225 wind offshore, 1226 hydro, 1227 other conventional, 1228 other renewable, 4066 biomass, 4067 wind onshore, 4068 photovoltaics, 4069 hard coal, 4070 pumped storage, 4071 natural gas."
+    technology: "VARCHAR English name of the technology: lignite, wind_offshore, hydro, other_conventional, other_renewable, biomass, wind_onshore, photovoltaics, hard_coal, pumped_storage, natural_gas."
+    ts_utc: "TIMESTAMP start of the hour in UTC. The week runs from Sunday 23:00 UTC (22:00 UTC in summer time) to the next Sunday."
+    mwh: "DOUBLE electricity generated in that hour, in MWh. NULL for hours not published yet."
+  ask_for:
+  - "week (the release is its Monday as YYYY-MM-DD; `latest` is the newest week, which is still filling in. Pin a finished week with SET VARIABLE bnetza_smard_release = '2025-12-22')"
+  - technology or SMARD filter id, or all of them for a generation mix
+  - hour or day window inside the week, in UTC
+  warnings:
+  - "One release is one week starting Monday 00:00 German local time (CET or CEST), so ts_utc starts at 23:00 UTC on Sunday in winter and 22:00 UTC in summer. The weeks of the clock change have 167 or 169 hours."
+  - "The newest week is published with a few hours of delay and the remaining hours of the week are NULL; the data of the last weeks can also still be corrected. Pin a finished week for exact numbers."
+  - "Hourly values are the sum of four quarter hours; SMARD also publishes quarter-hour files (672 points per week) for the same filters, which this table does not expose."
+  - "Nuclear (filter 1224) is not in the table: Germany shut down its last reactors in April 2023 and SMARD stopped publishing the file for new weeks in January 2024. Weeks before that have no nuclear in this table either."
+  - "Realised generation covers plants that feed into the grid of the four German TSOs; small installations behind the meter are estimated by the TSOs. Values are in MWh per hour, so a value of 18612 is an average 18.6 GW."
+  - "The first weeks of 2015 have gaps. On the first week (release 2014-12-29) only 96 of 168 hours have a value."
+  - "One read loads 11 small JSON files (about 4 KB each). The file URLs are the SMARD web app's chart data; they are undocumented but have been stable for years and are used by third-party clients such as bundesAPI/smard-api."
+  - "Overlap: ember.electricity has monthly and yearly German generation by fuel, energinet.eds.* and elexon.bmrs are the Danish and British hourly equivalents. SMARD is the only hourly official German source here; use Ember for cross-country annual comparison."
+  - "Smoke sample (2026-12-26, DuckDB 2.0.0 + httpfs): release 2025-12-22 has 1,848 rows, 168 per technology, 2025-12-21 23:00 to 2025-12-28 22:00 UTC; wind onshore summed to 3,122,345 MWh and photovoltaics to 386,364 MWh over the week; at 2025-12-22 12:00 UTC wind onshore was 18612.4 and photovoltaics 4113.89 MWh. The index listed 626 weekly files from 2014-12-29 to 2026-12-21."
+  validations:
+  - id: odd.bnetza_smard.latest.generation_hourly
+    description: "Compare wind onshore and photovoltaics at 2025-12-22 12:00 UTC through a direct read_json of the two week files and the ODD facade pinned to the week of 2025-12-22."
+    release: latest
+    source_release: '2025-12-22'
+    compare: exact
+    order_by:
+    - filter_id
+    limit: 2
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT filter_id, make_timestamp(CAST(point[1] AS BIGINT) * 1000) AS ts_utc, point[2] AS mwh
+      FROM (
+        SELECT '4067' AS filter_id, unnest(series) AS point
+        FROM read_json('https://www.smard.de/app/chart_data/4067/DE/4067_DE_hour_1766358000000.json')
+        UNION ALL
+        SELECT '4068' AS filter_id, unnest(series) AS point
+        FROM read_json('https://www.smard.de/app/chart_data/4068/DE/4068_DE_hour_1766358000000.json')
+      )
+      WHERE point[1] = 1766404800000
+      ORDER BY filter_id
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE bnetza_smard_release = '2025-12-22';
+      SELECT filter_id, ts_utc, mwh
+      FROM odd.bnetza_smard.latest.generation_hourly
+      WHERE ts_utc = TIMESTAMP '2025-12-22 12:00:00' AND filter_id IN ('4067', '4068')
+      ORDER BY filter_id
+      LIMIT 2;
+- id: load_hourly
+  ref: odd.bnetza_smard.latest.load_hourly
+  rows_estimate: 168
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  key_columns: [ts_utc, mwh]
+  description: "Total electricity consumption of Germany (grid load, SMARD filter 410 'Stromverbrauch: Gesamt (Netzlast)') for one week, in MWh per hour. One row is one hour; a full week is 168 rows. One release is one week starting Monday 00:00 German local time."
+  columns_hint:
+    ts_utc: "TIMESTAMP start of the hour in UTC. The week runs from Sunday 23:00 UTC (22:00 UTC in summer time) to the next Sunday."
+    mwh: "DOUBLE grid load in that hour, in MWh. NULL for hours not published yet."
+  ask_for:
+  - "week (the release is its Monday as YYYY-MM-DD; `latest` is the newest week, which is still filling in. Pin a finished week with SET VARIABLE bnetza_smard_release = '2025-12-22')"
+  - hour or day window inside the week, in UTC
+  warnings:
+  - "Grid load is the net electricity taken from the public grid: generation minus exports plus imports minus pumped storage consumption, as defined by ENTSO-E. It does not include self-consumption of industrial plants behind the meter."
+  - "One release is one week starting Monday 00:00 German local time (CET or CEST), so ts_utc starts at 23:00 UTC on Sunday in winter and 22:00 UTC in summer. The weeks of the clock change have 167 or 169 hours."
+  - "The newest week is published with a few hours of delay and the remaining hours of the week are NULL; pin a finished week for exact numbers."
+  - "SMARD also publishes residual load (filter 4359) and pumped storage consumption (filter 4387) under the same URL pattern, and quarter-hour files for every filter. This table exposes total load only."
+  - "Join to generation_hourly on ts_utc to compare load with generation; the two tables share the release week."
+  - "Smoke sample (2026-12-26, DuckDB 2.0.0 + httpfs): release 2025-12-22 has 168 rows summing to 8,636,797 MWh; at 2025-12-22 12:00 UTC the load was 61358.53 MWh."
+  validations:
+  - id: odd.bnetza_smard.latest.load_hourly
+    description: "Compare the grid load at 2025-12-22 12:00 UTC through a direct read_json of the week file and the ODD facade pinned to the week of 2025-12-22."
+    release: latest
+    source_release: '2025-12-22'
+    compare: exact
+    order_by:
+    - ts_utc
+    limit: 1
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT make_timestamp(CAST(point[1] AS BIGINT) * 1000) AS ts_utc, point[2] AS mwh
+      FROM (SELECT unnest(series) AS point
+            FROM read_json('https://www.smard.de/app/chart_data/410/DE/410_DE_hour_1766358000000.json'))
+      WHERE point[1] = 1766404800000
+      ORDER BY ts_utc
+      LIMIT 1;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE bnetza_smard_release = '2025-12-22';
+      SELECT ts_utc, mwh
+      FROM odd.bnetza_smard.latest.load_hourly
+      WHERE ts_utc = TIMESTAMP '2025-12-22 12:00:00'
+      ORDER BY ts_utc
+      LIMIT 1;
