@@ -1,0 +1,172 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: emodnet.human-activities.aquaculture
+name: EMODnet Human Activities aquaculture sites — European marine finfish farms (2,144 sites in 10 countries) and shellfish farms and production areas (1,933 sites in 7 countries) with species, owner, status, farm type, distance to coast and point location, keyless WFS GeoJSON
+status: candidate
+source_type: other
+categories:
+- oceans-marine
+- agriculture-food
+geography:
+- level: region
+  code: EUROPE
+authority: EMODnet Human Activities (European Marine Observation and Data Network, European Commission DG MARE / CINEA; thematic lot operated by Cogea, aquaculture data originator AND-International) — layers "Aquaculture, Marine Finfish" (emodnet:finfish, GeoNetwork record 03c35b79-808f-4168-9d30-2de44a55a6f4) and "Aquaculture, Shellfish" (emodnet:shellfish, GeoNetwork record aa0d2b45-49c4-4b42-86bb-8971a3c2d2cc)
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: 'Creative Commons CC BY 4.0. This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). The data originator is AND-International. Source: EMODnet Human Activities, Aquaculture, Marine Finfish and Shellfish.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - spatial
+tables:
+- id: aquaculture_finfish
+  ref: odd.emodnet.latest.aquaculture_finfish
+  rows_estimate: 4770
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: European marine finfish farms from the EMODnet Human Activities WFS (layer emodnet:finfish, one 3 MB GeoJSON response). One row is one farm site and one farmed species, so a farm licensed for three species has three rows with the same site_id, owner and point; 4,770 rows cover 2,144 sites.
+  columns_hint:
+    OGC_FID: BIGINT feature sequence number assigned by the GDAL GeoJSON driver; not a stable upstream identifier.
+    id: VARCHAR WFS feature id of the form finfish.<n>.
+    gid: INTEGER upstream site number, repeated on every species row of a site.
+    site_id: VARCHAR EMODnet site identifier with a country prefix, for example 'IE_00001' or 'NW_00676' (Norway). Repeats once per species; count farms with count(DISTINCT site_id).
+    country: VARCHAR country name (Norway, United Kingdom, Greece, Croatia, Italy, Ireland, Denmark, Cyprus, France, Estonia).
+    owner_name: VARCHAR owner or licence holder; several holders are comma-separated.
+    status: VARCHAR 'Active', 'Inactive' or the literal text 'n/a'. All rows for Norway, Greece and Denmark are 'n/a'.
+    farm_type: VARCHAR farm typology, one of 'Salmonids', 'Seabass-seabream and other coastal fish', 'Cod', 'Flatfish', 'Tuna', 'Other' or 'n/a'.
+    production: VARCHAR production method, for example 'Sea cages' or 'Saltwater tanks/raceways'; 'n/a' for 3,768 of 4,770 rows.
+    producti_1: VARCHAR production stage, for example 'Grow out for human consumption'; the name is truncated upstream.
+    purpose: VARCHAR comma-separated purposes, for example 'Commercial' or 'Commercial, Display'; 'n/a' where not published.
+    species_so: VARCHAR all species of the site as listed by the national source, comma-separated; the same text on every row of a site.
+    point_info: VARCHAR 'Original' for published coordinates, or 'Polygon centroid' / 'Polygon centroïd' (both spellings occur) for points derived from a polygon.
+    coast_dist: DOUBLE distance to the coast in metres, calculated by EMODnet.
+    position_c: VARCHAR 'At sea' or 'Within the coastline'.
+    species_id: VARCHAR EMODnet species number of this row.
+    eurostatcode: VARCHAR Eurostat / FAO alpha-3 species code of this row, for example 'SAL' (Atlantic salmon). site_id plus eurostatcode is unique.
+    eurospeciesgroup: VARCHAR Eurostat species group, for example 'Salmons, trouts, smelts'.
+    eurospeciesname: VARCHAR Eurostat species name, for example 'Atlantic salmon - Salmo salar'.
+    geom: GEOMETRY('EPSG:4326') site point in WGS84 longitude/latitude; needs the spatial extension and is omitted from the validation sample.
+  ask_for:
+  - country or sea area (bounding box on geom)
+  - species, species group or farm type
+  - whether to count farms (distinct site_id) or farm-species rows
+  - status, only for countries that publish it
+  - whether geometry is needed, and limit
+  warnings:
+  - "One row is a site and species pair, not a farm: 4,770 rows are 2,144 distinct site_id values, and Norway's 3,482 rows are 1,236 sites. Use count(DISTINCT site_id) to count farms."
+  - "status = 'Active' silently removes Norway, Greece and Denmark, because every row there has status 'n/a'. Missing values are the literal text 'n/a', not NULL."
+  - "Coverage is uneven: only 10 countries are present, and major producers such as Spain are missing. An absent country means no data, not no farms."
+  - "Points can be polygon centroids (see point_info), so distances and overlaps are approximate. The table has no production tonnage; use FAO FishStat or Eurostat for volumes."
+  - "The WFS GetFeature URL returns the whole 3 MB GeoJSON layer on every query (no paging, no HTTP range requests); materialize it with CREATE TEMP TABLE for repeated analysis. Reading it needs the spatial extension (ST_Read over the GDAL GeoJSON driver)."
+  - "latest floats: EMODnet republishes the layer in place and keeps no versioned history (metadata revision 2026-04-23), so record the access date with any derived figures."
+  - "Creative Commons CC BY 4.0 as stated in the layer's ISO metadata; attribute EMODnet Human Activities and the data originator AND-International as in the attribution field. Other EMODnet layers carry their own licences."
+  validations:
+  - id: odd.emodnet.latest.aquaculture_finfish
+    description: Compare the first five Irish finfish farm rows (site, status, farm type, species, distance to coast) through direct ST_Read over the WFS GeoJSON GetFeature URL and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - site_id
+    - eurostatcode
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL spatial;
+      LOAD spatial;
+      SELECT site_id, country, status, farm_type, eurostatcode, eurospeciesgroup, round(coast_dist) AS coast_dist_m
+      FROM ST_Read('https://ows.emodnet-humanactivities.eu/wfs?service=WFS&version=2.0.0&request=GetFeature&typeNames=emodnet:finfish&outputFormat=application/json')
+      WHERE country = 'Ireland'
+      ORDER BY site_id, eurostatcode
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT site_id, country, status, farm_type, eurostatcode, eurospeciesgroup, round(coast_dist) AS coast_dist_m
+      FROM odd.emodnet.latest.aquaculture_finfish
+      WHERE country = 'Ireland'
+      ORDER BY site_id, eurostatcode
+      LIMIT 5;
+- id: aquaculture_shellfish
+  ref: odd.emodnet.latest.aquaculture_shellfish
+  rows_estimate: 2275
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: European shellfish farms and production areas from the EMODnet Human Activities WFS (layer emodnet:shellfish, one 1.4 MB GeoJSON response). One row is one site and one farmed species group or species, so a mixed oyster and clam farm has two rows with the same site_id and point; 2,275 rows cover 1,933 sites. The WFS leaves out 298 of the layer's 2,573 rows, including all of Italy.
+  columns_hint:
+    id: INTEGER upstream site number, repeated on every species row of a site.
+    site_id: VARCHAR EMODnet site identifier with a country prefix, for example 'IE_0006'. Repeats once per species; count sites with count(DISTINCT site_id). Not the same numbering as aquaculture_finfish.
+    country: VARCHAR country name (Ireland, United Kingdom, France, Norway, Greece, Denmark, Bulgaria).
+    owner: VARCHAR owner or licence holder, 'n.a.' where not published.
+    area_name: VARCHAR production area name, for example 'Seudre-amont'; 'n.a.' where not published.
+    status: VARCHAR 'Active', 'Inactive', 'Licensed' (every Irish row) or the literal text 'n.a.' (every row for France, Greece, Denmark and Bulgaria).
+    farmtype: VARCHAR farm typology, one of 'Mussels', 'Oysters', 'Mussels-Oysters', 'Clams', 'Mixed (other)' or 'Specialised (other)'.
+    prod_method: VARCHAR production method, for example 'Long Lines', 'Rafts' or 'Trestles or trays'; 'n.a.' for 1,864 of 2,275 rows.
+    prod_stage: VARCHAR comma-separated production stages, for example 'Grow out for human consumption, Nursery'.
+    purpose: VARCHAR comma-separated purposes, for example 'Commercial'; mostly 'n.a.'.
+    species: VARCHAR all species of the site as listed by the national source, comma-separated; the same text on every row of a site.
+    position_info: VARCHAR 'Original' for published coordinates or 'Polygon centroid' for points derived from a polygon.
+    point_def: VARCHAR 'Farm' or 'Production area' (every French row).
+    distance_to_shore_m: DOUBLE distance to the coast in metres, calculated by EMODnet.
+    costal_inland: VARCHAR 'At sea' or 'Within the coastline'; the column name is misspelled upstream.
+    eurostatcode: VARCHAR Eurostat code of this row, a group code such as 'F53' (oysters) or 'F54' (mussels), or an FAO alpha-3 species code. site_id plus eurostatcode is unique.
+    species_group: VARCHAR Eurostat species group, for example 'Mussels', 'Oysters' or 'Clams, cockles, arkshells'.
+    species_name: VARCHAR Eurostat species name, for example 'European flat oyster - Ostrea eduli'; 'n.a.' when only the group is known.
+    speciesid: INTEGER EMODnet species number of this row.
+    geom: GEOMETRY('EPSG:4326') site point in WGS84 longitude/latitude; needs the spatial extension and is omitted from the validation sample.
+  ask_for:
+  - country or sea area (bounding box on geom)
+  - species group or farm type
+  - whether to count sites (distinct site_id) or site-species rows
+  - farms only, or production areas too (point_def)
+  - whether geometry is needed, and limit
+  warnings:
+  - "The upstream WFS is incomplete: it reports 2,573 matching rows but delivers 2,275 on 2026-12-26, with or without paging and in GeoJSON, CSV, GML and Shapefile alike. The missing 298 rows are all of Italy (133), the Netherlands (6) and Slovenia (4), plus France (85 of 324), United Kingdom (69 of 516) and Norway (1 of 225)."
+  - "Do not use this table for Italy, the Netherlands or Slovenia, or for complete French or UK totals. The full layer is in the File Geodatabase ZIP attached to the GeoNetwork record, which this facade does not read."
+  - "One row is a site and species pair, not a farm: 2,275 rows are 1,933 distinct site_id values. Use count(DISTINCT site_id) to count sites."
+  - "Germany, Spain, Portugal and Sweden have no rows in the layer. An absent country means no data, not no farms."
+  - "status is not comparable between countries: Ireland publishes only 'Licensed', and France, Greece, Denmark and Bulgaria only 'n.a.'. Missing values are the literal text 'n.a.', not NULL (aquaculture_finfish uses 'n/a')."
+  - "Column names differ from aquaculture_finfish: farmtype, owner, distance_to_shore_m, species_group and species_name here are farm_type, owner_name, coast_dist, eurospeciesgroup and eurospeciesname there."
+  - "The data is a 2022-02-25 snapshot of national registers, and points are often polygon centroids (see position_info). latest floats: EMODnet republishes the layer in place and keeps no versioned history."
+  - "The WFS GetFeature URL returns the whole 1.4 MB GeoJSON layer on every query (no HTTP range requests); materialize it with CREATE TEMP TABLE for repeated analysis. Reading it needs the spatial extension (ST_Read over the GDAL GeoJSON driver)."
+  - "Creative Commons CC BY 4.0 as stated in the layer's ISO metadata; attribute EMODnet Human Activities and the data originator AND-International as in the attribution field. Other EMODnet layers carry their own licences."
+  validations:
+  - id: odd.emodnet.latest.aquaculture_shellfish
+    description: Compare the first five Irish shellfish site rows (site, status, farm type, species group, distance to shore) through direct ST_Read over the WFS GeoJSON GetFeature URL and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - site_id
+    - eurostatcode
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL spatial;
+      LOAD spatial;
+      SELECT site_id, country, status, farmtype, eurostatcode, species_group, round(distance_to_shore_m) AS shore_dist_m
+      FROM ST_Read('https://ows.emodnet-humanactivities.eu/wfs?service=WFS&version=2.0.0&request=GetFeature&typeNames=emodnet:shellfish&outputFormat=application/json')
+      WHERE country = 'Ireland'
+      ORDER BY site_id, eurostatcode
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT site_id, country, status, farmtype, eurostatcode, species_group, round(distance_to_shore_m) AS shore_dist_m
+      FROM odd.emodnet.latest.aquaculture_shellfish
+      WHERE country = 'Ireland'
+      ORDER BY site_id, eurostatcode
+      LIMIT 5;
+release:
+  latest:
+    method: static-wfs-geojson
+    url: https://ows.emodnet-humanactivities.eu/wfs?service=WFS&version=2.0.0&request=GetFeature&typeNames=emodnet:finfish&outputFormat=application/json
+discovery:
+  namespace: odd.emodnet.latest
+  discover_sql: |
+    SELECT 'aquaculture_' || layer AS name,
+           'st_read' AS reader,
+           'https://ows.emodnet-humanactivities.eu/wfs?service=WFS&version=2.0.0&request=GetFeature&typeNames=emodnet:' || layer || '&outputFormat=application/json' AS path
+    FROM (VALUES ('finfish'), ('shellfish')) AS layers(layer)
+    ORDER BY name;
