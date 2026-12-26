@@ -19,21 +19,21 @@ requirements:
 tables:
 - id: nfip_claims
   ref: odd.fema.latest.nfip_claims
-  rows_estimate: 66
-  rows_as_of: '2026-12-24'
-  rows_basis: sample
-  description: National Flood Insurance Program redacted claim transactions, 1978 to present. One row is one insured property's claim for one flood loss, carrying the policy characteristics at time of loss, building and contents damage and payment amounts, the rated and current flood zone, and county, census-tract, and ZIP geography. The full dataset holds about 2.7 million rows; the facade is a fixed bounded OpenFEMA API CSV sample (Alaska claims with yearOfLoss 2012, 66 rows) until ODD supports parameterized OpenFEMA queries.
+  rows_estimate: 2731064
+  rows_as_of: '2026-12-26'
+  rows_basis: upstream-reported
+  description: National Flood Insurance Program redacted claim transactions, 1978 to present. One row is one insured property's claim for one flood loss, carrying the policy characteristics at time of loss, building and contents damage and payment amounts, the rated and current flood zone, and county, census-tract, and ZIP geography. The full dataset holds about 2.7 million rows; queries must filter on state or yearOfLoss, and the filter is sent to the OpenFEMA API as an OData $filter.
   columns_hint:
     id: Stable numeric claim identifier assigned by FEMA; use it for ordering and de-duplication.
     state: Two-letter state or territory abbreviation of the insured property.
     countyCode: Five-digit county FIPS code kept as text to preserve leading zeros; joins to census county GEOID.
     censusGeoid: Eleven-digit census tract GEOID kept as text to preserve leading zeros.
-    reportedZipCode: ZIP code reported for the insured property; sniffed as BIGINT in the API CSV, so cast to text and left-pad with zeros before joining to ZCTA codes.
+    reportedZipCode: ZIP code reported for the insured property, kept as text to preserve leading zeros; joins to ZCTA codes.
     reportedCity: Reported city, frequently the literal "Currently Unavailable".
     latitude: Latitude of the insured property, coarsened to about one decimal place for privacy.
     longitude: Longitude of the insured property, coarsened to about one decimal place for privacy.
     yearOfLoss: Calendar year of the flood loss.
-    dateOfLoss: Date of the flood loss, rendered as TIMESTAMP WITH TIME ZONE; cast to DATE for grouping.
+    dateOfLoss: Date of the flood loss at UTC midnight, read as TIMESTAMP; cast to DATE for grouping. A range on it is sent to the API.
     floodEvent: Named flood event when FEMA designated one, otherwise NULL.
     causeOfDamage: Integer cause-of-damage code; see the OpenFEMA data dictionary.
     ratedFloodZone: FIRM flood zone the policy was rated in (A, AE, X, V, C, and so on).
@@ -50,12 +50,64 @@ tables:
     primaryResidenceIndicator: 1 when the insured property was the policyholder's primary residence.
     elevatedBuildingIndicator: 1 when the building was elevated.
     postFIRMConstructionIndicator: 1 when the building was built after the community's initial Flood Insurance Rate Map.
-    originalConstructionDate: Original construction date rendered as TIMESTAMP WITH TIME ZONE.
+    originalConstructionDate: Original construction date at UTC midnight, read as TIMESTAMP.
     numberOfFloorsInTheInsuredBuilding: Integer floor-count code.
     waterDepth: Reported depth of flood water in feet.
     nfipCommunityNumberCurrent: Current NFIP community number of the property.
     nfipCommunityName: NFIP community name.
-    asOfDate: Date FEMA refreshed the record; moves with each monthly OpenFEMA refresh.
+    asOfDate: Date FEMA refreshed the record, read as TIMESTAMP; moves with each monthly OpenFEMA refresh.
+  api:
+    dialect: odata
+    path: 'https://www.fema.gov/api/open/v3/NfipClaims.csv?$select=id,state,countyCode,censusGeoid,reportedZipCode,reportedCity,latitude,longitude,yearOfLoss,dateOfLoss,floodEvent,causeOfDamage,ratedFloodZone,floodZoneCurrent,amountPaidOnBuildingClaim,amountPaidOnContentsClaim,amountPaidOnIncreasedCostOfComplianceClaim,netBuildingPaymentAmount,buildingDamageAmount,totalBuildingInsuranceCoverage,totalContentsInsuranceCoverage,buildingReplacementCost,occupancyType,primaryResidenceIndicator,elevatedBuildingIndicator,postFIRMConstructionIndicator,originalConstructionDate,numberOfFloorsInTheInsuredBuilding,waterDepth,nfipCommunityNumberCurrent,nfipCommunityName,asOfDate&$filter={where}&$orderby=id'
+    filters:
+      state: {type: text, required: true}
+      yearOfLoss: {type: integer}
+      id: {type: integer}
+      countyCode: {type: text}
+      censusGeoid: {type: text}
+      reportedZipCode: {type: text}
+      dateOfLoss: {type: timestamp}
+      floodEvent: {type: text}
+      ratedFloodZone: {type: text}
+      floodZoneCurrent: {type: text}
+      occupancyType: {type: integer}
+      nfipCommunityNumberCurrent: {type: text}
+    columns:
+      id: BIGINT
+      state: VARCHAR
+      countyCode: VARCHAR
+      censusGeoid: VARCHAR
+      reportedZipCode: VARCHAR
+      reportedCity: VARCHAR
+      latitude: DOUBLE
+      longitude: DOUBLE
+      yearOfLoss: BIGINT
+      dateOfLoss: TIMESTAMP
+      floodEvent: VARCHAR
+      causeOfDamage: BIGINT
+      ratedFloodZone: VARCHAR
+      floodZoneCurrent: VARCHAR
+      amountPaidOnBuildingClaim: DOUBLE
+      amountPaidOnContentsClaim: DOUBLE
+      amountPaidOnIncreasedCostOfComplianceClaim: DOUBLE
+      netBuildingPaymentAmount: DOUBLE
+      buildingDamageAmount: BIGINT
+      totalBuildingInsuranceCoverage: BIGINT
+      totalContentsInsuranceCoverage: BIGINT
+      buildingReplacementCost: BIGINT
+      occupancyType: BIGINT
+      primaryResidenceIndicator: BIGINT
+      elevatedBuildingIndicator: BIGINT
+      postFIRMConstructionIndicator: BIGINT
+      originalConstructionDate: TIMESTAMP
+      numberOfFloorsInTheInsuredBuilding: BIGINT
+      waterDepth: BIGINT
+      nfipCommunityNumberCurrent: VARCHAR
+      nfipCommunityName: VARCHAR
+      asOfDate: TIMESTAMP
+  pushed_filter:
+    wide: state = 'AK' AND yearOfLoss BETWEEN 2011 AND 2012
+    narrow: state = 'AK' AND yearOfLoss = 2012
   ask_for:
   - state (two-letter abbreviation)
   - year of loss or date-of-loss window
@@ -66,17 +118,18 @@ tables:
   - which amount concept (paid, damage, or coverage)
   - limit
   warnings:
-  - The OpenFEMA API returns at most 10,000 rows per request ($top, default 1,000); keep the $filter tight (state plus yearOfLoss) or page with $skip, and always pass a $filter because the bare endpoint has returned HTTP 503.
-  - The facade is a fixed 66-row Alaska yearOfLoss 2012 API CSV sample; the full dataset holds about 2,731,064 claims that are only reachable through additional filtered API requests.
+  - The full dataset holds about 2,731,064 claims. The ODD facade refuses to run without a state filter (WHERE state = 'FL' AND yearOfLoss = 2017); direct OpenFEMA reads should always pass a $filter (the bare endpoint has returned HTTP 503) and page with $top (at most 10,000 rows per request, default 1,000) and $skip.
+  - 'Filters sent to the API ($filter): state, yearOfLoss, id, countyCode, censusGeoid, reportedZipCode, dateOfLoss, floodEvent, ratedFloodZone, floodZoneCurrent, occupancyType and nfipCommunityNumberCurrent, with =, IN, BETWEEN, <, <=, >, >= on constants and IS [NOT] NULL, joined with AND. Other columns, OR, LIKE, <> and functions are applied by DuckDB after reading every 10,000-row page that matches the pushed part.'
+  - "State codes are case-sensitive upstream (state eq 'ak' matches nothing); reportedZipCode, countyCode and censusGeoid are text in OData, so quote them in direct $filter (reportedZipCode eq '99501') or the API returns HTTP 400 Invalid data type. ODD quotes them for you."
   - Payment amount fields are NULL (not 0) when no payment was recorded; a paid building claim can carry amountPaidOnContentsClaim = 0.
-  - Keep countyCode and censusGeoid as VARCHAR to preserve leading zeros; reportedZipCode sniffs as BIGINT, so pad it back to five digits before joining to ZCTA codes.
+  - countyCode, censusGeoid and reportedZipCode are read as VARCHAR to preserve leading zeros; the 52 recovery, deductible, elevation and indicator columns outside the $select above are only reachable through a direct read.
   - reportedCity is often "Currently Unavailable" and coordinates are coarsened to about one decimal place for privacy; occupancyType, foundationType, obstructionType, causeOfDamage, and the indicator columns are integer codes documented in the OpenFEMA data dictionary.
-  - dateOfLoss, originalConstructionDate, openDate, mostRecentPaymentDate, and asOfDate are TIMESTAMP WITH TIME ZONE in the CSV rendering; cast to DATE for grouping.
+  - dateOfLoss, originalConstructionDate and asOfDate are UTC midnight instants read as TIMESTAMP; cast to DATE for grouping and filter dateOfLoss with half-open TIMESTAMP ranges (dateOfLoss >= TIMESTAMP '2012-01-01' AND dateOfLoss < TIMESTAMP '2013-01-01').
   - FEMA says the dataset is redacted to protect policyholder personally identifiable information, is not an official federal report, and may be revised at each monthly refresh (asOfDate moves); compare direct and facade reads in the same session.
-  - "Smoke sample (2026-12-12): the Alaska 2012 sample returned 66 rows, 66 distinct ids, counties 02170 (31), 02122 (23), 02020 (10), 02090 (1), and one NULL countyCode, max(asOfDate) 2026-11-16; DESCRIBE returned 84 columns in about 1 second."
+  - "Smoke sample (2026-12-26): WHERE state = 'AK' AND yearOfLoss = 2012 returned 66 rows, 66 distinct ids, counties 02170 (31), 02122 (23), 02020 (10), 02090 (1), and one NULL countyCode; Florida 2017 returned 31,430 rows over four pages."
   validations:
   - id: odd.fema.latest.nfip_claims
-    description: Compare the bounded FEMA OpenFEMA NFIP Redacted Claims API CSV sample with the ODD facade for stable claim rows.
+    description: Compare the direct bounded OpenFEMA NFIP Redacted Claims API CSV read with the ODD facade for the stable Alaska 2012 claims.
     release: latest
     source_release: v3
     compare: exact
@@ -97,6 +150,7 @@ tables:
              amountPaidOnContentsClaim,
              totalBuildingInsuranceCoverage
       FROM read_csv('https://www.fema.gov/api/open/v3/NfipClaims.csv?%24filter=state%20eq%20%27AK%27%20and%20yearOfLoss%20eq%202012&%24orderby=id&%24top=1000', all_varchar = false)
+      WHERE state = 'AK' AND yearOfLoss = 2012
       ORDER BY id
       LIMIT 5;
     odd_sql: |
@@ -114,12 +168,13 @@ tables:
              amountPaidOnContentsClaim,
              totalBuildingInsuranceCoverage
       FROM odd.fema.latest.nfip_claims
+      WHERE state = 'AK' AND yearOfLoss = 2012
       ORDER BY id
       LIMIT 5;
 release:
   latest:
-    method: static-openfema-api-csv-sample
-    url: https://www.fema.gov/api/open/v3/NfipClaims.csv?%24filter=state%20eq%20%27AK%27%20and%20yearOfLoss%20eq%202012&%24orderby=id&%24top=1000
+    method: openfema-odata-api
+    url: https://www.fema.gov/api/open/v3/NfipClaims.csv
     resolve_sql: |
       SELECT 'v3' AS release;
   pinned:
@@ -129,8 +184,6 @@ discovery:
   namespace: odd.fema.latest
   discover_sql: |
     SELECT 'nfip_claims' AS name,
-           'read_csv' AS reader,
-           'https://www.fema.gov/api/open/v3/NfipClaims.csv?%24filter=state%20eq%20%27AK%27%20and%20yearOfLoss%20eq%202012&%24orderby=id&%24top=1000' AS path,
-           NULL AS layer,
-           '{"all_varchar":false}' AS reader_options
+           'open_data_api_query' AS reader,
+           'https://www.fema.gov/api/open/v3/NfipClaims.csv?$select=id,state,countyCode,censusGeoid,reportedZipCode,reportedCity,latitude,longitude,yearOfLoss,dateOfLoss,floodEvent,causeOfDamage,ratedFloodZone,floodZoneCurrent,amountPaidOnBuildingClaim,amountPaidOnContentsClaim,amountPaidOnIncreasedCostOfComplianceClaim,netBuildingPaymentAmount,buildingDamageAmount,totalBuildingInsuranceCoverage,totalContentsInsuranceCoverage,buildingReplacementCost,occupancyType,primaryResidenceIndicator,elevatedBuildingIndicator,postFIRMConstructionIndicator,originalConstructionDate,numberOfFloorsInTheInsuredBuilding,waterDepth,nfipCommunityNumberCurrent,nfipCommunityName,asOfDate&$filter={where}&$orderby=id' AS path
     WHERE '{release}' = 'v3';

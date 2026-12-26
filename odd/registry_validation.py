@@ -281,6 +281,10 @@ def _validate_value_checks(table: dict[str, Any], table_path: str) -> list[Valid
 
 #: Dialects whose translator renders a whole predicate into one {where} variable.
 API_WHERE_DIALECTS = frozenset({"socrata", "odata", "fiscaldata"})
+#: Query parameters the reader appends itself to page through the answer, per dialect.
+API_PAGING_PARAMETERS = {"socrata": ("$limit", "$offset"), "odata": ("$top", "$skip")}
+#: Query parameters the template must carry so pages neither overlap nor skip rows, per dialect.
+API_REQUIRED_PARAMETERS = {"odata": ("$orderby",)}
 _API_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
 
@@ -310,9 +314,14 @@ def _validate_api(source: dict[str, Any], table: dict[str, Any], table_path: str
         column, _, bound = name.partition(":")
         if column not in filters or bound not in ("", "min", "max"):
             errors.append(ValidationError(f"{path}.path", f"{{{name}}} names no declared api filter"))
-    for parameter in ("$limit=", "$offset="):
-        if dialect == "socrata" and parameter in template:
-            errors.append(ValidationError(f"{path}.path", f"must not set {parameter.rstrip('=')}; the reader pages itself"))
+    for parameter in API_PAGING_PARAMETERS.get(str(dialect), ()):
+        if f"{parameter}=" in template:
+            errors.append(ValidationError(f"{path}.path", f"must not set {parameter}; the reader pages itself"))
+    for parameter in API_REQUIRED_PARAMETERS.get(str(dialect), ()):
+        if f"{parameter}=" not in template:
+            errors.append(ValidationError(f"{path}.path", f"must set {parameter} so that pages neither overlap nor skip rows"))
+    if dialect != "odata" and api.get("version") is not None:
+        errors.append(ValidationError(f"{path}.version", "is only for the odata dialect"))
     columns = api.get("columns")
     if isinstance(columns, dict):
         for column in filters:
