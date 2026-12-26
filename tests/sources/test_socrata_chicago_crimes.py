@@ -33,12 +33,22 @@ SELECTED_COLUMNS = [
     "year",
     "updated_on",
 ]
-SAMPLE_URL = (
+API_TEMPLATE = (
+    "https://data.cityofchicago.org/resource/ijzp-q8t2.csv"
+    f"?$select={','.join(SELECTED_COLUMNS)}"
+    "&$where={where}&$order=id"
+)
+DIRECT_SAMPLE_URL = (
     "https://data.cityofchicago.org/resource/ijzp-q8t2.csv"
     f"?$select={','.join(SELECTED_COLUMNS)}"
     "&$where=date%3E=%272024-01-01T00:00:00%27%20AND%20date%3C%272024-02-01T00:00:00%27"
     "%20AND%20community_area=%2732%27"
     "&$order=id&$limit=50000"
+)
+SAMPLE_WHERE = (
+    "WHERE date >= TIMESTAMP '2024-01-01'\n"
+    "  AND date < TIMESTAMP '2024-02-01'\n"
+    "  AND community_area = 32;"
 )
 BLOCKED_SQL_TOKENS = {
     "alter", "attach", "call", "checkpoint", "copy", "create", "delete", "detach", "drop",
@@ -77,8 +87,9 @@ def test_chicago_crimes_validation_pair_matches() -> None:
     assert validation["compare"] == "exact"
     assert validation["order_by"] == ["incidents"]
     assert validation["limit"] == 1
-    assert f"read_csv_auto('{SAMPLE_URL}')" in validation["direct_sql"]
-    assert f"FROM {TABLE_REF};" in validation["odd_sql"]
+    assert f"read_csv_auto('{DIRECT_SAMPLE_URL}')" in validation["direct_sql"]
+    # The sample filter moved from the discovery URL into the validation pair's WHERE.
+    assert f"FROM {TABLE_REF}\n{SAMPLE_WHERE}" in validation["odd_sql"]
     assert "httpfs" not in validation["odd_sql"]
 
     def _select_list(sql: str) -> str:
@@ -94,21 +105,46 @@ def test_chicago_crimes_validation_pair_matches() -> None:
         assert fragment in validation["direct_sql"]
 
 
-def test_chicago_crimes_sample_uses_half_open_dates_and_quoted_text_area() -> None:
-    assert "between" not in SAMPLE_URL
-    assert "date%3E=%272024-01-01T00:00:00%27" in SAMPLE_URL
-    assert "date%3C%272024-02-01T00:00:00%27" in SAMPLE_URL
-    assert "community_area=%2732%27" in SAMPLE_URL
-    assert "location," not in SAMPLE_URL
-    assert "computed_region" not in SAMPLE_URL
+def test_chicago_crimes_direct_sample_uses_half_open_dates_and_quoted_text_area() -> None:
+    assert "between" not in DIRECT_SAMPLE_URL
+    assert "date%3E=%272024-01-01T00:00:00%27" in DIRECT_SAMPLE_URL
+    assert "date%3C%272024-02-01T00:00:00%27" in DIRECT_SAMPLE_URL
+    assert "community_area=%2732%27" in DIRECT_SAMPLE_URL
+    assert "location," not in API_TEMPLATE
+    assert "computed_region" not in API_TEMPLATE
+
+
+def test_chicago_crimes_api_block_pushes_date_and_requires_it() -> None:
+    table = _load_source()["tables"][0]
+    api = table["api"]
+
+    assert api["dialect"] == "socrata"
+    assert api["path"] == API_TEMPLATE
+    assert "$limit" not in api["path"] and "$offset" not in api["path"]
+    assert api["filters"]["date"] == {"type": "timestamp", "required": True}
+    assert [name for name, spec in api["filters"].items() if spec.get("required")] == ["date"]
+    assert api["filters"]["community_area"]["type"] == "text"
+    assert list(api["columns"]) == SELECTED_COLUMNS
+    assert set(api["filters"]) <= set(api["columns"])
+    assert "rows_estimate" not in table
+
+
+def test_chicago_crimes_pushed_filter_narrows_the_wide_window() -> None:
+    pushed_filter = _load_source()["tables"][0]["pushed_filter"]
+
+    assert "community_area = 32" in pushed_filter["wide"]
+    assert "community_area = 32" in pushed_filter["narrow"]
+    assert "date < TIMESTAMP '2024-04-01'" in pushed_filter["wide"]
+    assert "date < TIMESTAMP '2024-02-01'" in pushed_filter["narrow"]
+    assert pushed_filter["narrow"] != pushed_filter["wide"]
 
 
 def test_chicago_crimes_discovery_row_shape() -> None:
     discover_sql = _load_source()["discovery"]["discover_sql"]
 
     assert "'crimes' AS name" in discover_sql
-    assert "'read_csv_auto' AS reader" in discover_sql
-    assert f"'{SAMPLE_URL}' AS path" in discover_sql
+    assert "'open_data_api_query' AS reader" in discover_sql
+    assert f"'{API_TEMPLATE}' AS path" in discover_sql
     assert discover_sql.count(";") == 1
 
 
@@ -137,6 +173,9 @@ def test_chicago_crimes_warnings_cover_filters_and_sample() -> None:
     assert "not official ucr/nibrs" in warnings
     assert "incidents=692" in warnings
     assert "$limit" in warnings
+    assert "filters sent to the api" in warnings
+    for column in ("date", "primary_type", "community_area", "ward"):
+        assert column in warnings
 
 
 def test_chicago_crimes_shares_chicago_namespace_without_table_collision() -> None:

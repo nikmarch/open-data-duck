@@ -8,6 +8,9 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/date.hpp"
+#include "duckdb/common/types/time.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -81,6 +84,10 @@ struct DuckDBExtensionRequirement {
 struct OpenDataStaticTable {
 	string ref;
 	string name;
+	//! tables[].api as JSON text (issue #1427): dialect, path, filters, columns for open_data_api_query.
+	string api_json;
+	//! tables[].pushed_filter.narrow, the WHERE example in the required-filter error.
+	string api_example;
 };
 
 //! One place a source covers. code is ISO 3166-1 (country) or 3166-2 (state, city); empty when global.
@@ -629,6 +636,14 @@ static void JsonStaticTables(const JSONValue &source_value, OpenDataSource &sour
 		OpenDataStaticTable table;
 		table.ref = ref;
 		table.name = ref.substr(source.tables_namespace.size() + 1);
+		auto api_value = table_value.GetMember("api");
+		if (api_value.IsValid() && api_value.IsObject()) {
+			table.api_json = api_value.ToString();
+			auto pushed_filter = table_value.GetMember("pushed_filter");
+			if (pushed_filter.IsValid() && pushed_filter.IsObject()) {
+				table.api_example = Stripped(JsonString(pushed_filter, "narrow"));
+			}
+		}
 		if (!table.name.empty()) {
 			source.static_tables.push_back(std::move(table));
 		}
@@ -3444,6 +3459,1180 @@ static unique_ptr<GlobalTableFunctionState> FredSeriesInit(ClientContext &contex
 	return std::move(state);
 }
 
+//===--------------------------------------------------------------------===//
+// Registry-driven WHERE pushdown for API-backed tables (issue #1427)
+//===--------------------------------------------------------------------===//
+// open_data_api_query(url_template, api_json) is the reader behind facades whose
+// registry table declares an `api:` block. The optimizer hands simple filters
+// (=, IN, ranges, IS [NOT] NULL, AND-only) to pushdown_complex_filter; init
+// renders them with the table's dialect translator into the URL template, and
+// the scan pages through the answer. filter_pushdown stays false, so DuckDB
+// applies every filter again: the server may return too many rows, never too few.
+//
+// Two parts, as decided in #1370:
+//   - the translator (C++, one per URL dialect) owns quoting and escaping;
+//   - the variables (YAML) say where the rendered filter goes: {where}, {col},
+//     {col:min}, {col:max}.
+// Only the `socrata` dialect exists so far; odata/sdmx/fiscaldata/pxweb land in
+// #1429-#1432 as further ApiDialectTranslator implementations.
+
+enum class ApiFilterType : uint8_t { TEXT, INTEGER, DATE, TIMESTAMP, PERIOD };
+
+struct ApiFilterSpec {
+	//! Facade column the user filters on.
+	string column;
+	//! Upstream field name used in the rendered predicate (api.filters.<col>.param, default: column).
+	string param;
+	ApiFilterType type = ApiFilterType::TEXT;
+	bool required = false;
+	bool has_default = false;
+	string default_value;
+};
+
+//! What the WHERE clause said about one declared filter column. Every member is a
+//! condition DuckDB also applies, so dropping any of them only widens the request.
+struct ApiPushedFilter {
+	//! Each `= c` / `IN (...)` adds one set; the sets are joined with AND.
+	vector<vector<Value>> value_sets;
+	Value lower;
+	bool lower_inclusive = true;
+	Value upper;
+	bool upper_inclusive = true;
+	bool is_null = false;
+	bool is_not_null = false;
+};
+
+static constexpr idx_t API_QUERY_MAX_PAGE_SIZE = 50000;
+//! IN lists longer than this stay in DuckDB.
+static constexpr idx_t API_QUERY_MAX_IN_LIST = 100;
+//! Longest URL-encoded predicate ODD sends; longer conditions stay in DuckDB (ArcGIS 404s
+//! a query string of about 2,000 characters, and most API gateways have a similar limit).
+static constexpr idx_t API_QUERY_MAX_WHERE_LENGTH = 1500;
+//! Rows the bind-time schema sniff reads when the registry declares no api.columns.
+static constexpr idx_t API_QUERY_SNIFF_ROWS = 200;
+
+//! Renders pushed filters for one URL grammar. Quoting and escaping live only here.
+class ApiDialectTranslator {
+public:
+	virtual ~ApiDialectTranslator() = default;
+	virtual string Name() const = 0;
+	//! Whether the whole predicate can go into one {where} variable.
+	virtual bool SupportsWhere() const = 0;
+	//! Quoted literal for a predicate; false = this value cannot be sent safely.
+	virtual bool Literal(const ApiFilterSpec &spec, const Value &value, string &literal) const = 0;
+	//! Unquoted value for a {col} / {col:min} / {col:max} variable; false = cannot be sent.
+	virtual bool BareValue(const ApiFilterSpec &spec, const Value &value, string &bare) const = 0;
+	//! Separator between the values of an IN list substituted into {col}.
+	virtual string ListSeparator() const = 0;
+	//! Conditions for one column, in the dialect's grammar. Never more restrictive than `filter`.
+	virtual vector<string> Conditions(const ApiFilterSpec &spec, const ApiPushedFilter &filter) const = 0;
+	//! Joins conditions; all dialects so far are AND-only.
+	virtual string Join(const vector<string> &conditions) const = 0;
+	//! Predicate that matches every row, used when {where} sits inside a larger parameter value.
+	virtual string Tautology() const = 0;
+	//! Query-string parameters that select one page.
+	virtual string PageParameters(idx_t limit, idx_t offset) const = 0;
+	//! Appended to the template when it has no stable order, so pages neither overlap nor skip.
+	virtual string DefaultOrder(const string &url) const = 0;
+	//! Parameters the template must not set itself because the reader owns them.
+	virtual vector<string> ReservedParameters() const = 0;
+};
+
+//! Socrata SoQL ($where): `col = 'x'`, `col IN ('a','b')`, `col >= '2024-01-01T00:00:00.000'`,
+//! `col IS NULL`. Text compares case-sensitively, so `=` and IN on text are safe; text ranges
+//! are not sent because Socrata may order text differently from DuckDB.
+class SocrataTranslator : public ApiDialectTranslator {
+public:
+	string Name() const override {
+		return "socrata";
+	}
+	bool SupportsWhere() const override {
+		return true;
+	}
+
+	bool BareValue(const ApiFilterSpec &spec, const Value &value, string &bare) const override {
+		if (value.IsNull()) {
+			return false;
+		}
+		switch (spec.type) {
+		case ApiFilterType::TEXT:
+		case ApiFilterType::PERIOD: {
+			if (value.type().IsIntegral()) {
+				// An upstream text field read as an integer column (Chicago community_area):
+				// the decimal digits are the text, which assumes the API stores no leading zeros.
+				bare = value.ToString();
+				return true;
+			}
+			if (value.type().id() != LogicalTypeId::VARCHAR) {
+				return false;
+			}
+			auto &text = StringValue::Get(value);
+			// Blank text is not sent: CSV answers cannot tell an empty string from NULL.
+			bool blank = true;
+			for (auto c : text) {
+				// Control characters never belong in a filter value; refuse instead of guessing.
+				if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) {
+					return false;
+				}
+				blank = blank && c == ' ';
+			}
+			if (blank) {
+				return false;
+			}
+			bare = text;
+			return true;
+		}
+		case ApiFilterType::INTEGER:
+			if (!value.type().IsIntegral()) {
+				return false;
+			}
+			bare = value.ToString();
+			return true;
+		case ApiFilterType::DATE: {
+			if (value.type().id() != LogicalTypeId::DATE) {
+				return false;
+			}
+			auto date = value.GetValue<date_t>();
+			if (!date.IsFinite()) {
+				return false;
+			}
+			int32_t year, month, day;
+			Date::Convert(date, year, month, day);
+			if (year < 1 || year > 9999) {
+				return false;
+			}
+			bare = StringUtil::Format("%04d-%02d-%02d", year, month, day);
+			return true;
+		}
+		case ApiFilterType::TIMESTAMP: {
+			if (value.type().id() != LogicalTypeId::TIMESTAMP) {
+				return false;
+			}
+			auto timestamp = value.GetValue<timestamp_t>();
+			if (!timestamp.IsFinite()) {
+				return false;
+			}
+			date_t date;
+			dtime_t time;
+			Timestamp::Convert(timestamp, date, time);
+			int32_t year, month, day, hour, minute, second, micros;
+			Date::Convert(date, year, month, day);
+			Time::Convert(time, hour, minute, second, micros);
+			// Socrata floating timestamps keep milliseconds. A bound with more precision
+			// would be rounded, and rounding an upper bound down drops rows.
+			if (year < 1 || year > 9999 || micros % 1000 != 0) {
+				return false;
+			}
+			bare = StringUtil::Format("%04d-%02d-%02dT%02d:%02d:%02d.%03d", year, month, day, hour, minute, second,
+			                          micros / 1000);
+			return true;
+		}
+		default:
+			return false;
+		}
+	}
+
+	bool Literal(const ApiFilterSpec &spec, const Value &value, string &literal) const override {
+		string bare;
+		if (!BareValue(spec, value, bare)) {
+			return false;
+		}
+		if (spec.type == ApiFilterType::INTEGER) {
+			literal = bare;
+		} else {
+			literal = "'" + StringUtil::Replace(bare, "'", "''") + "'";
+		}
+		return true;
+	}
+
+	string ListSeparator() const override {
+		return ",";
+	}
+
+	vector<string> Conditions(const ApiFilterSpec &spec, const ApiPushedFilter &filter) const override {
+		vector<string> conditions;
+		for (auto &values : filter.value_sets) {
+			if (values.empty() || values.size() > API_QUERY_MAX_IN_LIST) {
+				continue;
+			}
+			vector<string> literals;
+			for (auto &value : values) {
+				string literal;
+				if (!Literal(spec, value, literal)) {
+					literals.clear();
+					break;
+				}
+				literals.push_back(std::move(literal));
+			}
+			if (literals.empty()) {
+				continue;
+			}
+			if (literals.size() == 1) {
+				conditions.push_back(spec.param + " = " + literals[0]);
+			} else {
+				conditions.push_back(spec.param + " IN (" + StringUtil::Join(literals, ", ") + ")");
+			}
+		}
+		const bool ordered = spec.type != ApiFilterType::TEXT && spec.type != ApiFilterType::PERIOD;
+		string literal;
+		if (ordered && !filter.lower.IsNull() && Literal(spec, filter.lower, literal)) {
+			conditions.push_back(spec.param + (filter.lower_inclusive ? " >= " : " > ") + literal);
+		}
+		if (ordered && !filter.upper.IsNull() && Literal(spec, filter.upper, literal)) {
+			conditions.push_back(spec.param + (filter.upper_inclusive ? " <= " : " < ") + literal);
+		}
+		if (filter.is_null) {
+			conditions.push_back(spec.param + " IS NULL");
+		}
+		if (filter.is_not_null) {
+			conditions.push_back(spec.param + " IS NOT NULL");
+		}
+		return conditions;
+	}
+
+	string Join(const vector<string> &conditions) const override {
+		return StringUtil::Join(conditions, " AND ");
+	}
+
+	string Tautology() const override {
+		return "1=1";
+	}
+
+	string PageParameters(idx_t limit, idx_t offset) const override {
+		return "$limit=" + to_string(limit) + "&$offset=" + to_string(offset);
+	}
+
+	string DefaultOrder(const string &url) const override {
+		return StringUtil::Contains(url, "$order=") ? string() : string("$order=:id");
+	}
+
+	vector<string> ReservedParameters() const override {
+		return {"$limit", "$offset"};
+	}
+};
+
+//! The translator for a dialect name. Dialects in the registry enum without a translator
+//! yet are refused at bind time with the follow-up issue that adds them.
+static const ApiDialectTranslator &GetApiDialectTranslator(const string &dialect) {
+	static const SocrataTranslator socrata;
+	if (dialect == "socrata") {
+		return socrata;
+	}
+	if (dialect == "odata" || dialect == "sdmx" || dialect == "fiscaldata" || dialect == "pxweb") {
+		throw InvalidInputException("open_data_duck: open_data_api_query() dialect '%s' is not implemented yet "
+		                            "(tracked in #1429-#1432)",
+		                            dialect);
+	}
+	throw InvalidInputException("open_data_duck: open_data_api_query() unknown dialect '%s'", dialect);
+}
+
+static ApiFilterType ParseApiFilterType(const string &column, const string &type) {
+	if (type == "text") {
+		return ApiFilterType::TEXT;
+	}
+	if (type == "integer") {
+		return ApiFilterType::INTEGER;
+	}
+	if (type == "date") {
+		return ApiFilterType::DATE;
+	}
+	if (type == "timestamp") {
+		return ApiFilterType::TIMESTAMP;
+	}
+	if (type == "period") {
+		return ApiFilterType::PERIOD;
+	}
+	throw InvalidInputException("open_data_duck: api filter '%s' has unknown type '%s'", column, type);
+}
+
+//! The facade column types a filter type may be pushed for. Anything else is a registry error.
+static bool ApiFilterTypeMatchesColumn(ApiFilterType type, const LogicalType &column_type) {
+	switch (type) {
+	case ApiFilterType::TEXT:
+	case ApiFilterType::PERIOD:
+		// Integer columns may carry an upstream text field; only = and IN are sent for text.
+		return column_type.id() == LogicalTypeId::VARCHAR || column_type.IsIntegral();
+	case ApiFilterType::INTEGER:
+		return column_type.IsIntegral();
+	case ApiFilterType::DATE:
+		return column_type.id() == LogicalTypeId::DATE;
+	case ApiFilterType::TIMESTAMP:
+		return column_type.id() == LogicalTypeId::TIMESTAMP;
+	default:
+		return false;
+	}
+}
+
+struct ApiPlaceholder {
+	//! Text between the braces, e.g. `where`, `year`, `date:min`.
+	string name;
+	string column;
+	//! "", "min" or "max".
+	string bound;
+};
+
+//! `{...}` variables in a URL template, in order.
+static vector<ApiPlaceholder> ApiTemplatePlaceholders(const string &url) {
+	vector<ApiPlaceholder> result;
+	idx_t position = 0;
+	while (true) {
+		auto open = url.find('{', position);
+		if (open == string::npos) {
+			break;
+		}
+		auto close = url.find('}', open);
+		if (close == string::npos) {
+			throw InvalidInputException("open_data_duck: open_data_api_query() template has an unclosed '{'");
+		}
+		ApiPlaceholder placeholder;
+		placeholder.name = url.substr(open + 1, close - open - 1);
+		auto colon = placeholder.name.find(':');
+		placeholder.column = colon == string::npos ? placeholder.name : placeholder.name.substr(0, colon);
+		placeholder.bound = colon == string::npos ? string() : placeholder.name.substr(colon + 1);
+		result.push_back(std::move(placeholder));
+		position = close + 1;
+	}
+	return result;
+}
+
+struct ApiQueryBindData : public TableFunctionData {
+	//! URL template with {where}/{col} variables; auth placeholders are already resolved.
+	string url_template;
+	string dialect;
+	//! Facade reference for error messages, e.g. odd.chicago.latest.crimes.
+	string ref;
+	//! WHERE example for the required-filter error, from the table's pushed_filter.narrow.
+	string example;
+	//! Auth placeholder left in the template when the source key is optional and unset.
+	string auth_placeholder;
+	idx_t page_size = API_QUERY_MAX_PAGE_SIZE;
+	vector<string> names;
+	vector<LogicalType> types;
+	vector<ApiFilterSpec> filters;
+	//! Facade column index -> index into `filters`, or invalid.
+	vector<optional_idx> column_filter;
+	//! Per declared filter: what the WHERE clause said about it.
+	vector<ApiPushedFilter> pushed;
+
+	unique_ptr<FunctionData> Copy() const override {
+		return make_uniq<ApiQueryBindData>(*this);
+	}
+	bool Equals(const FunctionData &other) const override {
+		return false;
+	}
+};
+
+//===--------------------------------------------------------------------===//
+// CSV pages
+//===--------------------------------------------------------------------===//
+
+struct ApiCsvCell {
+	string text;
+	//! Unquoted empty field: the API's NULL.
+	bool is_null = false;
+};
+
+struct ApiCsvPage {
+	vector<string> header;
+	vector<vector<ApiCsvCell>> rows;
+};
+
+//! RFC 4180 CSV as Socrata writes it: comma separated, `"` quoted with `""` escapes,
+//! CRLF or LF line ends, embedded newlines inside quotes. An unquoted empty field is NULL.
+static ApiCsvPage ParseApiCsv(const string &body, const string &url) {
+	ApiCsvPage page;
+	vector<ApiCsvCell> row;
+	ApiCsvCell cell;
+	bool in_quotes = false;
+	bool was_quoted = false;
+	bool row_started = false;
+	idx_t i = 0;
+	if (body.size() >= 3 && static_cast<unsigned char>(body[0]) == 0xEF &&
+	    static_cast<unsigned char>(body[1]) == 0xBB && static_cast<unsigned char>(body[2]) == 0xBF) {
+		i = 3;
+	}
+	auto finish_cell = [&]() {
+		cell.is_null = !was_quoted && cell.text.empty();
+		row.push_back(std::move(cell));
+		cell = ApiCsvCell();
+		was_quoted = false;
+	};
+	auto finish_row = [&]() {
+		finish_cell();
+		if (page.header.empty() && page.rows.empty() && !row.empty() && page.header.size() == 0) {
+			for (auto &header_cell : row) {
+				page.header.push_back(header_cell.text);
+			}
+		} else {
+			if (row.size() != page.header.size()) {
+				throw IOException("open_data_duck: API response for URL '%s' has a row with %llu fields; the header "
+				                  "has %llu",
+				                  url, (unsigned long long)row.size(), (unsigned long long)page.header.size());
+			}
+			page.rows.push_back(std::move(row));
+		}
+		row.clear();
+		row_started = false;
+	};
+	for (; i < body.size(); i++) {
+		char c = body[i];
+		if (in_quotes) {
+			if (c == '"') {
+				if (i + 1 < body.size() && body[i + 1] == '"') {
+					cell.text.push_back('"');
+					i++;
+				} else {
+					in_quotes = false;
+				}
+			} else {
+				cell.text.push_back(c);
+			}
+			continue;
+		}
+		if (c == '"') {
+			in_quotes = true;
+			was_quoted = true;
+			row_started = true;
+		} else if (c == ',') {
+			finish_cell();
+			row_started = true;
+		} else if (c == '\r') {
+			continue;
+		} else if (c == '\n') {
+			if (row_started || !cell.text.empty() || !row.empty()) {
+				finish_row();
+			}
+		} else {
+			cell.text.push_back(c);
+			row_started = true;
+		}
+	}
+	if (in_quotes) {
+		throw IOException("open_data_duck: API response for URL '%s' ends inside a quoted field", url);
+	}
+	if (row_started || !cell.text.empty() || !row.empty()) {
+		finish_row();
+	}
+	return page;
+}
+
+//! GET one CSV page through DuckDB's core transport with ODD's User-Agent; no httpfs needed.
+//! Throttling (429/503) and gateway errors are retried within the transport's retry budget.
+static string ApiGetBody(ClientContext &context, const string &url) {
+	auto &transport_manager = DBConfig::GetConfig(context).GetHTTPTransportManager();
+	auto session = transport_manager.CreateSession(context, url);
+	HTTPHeaders headers;
+	headers.Insert("Accept", "text/csv");
+	headers.Insert("User-Agent", OpenDataDuckUserAgent());
+	string body;
+	string error;
+	bool ok = false;
+	HTTPRetryBudget budget(session.Parameters(), HTTPRetryOutcomeOwner::COORDINATOR);
+	budget.Run([&]() {
+		GetRequestInfo request(url, headers, session.Parameters(), nullptr, nullptr);
+		request.try_request = true;
+		request.retry_budget = budget;
+		auto response = session.Request(request);
+		if (!response) {
+			error = "no response";
+			return HTTPRetryDecision::Failure();
+		}
+		if (!response->Success()) {
+			// The transport already retried what is worth retrying.
+			error = response->GetError();
+			if (!response->body.empty()) {
+				JSONParseError parse_error;
+				auto document = JSONDocument::TryParse(response->body.c_str(), response->body.size(), parse_error);
+				if (document && document->GetRoot().IsObject()) {
+					auto message = JsonString(document->GetRoot(), "message");
+					if (!message.empty()) {
+						error += ": " + message;
+					}
+				}
+			}
+			return HTTPRetryDecision::Failure();
+		}
+		body = std::move(response->body);
+		ok = true;
+		return HTTPRetryDecision::Success();
+	});
+	if (!ok) {
+		throw IOException("open_data_duck: API request failed for URL '%s': %s", url, error);
+	}
+	return body;
+}
+
+static bool ApiUrlAllowed(const string &url) {
+	// Plain http only for a loopback server, which is how the fake-server tests run.
+	return StringUtil::StartsWith(url, "https://") || StringUtil::StartsWith(url, "http://127.0.0.1:");
+}
+
+static string ApiAppendParameters(const string &url, const string &parameters) {
+	if (parameters.empty()) {
+		return url;
+	}
+	return url + (StringUtil::Contains(url, "?") ? "&" : "?") + parameters;
+}
+
+//! The template with every filter variable rendered. `where` is URL-encoded already.
+//! An empty {where} drops the whole `name={where}` parameter; inside a larger value it
+//! becomes the dialect's tautology.
+static string ApiRenderTemplate(const ApiQueryBindData &bind_data, const ApiDialectTranslator &translator,
+                                const string &where, const unordered_map<string, string> &variables) {
+	string url = bind_data.url_template;
+	if (where.empty() && StringUtil::Contains(url, "{where}")) {
+		auto question = url.find('?');
+		if (question != string::npos) {
+			vector<string> kept;
+			for (auto &part : StringUtil::Split(url.substr(question + 1), '&')) {
+				auto equals = part.find('=');
+				if (equals != string::npos && part.substr(equals + 1) == "{where}") {
+					continue;
+				}
+				kept.push_back(part);
+			}
+			url = url.substr(0, question) + (kept.empty() ? string() : "?" + StringUtil::Join(kept, "&"));
+		}
+	}
+	string result;
+	idx_t position = 0;
+	while (true) {
+		auto open = url.find('{', position);
+		if (open == string::npos) {
+			result += url.substr(position);
+			break;
+		}
+		auto close = url.find('}', open);
+		result += url.substr(position, open - position);
+		auto name = url.substr(open + 1, close - open - 1);
+		if (name == "where") {
+			result += where.empty() ? StringUtil::URLEncode(translator.Tautology()) : where;
+		} else if (!bind_data.auth_placeholder.empty() && "{" + name + "}" == bind_data.auth_placeholder) {
+			result += bind_data.auth_placeholder;
+		} else {
+			auto entry = variables.find(name);
+			if (entry == variables.end()) {
+				throw InternalException("open_data_duck: open_data_api_query() variable '%s' was not rendered", name);
+			}
+			result += entry->second;
+		}
+		position = close + 1;
+	}
+	return result;
+}
+
+//===--------------------------------------------------------------------===//
+// Bind
+//===--------------------------------------------------------------------===//
+
+//! Whether `text` is a plain integer without leading zeros or plus sign (codes such as 0110 stay text).
+static bool ApiSniffInteger(const string &text) {
+	idx_t start = !text.empty() && text[0] == '-' ? 1 : 0;
+	if (start >= text.size() || text.size() - start > 18 || (text[start] == '0' && text.size() - start > 1)) {
+		return false;
+	}
+	for (idx_t i = start; i < text.size(); i++) {
+		if (!StringUtil::CharacterIsDigit(text[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool ApiSniffDouble(const string &text) {
+	if (text.empty() || !(StringUtil::CharacterIsDigit(text[0]) || text[0] == '-')) {
+		return false;
+	}
+	auto dot = text.find('.');
+	auto whole = dot == string::npos ? text : text.substr(0, dot);
+	if (!ApiSniffInteger(whole) && whole != "-0") {
+		return false;
+	}
+	return Value(text).DefaultTryCastAs(LogicalType::DOUBLE).has_value();
+}
+
+static bool ApiSniffTimestamp(const string &text) {
+	// ISO dates only: YYYY-MM-DD with an optional time part.
+	return text.size() >= 10 && text[4] == '-' && text[7] == '-' &&
+	       Value(text).DefaultTryCastAs(LogicalType::TIMESTAMP).has_value();
+}
+
+//! Type of one column from a sample, for tables without api.columns: BOOLEAN (true/false),
+//! BIGINT, DOUBLE, TIMESTAMP, else VARCHAR. Conservative on purpose: codes with leading zeros
+//! and anything ambiguous stay VARCHAR. Declare api.columns for a stable contract.
+static LogicalType ApiSniffColumnType(const ApiCsvPage &page, idx_t column) {
+	bool any = false;
+	bool boolean = true, integer = true, number = true, timestamp = true;
+	for (auto &row : page.rows) {
+		auto &cell = row[column];
+		if (cell.is_null) {
+			continue;
+		}
+		any = true;
+		auto lower = StringUtil::Lower(cell.text);
+		boolean = boolean && (lower == "true" || lower == "false");
+		integer = integer && ApiSniffInteger(cell.text);
+		number = number && ApiSniffDouble(cell.text);
+		timestamp = timestamp && ApiSniffTimestamp(cell.text);
+	}
+	if (!any) {
+		return LogicalType::VARCHAR;
+	}
+	if (boolean) {
+		return LogicalType::BOOLEAN;
+	}
+	if (integer) {
+		return LogicalType::BIGINT;
+	}
+	if (number) {
+		return LogicalType::DOUBLE;
+	}
+	if (timestamp) {
+		return LogicalType::TIMESTAMP;
+	}
+	return LogicalType::VARCHAR;
+}
+
+static void ApiQueryParseOptions(ClientContext &context, const string &options_json, ApiQueryBindData &result) {
+	auto document = JSONDocument::Parse(options_json.c_str(), options_json.size());
+	auto root = document->GetRoot();
+	if (!root.IsObject()) {
+		throw InvalidInputException("open_data_duck: open_data_api_query() api_json must be a JSON object");
+	}
+	auto api = root.GetMember("api");
+	if (!api.IsValid()) {
+		api = root;
+	}
+	if (!api.IsObject()) {
+		throw InvalidInputException("open_data_duck: open_data_api_query() api must be a JSON object");
+	}
+	result.ref = JsonString(root, "ref");
+	result.example = JsonString(root, "example");
+	result.auth_placeholder = JsonString(root, "auth_placeholder");
+	auto page_size = JsonNonNegativeInteger(root, "page_size", int64_t(API_QUERY_MAX_PAGE_SIZE));
+	if (page_size <= 0 || idx_t(page_size) > API_QUERY_MAX_PAGE_SIZE) {
+		throw InvalidInputException("open_data_duck: open_data_api_query() page_size must be between 1 and %llu",
+		                            (unsigned long long)API_QUERY_MAX_PAGE_SIZE);
+	}
+	result.page_size = idx_t(page_size);
+	result.dialect = JsonString(api, "dialect");
+	if (result.ref.empty()) {
+		result.ref = "open_data_api_query()";
+	}
+
+	auto filters = api.GetMember("filters");
+	if (filters.IsValid() && !filters.IsObject()) {
+		throw InvalidInputException("open_data_duck: open_data_api_query() api.filters must be a JSON object");
+	}
+	if (filters.IsValid()) {
+		filters.IterateObject([&](const string &column, JSONValue spec_value) {
+			if (!spec_value.IsObject()) {
+				throw InvalidInputException("open_data_duck: api filter '%s' must be a JSON object", column);
+			}
+			ApiFilterSpec spec;
+			spec.column = column;
+			spec.param = JsonString(spec_value, "param");
+			if (spec.param.empty()) {
+				spec.param = column;
+			}
+			if (!IsUnquotedIdentifier(spec.param)) {
+				throw InvalidInputException("open_data_duck: api filter '%s' param '%s' must be a plain identifier",
+				                            column, spec.param);
+			}
+			spec.type = ParseApiFilterType(column, JsonString(spec_value, "type"));
+			spec.required = JsonBoolean(spec_value, "required");
+			auto default_value = spec_value.GetMember("default");
+			if (default_value.IsValid() && !default_value.IsNull()) {
+				if (!default_value.IsString()) {
+					throw InvalidInputException("open_data_duck: api filter '%s' default must be a string", column);
+				}
+				spec.has_default = true;
+				spec.default_value = default_value.GetString();
+			}
+			result.filters.push_back(std::move(spec));
+		});
+	}
+
+	// api.columns: ordered [name, type] pairs (the embedded registry sorts object keys, so the
+	// generator turns the YAML map into pairs); a JSON object is accepted for direct calls.
+	auto add_column = [&](const string &name, const JSONValue &type) {
+		if (name.empty() || !type.IsString()) {
+			throw InvalidInputException("open_data_duck: api column '%s' type must be a string", name);
+		}
+		result.names.push_back(name);
+		result.types.push_back(TransformStringToLogicalType(type.GetString(), context));
+	};
+	auto columns = api.GetMember("columns");
+	if (columns.IsValid() && columns.IsArray()) {
+		columns.IterateArray([&](JSONValue pair) {
+			vector<JSONValue> items;
+			if (pair.IsArray()) {
+				pair.IterateArray([&](JSONValue item) { items.push_back(item); });
+			}
+			if (items.size() != 2 || !items[0].IsString()) {
+				throw InvalidInputException("open_data_duck: open_data_api_query() api.columns entries must be "
+				                            "[name, type] pairs");
+			}
+			add_column(items[0].GetString(), items[1]);
+		});
+	} else if (columns.IsValid() && columns.IsObject()) {
+		columns.IterateObject([&](const string &name, JSONValue type) { add_column(name, type); });
+	} else if (columns.IsValid()) {
+		throw InvalidInputException("open_data_duck: open_data_api_query() api.columns must be a JSON object");
+	}
+}
+
+static unique_ptr<FunctionData> ApiQueryBind(ClientContext &context, TableFunctionBindInput &input,
+                                             vector<LogicalType> &return_types, vector<Identifier> &names) {
+	if (input.inputs.size() < 2 || input.inputs[0].IsNull() || input.inputs[1].IsNull()) {
+		throw BinderException("open_data_duck: open_data_api_query(url_template, api_json) requires non-NULL "
+		                      "arguments");
+	}
+	auto result = make_uniq<ApiQueryBindData>();
+	result->url_template = Stripped(StringValue::Get(input.inputs[0]));
+	if (!ApiUrlAllowed(result->url_template)) {
+		throw InvalidInputException("open_data_duck: open_data_api_query() only accepts https:// URL templates");
+	}
+	ApiQueryParseOptions(context, StringValue::Get(input.inputs[1]), *result);
+	auto &translator = GetApiDialectTranslator(result->dialect);
+
+	// Every variable must be renderable: {where} for dialects that take a whole predicate,
+	// {col}/{col:min}/{col:max} for declared filters. Anything else is a registry error,
+	// never a half-built URL.
+	for (auto &placeholder : ApiTemplatePlaceholders(result->url_template)) {
+		if (placeholder.name == "where") {
+			if (!translator.SupportsWhere()) {
+				throw InvalidInputException("open_data_duck: %s dialect '%s' has no {where} variable", result->ref,
+				                            result->dialect);
+			}
+			continue;
+		}
+		if (!result->auth_placeholder.empty() && "{" + placeholder.name + "}" == result->auth_placeholder) {
+			continue;
+		}
+		bool declared = false;
+		for (auto &spec : result->filters) {
+			declared = declared || spec.column == placeholder.column;
+		}
+		if (!declared || !(placeholder.bound.empty() || placeholder.bound == "min" || placeholder.bound == "max")) {
+			throw InvalidInputException("open_data_duck: %s URL template variable '{%s}' names no declared api filter",
+			                            result->ref, placeholder.name);
+		}
+	}
+	for (auto &parameter : translator.ReservedParameters()) {
+		if (StringUtil::Contains(result->url_template, parameter + "=")) {
+			throw InvalidInputException("open_data_duck: %s URL template must not set %s; the reader pages itself",
+			                            result->ref, parameter);
+		}
+	}
+
+	if (result->names.empty()) {
+		// No api.columns: learn the schema from a small unfiltered sample.
+		auto url = ApiRenderTemplate(*result, translator, string(), [&]() {
+			unordered_map<string, string> variables;
+			for (auto &spec : result->filters) {
+				auto value = StringUtil::URLEncode(spec.default_value);
+				variables[spec.column] = value;
+				variables[spec.column + ":min"] = value;
+				variables[spec.column + ":max"] = value;
+			}
+			return variables;
+		}());
+		url = ApiAppendParameters(url, translator.PageParameters(API_QUERY_SNIFF_ROWS, 0));
+		auto page = ParseApiCsv(ApiGetBody(context, url), url);
+		if (page.header.empty()) {
+			throw InvalidInputException("open_data_duck: %s schema sample returned no header", result->ref);
+		}
+		for (idx_t column = 0; column < page.header.size(); column++) {
+			result->names.push_back(page.header[column]);
+			result->types.push_back(ApiSniffColumnType(page, column));
+		}
+	}
+
+	result->column_filter.resize(result->names.size());
+	for (idx_t index = 0; index < result->filters.size(); index++) {
+		auto &spec = result->filters[index];
+		bool found = false;
+		for (idx_t column = 0; column < result->names.size(); column++) {
+			if (result->names[column] != spec.column) {
+				continue;
+			}
+			if (!ApiFilterTypeMatchesColumn(spec.type, result->types[column])) {
+				throw InvalidInputException("open_data_duck: %s api filter '%s' does not fit column type %s",
+				                            result->ref, spec.column, result->types[column].ToString());
+			}
+			result->column_filter[column] = index;
+			found = true;
+		}
+		if (!found) {
+			throw InvalidInputException("open_data_duck: %s api filter '%s' is not a column of the table", result->ref,
+			                            spec.column);
+		}
+	}
+	result->pushed.resize(result->filters.size());
+	for (idx_t column = 0; column < result->names.size(); column++) {
+		names.emplace_back(result->names[column]);
+		return_types.push_back(result->types[column]);
+	}
+	return std::move(result);
+}
+
+//===--------------------------------------------------------------------===//
+// Filter collection
+//===--------------------------------------------------------------------===//
+
+static void ApiAddBound(ApiPushedFilter &filter, bool is_lower, bool inclusive, const Value &constant) {
+	auto &target = is_lower ? filter.lower : filter.upper;
+	auto &target_inclusive = is_lower ? filter.lower_inclusive : filter.upper_inclusive;
+	if (target.IsNull()) {
+		target = constant;
+		target_inclusive = inclusive;
+		return;
+	}
+	const bool tighter = is_lower ? constant > target : constant < target;
+	if (tighter || (constant == target && !inclusive)) {
+		target = constant;
+		target_inclusive = inclusive;
+	}
+}
+
+static void ApiAddComparison(ApiQueryBindData &bind_data, idx_t column, ExpressionType comparison,
+                             const Value &constant) {
+	if (!bind_data.column_filter[column].IsValid() || constant.IsNull() ||
+	    constant.type() != bind_data.types[column]) {
+		return;
+	}
+	auto &filter = bind_data.pushed[bind_data.column_filter[column].GetIndex()];
+	switch (comparison) {
+	case ExpressionType::COMPARE_EQUAL:
+		filter.value_sets.push_back({constant});
+		break;
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		ApiAddBound(filter, true, true, constant);
+		break;
+	case ExpressionType::COMPARE_GREATERTHAN:
+		ApiAddBound(filter, true, false, constant);
+		break;
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		ApiAddBound(filter, false, true, constant);
+		break;
+	case ExpressionType::COMPARE_LESSTHAN:
+		ApiAddBound(filter, false, false, constant);
+		break;
+	default:
+		// <>, IS DISTINCT FROM, ... stay in DuckDB.
+		break;
+	}
+}
+
+//! Collect the parts of one filter that may be sent. OR, LIKE, <>, functions and casts on the
+//! column are not recognized and stay in DuckDB.
+static void ApiCollectFilter(ClientContext &context, const LogicalGet &get, const Expression &expr,
+                             ApiQueryBindData &bind_data) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
+	    expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+			ApiCollectFilter(context, get, *child, bind_data);
+		}
+		return;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR) {
+		auto &children = expr.Cast<BoundOperatorExpression>().GetChildren();
+		if (children.empty()) {
+			return;
+		}
+		auto column = PushdownFilterColumn(get, *children[0]);
+		if (!column.IsValid() || !bind_data.column_filter[column.GetIndex()].IsValid()) {
+			return;
+		}
+		auto &filter = bind_data.pushed[bind_data.column_filter[column.GetIndex()].GetIndex()];
+		if (expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NULL) {
+			filter.is_null = true;
+		} else if (expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NOT_NULL) {
+			filter.is_not_null = true;
+		} else if (expr.GetExpressionType() == ExpressionType::COMPARE_IN) {
+			vector<Value> values;
+			for (idx_t i = 1; i < children.size(); i++) {
+				Value constant;
+				if (!PushdownFoldConstant(context, *children[i], constant) ||
+				    constant.type() != bind_data.types[column.GetIndex()]) {
+					return;
+				}
+				values.push_back(std::move(constant));
+			}
+			if (!values.empty()) {
+				filter.value_sets.push_back(std::move(values));
+			}
+		}
+		return;
+	}
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	Value constant;
+	if (expr.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
+		if (!BoundBetweenExpression::HasValidBindData(function)) {
+			return;
+		}
+		auto column = PushdownFilterColumn(get, BoundBetweenExpression::Input(function));
+		if (!column.IsValid()) {
+			return;
+		}
+		if (PushdownFoldConstant(context, BoundBetweenExpression::LowerBound(function), constant)) {
+			ApiAddComparison(bind_data, column.GetIndex(), BoundBetweenExpression::LowerComparisonType(function),
+			                 constant);
+		}
+		if (PushdownFoldConstant(context, BoundBetweenExpression::UpperBound(function), constant)) {
+			ApiAddComparison(bind_data, column.GetIndex(), BoundBetweenExpression::UpperComparisonType(function),
+			                 constant);
+		}
+		return;
+	}
+	if (!BoundComparisonExpression::IsComparison(expr)) {
+		return;
+	}
+	auto &left = BoundComparisonExpression::Left(function);
+	auto &right = BoundComparisonExpression::Right(function);
+	auto column = PushdownFilterColumn(get, left);
+	if (column.IsValid()) {
+		if (PushdownFoldConstant(context, right, constant)) {
+			ApiAddComparison(bind_data, column.GetIndex(), expr.GetExpressionType(), constant);
+		}
+		return;
+	}
+	column = PushdownFilterColumn(get, right);
+	if (column.IsValid() && PushdownFoldConstant(context, left, constant)) {
+		ApiAddComparison(bind_data, column.GetIndex(), FlipComparisonExpression(expr.GetExpressionType()), constant);
+	}
+}
+
+static void ApiQueryPushdownFilter(ClientContext &context, LogicalGet &get, FunctionData *bind_data_p,
+                                   vector<unique_ptr<Expression>> &filters) {
+	if (!bind_data_p) {
+		return;
+	}
+	auto &bind_data = bind_data_p->Cast<ApiQueryBindData>();
+	for (auto &filter : filters) {
+		ApiCollectFilter(context, get, *filter, bind_data);
+	}
+}
+
+//===--------------------------------------------------------------------===//
+// Init + scan
+//===--------------------------------------------------------------------===//
+
+struct ApiQueryGlobalState : public GlobalTableFunctionState {
+	idx_t MaxThreads() const override {
+		return 1;
+	}
+
+	vector<column_t> column_ids;
+	//! Rendered URL without paging parameters.
+	string base_url;
+	idx_t page_size = 0;
+	idx_t next_offset = 0;
+	bool finished = false;
+	ApiCsvPage page;
+	idx_t page_row = 0;
+	//! Facade column -> CSV field index.
+	vector<idx_t> field_index;
+};
+
+static string ApiRequiredFilterError(const ApiQueryBindData &bind_data, const ApiFilterSpec &spec) {
+	auto example = Stripped(bind_data.example);
+	if (example.empty()) {
+		example = spec.column + " = ...";
+	}
+	return StringUtil::Format("open_data_duck: %s needs a %s filter, e.g. WHERE %s. Only =, IN, BETWEEN, <, <=, >, "
+	                          ">= on constants, joined with AND, are sent to the API.",
+	                          bind_data.ref, spec.column, example);
+}
+
+static LogicalType ApiFilterLogicalType(ApiFilterType type) {
+	switch (type) {
+	case ApiFilterType::INTEGER:
+		return LogicalType::BIGINT;
+	case ApiFilterType::DATE:
+		return LogicalType::DATE;
+	case ApiFilterType::TIMESTAMP:
+		return LogicalType::TIMESTAMP;
+	default:
+		return LogicalType::VARCHAR;
+	}
+}
+
+//! api.filters.<col>.default as a typed value; a default that does not parse is a registry error.
+static Value ApiDefaultValue(const ApiQueryBindData &bind_data, const ApiFilterSpec &spec) {
+	auto value = Value(spec.default_value).DefaultTryCastAs(ApiFilterLogicalType(spec.type));
+	if (!value || value->IsNull()) {
+		throw InvalidInputException("open_data_duck: %s api filter '%s' default '%s' is not a valid %s", bind_data.ref,
+		                            spec.column, spec.default_value, ApiFilterLogicalType(spec.type).ToString());
+	}
+	return std::move(*value);
+}
+
+//! The request URL for the pushed filters. Throws for a required filter the query does not set.
+static string ApiBuildUrl(const ApiQueryBindData &bind_data) {
+	auto &translator = GetApiDialectTranslator(bind_data.dialect);
+	string where;
+	unordered_set<string> seen;
+	vector<bool> bounded(bind_data.filters.size(), false);
+	unordered_map<string, string> variables;
+	for (idx_t index = 0; index < bind_data.filters.size(); index++) {
+		auto &spec = bind_data.filters[index];
+		auto &filter = bind_data.pushed[index];
+		vector<string> conditions = translator.Conditions(spec, filter);
+		if (conditions.empty() && spec.has_default) {
+			ApiPushedFilter default_filter;
+			default_filter.value_sets.push_back({ApiDefaultValue(bind_data, spec)});
+			conditions = translator.Conditions(spec, default_filter);
+		}
+		for (auto &condition : conditions) {
+			if (!seen.insert(condition).second) {
+				continue;
+			}
+			auto encoded = StringUtil::URLEncode((where.empty() ? string() : string(" AND ")) + condition);
+			if (where.size() + encoded.size() > API_QUERY_MAX_WHERE_LENGTH) {
+				continue;
+			}
+			where += encoded;
+			if (!StringUtil::EndsWith(condition, " IS NULL") && !StringUtil::EndsWith(condition, " IS NOT NULL")) {
+				bounded[index] = true;
+			}
+		}
+
+		// {col}: one value or the dialect's list form; {col:min}/{col:max}: bounds.
+		string bare;
+		if (!filter.value_sets.empty()) {
+			vector<string> values;
+			for (auto &value : filter.value_sets[0]) {
+				if (!translator.BareValue(spec, value, bare)) {
+					values.clear();
+					break;
+				}
+				values.push_back(StringUtil::URLEncode(bare));
+			}
+			if (!values.empty() && values.size() <= API_QUERY_MAX_IN_LIST) {
+				variables[spec.column] = StringUtil::Join(values, translator.ListSeparator());
+			}
+		}
+		if (!filter.lower.IsNull() && translator.BareValue(spec, filter.lower, bare)) {
+			variables[spec.column + ":min"] = StringUtil::URLEncode(bare);
+		}
+		if (!filter.upper.IsNull() && translator.BareValue(spec, filter.upper, bare)) {
+			variables[spec.column + ":max"] = StringUtil::URLEncode(bare);
+		}
+		if (spec.has_default && translator.BareValue(spec, ApiDefaultValue(bind_data, spec), bare)) {
+			for (auto &suffix : {string(), string(":min"), string(":max")}) {
+				if (!variables.count(spec.column + suffix)) {
+					variables[spec.column + suffix] = StringUtil::URLEncode(bare);
+				}
+			}
+		}
+	}
+	for (idx_t index = 0; index < bind_data.filters.size(); index++) {
+		auto &spec = bind_data.filters[index];
+		if (spec.required && !bounded[index]) {
+			throw InvalidInputException(ApiRequiredFilterError(bind_data, spec));
+		}
+	}
+	for (auto &placeholder : ApiTemplatePlaceholders(bind_data.url_template)) {
+		if (placeholder.name == "where" || variables.count(placeholder.name) ||
+		    (!bind_data.auth_placeholder.empty() && "{" + placeholder.name + "}" == bind_data.auth_placeholder)) {
+			continue;
+		}
+		for (auto &spec : bind_data.filters) {
+			if (spec.column == placeholder.column) {
+				throw InvalidInputException(ApiRequiredFilterError(bind_data, spec));
+			}
+		}
+	}
+	auto url = ApiRenderTemplate(bind_data, translator, where, variables);
+	return ApiAppendParameters(url, translator.DefaultOrder(url));
+}
+
+static unique_ptr<GlobalTableFunctionState> ApiQueryInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto &bind_data = input.bind_data->Cast<ApiQueryBindData>();
+	auto state = make_uniq<ApiQueryGlobalState>();
+	state->column_ids = input.column_ids;
+	state->page_size = bind_data.page_size;
+	// Built here, before any request: a missing required filter fails without touching the network.
+	state->base_url = ApiBuildUrl(bind_data);
+	return std::move(state);
+}
+
+static bool ApiQueryNextPage(ClientContext &context, const ApiQueryBindData &bind_data, ApiQueryGlobalState &state) {
+	if (state.finished) {
+		return false;
+	}
+	auto &translator = GetApiDialectTranslator(bind_data.dialect);
+	auto url = ApiAppendParameters(state.base_url, translator.PageParameters(state.page_size, state.next_offset));
+	state.page = ParseApiCsv(ApiGetBody(context, url), url);
+	state.page_row = 0;
+	if (state.page.header.empty()) {
+		// An empty body is an empty result.
+		state.finished = true;
+		return false;
+	}
+	if (state.field_index.empty()) {
+		for (auto &name : bind_data.names) {
+			idx_t found = DConstants::INVALID_INDEX;
+			for (idx_t field = 0; field < state.page.header.size(); field++) {
+				if (state.page.header[field] == name) {
+					found = field;
+					break;
+				}
+			}
+			if (found == DConstants::INVALID_INDEX) {
+				throw IOException("open_data_duck: %s API response has no column '%s'", bind_data.ref, name);
+			}
+			state.field_index.push_back(found);
+		}
+	}
+	const auto rows = state.page.rows.size();
+	state.next_offset += rows;
+	// A short page is the last one.
+	if (rows < state.page_size) {
+		state.finished = true;
+	}
+	return rows > 0;
+}
+
+static void ApiQueryScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &bind_data = data_p.bind_data->Cast<ApiQueryBindData>();
+	auto &state = data_p.global_state->Cast<ApiQueryGlobalState>();
+	while (state.page_row >= state.page.rows.size()) {
+		if (!ApiQueryNextPage(context, bind_data, state)) {
+			return;
+		}
+	}
+	const auto count = MinValue<idx_t>(state.page.rows.size() - state.page_row, STANDARD_VECTOR_SIZE);
+	for (idx_t i = 0; i < count; i++) {
+		auto &row = state.page.rows[state.page_row++];
+		for (idx_t col = 0; col < state.column_ids.size(); col++) {
+			const auto column_id = state.column_ids[col];
+			auto &vector = output.data[col];
+			if (IsVirtualColumn(column_id)) {
+				vector.Append(Value(vector.GetType()));
+				continue;
+			}
+			auto &cell = row[state.field_index[column_id]];
+			auto &type = bind_data.types[column_id];
+			if (cell.is_null) {
+				vector.Append(Value(type));
+				continue;
+			}
+			auto value = Value(cell.text).DefaultTryCastAs(type);
+			if (!value) {
+				throw IOException("open_data_duck: %s column '%s' has value '%s', expected %s", bind_data.ref,
+				                  bind_data.names[column_id], cell.text, type.ToString());
+			}
+			vector.Append(std::move(*value));
+		}
+	}
+}
+
 static unique_ptr<TableFunctionRef> TableFunctionReplacement(const string &function_name, const string &alias) {
 	auto table_function = make_uniq<TableFunctionRef>();
 	vector<unique_ptr<ParsedExpression>> children;
@@ -3713,6 +4902,71 @@ static void ApplyTableOptions(ClientContext &context, const string &source_id, c
 	});
 }
 
+//! JSON string literal for `value`.
+static string ApiJsonQuote(const string &value) {
+	string result = "\"";
+	for (auto c : value) {
+		switch (c) {
+		case '"':
+			result += "\\\"";
+			break;
+		case '\\':
+			result += "\\\\";
+			break;
+		case '\n':
+			result += "\\n";
+			break;
+		case '\r':
+			result += "\\r";
+			break;
+		case '\t':
+			result += "\\t";
+			break;
+		default:
+			if (static_cast<unsigned char>(c) < 0x20) {
+				result += StringUtil::Format("\\u%04x", int(c));
+			} else {
+				result.push_back(c);
+			}
+		}
+	}
+	return result + "\"";
+}
+
+//! open_data_api_query(template, api_json) for a discovery row of a table that declares `api:`.
+//! The template is the registry's api.path (auth placeholders resolved). The JSON carries the
+//! api block plus the facade ref and the pushed_filter.narrow example for the error text.
+static unique_ptr<TableRef> ApiQueryReplacement(ClientContext &context, const OpenDataSource &source,
+                                               const OpenDataTable &table) {
+	const OpenDataStaticTable *declared = nullptr;
+	for (auto &static_table : source.static_tables) {
+		if (StringUtil::Lower(static_table.name) == StringUtil::Lower(table.name)) {
+			declared = &static_table;
+		}
+	}
+	if (!declared || declared->api_json.empty()) {
+		throw InvalidInputException(
+		    "open_data_duck: source '%s' table '%s' uses open_data_api_query but declares no api block", source.id,
+		    table.name);
+	}
+	auto api_document = JSONDocument::Parse(declared->api_json.c_str(), declared->api_json.size());
+	auto api_path = Stripped(JsonString(api_document->GetRoot(), "path"));
+	if (api_path.empty()) {
+		api_path = table.path;
+	}
+	SourceSqlPolicy::CheckTable(source.id, table.name, table.reader, api_path);
+	string api_json = "{\"api\":" + declared->api_json + ",\"ref\":" + ApiJsonQuote(declared->ref) +
+	                  ",\"example\":" + ApiJsonQuote(declared->api_example) +
+	                  ",\"auth_placeholder\":" + ApiJsonQuote(source.auth_placeholder) + "}";
+	auto table_function = make_uniq<TableFunctionRef>();
+	vector<FunctionArgument> children;
+	children.emplace_back(ConstantExpression::String(ResolveAuthenticatedPath(context, source, api_path)));
+	children.emplace_back(ConstantExpression::String(api_json));
+	table_function->function = make_uniq<FunctionExpression>(Identifier("open_data_api_query"), std::move(children));
+	table_function->alias = Identifier(table.name);
+	return std::move(table_function);
+}
+
 static unique_ptr<TableRef> OpenDataDuckReplacementScan(ClientContext &context, ReplacementScanInput &input,
                                                         optional_ptr<ReplacementScanData> data) {
 	auto table_name = ReplacementScan::GetFullPath(input);
@@ -3772,6 +5026,9 @@ static unique_ptr<TableRef> OpenDataDuckReplacementScan(ClientContext &context, 
 			auto table_function = make_uniq<TableFunctionRef>();
 			vector<FunctionArgument> children;
 			children.emplace_back(ConstantExpression::String(ResolveAuthenticatedPath(context, source, table.path)));
+			if (StringUtil::Lower(table.reader) == "open_data_api_query") {
+				return ApiQueryReplacement(context, source, table);
+			}
 			if (StringUtil::Lower(table.reader) == "open_data_pxweb_v1_post") {
 				// The POST body is the second positional argument, not a named reader
 				// option: AppendReaderOptions only admits CSV/JSON readers.
@@ -3961,6 +5218,15 @@ static void LoadInternal(ExtensionLoader &loader) {
 	// filter_pushdown stays false so DuckDB re-applies every filter.
 	arcgis_layer.pushdown_complex_filter = ArcgisPushdownFilter;
 	loader.RegisterFunction(arcgis_layer);
+
+	// Registry-driven WHERE pushdown for API-backed tables (issue #1427). The template and
+	// api JSON come from the registry; filters reach the server through pushdown_complex_filter
+	// and stay in the plan (filter_pushdown false), so DuckDB re-applies every one of them.
+	TableFunction api_query("open_data_api_query", {LogicalType::VARCHAR, LogicalType::VARCHAR}, ApiQueryScan,
+	                        ApiQueryBind, ApiQueryInit);
+	api_query.projection_pushdown = true;
+	api_query.pushdown_complex_filter = ApiQueryPushdownFilter;
+	loader.RegisterFunction(api_query);
 
 	// WHERE-clause parameterized series scans (issue #1044). The optimizer hands
 	// series_id / time filters to pushdown_complex_filter; init turns them into
