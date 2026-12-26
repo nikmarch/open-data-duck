@@ -1,0 +1,60 @@
+# name: test/sql/sources/ibge_sinapi_network.test
+# description: ibge.sinapi source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ibge_sinapi.latest.%';
+----
+odd.ibge_sinapi.latest.cost_per_m2	sql
+
+statement ok
+CREATE TEMP TABLE sinapi AS SELECT * FROM odd.ibge_sinapi.latest.cost_per_m2;
+
+query IIII
+SELECT count(*) >= 75735 AS has_rows,
+       count(*) = count(DISTINCT (variavel_id, localidade_nivel, localidade_id, periodo)) AS unique_keys,
+       count(DISTINCT variavel_id) = 9 AS variables,
+       count(DISTINCT (localidade_nivel, localidade_id)) = 33 AS territories
+FROM sinapi;
+----
+true	true	true	true
+
+query TTT
+SELECT unidade, min(periodo), string_agg(DISTINCT variavel_id, ',' ORDER BY variavel_id)
+FROM sinapi
+GROUP BY unidade
+ORDER BY unidade;
+----
+%	201209	1196,1197,1198
+Número-índice	198603	1193,1232,49
+Reais	201209	2119,2120,48
+
+# Materials plus labour is the total cost.
+query I
+SELECT count(*)
+FROM (
+  SELECT periodo
+  FROM sinapi
+  WHERE unidade = 'Reais'
+  GROUP BY periodo, localidade_nivel, localidade_id
+  HAVING abs(sum(CASE WHEN variavel_id = '48' THEN valor ELSE -valor END)) > 0.02
+);
+----
+0
+
+# The documented index scale break: June 1994 = 100,000,000 until 201208, 100 from 201209.
+query II
+SELECT min(valor) FILTER (periodo BETWEEN '199406' AND '201208') > 1000000 AS old_scale,
+       max(valor) FILTER (periodo BETWEEN '201209' AND '202611') < 10000 AS new_scale
+FROM sinapi
+WHERE unidade = 'Número-índice';
+----
+true	true

@@ -1,0 +1,107 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ibge.sinapi
+name: IBGE SINAPI Brazil residential construction cost per square metre (SIDRA table 2296)
+status: candidate
+source_type: other
+categories:
+- property-housing
+- economy-labor
+geography:
+- level: country
+  code: BR
+authority: Instituto Brasileiro de Geografia e Estatística (IBGE), Brazilian federal government, with CAIXA — Sistema Nacional de Pesquisa de Custos e Índices da Construção Civil (SINAPI), served by the SIDRA aggregate tables API (servicodados.ibge.gov.br/api/v3/agregados)
+license_url: https://dados.gov.br/dados/conjuntos-dados/xf-estimativas-de-populacao
+attribution: 'Source: IBGE/CAIXA, SINAPI, SIDRA table 2296. Brazilian federal open data (Lei 12.527/2011, Decreto 8.777/2016), free reuse including commercial use with IBGE cited as the source; give the table number, variable, period and access date, and note any transformation.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: cost_per_m2
+  ref: odd.ibge_sinapi.latest.cost_per_m2
+  rows_estimate: 75735
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: SIDRA table 2296 (SINAPI average construction cost per square metre), all nine variables. One row is one month x one territory (Brazil, 5 macro-regions, 27 states) x one variable. Costs in BRL and percentage changes start in September 2012; the total index starts in March 1986 and the materials and labour indexes in June 1994.
+  columns_hint:
+    variavel_id: 'SIDRA variable code as VARCHAR. BRL per m²: 48 total, 2119 materials, 2120 labour. Index: 49 total, 1193 materials, 1232 labour. Total cost % change: 1196 in the month, 1197 year to date, 1198 over 12 months.'
+    variavel: Variable name in Portuguese, for example 'Custo médio m² - moeda corrente'.
+    unidade: "Unit of valor: 'Reais' (BRL per m²), 'Número-índice' (index) or '%'."
+    localidade_nivel: Territorial level; N1 = Brazil, N2 = macro-region (Grande Região), N3 = state (UF).
+    localidade_id: IBGE territory code as VARCHAR, unique only within localidade_nivel; '1' is both Brazil (N1) and Norte (N2). State codes have two digits, for example 35 São Paulo.
+    localidade_nome: Territory name in Portuguese with accents, for example 'Brasil', 'Nordeste' or 'São Paulo'.
+    periodo: Month as YYYYMM VARCHAR, for example '202611'.
+    valor: Value as DOUBLE in the unit given by unidade; NULL where IBGE publishes '...' (not available).
+  ask_for:
+  - variable (variavel_id), for example 48 for total BRL per m² or 1198 for 12-month % change
+  - territory level (N1, N2 or N3) and state or region
+  - month range as YYYYMM
+  warnings:
+  - Always filter variavel_id to one variable; valor mixes BRL per m², index numbers and percentages.
+  - 'The index variables (49, 1193, 1232) change scale between 201208 and 201209: June 1994 = 100,000,000 up to 201208 and June 1994 = 100 from 201209. Divide valor by 1,000,000 for periodo <= ''201208'' before comparing across that break.'
+  - BRL costs and percentage changes do not exist before 201209; use the index variables for longer history.
+  - Brazil, the macro-regions and the states overlap; filter localidade_nivel, and join on localidade_nivel plus localidade_id, never on localidade_id alone.
+  - BRL values are nominal and not deflated.
+  - The cost covers materials and labour on the building site. It excludes land, design, licences, insurance, equipment, administration and financing, so it is not a house price.
+  - Tocantins has NULL valor for variable 49 before 199406.
+  - 'Direct reads: a request for all nine variables over the full history returns HTTP 500, so the facade makes three smaller requests. Keep the brackets and pipes in localidades and variaveis percent-encoded (%5B, %5D, %7C).'
+  - 'Smoke sample on 2026-12-26: 75,735 rows, 198603 to 202611; the November 2026 cost was BRL 2,010.15 per m² for Brazil (12-month change 6.81%), 2,101.30 for São Paulo and 1,885.78 for Bahia.'
+  validations:
+  - id: odd.ibge_sinapi.latest.cost_per_m2
+    description: Compare the November 2026 total cost per m² and its 12-month change for Brazil, São Paulo and Bahia through a direct httpfs read_json on the SIDRA Agregados v3 endpoint and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT variavel_id, s.localidade.nome AS localidade_nome, TRY_CAST(s.serie['202611'] AS DOUBLE) AS valor
+      FROM (
+        SELECT id AS variavel_id, unnest(resultados[1].series) AS s
+        FROM read_json(
+          'https://servicodados.ibge.gov.br/api/v3/agregados/2296/periodos/202611/variaveis/48%7C1198?localidades=N1%5Ball%5D%7CN3%5Ball%5D',
+          columns = {id: 'VARCHAR', resultados: 'STRUCT(series STRUCT(localidade STRUCT(nome VARCHAR), serie MAP(VARCHAR, VARCHAR))[])[]'}
+        )
+      )
+      WHERE s.localidade.nome IN ('Brasil', 'São Paulo', 'Bahia')
+      ORDER BY variavel_id, localidade_nome
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT variavel_id, localidade_nome, valor
+      FROM odd.ibge_sinapi.latest.cost_per_m2
+      WHERE periodo = '202611' AND variavel_id IN ('48', '1198') AND localidade_nome IN ('Brasil', 'São Paulo', 'Bahia')
+      ORDER BY variavel_id, localidade_nome
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - variavel_id
+    - localidade_nome
+    limit: 6
+release:
+  latest:
+    method: static-sidra-agregados-v3-json
+    url: https://servicodados.ibge.gov.br/api/v3/agregados/2296/periodos/201209-209912/variaveis/48%7C2119%7C2120%7C1196%7C1197%7C1198?localidades=N1%5Ball%5D%7CN2%5Ball%5D%7CN3%5Ball%5D
+discovery:
+  namespace: odd.ibge_sinapi.latest
+  discover_sql: |
+    SELECT 'cost_per_m2' AS name,
+           'sql' AS reader,
+           'SELECT variavel_id,
+                   variavel,
+                   unidade,
+                   s.localidade.nivel.id AS localidade_nivel,
+                   s.localidade.id AS localidade_id,
+                   s.localidade.nome AS localidade_nome,
+                   e.key AS periodo,
+                   TRY_CAST(e.value AS DOUBLE) AS valor
+            FROM (
+              SELECT variavel_id, variavel, unidade, s, unnest(map_entries(s.serie)) AS e
+              FROM (
+                SELECT id AS variavel_id, variavel, unidade, unnest(resultados[1].series) AS s
+                FROM read_json([''https://servicodados.ibge.gov.br/api/v3/agregados/2296/periodos/201209-209912/variaveis/48%7C2119%7C2120%7C1196%7C1197%7C1198?localidades=N1%5Ball%5D%7CN2%5Ball%5D%7CN3%5Ball%5D'',
+                                ''https://servicodados.ibge.gov.br/api/v3/agregados/2296/periodos/198603-209912/variaveis/49?localidades=N1%5Ball%5D%7CN2%5Ball%5D%7CN3%5Ball%5D'',
+                                ''https://servicodados.ibge.gov.br/api/v3/agregados/2296/periodos/199406-209912/variaveis/1193%7C1232?localidades=N1%5Ball%5D%7CN2%5Ball%5D%7CN3%5Ball%5D''],
+                               columns = {id: ''VARCHAR'', variavel: ''VARCHAR'', unidade: ''VARCHAR'',
+                                          resultados: ''STRUCT(series STRUCT(localidade STRUCT(id VARCHAR, nivel STRUCT(id VARCHAR), nome VARCHAR), serie MAP(VARCHAR, VARCHAR))[])[]''})
+              )
+            )' AS path;
