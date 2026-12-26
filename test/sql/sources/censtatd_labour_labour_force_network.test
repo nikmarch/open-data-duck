@@ -1,0 +1,63 @@
+# name: test/sql/sources/censtatd_labour_labour_force_network.test
+# description: censtatd.labour.labour-force source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.censtatd.latest.%';
+----
+odd.censtatd.latest.labour_force_monthly	sql
+
+statement ok
+CREATE TEMP TABLE lf AS SELECT * FROM odd.censtatd.latest.labour_force_monthly;
+
+# Full history, one row per key, and every NULL value carries a reason.
+query IIII
+SELECT count(*) >= 13550,
+       count(*) = count(DISTINCT (sex, frequency, period, series, unit)),
+       count(DISTINCT series),
+       count(*) FILTER (WHERE value IS NULL AND flag IS NULL)
+FROM lf;
+----
+true	true	8	0
+
+# Annual and moving-average rows share the table; the period format follows the frequency.
+query TTI
+SELECT frequency, min(period),
+       count(*) FILTER (WHERE NOT regexp_full_match(period, CASE frequency WHEN 'Y' THEN '[0-9]{4}' ELSE '[0-9]{4}(0[1-9]|1[0-2])' END))
+FROM lf
+GROUP BY frequency
+ORDER BY frequency;
+----
+M3M	198503	0
+Y	1985	0
+
+# Before March 1993 only the quarter ends have figures.
+query T
+SELECT string_agg(DISTINCT right(period, 2), ',' ORDER BY right(period, 2))
+FROM lf
+WHERE frequency = 'M3M' AND period < '199303' AND value IS NOT NULL;
+----
+03,06,09,12
+
+# Series codes mean what the docs say: LF = EM + UE and UR = UE / LF, within rounding.
+query II
+SELECT max(abs(labour_force - employed - unemployed)) < 0.25,
+       max(abs(rate - 100 * unemployed / labour_force)) < 0.15
+FROM (
+  SELECT max(value) FILTER (WHERE series = 'LF' AND unit LIKE 'No.%') AS labour_force,
+         max(value) FILTER (WHERE series = 'EM') AS employed,
+         max(value) FILTER (WHERE series = 'UE') AS unemployed,
+         max(value) FILTER (WHERE series = 'UR') AS rate
+  FROM lf
+  GROUP BY sex, frequency, period
+);
+----
+true	true

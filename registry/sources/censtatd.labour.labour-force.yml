@@ -1,0 +1,113 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: censtatd.labour.labour-force
+name: Hong Kong Census and Statistics Department labour force statistics - labour force, employment, unemployment and underemployment by sex, monthly 3-month moving averages and annual averages since 1985 (C&SD web table 210-06101), keyless JSON API
+status: candidate
+source_type: other
+categories:
+- economy-labor
+geography:
+- level: country
+  code: HK
+authority: Census and Statistics Department (C&SD), Government of the Hong Kong Special Administrative Region, which compiles the official labour force statistics from its General Household Survey. The table is also catalogued on DATA.GOV.HK (hk-censtatd-tablechart-210-06101)
+license_url: https://www.data.gov.hk/en/terms-and-conditions
+attribution: "Source: Census and Statistics Department website, the Government of the Hong Kong Special Administrative Region, web table 210-06101 (https://www.censtatd.gov.hk/en/web_table.html?id=210-06101), and DATA.GOV.HK. The Government of the HKSAR owns the intellectual property rights in the data. Changes: ODD renames the columns, casts figures to numbers and turns empty figures and flags into NULL."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: labour_force_monthly
+  ref: odd.censtatd.latest.labour_force_monthly
+  rows_estimate: 13550
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Hong Kong labour force, employed, unemployed and underemployed persons and the related rates, by sex. One row is one sex x frequency x period x series x unit. Holds 501 three-month moving averages (198503-202611) and 41 annual averages (1985-2025) for 25 combinations of series, unit and sex: 13,550 rows."
+  key_columns:
+  - sex
+  - frequency
+  - period
+  - series
+  - unit
+  - value
+  - flag
+  columns_hint:
+    sex: "'Total', 'Male' or 'Female' (VARCHAR). The seasonally adjusted rate (SAUR) has only 'Total'."
+    frequency: "'M3M' = three-month moving average, 'Y' = annual average (VARCHAR)."
+    period: "VARCHAR. For 'M3M' it is YYYYMM, the last month of the three: '202611' is September-November 2026. For 'Y' it is YYYY."
+    series: "Series code (VARCHAR): LF = labour force, EM = employed, UE = unemployed, UDE = underemployed, LFPR = labour force participation rate, UR = unemployment rate, SAUR = seasonally adjusted unemployment rate, UDR = underemployment rate."
+    unit: "Unit as published (VARCHAR): No. ('000) = thousand persons (LF, EM, UE, UDE), (%) = percent (LFPR, UR, SAUR, UDR), Year-on-year % change (LF only)."
+    value: "Figure in the row's unit (DOUBLE). NULL when C&SD prints no number; flag gives the reason."
+    flag: "C&SD symbol (VARCHAR): 'p' = provisional, 'N.A.' = not available, '[§3]' = change smaller than 0.05 percent. NULL for a normal figure."
+  ask_for:
+  - "series: a level in thousand persons (LF, EM, UE, UDE) or a rate (LFPR, UR, SAUR, UDR)"
+  - "frequency: 'M3M' for the monthly series or 'Y' for annual averages"
+  - "sex: Total, Male or Female"
+  - "period or range of periods (1985 onwards)"
+  warnings:
+  - "Always filter frequency. Annual averages (period '2025') sit in the same table as the monthly series (period '202511')."
+  - "Filter both series and unit. LF appears twice: thousand persons and year-on-year percent change."
+  - "Monthly rows are three-month moving averages, not single months. Neighbouring periods share two months of data, so do not sum them."
+  - "Persons are in thousands: 3799.5 means 3,799,500 people."
+  - "Do not add sexes to 'Total'; Total already includes both. Published figures are rounded and may not add up exactly."
+  - "Before March 1993 only the quarter-end periods (03, 06, 09, 12) have monthly figures; the other periods are NULL with flag 'N.A.'."
+  - "A NULL with flag '[§3]' is a change close to zero, not missing data. It occurs only in the year-on-year rows."
+  - "Series break: C&SD has no figures under its resident population method before April-June 1996. The year-on-year change is 'N.A.' for 1996 and for 199606 to 199705, so do not compare levels across that point."
+  - "SAUR has no annual figures. Before the November 2006 - January 2007 period it is based on the older X-11 ARIMA method, after that on X-12 ARIMA."
+  - "The newest period can be provisional (flag 'p'), and C&SD updates the table in place every month. There are no pinned releases."
+  - "Small estimates have large sampling errors: C&SD advises caution below 3,000 persons for quarterly and below 1,000 for annual figures."
+  - "Each query downloads the full table (3.4 MB, about 1 second). Filters apply after the download."
+  - "Licence: the DATA.GOV.HK terms allow free commercial and non-commercial use, but include an indemnity clause: the user must indemnify the Government and the Relevant Organisations against infringement claims and the resulting costs, losses and liabilities that arise from using, reproducing or distributing the data. Read https://www.data.gov.hk/en/terms-and-conditions before use."
+  - "Attribution must name the Government of the HKSAR, the Census and Statistics Department and DATA.GOV.HK. The C&SD website notice (https://www.censtatd.gov.hk/en/page_31.html) also requires that changes to the data are clearly indicated."
+  - "Smoke sample on 2026-12-26, Total, 202610: labour force 3804.2, employed 3653.8, unemployed 150.5 thousand; unemployment rate 4.0, seasonally adjusted 3.8 percent."
+  validations:
+  - id: odd.censtatd.latest.labour_force_monthly
+    description: Compare the labour force level by sex for the three-month periods ending August, September and October 2026 through a direct read of the C&SD JSON API and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT SEXDesc AS sex, period, svDesc AS unit, TRY_CAST(CAST(figure AS VARCHAR) AS DOUBLE) AS value
+      FROM (
+        SELECT unnest(dataSet, recursive := true)
+        FROM read_json_auto('https://www.censtatd.gov.hk/api/get.php?id=210-06101&lang=en&full_series=1')
+      )
+      WHERE freq = 'M3M' AND sv = 'LF' AND svDesc = 'No. (''000)' AND period IN ('202608', '202609', '202610')
+      ORDER BY period DESC, sex
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT sex, period, unit, value
+      FROM odd.censtatd.latest.labour_force_monthly
+      WHERE frequency = 'M3M' AND series = 'LF' AND unit = 'No. (''000)' AND period IN ('202608', '202609', '202610')
+      ORDER BY period DESC, sex
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - period DESC
+    - sex
+    limit: 9
+release:
+  latest:
+    method: static-json-api
+    url: https://www.censtatd.gov.hk/api/get.php?id=210-06101&lang=en&full_series=1
+discovery:
+  namespace: odd.censtatd.latest
+  # Explicit columns read figure as text: the API sends numbers, but an empty
+  # string where C&SD prints only a symbol (sd_value).
+  discover_sql: |
+    SELECT 'labour_force_monthly' AS name,
+           'sql' AS reader,
+           'SELECT o.SEXDesc AS sex,
+                   o.freq AS frequency,
+                   o.period AS period,
+                   o.sv AS series,
+                   o.svDesc AS unit,
+                   TRY_CAST(o.figure AS DOUBLE) AS value,
+                   NULLIF(o.sd_value, '''') AS flag
+            FROM (
+              SELECT unnest(dataSet) AS o
+              FROM read_json(''https://www.censtatd.gov.hk/api/get.php?id=210-06101&lang=en&full_series=1'',
+                             columns = {''dataSet'': ''STRUCT(SEXDesc VARCHAR, freq VARCHAR, period VARCHAR, sv VARCHAR, svDesc VARCHAR, figure VARCHAR, sd_value VARCHAR)[]''})
+            )' AS path;
