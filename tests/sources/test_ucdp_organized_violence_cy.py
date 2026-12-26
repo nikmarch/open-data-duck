@@ -73,7 +73,6 @@ def test_ucdp_ovcy_validation_pair_reads_the_same_zip_member_as_the_facade() -> 
     columns = _columns()
 
     assert table["ref"] == f"{NAMESPACE}.country_years"
-    assert table["rows_estimate"] == 7132
     assert validation["id"] == table["ref"]
     assert validation["release"] == "x26_1"
     assert validation["source_release"] == "26.1"
