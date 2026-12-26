@@ -122,7 +122,7 @@ def test_npc_qa_warnings_cover_the_main_traps() -> None:
         gdp = "\n".join(_table(table_id)["warnings"])
         assert "There is no total row" in gdp
         assert "FISIM is negative" in gdp
-        assert "economic_activity_ar" in gdp
+        assert "replace(economic_activity, ' (FISIM)', '')" in gdp
 
     labour = "\n".join(_table("labour_force_status_quarterly")["warnings"])
     assert "sum(number)" in labour
