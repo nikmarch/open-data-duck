@@ -167,6 +167,46 @@ def test_api_filters_must_be_columns_when_columns_are_declared(tmp_path: Path) -
     assert any("ward is not in api.columns" in error for error in _errors(tmp_path, source))
 
 
+def _sdmx_fixture() -> dict:
+    source = _fixture()
+    api = _api_table(source)["api"]
+    api["dialect"] = "sdmx"
+    api["path"] = "https://api-query-fixture.invalid/sdmx/2.1/data/FLOW/M.{name}?startPeriod={date:min}&endPeriod={date:max}&format=SDMX-CSV"
+    api["filters"] = {"name": {"type": "text", "default": ""}, "date": {"type": "period"}}
+    return source
+
+
+def test_sdmx_fixture_is_valid(tmp_path: Path) -> None:
+    assert _errors(tmp_path, _sdmx_fixture()) == []
+
+
+def test_sdmx_requires_declared_columns(tmp_path: Path) -> None:
+    source = _sdmx_fixture()
+    del _api_table(source)["api"]["columns"]
+    assert any("api.columns: is required for the sdmx dialect" in error for error in _errors(tmp_path, source))
+
+
+def test_sdmx_key_filters_are_not_timestamps(tmp_path: Path) -> None:
+    source = _sdmx_fixture()
+    _api_table(source)["api"]["filters"]["date"] = {"type": "timestamp"}
+    assert any("api.filters.date: sdmx keys and periods are text, integer, date or period, not timestamp" in error for error in _errors(tmp_path, source))
+
+
+@pytest.mark.parametrize("default", ["", "*", "TOTAL", "EA+DE"])
+def test_sdmx_slot_defaults_may_be_wildcards_or_code_lists(tmp_path: Path, default: str) -> None:
+    source = _sdmx_fixture()
+    _api_table(source)["api"]["filters"]["name"]["default"] = default
+    assert _errors(tmp_path, source) == []
+
+
+def test_extension_registry_keeps_sdmx_empty_default() -> None:
+    source = Source.from_mapping(copy.deepcopy(_sdmx_fixture()))
+    api = source_to_extension_dict(source)["tables"][0]["api"]
+    assert api["dialect"] == "sdmx"
+    assert api["filters"]["name"] == {"type": "text", "default": ""}
+    assert api["filters"]["date"] == {"type": "period"}
+
+
 def test_extension_registry_keeps_api_column_order() -> None:
     source = Source.from_mapping(copy.deepcopy(_fixture()))
     api = source_to_extension_dict(source)["tables"][0]["api"]
