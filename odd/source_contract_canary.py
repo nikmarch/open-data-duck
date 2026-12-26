@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import multiprocessing as mp
@@ -14,8 +15,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from queue import Empty
 from typing import Any, Callable, MutableMapping
-from urllib.parse import unquote, urlsplit
-from urllib.request import Request, urlopen
+from urllib.parse import quote, unquote, urlsplit
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from odd.registry_model import Source, load_sources, _mapping_list
 from odd.schema_manifest import SchemaColumn, canonical_type, split_sql_statements
@@ -25,6 +27,11 @@ DEFAULT_INSTALL_REPOSITORY = "https://nikmarch.github.io/open-data-duck/extensio
 # Optional `http://[user:pass@]host:port` proxy. Only tables an upstream refuses (HTTP 401/403,
 # typically a CDN blocking GitHub runner IPs) are retried through it; unset keeps today's behavior.
 HTTP_PROXY_ENV_VAR = "CANARY_HTTP_PROXY"
+# A refused table is first HEAD-probed through the proxy (a few KB). The proxied schema read is
+# skipped when the file is a whole-archive read or larger than this: DuckDB has to pull the full
+# ZIP/gzip stream to find a member, so a `LIMIT 0` on a 300 MB archive costs 300 MB of quota.
+PROXY_SCHEMA_PROBE_MAX_BYTES = 8 * 1024 * 1024
+_WHOLE_FILE_SUFFIXES = (".zip", ".gz", ".bz2", ".zst", ".xz", ".7z")
 CONTRACT_LABEL = "source-contract-broken"
 UNREACHABLE_LABEL = "upstream-unreachable"
 # Keeps repo-kanban workers off an unreachable-upstream issue. A person removes it: an agent
@@ -94,6 +101,16 @@ class HttpProxy:
             statements.append(f"SET http_proxy_password = {_sql_literal(self.password)}")
         return statements
 
+    def url(self) -> str:
+        """`http://[user:pass@]host[:port]` for urllib's ProxyHandler."""
+        auth = ""
+        if self.username is not None:
+            auth = quote(self.username, safe="")
+            if self.password is not None:
+                auth += ":" + quote(self.password, safe="")
+            auth += "@"
+        return f"http://{auth}{self.host}"
+
 
 def http_proxy_from_env(environ: MutableMapping[str, str] | None = None) -> HttpProxy | None:
     env = os.environ if environ is None else environ
@@ -148,11 +165,16 @@ def build_report(
     table_timeout_seconds: int = 120,
     jobs: int = 1,
     http_proxy: HttpProxy | None = None,
+    shard: tuple[int, int] | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Check every table; `progress` gets one line up front and one per table as it completes."""
+    """Check every table; `progress` gets one line up front and one per table as it completes.
+
+    `shard=(index, count)` restricts the run to the sources whose `shard_of` bucket is `index`,
+    so `count` runs spread over a day together cover the whole registry exactly once.
+    """
     all_sources = load_sources(registry_path)
-    sources = _selected_sources(all_sources, source_ids or [])
+    sources = _shard_sources(_selected_sources(all_sources, source_ids or []), shard)
     work = [
         (source, table)
         for source in sources
@@ -162,7 +184,8 @@ def build_report(
     ]
     jobs = max(1, jobs)
     if progress:
-        progress(f"Checking {len(work)} tables from {len({source.id for source, _ in work})} sources with {jobs} jobs")
+        scope = f" (shard {shard[0]}/{shard[1]})" if shard else ""
+        progress(f"Checking {len(work)} tables from {len({source.id for source, _ in work})} sources with {jobs} jobs{scope}")
 
     def check(item: tuple[Source, dict[str, Any]]) -> tuple[TableContractResult, float]:
         started = time.monotonic()
@@ -202,12 +225,15 @@ def build_report(
         for table in source.tables
         if table.get("ref")
     }
-    return {
+    report: dict[str, Any] = {
         "generated_at": _utc_now(),
         "summary": summary,
         "partial_providers": sorted(unchecked & {provider_of(str(table["ref"])) for _, table in work}),
         "results": [result.to_dict() for result in results],
     }
+    if shard is not None:
+        report["shard"] = {"index": shard[0], "count": shard[1]}
+    return report
 
 
 def _progress_line(done: int, total: int, result: TableContractResult, seconds: float) -> str:
@@ -255,6 +281,7 @@ def check_table(
     table_timeout_seconds: int = 120,
     schema_inspection_attempts: int = 2,
     http_proxy: HttpProxy | None = None,
+    head: Callable[..., UpstreamHead] | None = None,
 ) -> TableContractResult:
     table_ref = str(table.get("ref", ""))
     table_id = str(table.get("id", table_ref.rsplit(".", 1)[-1]))
@@ -273,6 +300,7 @@ def check_table(
     )
 
     via_proxy = False
+    head_only: UpstreamHead | None = None
     try:
         try:
             current_columns = inspect_table_schema_with_retries(
@@ -285,19 +313,35 @@ def check_table(
             if http_proxy is None or not is_access_refused_error(direct_exc):
                 raise
             # The upstream answered but refused this client, usually a CDN blocking the runner's
-            # IP range. One more try through the proxy; if that fails too, report the direct error
-            # so the result is never worse than without a proxy. The extension install stays
-            # direct: GitHub Pages does not block runners and the download would eat proxy quota.
-            try:
-                current_columns = inspect_table_schema_with_retries(
-                    sql,
-                    setup_sql=_with_proxy_setup(setup_sql, http_proxy),
-                    timeout_seconds=table_timeout_seconds,
-                    attempts=1,
-                )
-            except Exception:  # noqa: BLE001 - the direct failure is the one worth reporting
-                raise direct_exc from None
-            via_proxy = True
+            # IP range. Retry through the proxy, cheapest probe first: a HEAD on the refused URL
+            # (a few KB) proves the file is still there and tells its size. The proxied schema read
+            # only follows when it is cheap; a `LIMIT 0` on a ZIP or gzip member still streams the
+            # whole archive, so large and whole-file reads stop at the HEAD. If the proxy fails too,
+            # report the direct error so the result is never worse than without a proxy. The
+            # extension install stays direct: GitHub Pages does not block runners.
+            refused_url = refused_url_from_error(direct_exc)
+            if refused_url:
+                try:
+                    probe = (head or probe_upstream_head)(refused_url, http_proxy, timeout_seconds=table_timeout_seconds)
+                except Exception:  # noqa: BLE001 - the direct failure is the one worth reporting
+                    raise direct_exc from None
+                if not probe.ok:
+                    raise direct_exc from None
+                if not probe.schema_read_affordable:
+                    head_only = probe
+                    via_proxy = True
+                    current_columns = []
+            if head_only is None:
+                try:
+                    current_columns = inspect_table_schema_with_retries(
+                        sql,
+                        setup_sql=_with_proxy_setup(setup_sql, http_proxy),
+                        timeout_seconds=table_timeout_seconds,
+                        attempts=1,
+                    )
+                except Exception:  # noqa: BLE001 - the direct failure is the one worth reporting
+                    raise direct_exc from None
+                via_proxy = True
     except Exception as exc:  # noqa: BLE001 - captured in machine-readable report
         error = str(exc)
         web_page = None if is_upstream_access_error(exc) else redirected_web_page(exc)
@@ -327,7 +371,10 @@ def check_table(
             error=str(exc),
         )
 
-    issues = compare_table_columns(expected_columns, current_columns)
+    if head_only is not None:
+        issues = [ContractIssue("info", "proxy-head-only", head_only.describe())]
+    else:
+        issues = compare_table_columns(expected_columns, current_columns)
     status = _status_for_issues(issues)
     return TableContractResult(
         source_id=source.id,
@@ -339,6 +386,71 @@ def check_table(
         current_columns=current_columns,
         issues=issues,
         via_proxy=via_proxy,
+    )
+
+
+@dataclass(frozen=True)
+class UpstreamHead:
+    """Result of a proxied HEAD on the URL an upstream refused directly."""
+
+    url: str
+    status: int
+    content_length: int | None = None
+    etag: str | None = None
+    last_modified: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status < 300
+
+    @property
+    def whole_file_read(self) -> bool:
+        """True when DuckDB must stream the whole object to read a schema (archives, gzip)."""
+        path = urlsplit(self.url).path.lower()
+        return path.endswith(_WHOLE_FILE_SUFFIXES)
+
+    @property
+    def schema_read_affordable(self) -> bool:
+        if self.whole_file_read:
+            return False
+        if self.content_length is None:
+            return False
+        return self.content_length <= PROXY_SCHEMA_PROBE_MAX_BYTES
+
+    def describe(self) -> str:
+        size = f"{self.content_length} bytes" if self.content_length is not None else "unknown size"
+        stamp = self.last_modified or self.etag or "no validator"
+        reason = "whole-archive read" if self.whole_file_read else f"over {PROXY_SCHEMA_PROBE_MAX_BYTES} bytes"
+        return (
+            f"upstream refuses the runner IP; proxied HEAD {self.status} ({size}, {stamp}) confirms the file; "
+            f"schema read skipped to save proxy quota ({reason})"
+        )
+
+
+def refused_url_from_error(error: Exception | str) -> str | None:
+    """Pull the URL out of a DuckDB `HTTP GET error on '<url>' (HTTP 403 ...)` message."""
+    match = re.search(r"HTTP (?:GET|HEAD) error on '([^']+)'", str(error))
+    return match.group(1) if match else None
+
+
+def probe_upstream_head(url: str, http_proxy: HttpProxy, *, timeout_seconds: int = 30) -> UpstreamHead:
+    """HEAD `url` through `http_proxy` (CONNECT tunnel); costs headers only, never a body."""
+    proxy_url = http_proxy.url()
+    opener = build_opener(ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    request = Request(url, method="HEAD", headers={"User-Agent": "open-data-duck-canary"})
+    try:
+        with opener.open(request, timeout=min(timeout_seconds, 60)) as response:
+            headers = response.headers
+            status = response.status
+    except HTTPError as exc:
+        return UpstreamHead(url=url, status=exc.code)
+    length = headers.get("Content-Length")
+    return UpstreamHead(
+        url=url,
+        status=status,
+        content_length=int(length) if length and length.isdigit() else None,
+        etag=headers.get("ETag"),
+        last_modified=headers.get("Last-Modified"),
     )
 
 
@@ -863,6 +975,49 @@ def _selected_sources(sources: list[Source], source_ids: list[str]) -> list[Sour
         return sources
     wanted = set(source_ids)
     return [source for source in sources if source.id in wanted]
+
+
+def shard_key(source: Source) -> str:
+    """What a source is sharded by: its `odd.<provider>` namespace, falling back to the source id.
+
+    Unreachable issues are tracked per provider, and a provider such as `hdx_hapi` spans ten source
+    ids. Keeping every source of a provider in one shard means a shard run sees the whole provider,
+    so it can open and close that provider's issue on its own.
+    """
+    for table in source.tables:
+        ref = str(table.get("ref", ""))
+        if ref:
+            return provider_of(ref)
+    return source.id
+
+
+def shard_of(key: str, shard_count: int) -> int:
+    """Stable bucket for a shard key: the same key always lands in the same shard.
+
+    Hash-based rather than position-based so adding or removing a source never moves any other
+    source to a different hour; a new source is covered within one day with no bookkeeping.
+    """
+    if shard_count < 1:
+        raise ValueError("shard count must be at least 1")
+    return int(hashlib.sha1(key.encode("utf-8")).hexdigest(), 16) % shard_count
+
+
+def parse_shard(value: str) -> tuple[int, int]:
+    """`<index>/<count>` -> (index, count), zero-based index."""
+    match = re.fullmatch(r"\s*(\d+)\s*/\s*(\d+)\s*", value)
+    if not match:
+        raise ValueError(f"shard must look like <index>/<count>, got {value!r}")
+    index, count = int(match.group(1)), int(match.group(2))
+    if count < 1 or index >= count:
+        raise ValueError(f"shard index {index} is outside 0..{count - 1}")
+    return index, count
+
+
+def _shard_sources(sources: list[Source], shard: tuple[int, int] | None) -> list[Source]:
+    if shard is None:
+        return sources
+    index, count = shard
+    return [source for source in sources if shard_of(shard_key(source), count) == index]
 
 
 def _import_duckdb() -> Any:

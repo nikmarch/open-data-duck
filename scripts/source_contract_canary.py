@@ -11,6 +11,7 @@ from odd.source_contract_canary import (
     HttpProxy,
     build_report,
     http_proxy_from_env,
+    parse_shard,
     sync_github_issues,
 )
 
@@ -36,6 +37,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--jobs", type=int, default=1, help="number of tables to inspect concurrently")
     parser.add_argument(
+        "--shard",
+        type=parse_shard,
+        default=None,
+        metavar="INDEX/COUNT",
+        help=(
+            "check only the sources whose stable hash bucket is INDEX of COUNT (zero-based), e.g. the hourly "
+            "schedule passes $(date -u +%%H)/24 so 24 runs cover every source once a day"
+        ),
+    )
+    parser.add_argument(
         "--http-proxy",
         default=None,
         help=(
@@ -59,6 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         table_timeout_seconds=args.table_timeout_seconds,
         jobs=args.jobs,
         http_proxy=http_proxy,
+        shard=args.shard,
         progress=lambda line: print(line, flush=True),
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
