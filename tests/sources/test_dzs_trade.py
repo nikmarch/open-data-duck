@@ -13,6 +13,10 @@ NAMESPACE = "odd.dzs_trade.latest"
 BASE_URL = "https://web.dzs.hr/PXWeb/api/v1/en/Robna%20razmjena%20s%20inozemstvom/"
 MAX_CELLS = 100_000  # portal ?config: maxCells
 CUBE_ROWS = 244 * 99 * 2  # partner codes x chapter codes x flows
+BLOCKED_TOKENS = {
+    "attach", "detach", "load", "install", "create", "drop", "alter", "insert", "update", "delete",
+    "copy", "export", "import", "call", "pragma", "set", "reset", "vacuum", "checkpoint",
+}
 # table id -> (year folder, facade name of the PxWeb Year column)
 TABLES = {
     "trade_by_country_cn2_annual": ("u%202025.%20godini.fld", "year"),
@@ -54,6 +58,8 @@ def test_dzs_trade_reads_each_table_with_one_post_under_the_cell_cap() -> None:
     sql = _source()["discovery"]["discover_sql"]
     rows = duckdb.connect().execute(sql.rstrip().rstrip(";")).fetchall()
     assert [name for name, _, _ in rows] == list(TABLES)
+    # The native check refuses these tokens even in quoted names such as "Export/Import".
+    assert not BLOCKED_TOKENS & set(re.findall(r"[a-z0-9_]+", sql.lower()))
     for name, reader, path in rows:
         folder, period = TABLES[name]
         assert reader == "sql"
@@ -62,8 +68,9 @@ def test_dzs_trade_reads_each_table_with_one_post_under_the_cell_cap() -> None:
         # Quantity and euro. One indicator renames the value column; three exceed the cap.
         assert selection == {"Indicator": ["1", "2"]}
         assert CUBE_ROWS * 2 <= MAX_CELLS < CUBE_ROWS * 3
-        assert re.findall(r'" AS (\w+)', path) == _columns(period)
-        assert '"1" AS quantity_kg, "2" AS value_eur' in path
+        columns = ", ".join(_columns(period))
+        assert path.startswith(f"SELECT {columns} FROM ")
+        assert path.endswith(f" AS d({columns})")
         assert list(_tables()[name]["columns_hint"]) == _columns(period)
 
 
