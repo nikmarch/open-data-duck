@@ -284,7 +284,7 @@ API_WHERE_DIALECTS = frozenset({"socrata", "odata", "fiscaldata"})
 #: Dialects whose grammar has no {col:min}/{col:max} variables (pxweb selects code lists).
 API_NO_BOUND_DIALECTS = frozenset({"pxweb"})
 #: Dialects that cannot sniff a schema from a sample and must declare api.columns.
-API_COLUMNS_REQUIRED_DIALECTS = frozenset({"pxweb"})
+API_COLUMNS_REQUIRED_DIALECTS = frozenset({"pxweb", "sdmx"})
 #: Query parameters the reader appends itself to page through the answer, per dialect.
 API_PAGING_PARAMETERS = {
     "socrata": ("$limit", "$offset"),
@@ -305,6 +305,9 @@ API_REQUIRED_TEMPLATE_TEXT = {
         ("UseCodes", "must set outputFormatParams=UseCodes so the facade shows the codes the filters select"),
     ),
 }
+#: Dialects whose CSV header carries provider labels (SDMX-CSV `LAST UPDATE`), so api.columns
+#: must be declared and maps onto the fields by position.
+API_POSITIONAL_COLUMN_DIALECTS = frozenset({"sdmx"})
 _API_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
 
@@ -350,11 +353,19 @@ def _validate_api(source: dict[str, Any], table: dict[str, Any], table_path: str
         errors.append(ValidationError(f"{path}.version", "is only for the odata dialect"))
     columns = api.get("columns")
     if dialect in API_COLUMNS_REQUIRED_DIALECTS and not isinstance(columns, dict):
-        errors.append(ValidationError(f"{path}.columns", f"is required for the {dialect} dialect (no sample to sniff a schema from)"))
-    if dialect in API_COLUMNS_REQUIRED_DIALECTS:
+        if dialect in API_POSITIONAL_COLUMN_DIALECTS:
+            reason = f"is required for the {dialect} dialect; the response header carries provider labels, not facade column names"
+        else:
+            reason = f"is required for the {dialect} dialect (no sample to sniff a schema from)"
+        errors.append(ValidationError(f"{path}.columns", reason))
+    if dialect == "pxweb":
         for column, spec in filters.items():
             if isinstance(spec, dict) and spec.get("type") not in (None, "text", "period"):
                 errors.append(ValidationError(f"{path}.filters.{column}", f"{dialect} filters select value codes; type must be text or period"))
+    if dialect in API_POSITIONAL_COLUMN_DIALECTS:
+        for column, spec in filters.items():
+            if isinstance(spec, dict) and spec.get("type") == "timestamp":
+                errors.append(ValidationError(f"{path}.filters.{column}", f"{dialect} keys and periods are text, integer, date or period, not timestamp"))
     if isinstance(columns, dict):
         for column in filters:
             if column not in columns:
