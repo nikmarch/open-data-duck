@@ -1,0 +1,72 @@
+# name: test/sql/sources/nbs_md_statbank_network.test
+# description: nbs_md.statbank source-specific network facade smoke (PxWeb API v1 POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The host answers bursts with HTTP 429, so read each cube once and check the local copy.
+statement ok
+CREATE TEMP TABLE md_cpi AS FROM odd.nbs_md.latest.cpi_by_major_group_monthly;
+
+statement ok
+CREATE TEMP TABLE md_population AS FROM odd.nbs_md.latest.population_by_age_area_sex;
+
+# Full cube, every code labelled, NULL only for periods of the latest year.
+query IIIII
+SELECT count(*) = 4 * 12 * count(DISTINCT year),
+       count(*) = count(DISTINCT (group_code, year, period_code)),
+       min(year) = '2005' AND max(year) >= '2026',
+       count(*) FILTER (WHERE group_name IS NULL OR period IS NULL),
+       count(*) FILTER (WHERE cpi IS NULL AND year < '2026')
+FROM md_cpi;
+----
+true	true	true	0	0
+
+query TTI
+SELECT group_name, period, cpi BETWEEN 100 AND 115
+FROM md_cpi
+WHERE year = '2025' AND period_code IN ('01', '12') AND group_code IN ('0', '1')
+ORDER BY group_code, period_code;
+----
+Total	January	true
+Total	January-December	true
+Food goods	January	true
+Food goods	January-December	true
+
+query IIII
+SELECT count(*) = 87 * 3 * 3 * count(DISTINCT year),
+       count(*) = count(DISTINCT (year, age, area, sex)),
+       min(year) = '2014' AND max(year) >= '2026',
+       count(*) FILTER (WHERE population IS NULL OR area IS NULL OR sex IS NULL)
+FROM md_population;
+----
+true	true	true	0
+
+# Single ages add up to the total, so 'Total', '0' and '85 and over' carry the right codes.
+query I
+SELECT count(*)
+FROM (
+    SELECT year, area, sex
+    FROM md_population
+    GROUP BY ALL
+    HAVING sum(population) FILTER (WHERE age <> 'Total') <> sum(population) FILTER (WHERE age = 'Total')
+);
+----
+0
+
+# Urban + rural and male + female add up to the whole country.
+query I
+SELECT count(*)
+FROM (
+    SELECT year, age
+    FROM md_population
+    GROUP BY ALL
+    HAVING sum(population) FILTER (WHERE area <> 'Whole country' AND sex <> 'Total')
+        <> sum(population) FILTER (WHERE area = 'Whole country' AND sex = 'Total')
+);
+----
+0
