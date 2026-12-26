@@ -1,0 +1,219 @@
+# name: test/sql/source_sql_sandbox.test
+# description: source release/discovery SQL runs in an isolated instance, not on the caller's database
+# group: [sql]
+
+# The fixture's pinned release is a "reader|path" pair that ODD splices into the discovery SQL
+# between single quotes, so a value that closes the quote injects an expression into the
+# discovery SQL itself. `odd_test_skip_sql_policy` (test builds only, -DODD_TEST_HOOKS=ON)
+# turns off the statement guard and parsed-tree check, so what is proven here is the isolated
+# instance on its own: with no policy in front of it, injected discovery SQL still cannot reach
+# the caller's tables, variables, secrets, settings or local files.
+
+require open_data_duck
+
+require-env ODD_TEST_HOOKS
+
+statement ok
+ATTACH ':memory:' AS odd (TYPE open_data_duck);
+
+statement ok
+CREATE TABLE private_table AS SELECT 'secret' AS v;
+
+statement ok
+SET VARIABLE private_variable = 'secret';
+
+statement ok
+CREATE TEMPORARY SECRET private_secret (TYPE http, extra_http_headers MAP {'X-Private': 'secret'});
+
+statement ok
+SET threads = 2;
+
+# Snapshot of the caller's state before any discovery ran.
+statement ok
+CREATE TABLE settings_before AS SELECT name, value FROM duckdb_settings() ORDER BY name;
+
+statement ok
+CREATE TABLE secrets_before AS SELECT name, type, scope FROM duckdb_secrets() ORDER BY name;
+
+statement ok
+CREATE TABLE databases_before AS SELECT database_name, type FROM duckdb_databases() ORDER BY database_name;
+
+query I
+SELECT n FROM odd.sql_boundary_fixture.latest.checked;
+----
+4
+
+statement ok
+SET odd_test_skip_sql_policy = true;
+
+# Without the policy, injected discovery SQL runs: the quote-closing release turns the
+# path into `SELECT 1x`, which DuckDB reads as `SELECT 1 AS x`.
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || 'x' || '$$;
+
+query I
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+1
+
+# --- The caller's tables are not there.
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || (SELECT v FROM private_table) || '$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*could not discover tables.*private_table.*does not exist.*
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || (SELECT v FROM memory.main.private_table) || '$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*could not discover tables.*
+
+# --- The caller's variables are not there.
+
+# The injected expression becomes the column alias, so its value in the sandbox can be read
+# back from the facade's column name: 'absent' here, where the caller's variable does not
+# exist; it would be 'secret' on the caller's connection.
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || coalesce(getvariable('private_variable'), 'absent') || '$$;
+
+query I
+SELECT absent FROM odd.sql_boundary_fixture.latest.checked;
+----
+1
+
+# --- The caller's secrets are not there: zero secrets named private_secret.
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || (SELECT 'c' || count(*) FROM duckdb_secrets() WHERE name = 'private_secret') || '$$;
+
+query I
+SELECT c0 FROM odd.sql_boundary_fixture.latest.checked;
+----
+1
+
+# --- The caller's settings are not there: the sandbox runs single-threaded whatever the caller set.
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || ('t' || current_setting('threads')) || '$$;
+
+query I
+SELECT t1 FROM odd.sql_boundary_fixture.latest.checked;
+----
+1
+
+# --- Discovery SQL cannot change settings in the sandbox either: the configuration is locked.
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || ('l' || current_setting('lock_configuration')) || '$$;
+
+query I
+SELECT ltrue FROM odd.sql_boundary_fixture.latest.checked;
+----
+1
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1 AS n' || (SELECT 'x' FROM (SET threads = 4)) || '$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*could not discover tables.*
+
+# --- Local files cannot be read.
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || (SELECT count(*) FROM read_csv('test/fixtures/latin1-county-names.csv')) || '$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*could not discover tables.*isolated instance that cannot access local path.*
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || (SELECT count(*) FROM glob('test/fixtures/*')) || '$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*could not discover tables.*isolated instance that cannot access local path.*
+
+# --- Nor written.
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || (SELECT 'x' FROM (COPY (SELECT 1) TO '__ODD_SANDBOX_TEST_WRITE__.csv')) || '$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*could not discover tables.*
+
+# --- Nor attached.
+
+statement ok
+SET VARIABLE odd_sql_boundary_fixture_release = $$sql|SELECT 1' || (SELECT 'x' FROM (ATTACH '__ODD_SANDBOX_TEST_ATTACH__.duckdb' AS leaked)) || '$$;
+
+statement error
+SELECT * FROM odd.sql_boundary_fixture.latest.checked;
+----
+<REGEX>:.*could not discover tables.*
+
+# --- After all of that, the caller's database is as it was.
+
+statement ok
+RESET VARIABLE odd_sql_boundary_fixture_release;
+
+statement ok
+SET odd_test_skip_sql_policy = false;
+
+query I
+SELECT n FROM odd.sql_boundary_fixture.latest.checked;
+----
+4
+
+query I
+SELECT count(*) FROM (
+  SELECT name, value FROM duckdb_settings()
+  EXCEPT
+  SELECT name, value FROM settings_before
+) WHERE name NOT IN ('odd_test_skip_sql_policy', 'odd_sql_boundary_fixture_release');
+----
+0
+
+query I
+SELECT count(*) FROM (
+  SELECT name, type, scope FROM duckdb_secrets()
+  EXCEPT
+  SELECT name, type, scope FROM secrets_before
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+  SELECT database_name, type FROM duckdb_databases()
+  EXCEPT
+  SELECT database_name, type FROM databases_before
+);
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'memory' AND table_name NOT IN ('private_table', 'settings_before', 'secrets_before', 'databases_before');
+----
+0
+
+query I
+SELECT getvariable('private_variable');
+----
+secret
+
+query I
+SELECT current_setting('threads');
+----
+2

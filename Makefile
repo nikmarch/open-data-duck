@@ -27,7 +27,12 @@ release: $(REGISTRY_HEADER)
 # --skip-error-messages '': the runner's default list skips the rest of a test file
 # (reported as a skip, not a failure) whenever an error mentions 'HTTP' or
 # 'Unable to connect'. Network tests opt out explicitly with `require httpfs`.
+# ODD_TEST_HOOKS=1 compiles the test-only `odd_test_skip_sql_policy` setting into the
+# extension and lets test/sql/source_sql_sandbox.test run (`require-env ODD_TEST_HOOKS`).
+# The distribution build never sets it.
 .PHONY: test-extension-sql
+test-extension-sql: EXT_FLAGS += -DODD_TEST_HOOKS=ON
+test-extension-sql: export ODD_TEST_HOOKS = 1
 test-extension-sql: release
 	LOCAL_EXTENSION_REPO=$(PROJ_DIR)build/release/repository \
 		build/release/test/unittest --autoloading available --skip-error-messages '' "test/sql/*"

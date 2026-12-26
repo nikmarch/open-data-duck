@@ -176,9 +176,11 @@ SELECT * FROM odd.auth_fixture.latest.protected_numbers LIMIT 1;
 ----
 Invalid Input Error: open_data_duck: source 'aaa.open-data-duck-auth-fixture' (Open Data Duck auth-required discovery fixture) requires an API key before querying its ODD facade tables. Run SET odd_auth_fixture_api_key = '<secret>'; Or set environment variable ODD_AUTH_FIXTURE_API_KEY. Get a key at https://github.com/nikmarch/open-data-duck. ODD sends it as query parameter 'api_key'.
 
-# http.identify: binding a facade of a source that opts in creates one scoped TEMP
-# http secret per declared scope, carrying ODD's own User-Agent. The `http` secret
-# type is core DuckDB, so this runs without httpfs.
+# http.identify: binding a facade of a source that opts in creates one scoped http
+# secret per declared scope, carrying ODD's own User-Agent. The `http` secret type is
+# core DuckDB, so this runs without httpfs. The discovery-time copy lives in the
+# isolated discovery instance and the bind-time copy is transaction-scoped, so the
+# caller's secret catalog is the same before and after the read.
 
 query I
 SELECT count(*) FROM duckdb_secrets() WHERE name LIKE 'open_data_duck_http_%';
@@ -190,34 +192,28 @@ SELECT n FROM odd.http_identity_fixture.latest.identified_numbers;
 ----
 2
 
-query TTTTT
-SELECT name, type, provider, CAST(persistent AS VARCHAR), list_aggr(scope, 'string_agg', ',')
-FROM duckdb_secrets()
-WHERE name LIKE 'open_data_duck_http_%';
-----
-open_data_duck_http_aaa_open_data_duck_http_identity_fixture_0	http	config	false	https://http-identity-fixture.invalid/
-
-# The secret string redacts the header value; the User-Agent itself never shows in catalog output.
-query I
-SELECT secret_string LIKE '%extra_http_headers=redacted%' AND secret_string NOT LIKE '%open-data-duck/%'
-FROM duckdb_secrets()
-WHERE name LIKE 'open_data_duck_http_%';
-----
-true
-
-# Sources without http.identify do not get a secret.
-query I
-SELECT n FROM odd.browse_fixture.latest.public_numbers;
-----
-1
-
 query I
 SELECT count(*) FROM duckdb_secrets() WHERE name LIKE 'open_data_duck_http_%';
 ----
-1
+0
 
-statement ok
-DROP TEMPORARY SECRET open_data_duck_http_aaa_open_data_duck_http_identity_fixture_0;
+# Inside the statement the bind-time secret is visible, scoped and redacted: the
+# User-Agent itself never shows in catalog output.
+query TTTTT
+SELECT * FROM query('SELECT (SELECT name FROM duckdb_secrets() WHERE name LIKE ''open_data_duck_http_%''),
+                            (SELECT type FROM duckdb_secrets() WHERE name LIKE ''open_data_duck_http_%''),
+                            (SELECT CAST(persistent AS VARCHAR) FROM duckdb_secrets() WHERE name LIKE ''open_data_duck_http_%''),
+                            (SELECT list_aggr(scope, ''string_agg'', '','') FROM duckdb_secrets() WHERE name LIKE ''open_data_duck_http_%''),
+                            (SELECT CAST(secret_string LIKE ''%extra_http_headers=redacted%'' AND secret_string NOT LIKE ''%open-data-duck/%'' AS VARCHAR) FROM duckdb_secrets() WHERE name LIKE ''open_data_duck_http_%'')
+                     FROM odd.http_identity_fixture.latest.identified_numbers');
+----
+open_data_duck_http_aaa_open_data_duck_http_identity_fixture_0	http	false	https://http-identity-fixture.invalid/	true
+
+# Sources without http.identify do not get a secret.
+query I
+SELECT * FROM query('SELECT (SELECT count(*) FROM duckdb_secrets() WHERE name LIKE ''open_data_duck_http_%'') FROM odd.browse_fixture.latest.public_numbers');
+----
+0
 
 # The identity secret must be visible to the statement that triggers it, including a
 # facade read nested inside query() that already holds a catalog snapshot. A secret
