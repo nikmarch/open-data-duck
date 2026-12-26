@@ -25,18 +25,20 @@ Skipped by design:
 - `connector-blocked` sources
 - `deprecated` sources
 - auth-required live checks when the needed key is not present
-- sources merged less than 24 hours ago that the published extension does not contain yet
+- tables merged less than 24 hours ago that the published extension does not contain yet
 
-## Sources not published yet
+## Tables not published yet
 
 The canary reads the registry from `main`, but GitHub Pages publishes the extension some minutes after
-a merge. Once per run it lists the source ids in the published extension. A selected source missing
-from that list is:
+a merge. Once per run it lists the table refs in the published extension. A selected table missing
+from that list, whether its source is new or already published, is:
 
-- `skipped` / `not-published-yet` when its registry file landed on `main` less than 24 hours ago. Its
-  tables are not probed, and existing issues are left alone.
+- `skipped` / `not-published-yet` when its ref landed on `main` less than 24 hours ago. It is not
+  probed, and an existing issue for its source stays open even when the other tables are green.
 - `breaking` when it landed earlier, or when the merge time is unknown, so a stuck Pages deploy is
   not hidden.
+
+The merge time is the commit that added the ref to the registry file, not the file's first commit.
 
 If the list cannot be read, every table is checked.
 
