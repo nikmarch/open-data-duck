@@ -1,0 +1,192 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: sapol.crime_statistics
+name: South Australia Police (SAPOL) crime statistics - offences against the person and property reported to police, by day, suburb, postcode and three-level offence type (July 2010 onward), plus family and domestic abuse-related offences by quarter and postcode
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: state
+  code: AU-SA
+authority: South Australia Police (SAPOL), Government of South Australia, published on the state open data portal data.sa.gov.au
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Source: South Australia Police, Crime statistics, data.sa.gov.au (https://data.sa.gov.au/data/dataset/crime-statistics), CC BY 4.0. Changes: ODD combines the yearly files, renames columns to snake_case, parses dates and quarters, pads postcodes to four digits and drops blank trailing rows."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - excel
+tables:
+- id: reported_offences_by_suburb_daily
+  ref: odd.sapol.latest.reported_offences_by_suburb_daily
+  rows_estimate: 1531712
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Offences against the person and property reported to South Australia Police. One row is the number of offences reported on one date in one suburb and postcode for one level-3 offence type. ODD combines SAPOL's yearly files, financial years 2010-11 to 2026-27 (July to September 2026 so far): 1,531,712 rows and 1,842,383 offences."
+  columns_hint:
+    financial_year: "Australian financial year (July to June) of the source file, for example '2025-26'. Filter on it to read only that year's file."
+    reported_date: "Date the offence was reported to police (DATE), not the date it happened."
+    suburb: "Suburb or locality of the incident in upper case, for example 'MOUNT GAMBIER'. Can be null or 'NOT DISCLOSED'."
+    postcode: "Four-digit postcode of the incident as VARCHAR, for example '5290' or '0872'. Can be null or 'NOT DISCLOSED'."
+    offence_level_1: "'OFFENCES AGAINST THE PERSON' or 'OFFENCES AGAINST PROPERTY'."
+    offence_level_2: "Offence group, for example 'THEFT' or 'ASSAULT'. The labels changed on 1 July 2025."
+    offence_level_3: "Offence type, for example 'Theft from retail premises' or 'SCT - Residence' (SCT = serious criminal trespass). Many labels changed on 1 July 2025."
+    offence_count: "Number of offences reported (BIGINT). Sum this column; do not count rows."
+  ask_for:
+  - financial year or reported date range
+  - suburb or postcode
+  - offence level 1, 2 or 3
+  warnings:
+  - "Filter on financial_year. A filter on reported_date alone downloads every yearly file, about 160 MB; one financial year is about 10 MB. The portal can be slow to send the first byte."
+  - "The offence classification changed on 1 July 2025. For example 'THEFT AND RELATED OFFENCES' became 'THEFT' and 'ACTS INTENDED TO CAUSE INJURY' became 'ASSAULT'. Level 2 and level 3 trends across that date are not like for like, even where a label stayed the same."
+  - "family_domestic_abuse_offences is a subset of this table. Never add the two together."
+  - "Dates are when the offence was reported, not when it happened. SAPOL describes the data as point in time, so later corrections may not appear."
+  - "Only offences against the person and property are included. Drug, traffic and public order offences are not."
+  - "Suburb and postcode are null or 'NOT DISCLOSED' for some rows. Keep those rows in state totals."
+  - "Counts are offences, not victims, offenders or convictions, and the file has no population. Do not compare raw suburb counts as risk."
+  - "The latest financial year is partial until its June quarter is published."
+  - "Small suburbs often have counts of 1. Aggregate before publishing so people cannot be identified."
+  - "Overlap: bocsar.incidents covers New South Wales by month with a different offence classification. Do not compare the two states directly."
+  validations:
+  - id: odd.sapol.latest.reported_offences_by_suburb_daily
+    description: Compare offences reported in Mount Gambier in July to September 2025 by level-2 offence group through the direct 2025-26 CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT "Offence Level 2 Description" AS offence_level_2, CAST(sum("Offence count") AS BIGINT) AS offences
+      FROM read_csv('https://data.sa.gov.au/data/dataset/860126f7-eeb5-4fbc-be44-069aa0467d11/resource/cfce21c4-9712-454f-b32d-0f7c989accda/download/data_sa_crime_q1_q2_q3_q4_2025-26.csv', dateformat = '%d/%m/%Y')
+      WHERE "Suburb - Incident" = 'MOUNT GAMBIER'
+        AND "Reported Date" BETWEEN DATE '2025-07-01' AND DATE '2025-09-30'
+      GROUP BY ALL
+      ORDER BY offences DESC, offence_level_2
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT offence_level_2, CAST(sum(offence_count) AS BIGINT) AS offences
+      FROM odd.sapol.latest.reported_offences_by_suburb_daily
+      WHERE financial_year = '2025-26'
+        AND suburb = 'MOUNT GAMBIER'
+        AND reported_date BETWEEN DATE '2025-07-01' AND DATE '2025-09-30'
+      GROUP BY ALL
+      ORDER BY offences DESC, offence_level_2
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - offences DESC
+    - offence_level_2
+    limit: 10
+- id: family_domestic_abuse_offences
+  ref: odd.sapol.latest.family_domestic_abuse_offences
+  rows_estimate: 48437
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Offences that South Australia Police flagged as related to family and domestic abuse. One row is the number of offences reported in one quarter in one postcode for one level-3 offence type. ODD combines SAPOL's yearly files, financial years 2010-11 to 2026-27 (first quarter so far): 48,437 rows. These files are quarterly by postcode, with no suburb or day."
+  columns_hint:
+    financial_year: "Australian financial year (July to June), for example '2025-26'."
+    financial_quarter: "Quarter of the financial year (INTEGER): 1 = July to September, 2 = October to December, 3 = January to March, 4 = April to June."
+    quarter_start: "First day of the quarter as DATE, for example 2025-07-01 for quarter 1 of 2025-26."
+    postcode: "Four-digit postcode of the incident as VARCHAR, for example '5290' or '0872'. Can be null or 'NOT DISCLOSED'."
+    offence_level_1: "'OFFENCES AGAINST THE PERSON' or 'OFFENCES AGAINST PROPERTY'."
+    offence_level_2: "Offence group, for example 'ASSAULT'. The labels changed on 1 July 2025."
+    offence_level_3: "Offence type, for example 'Common Assault'. Many labels changed on 1 July 2025."
+    offence_count: "Number of offences reported (BIGINT). Sum this column; do not count rows."
+  ask_for:
+  - financial year or quarter range
+  - postcode
+  - offence level 1, 2 or 3
+  warnings:
+  - "This is a subset of reported_offences_by_suburb_daily. Never add the two together."
+  - "Quarters are financial-year quarters: quarter 1 starts in July, not January."
+  - "The offence classification changed on 1 July 2025, so level 2 and level 3 trends across that date are not like for like."
+  - "Counts depend on reporting and on police flagging an offence as family or domestic abuse. A rise can reflect better recording, not more abuse."
+  - "Only offences against the person and property are included. Counts are offences, not victims or offenders."
+  - "The latest financial year is partial until its June quarter is published."
+  - "Sensitive topic with small counts in many postcodes. Aggregate before publishing so people cannot be identified."
+  validations:
+  - id: odd.sapol.latest.family_domestic_abuse_offences
+    description: Compare family and domestic abuse-related offences in postcode 5290 by quarter and level-1 offence group for 2025-26 through the direct CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT CAST(substr("Financial Quarter And Year Name - Reported", 2, 1) AS INTEGER) AS financial_quarter,
+             "Offence Level 1 Description" AS offence_level_1,
+             CAST(sum(CAST("Offence Count" AS BIGINT)) AS BIGINT) AS offences
+      FROM read_csv('https://data.sa.gov.au/data/dataset/860126f7-eeb5-4fbc-be44-069aa0467d11/resource/142bff97-816e-4fb4-9235-0f7372fb0f96/download/data_sa_fdv_q1_q2_q3_q4_2025-26.csv', header = true, all_varchar = true)
+      WHERE "Postcode - Incident" = '5290'
+      GROUP BY ALL
+      ORDER BY financial_quarter, offence_level_1
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT financial_quarter, offence_level_1, CAST(sum(offence_count) AS BIGINT) AS offences
+      FROM odd.sapol.latest.family_domestic_abuse_offences
+      WHERE financial_year = '2025-26' AND postcode = '5290'
+      GROUP BY ALL
+      ORDER BY financial_quarter, offence_level_1
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - financial_quarter
+    - offence_level_1
+    limit: 8
+release:
+  latest:
+    method: ckan-package-show-resource
+    url: https://data.sa.gov.au/data/api/3/action/package_show?id=860126f7-eeb5-4fbc-be44-069aa0467d11
+    resolve_sql: |
+      SELECT left(result.metadata_modified, 10) AS release
+      FROM read_json('https://data.sa.gov.au/data/api/3/action/package_show?id=860126f7-eeb5-4fbc-be44-069aa0467d11', columns = {'result': 'STRUCT(metadata_modified VARCHAR)'});
+discovery:
+  namespace: odd.sapol.latest
+  # One file per financial year, each with its own resource UUID, so discovery lists
+  # them through the CKAN API. The 2011-12 main file is an XLSX (CKAN labels it CSV)
+  # and is appended with read_xlsx. The CSV columns are declared instead of sniffed:
+  # sniffing downloads every file at bind time, while with declared columns a
+  # financial_year filter prunes the list to one file through the filename. Some
+  # files end with a blank row and some lost the leading zero of 08xx postcodes.
+  discover_sql: |
+    WITH resources AS (
+      SELECT r.name AS title, r.url AS url,
+             regexp_extract(r.url, '([0-9]{4}-[0-9]{2})[^/]*$', 1) AS financial_year
+      FROM (SELECT unnest(result.resources) AS r
+            FROM read_json('https://data.sa.gov.au/data/api/3/action/package_show?id=860126f7-eeb5-4fbc-be44-069aa0467d11',
+                           columns = {'result': 'STRUCT(resources STRUCT(name VARCHAR, url VARCHAR)[])'}))
+    ),
+    parts AS (
+      SELECT ' AS financial_year, CAST(strptime("Reported Date", ''%d/%m/%Y'') AS DATE) AS reported_date, "Suburb - Incident" AS suburb, ' AS daily_columns,
+             'CASE WHEN regexp_full_match("Postcode - Incident", ''[0-9]+'') THEN lpad("Postcode - Incident", 4, ''0'') ELSE "Postcode - Incident" END AS postcode, "Offence Level 1 Description" AS offence_level_1, "Offence Level 2 Description" AS offence_level_2, "Offence Level 3 Description" AS offence_level_3, ' AS shared_columns,
+             'header = true, auto_detect = false, delim = '','', quote = ''"'', escape = ''"'', columns = {' AS csv_options,
+             '''Postcode - Incident'': ''VARCHAR'', ''Offence Level 1 Description'': ''VARCHAR'', ''Offence Level 2 Description'': ''VARCHAR'', ''Offence Level 3 Description'': ''VARCHAR'', ' AS shared_types
+    )
+    SELECT 'reported_offences_by_suburb_daily' AS name,
+           'sql' AS reader,
+           'SELECT regexp_extract(filename, ''([0-9]{4}-[0-9]{2})[^/]*$'', 1)' || any_value(daily_columns) || any_value(shared_columns)
+           || 'CAST("Offence count" AS BIGINT) AS offence_count FROM read_csv(['
+           || string_agg('''' || url || '''', ', ' ORDER BY financial_year) FILTER (NOT suffix(lower(url), '.xlsx'))
+           || '], filename = true, ' || any_value(csv_options)
+           || '''Reported Date'': ''VARCHAR'', ''Suburb - Incident'': ''VARCHAR'', ' || any_value(shared_types)
+           || '''Offence count'': ''VARCHAR''}) WHERE "Reported Date" IS NOT NULL'
+           || coalesce(string_agg(
+                ' UNION ALL SELECT ''' || financial_year || '''' || daily_columns || shared_columns
+                || 'CAST("Offence count" AS BIGINT) AS offence_count FROM read_xlsx(''' || url
+                || ''', header = true, all_varchar = true) WHERE "Reported Date" IS NOT NULL',
+                '' ORDER BY financial_year) FILTER (suffix(lower(url), '.xlsx')), '') AS path
+    FROM resources, parts
+    WHERE title ILIKE 'Crime statistics%'
+    UNION ALL
+    SELECT 'family_domestic_abuse_offences',
+           'sql',
+           'SELECT substr(reported_quarter, 4, 4) || ''-'' || right(reported_quarter, 2) AS financial_year, '
+           || 'CAST(substr(reported_quarter, 2, 1) AS INTEGER) AS financial_quarter, '
+           || 'CAST(make_date(CAST(substr(reported_quarter, 4, 4) AS INTEGER), 7, 1) + to_months(3 * (CAST(substr(reported_quarter, 2, 1) AS INTEGER) - 1)) AS DATE) AS quarter_start, '
+           || any_value(shared_columns)
+           || 'CAST("Offence Count" AS BIGINT) AS offence_count FROM read_csv(['
+           || string_agg('''' || url || '''', ', ' ORDER BY financial_year) || '], ' || any_value(csv_options)
+           || '''reported_quarter'': ''VARCHAR'', ' || any_value(shared_types)
+           || '''Offence Count'': ''VARCHAR''}) WHERE reported_quarter IS NOT NULL'
+    FROM resources, parts
+    WHERE title ILIKE 'Family%';
