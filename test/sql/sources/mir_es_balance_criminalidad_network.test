@@ -1,0 +1,116 @@
+# name: test/sql/sources/mir_es_balance_criminalidad_network.test
+# description: mir_es.balance_criminalidad source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Pin the full-year 2025 balance: its three JaxiPx files are archived under
+# /DatosBalanceAnt/l0/ and no longer change. The portal rejects HEAD and ETag
+# re-validation, so the source declares discovery.force_download and the
+# caller needs no SET.
+statement ok
+SET VARIABLE mir_es_balance_quarter = '20254';
+
+query I
+SELECT open_data_release('mir_es.balance_criminalidad');
+----
+20254
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.mir_es.latest.%'
+ORDER BY table_reference;
+----
+odd.mir_es.latest.known_offences_autonomous_community	sql
+odd.mir_es.latest.known_offences_municipality	sql
+odd.mir_es.latest.known_offences_province	sql
+
+# Total offences (line III) for Spain, Cataluña and the Community of Madrid:
+# two cumulative counts plus the published % change per geography.
+query TTTIR
+SELECT geography, offence_type, period, offences, pct_change
+FROM odd.mir_es.latest.known_offences_autonomous_community
+WHERE geography IN ('TOTAL NACIONAL', 'CATALUÑA', 'MADRID (COMUNIDAD DE)') AND offence_code = 'III'
+ORDER BY geography, period
+LIMIT 9;
+----
+CATALUÑA	III. TOTAL INFRACCIONES PENALES	Variación % 2025/2024	NULL	-2.9
+CATALUÑA	III. TOTAL INFRACCIONES PENALES	enero-diciembre 2024	510499	NULL
+CATALUÑA	III. TOTAL INFRACCIONES PENALES	enero-diciembre 2025	495742	NULL
+MADRID (COMUNIDAD DE)	III. TOTAL INFRACCIONES PENALES	Variación % 2025/2024	NULL	-1.7
+MADRID (COMUNIDAD DE)	III. TOTAL INFRACCIONES PENALES	enero-diciembre 2024	399088	NULL
+MADRID (COMUNIDAD DE)	III. TOTAL INFRACCIONES PENALES	enero-diciembre 2025	392168	NULL
+TOTAL NACIONAL	III. TOTAL INFRACCIONES PENALES	Variación % 2025/2024	NULL	0.8
+TOTAL NACIONAL	III. TOTAL INFRACCIONES PENALES	enero-diciembre 2024	2454206	NULL
+TOTAL NACIONAL	III. TOTAL INFRACCIONES PENALES	enero-diciembre 2025	2474156	NULL
+
+# The hierarchy adds up: conventional crime (I) plus cybercrime (II) equals the total (III).
+query I
+SELECT sum(CASE WHEN offence_code = 'I' THEN offences END)
+     + sum(CASE WHEN offence_code = 'II' THEN offences END)
+     = sum(CASE WHEN offence_code = 'III' THEN offences END)
+FROM odd.mir_es.latest.known_offences_autonomous_community
+WHERE geography = 'TOTAL NACIONAL' AND year = 2025;
+----
+true
+
+# Consummated homicides (line 1) by province.
+query TTTIR
+SELECT geography, offence_type, period, offences, pct_change
+FROM odd.mir_es.latest.known_offences_province
+WHERE geography IN ('Total Nacional', 'Barcelona', 'Madrid') AND offence_code = '1'
+ORDER BY geography, period
+LIMIT 9;
+----
+Barcelona	1. Homicidios dolosos y asesinatos consumados	Variación % 2025/2024	NULL	-2.4
+Barcelona	1. Homicidios dolosos y asesinatos consumados	enero-diciembre 2024	42	NULL
+Barcelona	1. Homicidios dolosos y asesinatos consumados	enero-diciembre 2025	41	NULL
+Madrid	1. Homicidios dolosos y asesinatos consumados	Variación % 2025/2024	NULL	57.1
+Madrid	1. Homicidios dolosos y asesinatos consumados	enero-diciembre 2024	21	NULL
+Madrid	1. Homicidios dolosos y asesinatos consumados	enero-diciembre 2025	33	NULL
+Total Nacional	1. Homicidios dolosos y asesinatos consumados	Variación % 2025/2024	NULL	7.7
+Total Nacional	1. Homicidios dolosos y asesinatos consumados	enero-diciembre 2024	349	NULL
+Total Nacional	1. Homicidios dolosos y asesinatos consumados	enero-diciembre 2025	376	NULL
+
+query IIII
+SELECT count(*), count(DISTINCT geography), count(DISTINCT offence_code), count(DISTINCT period)
+FROM odd.mir_es.latest.known_offences_province;
+----
+3078	54	19	3
+
+# Municipal file: INE-coded municipalities plus island, province, community,
+# national and abroad rows, told apart by geography_level.
+query TTTTIR
+SELECT geography, municipality_code, offence_type, period, offences, pct_change
+FROM odd.mir_es.latest.known_offences_municipality
+WHERE municipality_code IN ('28079', '08019') AND offence_code = '1'
+ORDER BY geography, period
+LIMIT 6;
+----
+08019 Barcelona	08019	1. Homicidios dolosos y asesinatos consumados	Variación % 2025/2024	NULL	-9.1
+08019 Barcelona	08019	1. Homicidios dolosos y asesinatos consumados	enero-diciembre 2024	11	NULL
+08019 Barcelona	08019	1. Homicidios dolosos y asesinatos consumados	enero-diciembre 2025	10	NULL
+28079 Madrid	28079	1. Homicidios dolosos y asesinatos consumados	Variación % 2025/2024	NULL	70.0
+28079 Madrid	28079	1. Homicidios dolosos y asesinatos consumados	enero-diciembre 2024	10	NULL
+28079 Madrid	28079	1. Homicidios dolosos y asesinatos consumados	enero-diciembre 2025	17	NULL
+
+query TI
+SELECT geography_level, count(DISTINCT geography)
+FROM odd.mir_es.latest.known_offences_municipality
+GROUP BY geography_level
+ORDER BY geography_level;
+----
+abroad	1
+autonomous_community	19
+island	11
+municipality	427
+national	1
+province	43
+
+statement ok
+RESET VARIABLE mir_es_balance_quarter;
