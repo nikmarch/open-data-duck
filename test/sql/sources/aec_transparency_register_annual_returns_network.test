@@ -1,0 +1,61 @@
+# name: test/sql/sources/aec_transparency_register_annual_returns_network.test
+# description: aec.transparency-register.annual-returns source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# AEC Transparency Register 'Download all Annual Data' ZIP (2.6 MB, refreshed
+# in place) read through community zipfs behind the source-controlled SQL
+# reader that renames the spaced headers and trims the stray spaces in names.
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.aec_transparency_register.latest.%';
+----
+odd.aec_transparency_register.latest.detailed_receipts:sql:latest,odd.aec_transparency_register.latest.donations_made:sql:latest
+
+# Donor returns: the five largest 2023-24 donations (the validation pair).
+# Closed financial years can still be amended, so the published values are
+# compared loosely: the top donation and the recipient shape stay stable.
+query TTTTI
+SELECT financial_year, donor_name, donation_made_to, donation_date::VARCHAR, value_aud
+FROM odd.aec_transparency_register.latest.donations_made
+WHERE financial_year = '2023-24'
+ORDER BY value_aud DESC, donor_name, donation_made_to, donation_date
+LIMIT 2;
+----
+2023-24	Pratt Holdings Pty Ltd	Australian Labor Party (ALP)	2024-01-11	1000000
+2023-24	Keldoulis Investments Pty Limited	Climate 200 Pty Ltd	2023-08-21	650000
+
+# Names arrive trimmed and typed; every financial year since 1998-99 is present.
+query IIII
+SELECT count(*) > 60000,
+       count(*) FILTER (WHERE donor_name <> trim(donor_name) OR donation_made_to <> trim(donation_made_to)),
+       count(DISTINCT financial_year) >= 27,
+       count(*) FILTER (WHERE financial_year = '2023-24') > 1000
+FROM odd.aec_transparency_register.latest.donations_made;
+----
+true	0	true	true
+
+# Recipient returns: the largest 2023-24 gift lines disclosed by the recipients.
+query TTTTTI
+SELECT financial_year, return_type, recipient_name, received_from, receipt_type, value_aud
+FROM odd.aec_transparency_register.latest.detailed_receipts
+WHERE financial_year = '2023-24' AND receipt_type = 'Donation Received'
+ORDER BY value_aud DESC, recipient_name, received_from
+LIMIT 2;
+----
+2023-24	Political Party Return	Liberal Party of Australia (Victorian Division)	Cormack Foundation Pty Ltd	Donation Received	1070000
+2023-24	Political Party Return	Australian Labor Party (ALP)	Pratt Holdings	Donation Received	1000000
+
+query III
+SELECT count(*) > 120000,
+       count(*) FILTER (WHERE recipient_name <> trim(recipient_name) OR received_from <> trim(received_from)),
+       count(DISTINCT return_type) >= 5
+FROM odd.aec_transparency_register.latest.detailed_receipts;
+----
+true	0	true
