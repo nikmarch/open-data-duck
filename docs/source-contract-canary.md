@@ -98,8 +98,9 @@ Keep this weekly check separate from the daily schema canary. A slow provider or
 ## Pre-merge gate for source PRs
 
 The daily canary only sees `main` after merge. Source PRs get the same probe before merge from
-`scripts/source_pr_gate.py`, run by the `Source PR gate` job in the Main Extension Distribution
-Pipeline against the `open_data_duck` binary built from the PR itself:
+`scripts/source_pr_gate.py`, run by the `Source PR gate` job in the DuckDB extension sqllogictest
+workflow against the `open_data_duck` binary built natively from the PR itself (same DuckDB v2.0.0
+commit as the distribution build, stamped `v2.0.0` so the released `duckdb` package loads it):
 
 - every table-level validation pair is executed: `direct_sql` and `odd_sql` must return the same
   rows (`compare: exact | set | count`; zero rows on both sides is a failure, not a pass);

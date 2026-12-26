@@ -20,7 +20,8 @@ from odd.source_pr_gate import (
 )
 
 REGISTRY = Path("registry/sources.yml")
-WORKFLOW = Path(".github/workflows/MainDistributionPipeline.yml")
+WORKFLOW = Path(".github/workflows/extension-sqllogictest.yml")
+DISTRIBUTION_WORKFLOW = Path(".github/workflows/MainDistributionPipeline.yml")
 
 
 def _source(**overrides: Any) -> Source:
@@ -297,16 +298,24 @@ def test_auth_required_source_without_key_is_skipped_not_failed(monkeypatch: pyt
     assert report.passed
 
 
-def test_distribution_workflow_gates_source_prs_against_the_pr_artifact() -> None:
+def test_sqllogictest_workflow_gates_source_prs_against_the_native_pr_artifact() -> None:
+    # The gate runs against the extension from the native warm-ccache build, not the
+    # manylinux container build, so source-only PRs do not wait for the Docker image.
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "source-pr-gate:" in text
-    assert "needs: duckdb-stable-build" in text
+    # zarbazan-infra auto-merge requires this check by name.
+    assert "name: Source PR gate (validation pairs + canary probe)" in text
+    assert "needs: duckdb-extension-sqllogictest" in text
     assert "if: github.event_name == 'pull_request'" in text
     assert "scripts/source_pr_gate.py" in text
     assert '--base "origin/${BASE_REF}"' in text
     assert '--install-repository "${PWD}/custom-extension-repository"' in text
     assert "--allow-empty" in text
-    assert "name: open_data_duck-v2.0.0-extension-linux_amd64" in text
+    assert text.count("name: open_data_duck-native-linux_amd64") == 2  # upload + download
+    # The released duckdb v2.0.0 package only loads extensions stamped with its version;
+    # the tagless submodule checkout would otherwise stamp the bare commit hash.
+    assert "OVERRIDE_GIT_DESCRIBE: v2.0.0" in text
+    assert "source-pr-gate:" not in DISTRIBUTION_WORKFLOW.read_text(encoding="utf-8")
 
 
 def test_source_workflows_expose_ca_bundle_for_rdf_extension_libcurl() -> None:
@@ -317,7 +326,9 @@ def test_source_workflows_expose_ca_bundle_for_rdf_extension_libcurl() -> None:
     ):
         text = workflow.read_text(encoding="utf-8")
         assert link in text, workflow
-        assert text.index(link) < text.index(run_marker), workflow
+        # The link step must come before the run step that invokes the script (the path may
+        # also appear earlier in the workflow's trigger list).
+        assert text.index(link) < text.index(f"uv run python {run_marker}"), workflow
 
 
 def test_normalize_odd_sql_injects_idempotent_catalog_setup_once() -> None:
