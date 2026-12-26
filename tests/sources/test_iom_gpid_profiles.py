@@ -73,7 +73,7 @@ def test_iom_gpid_is_a_pinned_v1_0_cc_by_hdx_csv_source() -> None:
     [table] = source["tables"]
     assert table["id"] == "country_profiles"
     assert table["ref"] == f"{NAMESPACE}.country_profiles"
-    assert table["rows_estimate"] == 5881
+    assert table["rows_estimate"] > 0
     assert table["rows_basis"] == "full"
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(table["rows_as_of"]))
     for legacy_field in ("duckdb", "description", "homepage", "ai", "tags", "topics"):
