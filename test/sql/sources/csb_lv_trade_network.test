@@ -1,0 +1,104 @@
+# name: test/sql/sources/csb_lv_trade_network.test
+# description: csb_lv.trade source-specific network facade smoke (PxWeb API v1 POST through the sql reader)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.csb_lv_trade.latest.%';
+----
+odd.csb_lv_trade.latest.trade_balance_monthly:sql,odd.csb_lv_trade.latest.trade_by_cn2_monthly:sql,odd.csb_lv_trade.latest.trade_by_country_cn2_monthly:sql,odd.csb_lv_trade.latest.trade_by_country_monthly:sql
+
+# Each facade is several POSTs, so scan each one once into a temp table.
+statement ok
+CREATE TEMP TABLE lv_country AS SELECT * FROM odd.csb_lv_trade.latest.trade_by_country_monthly;
+
+statement ok
+CREATE TEMP TABLE lv_cn2 AS SELECT * FROM odd.csb_lv_trade.latest.trade_by_cn2_monthly;
+
+statement ok
+CREATE TEMP TABLE lv_detail AS SELECT * FROM odd.csb_lv_trade.latest.trade_by_country_cn2_monthly;
+
+statement ok
+CREATE TEMP TABLE lv_balance AS SELECT * FROM odd.csb_lv_trade.latest.trade_balance_monthly;
+
+# The POST blocks join into full cubes: no gap and no duplicate month.
+query IIII
+SELECT count(*) = 2 * count(DISTINCT country) * count(DISTINCT month) AS full_cube,
+       count(*) = count(DISTINCT (flow, country, month)) AS unique_keys,
+       count(DISTINCT month) = date_diff('month', DATE '2005-01-01', strptime(max(month), '%YM%m')::DATE) + 1 AS no_month_gap,
+       min(month) = '2005M01' AND max(month) >= '2026M10' AS month_range
+FROM lv_country;
+----
+true	true	true	true
+
+query IIII
+SELECT count(*) = 2 * 101 * count(DISTINCT month) AS full_cube,
+       count(*) = count(DISTINCT (flow, cn2, month)) AS unique_keys,
+       count(DISTINCT month) = (SELECT count(DISTINCT month) FROM lv_country) AS same_months,
+       count(*) FILTER (WHERE value_eur IS NULL) = 0 AS no_null_values
+FROM lv_cn2;
+----
+true	true	true	true
+
+query IIII
+SELECT count(*) = 2 * 101 * count(DISTINCT country) * 3 AS full_window,
+       count(*) = count(DISTINCT (flow, cn2, country, month)) AS unique_keys,
+       count(DISTINCT month) = 3 AS three_months,
+       max(month) = (SELECT max(month) FROM lv_country) AS newest_month
+FROM lv_detail;
+----
+true	true	true	true
+
+# Closed 2025M12: magnitudes, with room for revisions.
+query TTII
+SELECT flow, country, value_eur BETWEEN low * 1e6 AND high * 1e6 AS value_ok, weight_kg > 0 AS has_weight
+FROM lv_country
+JOIN (VALUES ('EXP', 'TOTAL', 1400, 1700), ('EXP', 'LT', 270, 330), ('IMP', 'TOTAL', 1700, 2100), ('IMP', 'LT', 335, 410)) AS expected(flow, country, low, high)
+USING (flow, country)
+WHERE month = '2025M12'
+ORDER BY flow, country;
+----
+EXP	LT	true	true
+EXP	TOTAL	true	true
+IMP	LT	true	true
+IMP	TOTAL	true	true
+
+# Partners and chapters each add up to the TOTAL row in every month.
+query I
+SELECT count(*)
+FROM (
+    SELECT flow, month
+    FROM (SELECT flow, month, country AS member, value_eur FROM lv_country)
+    GROUP BY flow, month
+    HAVING abs(sum(value_eur) FILTER (WHERE member <> 'TOTAL') - max(value_eur) FILTER (WHERE member = 'TOTAL')) > 200
+    UNION ALL
+    SELECT flow, month
+    FROM lv_cn2
+    GROUP BY flow, month
+    HAVING abs(sum(value_eur) FILTER (WHERE cn2 <> 'TOTAL') - max(value_eur) FILTER (WHERE cn2 = 'TOTAL')) > 200
+);
+----
+0
+
+# The detail window agrees with both history tables.
+query II
+SELECT (SELECT count(*) FROM lv_detail d JOIN lv_country c USING (flow, country, month) WHERE d.cn2 = 'TOTAL' AND d.value_eur <> c.value_eur) AS country_mismatches,
+       (SELECT count(*) FROM lv_detail d JOIN lv_cn2 c USING (flow, cn2, month) WHERE d.country = 'TOTAL' AND d.value_eur <> c.value_eur) AS chapter_mismatches;
+----
+0	0
+
+query IIII
+SELECT count(*) = 3 * count(DISTINCT country_group) * count(DISTINCT month) AS full_cube,
+       min(month) = '1995M01' AS starts_1995,
+       count(*) FILTER (WHERE country_group = 'TOTAL' AND value_million_eur IS NULL) = 0 AS totals_complete,
+       max(value_million_eur) FILTER (WHERE flow = 'BAL' AND country_group = 'TOTAL' AND month = '2025M12') BETWEEN -450 AND -250 AS deficit_2025m12
+FROM lv_balance;
+----
+true	true	true	true
