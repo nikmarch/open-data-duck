@@ -42,7 +42,7 @@ FILTERS = {"Region": {"type": "text"}, "Boligtype": {"type": "text"}, "Tid": {"t
 
 
 def _cell(region: str, dwelling: str, period: str, content: str) -> int | None:
-    base = (REGIONS.index(region) + 1) * 1000 + (TYPES.index(dwelling) + 1) * 100 + PERIODS.index(period)
+    base = (DIMENSIONS["Region"].index(region) + 1) * 1000 + (TYPES.index(dwelling) + 1) * 100 + PERIODS.index(period)
     if content == "KvPris":
         # Small regions publish no price for detached houses: suppressed, written as '..'.
         return None if region in ("31", "3103") and dwelling == "01" else base * 10
@@ -237,7 +237,8 @@ def test_unset_optional_dimension_selects_everything(connection, serve) -> None:
     resource = serve(FakePxWeb())
     sql = "SELECT count(*), count(DISTINCT Region) FROM {t} WHERE Boligtype = '03' AND Tid = '2026K3'"
     assert scan(connection, resource, sql) == expected(sql) == [(len(REGIONS), len(REGIONS))]
-    assert resource.selections("Region") == [",".join(REGIONS)]
+    # The whole dimension is sent as `*`, not as a list of every code.
+    assert resource.selections("Region") == ["*"]
 
 
 def test_no_where_reads_the_whole_cube(connection, serve) -> None:
@@ -267,7 +268,7 @@ def test_range_on_unordered_codes_stays_in_duckdb(connection, serve) -> None:
     sql = "SELECT count(*) FROM {t} WHERE Region >= '31' AND Boligtype = '03' AND Tid = '2026K3'"
     assert scan(connection, resource, sql) == expected(sql)
     # Region codes do not sort as text in metadata order, so every region is requested.
-    assert resource.selections("Region") == [",".join(REGIONS)]
+    assert resource.selections("Region") == ["*"]
 
 
 def test_unknown_code_is_not_sent_and_matches_nothing(connection, serve) -> None:
@@ -304,7 +305,7 @@ def test_selection_syntax_in_a_value_is_not_sent(connection, serve) -> None:
         sql = f"SELECT count(*) FROM {{t}} WHERE Region = '{value.replace(chr(39), chr(39) * 2)}' AND Boligtype = '03' AND Tid = '2026K3'"
         assert scan(connection, resource, sql) == [(0,)]
     # A refused value drops the condition: every region is requested and DuckDB filters.
-    assert all(selection == ",".join(REGIONS) for selection in resource.selections("Region"))
+    assert all(selection == "*" for selection in resource.selections("Region"))
 
 
 def test_null_markers_read_as_null_in_numeric_columns(connection, serve) -> None:
@@ -324,15 +325,39 @@ def test_wide_selection_is_split_under_the_cell_cap(connection, serve) -> None:
     # Every request is complete in itself and the union is the whole cube, with no overlap.
     seen: set[tuple[str, str, str]] = set()
     for request in resource.requests:
-        regions = request["valueCodes[Region]"].split(",")
-        dwellings = request["valueCodes[Boligtype]"].split(",")
-        periods = request["valueCodes[Tid]"].split(",")
+        regions = resource.selection(request, "Region")
+        dwellings = resource.selection(request, "Boligtype")
+        periods = resource.selection(request, "Tid")
         assert len(regions) * len(dwellings) * len(periods) * len(CONTENTS) <= 100
         for key in ((r, d, p) for r in regions for d in dwellings for p in periods):
             assert key not in seen
             seen.add(key)
     assert len(seen) == len(REGIONS) * len(TYPES) * len(PERIODS)
     assert resource.metadata_requests == 1
+
+
+def test_long_code_lists_are_split_under_the_url_length_limit(connection, serve) -> None:
+    # SSB answers 404 for URLs over about 2,100 characters. A range on a long, text-ordered
+    # dimension resolves to hundreds of codes; the reader splits them across requests so
+    # every URL stays under its budget, and sends `*` when a request covers the whole dimension.
+    long_regions = [f"R{i:05d}" for i in range(500)]
+    DIMENSIONS["Region"] = long_regions
+    try:
+        resource = serve(FakePxWeb())
+        sql = "SELECT count(*) FROM {t} WHERE Boligtype = '03' AND Tid = '2026K3'"
+        assert scan(connection, resource, sql) == [(500,)]
+        assert resource.selections("Region") == ["*"]
+
+        sql = "SELECT count(*), min(Region), max(Region) FROM {t} WHERE Boligtype = '03' AND Tid = '2026K3' AND Region >= 'R00100'"
+        assert scan(connection, resource, sql) == [(400, "R00100", "R00499")]
+        split = resource.requests[1:]
+        assert len(split) >= 2
+        for request in split:
+            url = resource.url + "?" + "&".join(f"{key}={value}" for key, value in request.items())
+            assert len(url) < 2000
+        assert sorted(code for request in split for code in request["valueCodes[Region]"].split(",")) == long_regions[100:]
+    finally:
+        DIMENSIONS["Region"] = REGIONS
 
 
 def test_fixed_template_selection_counts_toward_the_cap(connection, serve) -> None:
@@ -372,11 +397,11 @@ def test_or_and_functions_stay_in_duckdb(connection, serve) -> None:
     resource = serve(FakePxWeb())
     sql = "SELECT count(*) FROM {t} WHERE (Region = '0301' OR Region = '4601') AND Boligtype = '03' AND Tid = '2026K3'"
     assert scan(connection, resource, sql) == expected(sql) == [(2,)]
-    assert resource.selections("Region") == [",".join(REGIONS)]
+    assert resource.selections("Region") == ["*"]
 
     sql = "SELECT count(*) FROM {t} WHERE Region = '0301' AND Boligtype = '03' AND Tid LIKE '2026%'"
     assert scan(connection, resource, sql) == expected(sql) == [(3,)]
-    assert resource.selections("Tid")[-1] == ",".join(PERIODS)
+    assert resource.selections("Tid")[-1] == "*"
 
 
 def test_pxweb_needs_declared_columns(connection, serve) -> None:

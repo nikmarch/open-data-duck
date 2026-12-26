@@ -3526,8 +3526,10 @@ static constexpr idx_t API_QUERY_MAX_WHERE_LENGTH = 1500;
 static constexpr idx_t API_QUERY_SNIFF_ROWS = 200;
 //! Most requests one scan may send when a dialect splits a selection (pxweb cell cap).
 static constexpr idx_t API_QUERY_MAX_REQUESTS = 500;
-//! Longest request URL a split selection may render; longer ones are split further.
-static constexpr idx_t API_QUERY_MAX_URL_LENGTH = 6000;
+//! Longest request URL a split selection may render; longer ones are split further. SSB
+//! answers 404 above about 2,100 characters (measured 2,084 ok / 2,105 not), so a full
+//! Region list (375 codes) is sent in two requests.
+static constexpr idx_t API_QUERY_MAX_URL_LENGTH = 1900;
 
 struct ApiQueryBindData;
 
@@ -5422,6 +5424,8 @@ bool PxWebTranslator::SelectionRequests(ClientContext &context, const ApiQueryBi
 	struct Selection {
 		idx_t filter_index = DConstants::INVALID_INDEX;
 		vector<string> codes;
+		//! Codes in the whole dimension; a request selecting all of them renders `*`.
+		idx_t dimension_size = 0;
 	};
 	vector<Selection> selections;
 	idx_t fixed_cells = 1;
@@ -5445,6 +5449,7 @@ bool PxWebTranslator::SelectionRequests(ClientContext &context, const ApiQueryBi
 		}
 		Selection selection;
 		selection.filter_index = filter_index;
+		selection.dimension_size = dimension.codes.size();
 		// Start from every code, then intersect with each pushed condition. A pushed value the
 		// metadata does not know simply selects nothing (the API would answer 400 for it).
 		unordered_set<string> allowed(dimension.codes.begin(), dimension.codes.end());
@@ -5495,6 +5500,22 @@ bool PxWebTranslator::SelectionRequests(ClientContext &context, const ApiQueryBi
 		}
 		selections.push_back(std::move(selection));
 	}
+	for (idx_t index = 0; index < bind_data.filters.size(); index++) {
+		bool matched = false;
+		for (auto &selection : selections) {
+			matched = matched || selection.filter_index == index;
+		}
+		if (!matched) {
+			vector<string> known;
+			for (auto &dimension : dimensions) {
+				known.push_back(dimension.code);
+			}
+			throw InvalidInputException("open_data_duck: %s api filter '%s' (param '%s') is not a dimension of the "
+			                            "PxWeb table; the metadata lists: %s",
+			                            bind_data.ref, bind_data.filters[index].column, bind_data.filters[index].param,
+			                            StringUtil::Join(known, ", "));
+		}
+	}
 
 	// Split the largest selection until every request fits the cell cap and the URL budget.
 	const idx_t cap = MaxValue<idx_t>(bind_data.page_size, fixed_cells);
@@ -5512,6 +5533,12 @@ bool PxWebTranslator::SelectionRequests(ClientContext &context, const ApiQueryBi
 		unordered_map<string, string> variables;
 		for (idx_t i = 0; i < selections.size(); i++) {
 			auto &spec = bind_data.filters[selections[i].filter_index];
+			// The whole dimension is `*`: shorter than listing every code, which matters for
+			// the host's URL length limit.
+			if (request.codes[i].size() == selections[i].dimension_size && request.codes[i].size() > 1) {
+				variables[spec.column] = "%2A";
+				continue;
+			}
 			vector<string> encoded;
 			for (auto &code : request.codes[i]) {
 				encoded.push_back(StringUtil::URLEncode(code));
