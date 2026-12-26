@@ -1,0 +1,172 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: dbt.uk-tariff
+name: "UK Tariff: import duties, trade preferences, quotas and import/export controls for every 10-digit commodity code, published daily by the UK Department for Business and Trade"
+status: candidate
+source_type: parquet
+categories:
+- trade
+geography:
+- level: country
+  code: GB
+authority: "Department for Business and Trade (DBT), the UK government department responsible for trade policy; UK Tariff dataset on the DBT Data API (data.api.trade.gov.uk)"
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Contains public sector information licensed under the Open Government Licence v3.0. Source: Department for Business and Trade, UK Tariff dataset, version <vX.Y.Z> (https://data.api.trade.gov.uk/). Changes: ODD casts date and number columns."
+requirements:
+  duckdb_extensions:
+  - httpfs
+release:
+  latest:
+    method: versions-json
+    url: https://data.api.trade.gov.uk/v1/datasets/uk-tariff-2021-01-01/versions?format=json
+    # Version ids look like v4.0.1695. Compare them as numbers: v4.0.999 sorts
+    # after v4.0.1695 as text.
+    resolve_sql: |
+      SELECT max_by(v.id, CAST(string_split(substr(v.id, 2), '.') AS INTEGER[])) AS release
+      FROM (SELECT unnest(versions) AS v
+            FROM read_json('https://data.api.trade.gov.uk/v1/datasets/uk-tariff-2021-01-01/versions?format=json'));
+  pinned:
+    duckdb_setting: dbt_uk_tariff_version
+    example: v4.0.1695
+discovery:
+  namespace: odd.dbt.latest
+  # Parquet, not CSV: the measures table is 11 MB instead of 363 MB and DuckDB
+  # skips row groups on commodity__code. All-NULL columns have the Parquet NULL
+  # type, and which columns are all NULL changes by version, so they are cast.
+  discover_sql: |
+    SELECT 'measures_on_declarable_commodities' AS name,
+           'sql' AS reader,
+           'SELECT * REPLACE (CAST(commodity__indent AS INTEGER) AS commodity__indent, CAST(measure__effective_start_date AS DATE) AS measure__effective_start_date, CAST(measure__effective_end_date AS DATE) AS measure__effective_end_date, CAST(measure__reduction_indicator AS VARCHAR) AS measure__reduction_indicator) FROM read_parquet(''https://data.api.trade.gov.uk/v1/datasets/uk-tariff-2021-01-01/versions/{release}/tables/measures-on-declarable-commodities/data?format=parquet'')' AS path
+    UNION ALL
+    SELECT 'commodities_report' AS name,
+           'sql' AS reader,
+           'SELECT * REPLACE (CAST(commodity__validity_start AS DATE) AS commodity__validity_start, CAST(commodity__validity_end AS DATE) AS commodity__validity_end, CAST(parent__sid AS BIGINT) AS parent__sid) FROM read_parquet(''https://data.api.trade.gov.uk/v1/datasets/uk-tariff-2021-01-01/versions/{release}/tables/commodities-report/data?format=parquet'')' AS path;
+tables:
+- id: measures_on_declarable_commodities
+  ref: odd.dbt.latest.measures_on_declarable_commodities
+  rows_estimate: 1130765
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  key_columns: [commodity__code, commodity__description, measure__sid, measure__type__id, measure__type__description, measure__duty_expression, measure__effective_start_date, measure__geographical_area__id]
+  description: "Tariff measures that apply to each declarable commodity code. One row is one measure on one 10-digit code for one origin or destination: a normal (MFN) duty, a preferential duty under a trade agreement, a quota duty, an anti-dumping duty, a supplementary unit, or an import or export control. Measures set on a heading are already copied down to every code below it."
+  columns_hint:
+    id: "BIGINT row number inside one version. Do not use it as a key across versions."
+    commodity__sid: "BIGINT internal id of the commodity; joins to commodities_report.commodity__sid."
+    commodity__code: "VARCHAR 10-digit commodity code with leading zeros, for example 0901210000 (roasted coffee, not decaffeinated). The first 6 digits are the international HS code."
+    commodity__indent: "INTEGER depth of the code in the nomenclature tree."
+    commodity__description: "VARCHAR description of this level only, often just 'Other'. Walk the parents in commodities_report for the full meaning."
+    measure__sid: "BIGINT id of the measure. Repeats on every commodity code that inherits it."
+    measure__type__id: "VARCHAR measure type: 103 third country (MFN) duty, 105 the same under authorised use, 142 tariff preference, 143 preferential tariff quota, 122 non-preferential tariff quota, 112 tariff suspension, 552 anti-dumping duty, 554 countervailing duty, 695 additional duties, 109 supplementary unit."
+    measure__type__description: "VARCHAR name of the measure type. Several types share one name (465 and 475, 709 and 766), so filter on the id."
+    measure__additional_code__code: "VARCHAR extra code that selects between measures, such as a company code for anti-dumping. NULL on about 98 percent of rows."
+    measure__additional_code__description: "VARCHAR meaning of the additional code; can contain HTML."
+    measure__duty_expression: "VARCHAR duty as text: '6%', '18 GBP / 100 kg', '8% + 105 GBP / 100 kg'. For supplementary units it holds the unit, such as p/st. NULL for most controls."
+    measure__effective_start_date: "DATE the measure started."
+    measure__effective_end_date: "DATE the measure ends; NULL when no end is set."
+    measure__reduction_indicator: "VARCHAR; NULL on every row in version v4.0.1695."
+    measure__footnotes: "VARCHAR footnote codes, for example CD785."
+    measure__conditions: "VARCHAR conditions as coded text, for example 'condition:B,certificate:9081,action:26|condition:B,action:06'; '|' separates conditions."
+    measure__geographical_area__sid: "BIGINT internal id of the area."
+    measure__geographical_area__id: "VARCHAR area of the trade partner: 1011 ERGA OMNES (all countries), another 4-digit group such as 1013 European Union, or a 2-letter country code such as JP."
+    measure__geographical_area__description: "VARCHAR name of the country or group."
+    measure__excluded_geographical_areas__ids: "VARCHAR areas the measure does not apply to, separated by '|', for example 'EU|FI|FR'. NULL when there are none."
+    measure__excluded_geographical_areas__descriptions: "VARCHAR names of the excluded areas, separated by '|'."
+    measure__quota__order_number: "VARCHAR 6-digit quota order number with leading zero, for example 050146; set on the quota types 122, 123 and 143."
+    measure__regulation__id: "VARCHAR legal basis, for example S.I. 2020/1430."
+    measure__regulation__url: "VARCHAR link to the legal text."
+  ask_for:
+  - commodity code (10 digits, or the first digits of a heading)
+  - country of origin, or destination for export controls
+  - kind of measure (normal duty, preference, quota, trade remedy or control)
+  - dataset version, if the result must be repeatable
+  warnings:
+  - "One code has many rows: one per measure and area. Always filter measure__type__id, and filter or group by area. For the normal duty use measure__type__id = '103' AND measure__geographical_area__id = '1011'."
+  - "A country's rate is not only under its own code. It can also come from a group (European Union 1013, developing-country schemes 1060, 1061 and 1062) or from 1011, all countries. Group members are not listed in this table. Check the excluded areas too."
+  - "measure__duty_expression is text and not always a percentage. Use TRY_CAST(rtrim(measure__duty_expression, '%') AS DOUBLE) only for simple 'N%' values; it gives NULL for specific and compound duties, so averages skip them."
+  - "The normal duty is not always one row per code: 178 codes, mostly pharmaceutical, have two (additional codes 2500 and 2501), and a few ethanol codes appear under more than one commodity__sid. Another 96 codes have no 103 or 105 row for area 1011 (v4.0.1695)."
+  - "A preference is a rate that can be claimed, not one that is always paid. It needs proof of origin, and quota rates stop when the quota is used up. Remaining quota volumes are not here."
+  - "Only measures in force when the version was made are included; expired and future ones are not. An end date is a planned end, not a sign that the row is old. For an earlier date, pin an earlier version."
+  - "A new version appears almost daily. Pin one with SET VARIABLE dbt_uk_tariff_version = 'v4.0.1695' for repeatable results. Versions before v4.0.597 (December 2024) have no Parquet files and cannot be read here."
+  - "Filter commodity__code first: it lets DuckDB read only part of the 11 MB file. Compare it as text, or the leading zero is lost."
+  - "Goods moved into Northern Ireland can fall under EU duty rules, which are not in this dataset. VAT and excise are not covered either."
+  - "Not customs advice. Confirm a rate in the official UK Trade Tariff (https://www.gov.uk/trade-tariff) before a declaration."
+  - "Overlap: unctad.tariff has average rates per country for comparison between countries; hmrc_uktradeinfo.ots has UK trade values. This source has the actual UK rate per commodity code."
+  validations:
+  - id: odd.dbt.latest.measures_on_declarable_commodities
+    description: "Compare the normal duty and the first preferences for roasted coffee (0901210000) in version v4.0.1695 through direct read_parquet and the ODD facade."
+    release: latest
+    source_release: v4.0.1695
+    compare: exact
+    order_by:
+    - measure__type__id
+    - measure__geographical_area__id
+    limit: 10
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT commodity__code, measure__type__id, measure__type__description, measure__geographical_area__id, measure__duty_expression, CAST(measure__effective_start_date AS DATE) AS measure__effective_start_date
+      FROM read_parquet('https://data.api.trade.gov.uk/v1/datasets/uk-tariff-2021-01-01/versions/v4.0.1695/tables/measures-on-declarable-commodities/data?format=parquet')
+      WHERE commodity__code = '0901210000' AND measure__type__id IN ('103', '142')
+      ORDER BY measure__type__id, measure__geographical_area__id
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE dbt_uk_tariff_version = 'v4.0.1695';
+      SELECT commodity__code, measure__type__id, measure__type__description, measure__geographical_area__id, measure__duty_expression, measure__effective_start_date
+      FROM odd.dbt.latest.measures_on_declarable_commodities
+      WHERE commodity__code = '0901210000' AND measure__type__id IN ('103', '142')
+      ORDER BY measure__type__id, measure__geographical_area__id
+      LIMIT 10;
+- id: commodities_report
+  ref: odd.dbt.latest.commodities_report
+  rows_estimate: 25985
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  key_columns: [commodity__sid, commodity__code, commodity__suffix, commodity__description, commodity__validity_start, parent__sid, parent__code]
+  description: "The UK goods nomenclature: every chapter, heading, subheading and commodity code with its description and its parent. One row is one line of the tree. Use it to find a code by words and to build the full description of a code."
+  columns_hint:
+    id: "BIGINT row number inside one version. Do not use it as a key across versions."
+    commodity__sid: "BIGINT internal id of the line, unique here; joins to measures_on_declarable_commodities.commodity__sid."
+    commodity__code: "VARCHAR 10-digit code with leading zeros. Chapters and headings are padded with zeros, for example 0900000000."
+    commodity__suffix: "VARCHAR line type: 80 is a real code; 10, 20 and higher (below 80) are grouping lines that only carry a description."
+    commodity__description: "VARCHAR description of this level only, for example 'Not decaffeinated'."
+    commodity__validity_start: "DATE the line became valid; can be as early as 1971."
+    commodity__validity_end: "DATE the line ends; NULL when no end is set."
+    parent__sid: "BIGINT commodity__sid of the parent line; NULL for chapters."
+    parent__code: "VARCHAR code of the parent line."
+    parent__suffix: "VARCHAR suffix of the parent line."
+  ask_for:
+  - product words or commodity code
+  - level of detail (chapter, heading or full code)
+  warnings:
+  - "commodity__code is not unique: grouping lines repeat it with another suffix, and six code and suffix pairs appear twice. Filter commodity__suffix = '80' for real codes and join on commodity__sid."
+  - "Not every line can be declared. Codes that can be used in a declaration are the ones in measures_on_declarable_commodities."
+  - "A description is short and depends on its parents: 0901210000 is only 'Not decaffeinated'. Follow parent__sid with a recursive query to get the full text."
+  - "Only lines valid when the version was made are included. Pin a version with SET VARIABLE dbt_uk_tariff_version = 'v4.0.1695' for repeatable results; use the same version for both tables."
+  validations:
+  - id: odd.dbt.latest.commodities_report
+    description: "Compare the nomenclature lines under coffee (heading 0901) in version v4.0.1695 through direct read_parquet and the ODD facade."
+    release: latest
+    source_release: v4.0.1695
+    compare: exact
+    order_by:
+    - commodity__code
+    - commodity__suffix
+    - commodity__sid
+    limit: 10
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT commodity__sid, commodity__code, commodity__suffix, commodity__description, CAST(commodity__validity_start AS DATE) AS commodity__validity_start, CAST(parent__sid AS BIGINT) AS parent__sid
+      FROM read_parquet('https://data.api.trade.gov.uk/v1/datasets/uk-tariff-2021-01-01/versions/v4.0.1695/tables/commodities-report/data?format=parquet')
+      WHERE commodity__code LIKE '0901%'
+      ORDER BY commodity__code, commodity__suffix, commodity__sid
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE dbt_uk_tariff_version = 'v4.0.1695';
+      SELECT commodity__sid, commodity__code, commodity__suffix, commodity__description, commodity__validity_start, parent__sid
+      FROM odd.dbt.latest.commodities_report
+      WHERE commodity__code LIKE '0901%'
+      ORDER BY commodity__code, commodity__suffix, commodity__sid
+      LIMIT 10;
