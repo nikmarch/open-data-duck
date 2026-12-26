@@ -1,0 +1,61 @@
+# name: test/sql/sources/smithsonian_gvp_votw_network.test
+# description: smithsonian_gvp.votw source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.smithsonian_gvp.latest.%';
+----
+odd.smithsonian_gvp.latest.eruptions,odd.smithsonian_gvp.latest.volcanoes
+
+# GVP revises the live database continuously, so assert key shape and floors,
+# not exact totals. FID is excluded from the facade.
+query IIIIII
+SELECT count(*) > 1150, count(*) = count(DISTINCT Volcano_Number), count(DISTINCT Country) > 80,
+       count(*) FILTER (WHERE Latitude NOT BETWEEN -90 AND 90 OR Longitude NOT BETWEEN -180 AND 180) = 0,
+       count(*) FILTER (WHERE Geologic_Epoch <> 'Holocene') = 0,
+       count(*) FILTER (WHERE GeoLocation NOT LIKE 'POINT (%') = 0
+FROM odd.smithsonian_gvp.latest.volcanoes;
+----
+true	true	true	true	true	true
+
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM odd.smithsonian_gvp.latest.volcanoes) WHERE column_name = 'FID';
+----
+0
+
+query IIIII
+SELECT count(*) > 11000, count(*) = count(DISTINCT Eruption_Number), min(StartDateYear) < -50000,
+       count(*) FILTER (WHERE ExplosivityIndexMax NOT BETWEEN 0 AND 8) = 0,
+       count(*) FILTER (WHERE Activity_Type NOT IN ('Confirmed Eruption', 'Uncertain Eruption')) = 0
+FROM odd.smithsonian_gvp.latest.eruptions;
+----
+true	true	true	true	true
+
+# The validation pair: VEI 5+ eruptions since 1900, by eruption number.
+query ITIIII
+SELECT Volcano_Number, Volcano_Name, Eruption_Number, StartDateYear, StartDateMonth, ExplosivityIndexMax
+FROM odd.smithsonian_gvp.latest.eruptions
+WHERE StartDateYear >= 1900 AND ExplosivityIndexMax >= 5
+ORDER BY Eruption_Number
+LIMIT 3;
+----
+341120	Chichon, El	10610	1982	3	5
+342030	Santa Maria	10624	1902	10	6
+357060	Azul, Cerro	11957	1916	7	5
+
+# Eruptions join to volcanoes on the GVP volcano number.
+query IT
+SELECT v.Volcano_Number, v.Country
+FROM odd.smithsonian_gvp.latest.eruptions AS e
+JOIN odd.smithsonian_gvp.latest.volcanoes AS v ON v.Volcano_Number = e.Volcano_Number
+WHERE e.Eruption_Number = 16867;
+----
+273083	Philippines
