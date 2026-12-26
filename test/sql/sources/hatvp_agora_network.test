@@ -1,0 +1,69 @@
+# name: test/sql/sources/hatvp_agora_network.test
+# description: hatvp.agora source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Five CSV views inside the nightly HATVP ZIP (community zipfs) plus the plain
+# declarations list; every column type is pinned and the delimiter is ';'.
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.hatvp_agora.latest.%'
+ORDER BY table_reference;
+----
+odd.hatvp_agora.latest.actions	read_csv
+odd.hatvp_agora.latest.activities	read_csv
+odd.hatvp_agora.latest.declarations	read_csv
+odd.hatvp_agora.latest.organisations	read_csv
+odd.hatvp_agora.latest.public_officials_targeted	read_csv
+odd.hatvp_agora.latest.reporting_years	read_csv
+
+# The ZIP is regenerated every night, so assert shape and floors, not totals.
+# Register opened 1 July 2017; SIREN ids are 9 digits; every id is unique.
+query IIIII
+SELECT count(*) > 3500,
+       count(*) = count(DISTINCT representants_id),
+       count(*) FILTER (WHERE type_identifiant_national = 'SIREN' AND length(identifiant_national) <> 9) = 0,
+       min(date_premiere_publication) >= TIMESTAMP '2017-07-01 00:00:00',
+       count(*) FILTER (WHERE motifDesinscription NOT IN ('CESSATION', 'ABANDON')) = 0
+FROM odd.hatvp_agora.latest.organisations;
+----
+true	true	true	true	true
+
+# Closed reporting years no longer move: 2019 and 2020 declaration periods and
+# the band bounds are consistent (lower bound below upper bound, +inf on top).
+query IIII
+SELECT count(*) FILTER (WHERE annee_debut = 2019) >= 2157,
+       count(*) FILTER (WHERE annee_debut = 2020) >= 2334,
+       count(*) FILTER (WHERE montant_depense IS NOT NULL AND montant_depense_inf >= montant_depense_sup) = 0,
+       count(*) FILTER (WHERE montant_depense LIKE '≥ 10 000 000%' AND NOT isinf(montant_depense_sup)) = 0
+FROM odd.hatvp_agora.latest.reporting_years;
+----
+true	true	true	true
+
+# Activities join to reporting periods one-to-one and action rows join back to
+# activities; the HATVP's fixed list has ten action types.
+query III
+SELECT (SELECT count(*) FROM odd.hatvp_agora.latest.activities a
+        LEFT JOIN odd.hatvp_agora.latest.reporting_years e USING (exercices_id)
+        WHERE e.exercices_id IS NULL) = 0,
+       (SELECT count(DISTINCT action_menee) FROM odd.hatvp_agora.latest.actions) = 10,
+       (SELECT count(*) FROM odd.hatvp_agora.latest.public_officials_targeted) > 300000;
+----
+true	true	true
+
+# Declarations index: every published row names its PDF, unpublished rows
+# have none; a few published rows lack date_publication, so do not assert it.
+query IIII
+SELECT count(*) > 13000,
+       count(*) FILTER (WHERE statut_publication = 'Livrée' AND nom_fichier IS NULL) = 0,
+       count(*) FILTER (WHERE statut_publication LIKE 'Déclaration déposée%' AND nom_fichier IS NOT NULL) = 0,
+       count(*) FILTER (WHERE type_mandat = 'depute') > 2000
+FROM odd.hatvp_agora.latest.declarations;
+----
+true	true	true	true
