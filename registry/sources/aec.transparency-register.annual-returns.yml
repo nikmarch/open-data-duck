@@ -1,0 +1,157 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: aec.transparency-register.annual-returns
+name: Australian Electoral Commission Transparency Register annual returns - political donations made and detailed receipts disclosed by parties, associated entities, significant third parties and donors, 1998-99 to 2024-25 (CSV members of the AllAnnualData ZIP)
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: AU
+authority: Australian Electoral Commission (Commonwealth of Australia), Transparency Register (Funding and Disclosure), statutory disclosure regulator under Part XX of the Commonwealth Electoral Act 1918
+license_url: https://www.aec.gov.au/footer/Copyright.htm
+attribution: "© Commonwealth of Australia (Australian Electoral Commission), Transparency Register annual returns (https://transparency.aec.gov.au/), licensed under Creative Commons Attribution 4.0 International. Cite the financial year, the return type and the access date; the AEC republishes the ZIP when returns and amendments are lodged. Do not imply AEC endorsement."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: donations_made
+  ref: odd.aec_transparency_register.latest.donations_made
+  rows_estimate: 66309
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Donations Made.csv inside the Transparency Register 'Download all Annual Data' ZIP. One row is one donation a donor disclosed in its own annual donor return: donor, recipient (a registered political party, significant third party or other recipient), date and whole-dollar value (66,309 rows across 27 financial years 1998-99 to 2024-25; 2024-25 has 3,714 rows, 2023-24 1,603). Only donations above the disclosure threshold for the year appear."
+  columns_hint:
+    financial_year: "Australian financial year (1 July - 30 June) as published: '1998-1999' to '2010-2011' use full years, '2011-12' onward use 'YYYY-YY' (for example '2023-24')."
+    donor_name: "Name of the donor that lodged the return, trimmed of the stray leading/trailing spaces present in the file (for example 'Australian Energy Producers'). Individuals appear as 'Surname, Given names'."
+    donation_made_to: "Recipient of the donation as written in the donor return, trimmed, for example 'Australian Labor Party (ALP)' or 'Liberal Party of Australia, NSW Division'. Spelling varies between donors and years."
+    donation_date: "Date of the donation (DATE, parsed from dd/mm/yyyy). NULL on 95 rows (86 of them 1998-99) and two typo rows fall in 2106."
+    value_aud: "Donation value in whole Australian dollars (BIGINT); 8 rows are 0."
+  ask_for:
+  - financial year (as published, for example '2023-24' or '2005-2006')
+  - donor name (ILIKE pattern)
+  - recipient party or entity (ILIKE pattern on donation_made_to)
+  - limit
+  warnings:
+  - "financial_year labels change format in 2011-12: '2005-2006' but '2023-24'. Filter with the published label, or derive the start year with CAST(left(financial_year, 4) AS INTEGER) for ranges."
+  - "Rows are the donor's own disclosure; the same money is disclosed independently by the recipient in detailed_receipts, so the two tables do not reconcile row-for-row and must not be summed together."
+  - "There is no row id; repeated identical rows (same donor, recipient, date and value) are genuine separate lines in the returns, so do not deduplicate."
+  - "Recipient and donor names are free text as lodged: the same party appears under several spellings and divisions. Use ILIKE patterns and GROUP BY carefully."
+  - "Only donations above the disclosure threshold for that year appear (for example $16,900 in 2024-25); the threshold is indexed yearly."
+  - "The AEC refreshes the ZIP in place when returns are published (each 1 February) or amended, so row counts and past years can change between reads. Read cost: the facade downloads the whole 2.6 MB ZIP in one GET per query (about 3 s); CREATE TABLE AS when exploring. zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  - "The download URL has no .zip suffix; the facade appends the query string ?f=.zip so community zipfs recognises the archive (the server ignores it). If the AEC publishes a real .zip filename, switch the path."
+  validations:
+  - id: odd.aec_transparency_register.latest.donations_made
+    description: Compare the five largest 2023-24 donations through a direct zipfs read_csv with force_download and trimmed names and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SET force_download = true;
+      SELECT financial_year, trim(donor_name) AS donor_name, trim(donation_made_to) AS donation_made_to, donation_date, value_aud
+      FROM read_csv('zip://https://transparency.aec.gov.au/Download/AllAnnualData?f=.zip/Donations Made.csv',
+                    header = true, dateformat = '%d/%m/%Y',
+                    columns = {'financial_year': 'VARCHAR', 'donor_name': 'VARCHAR', 'donation_made_to': 'VARCHAR',
+                               'donation_date': 'DATE', 'value_aud': 'BIGINT'})
+      WHERE financial_year = '2023-24'
+      ORDER BY value_aud DESC, donor_name, donation_made_to, donation_date
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT financial_year, donor_name, donation_made_to, donation_date, value_aud
+      FROM odd.aec_transparency_register.latest.donations_made
+      WHERE financial_year = '2023-24'
+      ORDER BY value_aud DESC, donor_name, donation_made_to, donation_date
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - value_aud DESC
+    - donor_name
+    - donation_made_to
+    - donation_date
+    limit: 5
+- id: detailed_receipts
+  ref: odd.aec_transparency_register.latest.detailed_receipts
+  rows_estimate: 124320
+  rows_as_of: '2026-12-26'
+  rows_basis: full
+  description: "Detailed Receipts.csv inside the Transparency Register 'Download all Annual Data' ZIP. One row is one receipt line disclosed by a recipient in its annual return: political party, associated entity, significant third party, political campaigner or member of the House of Representatives, with who it came from, the receipt type and the whole-dollar value (124,320 rows, 1998-99 to 2024-25; 65,121 party-return lines, 50,631 associated-entity lines)."
+  columns_hint:
+    financial_year: "Australian financial year as published: '1998-1999' to '2010-2011' use full years, '2011-12' onward use 'YYYY-YY'."
+    return_type: "Which return disclosed the receipt: 'Political Party Return', 'Associated Entity Return', 'Significant Third Party Return', 'Political Campaigner Return' (2018-19 to 2021-22 naming) or 'Member of HOR Return'."
+    recipient_name: "Entity that lodged the return and received the money, trimmed, for example 'Australian Labor Party (ALP)' or 'Cormack Foundation Pty Ltd'."
+    received_from: "Person or organisation the receipt came from, trimmed, as lodged (free text)."
+    receipt_type: "'Donation Received' (gift), 'Other Receipt' (non-gift income such as investment returns, fundraising and services), 'Subscription', 'Public Funding' (AEC election funding) or 'Unspecified'; NULL on 140 rows."
+    value_aud: "Receipt value in whole Australian dollars (BIGINT)."
+  ask_for:
+  - financial year (as published, for example '2023-24' or '2005-2006')
+  - recipient (ILIKE pattern on recipient_name) or return_type
+  - receipt_type (Donation Received, Other Receipt, Subscription, Public Funding, Unspecified)
+  - who it came from (ILIKE pattern on received_from)
+  - limit
+  warnings:
+  - "Filter receipt_type = 'Donation Received' for gifts; 'Other Receipt' is non-gift income and is three quarters of the rows. Summing value_aud over all receipt types gives total disclosed receipts, not donations."
+  - "Recipient-side and donor-side disclosures are independent returns: the same gift appears here and in donations_made with different spellings and sometimes different dates or amounts, so never add the two tables."
+  - "financial_year labels change format in 2011-12: '2005-2006' but '2023-24'. Filter with the published label, or derive the start year with CAST(left(financial_year, 4) AS INTEGER)."
+  - "There is no row id; identical repeated rows are genuine separate receipt lines, so do not deduplicate."
+  - "Names are free text as lodged; the same donor or party appears under several spellings. Use ILIKE patterns."
+  - "The AEC refreshes the ZIP in place when returns are published (each 1 February) or amended, so counts can change between reads. Read cost: the facade downloads the whole 2.6 MB ZIP in one GET per query (about 3 s); CREATE TABLE AS when exploring. zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  validations:
+  - id: odd.aec_transparency_register.latest.detailed_receipts
+    description: Compare the five largest 2023-24 'Donation Received' receipt lines through a direct zipfs read_csv with force_download and trimmed names and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SET force_download = true;
+      SELECT financial_year, return_type, trim(recipient_name) AS recipient_name, trim(received_from) AS received_from, receipt_type, value_aud
+      FROM read_csv('zip://https://transparency.aec.gov.au/Download/AllAnnualData?f=.zip/Detailed Receipts.csv',
+                    header = true,
+                    columns = {'financial_year': 'VARCHAR', 'return_type': 'VARCHAR', 'recipient_name': 'VARCHAR',
+                               'received_from': 'VARCHAR', 'receipt_type': 'VARCHAR', 'value_aud': 'BIGINT'})
+      WHERE financial_year = '2023-24' AND receipt_type = 'Donation Received'
+      ORDER BY value_aud DESC, recipient_name, received_from
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT financial_year, return_type, recipient_name, received_from, receipt_type, value_aud
+      FROM odd.aec_transparency_register.latest.detailed_receipts
+      WHERE financial_year = '2023-24' AND receipt_type = 'Donation Received'
+      ORDER BY value_aud DESC, recipient_name, received_from
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - value_aud DESC
+    - recipient_name
+    - received_from
+    limit: 5
+release:
+  latest:
+    method: static-zip-member
+    url: https://transparency.aec.gov.au/Download
+discovery:
+  namespace: odd.aec_transparency_register.latest
+  # transparency.aec.gov.au answers HEAD with 405 and throttles bursts of range
+  # requests (an HTML 'Please wait a moment' page in place of the ZIP bytes), which
+  # surfaces as 'HTTP read range overflow'. The archive is 2.6 MB, so one GET per
+  # read is both faster and reliable.
+  force_download: true
+  discover_sql: |
+    SELECT 'donations_made' AS name,
+           'sql' AS reader,
+           'SELECT financial_year, trim(donor_name) AS donor_name, trim(donation_made_to) AS donation_made_to, donation_date, value_aud FROM read_csv(''zip://https://transparency.aec.gov.au/Download/AllAnnualData?f=.zip/Donations Made.csv'', header = true, dateformat = ''%d/%m/%Y'', columns = {''financial_year'': ''VARCHAR'', ''donor_name'': ''VARCHAR'', ''donation_made_to'': ''VARCHAR'', ''donation_date'': ''DATE'', ''value_aud'': ''BIGINT''})' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'detailed_receipts' AS name,
+           'sql' AS reader,
+           'SELECT financial_year, return_type, trim(recipient_name) AS recipient_name, trim(received_from) AS received_from, receipt_type, value_aud FROM read_csv(''zip://https://transparency.aec.gov.au/Download/AllAnnualData?f=.zip/Detailed Receipts.csv'', header = true, columns = {''financial_year'': ''VARCHAR'', ''return_type'': ''VARCHAR'', ''recipient_name'': ''VARCHAR'', ''received_from'': ''VARCHAR'', ''receipt_type'': ''VARCHAR'', ''value_aud'': ''BIGINT''})' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
