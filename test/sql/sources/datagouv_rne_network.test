@@ -1,0 +1,123 @@
+# name: test/sql/sources/datagouv_rne_network.test
+# description: datagouv.rne source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Répertoire national des élus: twelve semicolon CSVs, one per mandate type,
+# whose timestamped URLs are resolved through the data.gouv.fr dataset API.
+# Every table is a `sql` reader that renames the French headers to snake_case.
+query I
+SELECT count(*)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.datagouv_rne.latest.%' AND reader = 'sql';
+----
+12
+
+query T
+SELECT string_agg(split_part(table_reference, '.', 4), ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.datagouv_rne.latest.%';
+----
+afe_members,arrondissement_councillors,assembly_members,community_councillors,consular_councillors,departmental_councillors,deputies,mayors,meps,municipal_councillors,regional_councillors,senators
+
+# The release is the dataset's last_modified date (YYYY-MM-DD).
+query I
+SELECT regexp_matches(open_data_release('datagouv.rne'), '^\d{4}-\d{2}-\d{2}$');
+----
+true
+
+# Deputies: the Assemblée nationale has 577 seats; vacant seats are absent, so
+# the register holds a little under 577 rows, each with sex M or F and a
+# constituency code shaped <département><2 digits>.
+query IIII
+SELECT count(*) BETWEEN 540 AND 577,
+       count(*) FILTER (WHERE code_sexe NOT IN ('M', 'F')),
+       count(*) FILTER (WHERE NOT regexp_matches(code_circonscription, '^[0-9A-Z]{2,3}[0-9]{2}$')),
+       count(*) FILTER (WHERE date_debut_mandat IS NULL OR date_naissance IS NULL)
+FROM odd.datagouv_rne.latest.deputies;
+----
+true	0	0	0
+
+# Corsica has two départements with two deputies each.
+query TI
+SELECT code_departement, count(*)
+FROM odd.datagouv_rne.latest.deputies
+WHERE code_departement IN ('2A', '2B')
+GROUP BY code_departement
+ORDER BY code_departement;
+----
+2A	2
+2B	2
+
+# Senators: 348 seats; the two Corsican départements have one senator each.
+query II
+SELECT count(*) BETWEEN 330 AND 348, count(*) FILTER (WHERE code_departement IN ('2A', '2B'))
+FROM odd.datagouv_rne.latest.senators;
+----
+true	2
+
+# Mayors: one row per commune, INSEE codes keep their leading zeros, and the
+# five largest cities are present. The facade casts the two dates to DATE.
+query TTI
+SELECT code_commune, libelle_commune, date_debut_fonction >= date_debut_mandat
+FROM odd.datagouv_rne.latest.mayors
+WHERE code_commune IN ('75056', '69123', '13055', '31555', '06088')
+ORDER BY code_commune;
+----
+06088	Nice	true
+13055	Marseille	true
+31555	Toulouse	true
+69123	Lyon	true
+75056	Paris	true
+
+query II
+SELECT count(*) BETWEEN 34000 AND 35500, count(*) FILTER (WHERE code_commune NOT SIMILAR TO '[0-9][0-9AB][0-9]{3}')
+FROM odd.datagouv_rne.latest.mayors;
+----
+true	0
+
+# Municipal councillors of L'Abergement-Clémenciat (01001): a 15-seat council
+# with exactly one mayor, and all councillors French nationals.
+query III
+SELECT count(*), count(*) FILTER (WHERE libelle_fonction = 'Maire'), count(*) FILTER (WHERE code_nationalite = 'FR')
+FROM odd.datagouv_rne.latest.municipal_councillors
+WHERE code_commune = '01001';
+----
+15	1	15
+
+# Departmental councillors are elected as woman-man pairs per canton.
+query TII
+SELECT code_canton, count(*), count(DISTINCT code_sexe)
+FROM odd.datagouv_rne.latest.departmental_councillors
+WHERE code_canton = '0101'
+GROUP BY code_canton;
+----
+0101	2	2
+
+# Arrondissement councils exist only in Paris, Lyon and Marseille.
+query T
+SELECT string_agg(DISTINCT code_commune, ',' ORDER BY code_commune)
+FROM odd.datagouv_rne.latest.arrondissement_councillors;
+----
+13055,69123,75056
+
+# Special-status assemblies: ten collectivities including the Métropole de Lyon.
+query II
+SELECT count(DISTINCT code_collectivite), count(*) FILTER (WHERE code_collectivite = '69M') > 100
+FROM odd.datagouv_rne.latest.assembly_members;
+----
+10	true
+
+# Assemblée des Français de l'étranger: 90 members over 15 constituencies.
+query II
+SELECT count(*), count(DISTINCT code_circonscription_afe)
+FROM odd.datagouv_rne.latest.afe_members;
+----
+90	15
