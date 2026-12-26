@@ -1,0 +1,230 @@
+# name: test/sql/sources/ksh_stadat_crime_network.test
+# description: ksh.stadat.crime source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# KSH STADAT 11.1 Windows-1250 semicolon CSVs read through the source-controlled
+# SQL reader: title row skipped, Hungarian space-separated integers cast to
+# BIGINT, year / crime-type columns unpivoted, stacked block labels carried down.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ksh_stadat_crime.latest.%';
+----
+odd.ksh_stadat_crime.latest.convicted_persons,odd.ksh_stadat_crime.latest.judicial_long_series,odd.ksh_stadat_crime.latest.judicial_summary,odd.ksh_stadat_crime.latest.perpetrators_by_region,odd.ksh_stadat_crime.latest.prison_inmates,odd.ksh_stadat_crime.latest.registered_crimes_by_region,odd.ksh_stadat_crime.latest.registered_crimes_by_type,odd.ksh_stadat_crime.latest.victims_by_region
+
+# Year-per-row tables: one row per year, no title/header leak, documented NULL spans.
+query TTTT
+SELECT typeof(year), typeof(total), typeof(male), typeof(detainees)
+FROM odd.ksh_stadat_crime.latest.prison_inmates
+LIMIT 1;
+----
+INTEGER	BIGINT	BIGINT	BIGINT
+
+query I
+SELECT count(*) >= 36
+   AND count(*) = count(DISTINCT year)
+   AND min(year) = 1990 AND max(year) >= 2025
+   AND count(total) = count(*)
+   AND count(detainees) < count(*)
+   AND count(*) FILTER (WHERE male IS NULL) = 2
+   AND bool_and(arrested + convicted + forced_therapy + imprisoned + coalesce(detainees, 0) = total)
+   AND bool_and(male + female = total) FILTER (WHERE male IS NOT NULL)
+FROM odd.ksh_stadat_crime.latest.prison_inmates;
+----
+true
+
+# Closed years from the 2026 edition.
+query IIII
+SELECT year, total, male, female
+FROM odd.ksh_stadat_crime.latest.prison_inmates
+WHERE year IN (2015, 2020)
+ORDER BY year;
+----
+2015	17449	16199	1250
+2020	16752	15462	1290
+
+query I
+SELECT count(*) >= 36 AND min(year) = 1990 AND max(year) >= 2025
+   AND count(registered_crimes) = count(*)
+   AND count(persons_sentenced) = count(*)
+   AND max(year) FILTER (WHERE registered_offenders IS NOT NULL) = 2018
+   AND min(year) FILTER (WHERE perpetration_incidents IS NOT NULL) = 2018
+   AND min(year) FILTER (WHERE victims IS NOT NULL) = 2009
+   AND max(year) FILTER (WHERE victims IS NOT NULL) = 2018
+   AND min(year) FILTER (WHERE victimisation_incidents IS NOT NULL) = 2018
+FROM odd.ksh_stadat_crime.latest.judicial_summary;
+----
+true
+
+query I
+SELECT count(*) >= 61 AND min(year) = 1965 AND max(year) >= 2025
+   AND count(crimes) = count(*)
+   AND max(year) FILTER (WHERE offenders_total IS NOT NULL) = 2018
+   AND bool_and(sentenced_juveniles + sentenced_adults = sentenced_total)
+FROM odd.ksh_stadat_crime.latest.judicial_long_series;
+----
+true
+
+query I
+SELECT count(*) >= 36 AND min(year) = 1990 AND max(year) >= 2025
+   AND bool_and(juveniles + adults = total)
+   AND bool_and(females < total)
+FROM odd.ksh_stadat_crime.latest.convicted_persons;
+----
+true
+
+# The three national tables agree on registered crimes and sentenced persons.
+query I
+SELECT bool_and(s.registered_crimes = l.crimes AND s.persons_sentenced = l.sentenced_total AND s.persons_sentenced = c.total)
+FROM odd.ksh_stadat_crime.latest.judicial_summary s
+JOIN odd.ksh_stadat_crime.latest.judicial_long_series l USING (year)
+JOIN odd.ksh_stadat_crime.latest.convicted_persons c USING (year);
+----
+true
+
+# By type: 22 crime types unpivoted from the header; the total equals judicial_summary.
+query I
+SELECT count(*) >= 374
+   AND count(DISTINCT crime_type) >= 22
+   AND min(year) = 2009 AND max(year) >= 2025
+   AND count(*) FILTER (WHERE crime_type LIKE 'of which%' OR crime_type LIKE 'column%') = 0
+   AND count(*) FILTER (WHERE value IS NULL) = 12
+   AND count(*) = count(DISTINCT (year, crime_type))
+FROM odd.ksh_stadat_crime.latest.registered_crimes_by_type;
+----
+true
+
+query I
+SELECT bool_and(t.value = s.registered_crimes)
+FROM odd.ksh_stadat_crime.latest.registered_crimes_by_type t
+JOIN odd.ksh_stadat_crime.latest.judicial_summary s USING (year)
+WHERE t.crime_type = 'total';
+----
+true
+
+query TI
+SELECT crime_type, value
+FROM odd.ksh_stadat_crime.latest.registered_crimes_by_type
+WHERE year = 2024 AND crime_type IN ('total', 'homicide', 'domestic violence')
+ORDER BY crime_type;
+----
+domestic violence	826
+homicide	67
+total	233470
+
+# By region: 30 territorial units x 7 crime groups x years; the three sub-national
+# levels sum to the same figure, the country row sits slightly above (no-county cases).
+query TTTTT
+SELECT typeof(territorial_unit), typeof(level), typeof(crime_group), typeof(year), typeof(crimes)
+FROM odd.ksh_stadat_crime.latest.registered_crimes_by_region
+LIMIT 1;
+----
+VARCHAR	VARCHAR	VARCHAR	INTEGER	BIGINT
+
+query I
+SELECT count(*) >= 3570
+   AND count(DISTINCT territorial_unit) = 30
+   AND count(DISTINCT crime_group) = 7
+   AND count(DISTINCT level) = 6
+   AND min(year) = 2009 AND max(year) >= 2025
+   AND count(crimes) = count(*)
+   AND count(*) FILTER (WHERE territorial_unit <> trim(territorial_unit)) = 0
+   AND count(*) FILTER (WHERE crime_group LIKE 'of which%') = 0
+   AND count(*) FILTER (WHERE level = 'county') = count(*) FILTER (WHERE level = 'country') * 18
+   AND count(*) = count(DISTINCT (territorial_unit, level, crime_group, year))
+FROM odd.ksh_stadat_crime.latest.registered_crimes_by_region;
+----
+true
+
+query I
+SELECT bool_and(large_regions = regions AND regions = counties AND country >= counties AND country - counties < 3000)
+FROM (
+  SELECT crime_group, year,
+         sum(crimes) FILTER (WHERE level = 'country') AS country,
+         sum(crimes) FILTER (WHERE level = 'large region') AS large_regions,
+         sum(crimes) FILTER (WHERE level IN ('region', 'capital, region', 'county, region')) AS regions,
+         sum(crimes) FILTER (WHERE level IN ('county', 'capital, region', 'county, region')) AS counties
+  FROM odd.ksh_stadat_crime.latest.registered_crimes_by_region
+  GROUP BY ALL
+);
+----
+true
+
+query I
+SELECT bool_and(r.crimes = s.registered_crimes)
+FROM odd.ksh_stadat_crime.latest.registered_crimes_by_region r
+JOIN odd.ksh_stadat_crime.latest.judicial_summary s USING (year)
+WHERE r.level = 'country' AND r.crime_group = 'total number of crimes';
+----
+true
+
+query TII
+SELECT territorial_unit, year, crimes
+FROM odd.ksh_stadat_crime.latest.registered_crimes_by_region
+WHERE territorial_unit = 'Budapest' AND crime_group = 'total number of crimes' AND year IN (2023, 2024)
+ORDER BY year;
+----
+Budapest	2023	43019
+Budapest	2024	54949
+
+# Perpetrators / victims: two measures split at the 2018 half-year break.
+query I
+SELECT count(*) >= 2700
+   AND count(DISTINCT age_group) = 5
+   AND count(DISTINCT measure) = 2
+   AND count(*) FILTER (WHERE period IN ('1st half 2018', '2nd half 2018')) = 2 * 150
+   AND max(year) FILTER (WHERE measure = 'perpetrators') = 2018
+   AND min(year) FILTER (WHERE measure = 'perpetration incidents') = 2018
+   AND count(value) = count(*)
+   AND count(*) = count(DISTINCT (territorial_unit, level, age_group, period))
+FROM odd.ksh_stadat_crime.latest.perpetrators_by_region;
+----
+true
+
+query I
+SELECT count(*) >= 2700
+   AND count(DISTINCT age_group) = 5
+   AND count(DISTINCT measure) = 2
+   AND max(year) FILTER (WHERE measure = 'victims') = 2018
+   AND min(year) FILTER (WHERE measure = 'victimisation incidents') = 2018
+   AND count(value) = count(*)
+   AND count(*) = count(DISTINCT (territorial_unit, level, age_group, period))
+FROM odd.ksh_stadat_crime.latest.victims_by_region;
+----
+true
+
+# The Total age block is at or slightly above the four age groups (unknown age),
+# and the national Total matches judicial_summary.
+query I
+SELECT bool_and(total >= parts AND total - parts < 1000)
+FROM (
+  SELECT territorial_unit, level, period,
+         sum(value) FILTER (WHERE age_group = 'Total') AS total,
+         sum(value) FILTER (WHERE age_group <> 'Total') AS parts
+  FROM odd.ksh_stadat_crime.latest.perpetrators_by_region
+  GROUP BY ALL
+);
+----
+true
+
+query I
+SELECT bool_and(p.value = s.perpetration_incidents) AND bool_and(v.value = s.victimisation_incidents)
+FROM odd.ksh_stadat_crime.latest.perpetrators_by_region p
+JOIN odd.ksh_stadat_crime.latest.victims_by_region v USING (territorial_unit, level, age_group, period, year)
+JOIN odd.ksh_stadat_crime.latest.judicial_summary s USING (year)
+WHERE p.level = 'country' AND p.age_group = 'Total' AND p.year >= 2019;
+----
+true
+
+query TTI
+SELECT measure, period, value
+FROM odd.ksh_stadat_crime.latest.victims_by_region
+WHERE territorial_unit = 'Total' AND age_group = 'Total' AND year = 2024;
+----
+victimisation incidents	2024	122482
