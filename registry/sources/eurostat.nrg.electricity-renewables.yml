@@ -1,0 +1,144 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: eurostat.nrg.electricity-renewables
+name: Eurostat energy - monthly net electricity production by fuel (nrg_cb_pem) and share of energy from renewable sources under the Renewable Energy Directive (nrg_ind_ren)
+status: candidate
+source_type: other
+categories:
+- energy
+geography:
+- level: region
+  code: EU
+authority: Eurostat / European Commission, compiled from national administrations under Regulation (EC) No 1099/2008 on energy statistics; nrg_ind_ren is the official renewable-energy share used to monitor the EU Renewable Energy Directive (RED) targets
+license_url: https://ec.europa.eu/eurostat/en/help/copyright-notice
+attribution: "Source: Eurostat, net electricity production by type of fuel - monthly (nrg_cb_pem) and share of energy from renewable sources (nrg_ind_ren), reused under CC BY 4.0 per Commission Decision 2011/833/EU; cite the dataset code, selected dimensions, access date, and any changes made."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: electricity_production_monthly
+  ref: odd.eurostat_nrg.latest.electricity_production_monthly
+  rows_estimate: 9
+  rows_as_of: '2026-12-26'
+  rows_basis: sample
+  description: Eurostat SDMX-CSV fixed sample of monthly net electricity production by type of fuel (nrg_cb_pem). One row is one fuel (SIEC code) x country or aggregate x month, in GWh. The full dataset covers 39 geos (EU27, euro area, member states, EFTA and candidate countries) from 2008 to the latest published month (2026-10 at smoke time) with some 30 SIEC fuel codes. The fixed sample is total production (TOTAL), renewables (RA000) and nuclear (N9000) for the EU27, Germany and France in June 2025 (9 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:NRG_CB_PEM(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always M (monthly).
+    siec: Standard International Energy Product Classification code; TOTAL = total net production, CF = combustible fuels, C0000 = coal and manufactured gases, G3000 = natural gas, O4000XBIO = oil and petroleum products, N9000 = nuclear, RA000 = renewables and biofuels, RA100 = hydro, RA300 = wind, RA310 = onshore wind, RA320 = offshore wind, RA400 = solar, RA410 = solar thermal, RA420 = solar photovoltaic, RA500_5160 = geothermal and other renewables, X9900 = other fuels.
+    unit: Unit code; always GWH (gigawatt-hours).
+    geo: Country or aggregate code; EU27_2020 = European Union (27 countries from 2020), EA20 = euro area, two-letter country codes (Greece is EL), plus EFTA and candidate countries such as NO, CH, RS, TR, UA, MD, BA, ME, MK, AL, XK, GE.
+    time_period: Month as text (YYYY-MM).
+    obs_value: Net electricity production in GWh as DOUBLE; NULL when the cell is not published.
+    obs_flag: Observation flag; p provisional, e estimated, b break in series, d definition differs, u low reliability, c confidential; empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - fuel codes (SIEC) such as TOTAL, CF combustible fuels, C0000 coal, G3000 natural gas, N9000 nuclear, RA000 renewables, RA100 hydro, RA300 wind, RA400 solar
+  - countries or aggregates (EU27_2020, EA20, or country codes such as DE, FR, IT, ES, PL, NL)
+  - month range as startPeriod / endPeriod (YYYY-MM, 2008-01 onward)
+  warnings:
+  - The SDMX key for nrg_cb_pem is freq.siec.unit.geo (for example M.TOTAL+RA000+N9000.GWH.DE+FR); join several codes in one slot with + and leave a slot empty for all values of that dimension. A wrong slot count fails with HTTP 400 INVALID_QUERY_NB_FILTERS.
+  - SIEC codes are hierarchical and overlap (TOTAL contains CF, N9000, RA000 and X9900; RA000 contains RA100, RA300, RA400 and RA500_5160; RA300 contains RA310 and RA320). Never sum across hierarchy levels; pick one level and sum only its siblings.
+  - Values are net production in GWh (gross production minus power-plant own use) and do not include imports, so they are not national consumption. Some cells are empty (for example FR coal 2025-01), so handle NULL obs_value explicitly.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result, and unkeyed requests over the full dataset can hit the HTTP 413 EXTRACTION_TOO_BIG fault; key at least siec and a period range.
+  - Recent months carry the p (provisional) flag and are revised when national administrations resubmit; compare the obs_flag column before treating a value as final.
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column and time_period VARCHAR.
+  - The facade is a fixed sample (TOTAL/RA000/N9000 x EU27_2020/DE/FR, 2025-06) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 9 rows on 2026-12-26; 2025-06 GWh N9000 / RA000 / TOTAL: DE 0.0 / 25373.096 / 36231.772, EU27_2020 44537.887 / 114138.258 / 207319.918, FR 26209.817 / 12051.278 / 39774.496. Latest month at smoke time was 2026-10.'
+  validations:
+  - id: odd.eurostat_nrg.latest.electricity_production_monthly
+    description: Compare the fixed June 2025 net electricity production sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - geo
+    - siec
+    limit: 9
+    direct_sql: |
+      LOAD httpfs;
+      SELECT siec, geo, time_period, obs_value
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/nrg_cb_pem/M.TOTAL+RA000+N9000.GWH.EU27_2020+DE+FR?startPeriod=2025-06&endPeriod=2025-06&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'siec': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, siec
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT siec, geo, time_period, obs_value
+      FROM odd.eurostat_nrg.latest.electricity_production_monthly
+      ORDER BY geo, siec
+      LIMIT 9;
+- id: renewable_share
+  ref: odd.eurostat_nrg.latest.renewable_share
+  rows_estimate: 8
+  rows_as_of: '2026-12-26'
+  rows_basis: sample
+  description: Eurostat SDMX-CSV fixed sample of the share of energy from renewable sources (nrg_ind_ren), the official indicator for the EU Renewable Energy Directive. One row is one indicator (nrg_bal) x country or aggregate x year, in percent. The full dataset covers 38 geos for 2004-2025 with four indicators (overall gross final energy consumption, electricity, heating and cooling, transport). The fixed sample is the overall share (REN) and the electricity share (REN_ELC) for the EU27, Germany, France and Sweden in 2024 (8 rows).
+  columns_hint:
+    dataflow: SDMX dataflow reference, for example ESTAT:NRG_IND_REN(1.0).
+    last_updated: Dataset last-update stamp as text in dd/mm/yy hh:mm:ss form; kept VARCHAR because DuckDB sniffs it as the wrong date.
+    freq: Frequency code; always A (annual).
+    nrg_bal: Indicator code; REN = renewable share of gross final energy consumption (the headline RED target), REN_ELC = renewable share of electricity, REN_HEAT_CL = renewable share of heating and cooling, REN_TRA = renewable share of transport.
+    unit: Unit code; always PC (percent).
+    geo: Country or aggregate code; EU27_2020 = European Union (27 countries from 2020), two-letter country codes (Greece is EL), plus EFTA and candidate countries such as IS, NO, ME, MK, AL, RS, BA, XK, MD, UA, GE.
+    time_period: Year as text (YYYY); the raw CSV sniffs as BIGINT, the facade keeps it VARCHAR for consistency with the monthly table.
+    obs_value: Renewable share in percent as DOUBLE; NULL when the cell is not published.
+    obs_flag: Observation flag; p provisional, e estimated, b break in series, d definition differs, u low reliability, c confidential; empty when none.
+    conf_status: Confidentiality status; empty in the published data.
+  ask_for:
+  - indicator (REN overall share, REN_ELC electricity, REN_HEAT_CL heating and cooling, REN_TRA transport)
+  - countries or aggregates (EU27_2020 or country codes such as DE, FR, SE, DK, ES, PL)
+  - year range as startPeriod / endPeriod (YYYY, 2004 onward)
+  warnings:
+  - The SDMX key for nrg_ind_ren is freq.nrg_bal.unit.geo (for example A.REN+REN_ELC.PC.DE+SE); join several codes in one slot with + and leave a slot empty for all values of that dimension. A wrong slot count fails with HTTP 400 INVALID_QUERY_NB_FILTERS.
+  - These shares follow Renewable Energy Directive accounting (normalised hydro and wind, multipliers for transport fuels and renewable electricity in transport, SHARES tool), so REN_ELC is not equal to a simple renewable-over-total ratio from nrg_cb_pem; do not compare the two directly or back out absolute volumes from the share.
+  - The four indicators have different denominators (gross final consumption, electricity, heating and cooling, transport); never average or sum REN with REN_ELC, REN_HEAT_CL or REN_TRA.
+  - Invalid codes in the key return HTTP 400 INVALID_QUERY_DIMENSION_VALUE, not an empty result; the full dataset is small (about 3,200 rows), so a key with empty geo is safe, but the HTTP 413 EXTRACTION_TOO_BIG fault still applies to the larger Eurostat energy tables.
+  - The series starts in 2004 and the latest year is published with a lag of about 11 months (2025 was the newest year at smoke time); early years for newer reporters such as XK, MD or UA may be missing, so check obs_flag and handle NULL obs_value.
+  - The raw SDMX-CSV header uses mixed-case names and a "LAST UPDATE" column with a space; the facade renames all columns to lower snake_case through an explicit columns schema and keeps every code column and time_period VARCHAR.
+  - The facade is a fixed sample (REN/REN_ELC x EU27_2020/DE/FR/SE, 2024) until ODD supports parameterized SDMX keys; other selections need the matching key in a direct read.
+  - 'Smoke sample: 8 rows on 2026-12-26; 2024 percent REN / REN_ELC: DE 22.474 / 54.084, EU27_2020 25.241 / 47.503, FR 23.229 / 31.344, SE 62.846 / 88.143. Years available at smoke time were 2004-2025.'
+  validations:
+  - id: odd.eurostat_nrg.latest.renewable_share
+    description: Compare the fixed 2024 renewable-share sample through a direct SDMX-CSV read and the ODD facade.
+    release: latest
+    compare: exact
+    order_by:
+    - geo
+    - nrg_bal
+    limit: 8
+    direct_sql: |
+      LOAD httpfs;
+      SELECT nrg_bal, geo, time_period, obs_value
+      FROM read_csv_auto('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/nrg_ind_ren/A.REN+REN_ELC.PC.EU27_2020+DE+FR+SE?startPeriod=2024&endPeriod=2024&format=SDMX-CSV',
+                         header = true,
+                         columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'nrg_bal': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'VARCHAR', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, nrg_bal
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT nrg_bal, geo, time_period, obs_value
+      FROM odd.eurostat_nrg.latest.renewable_share
+      ORDER BY geo, nrg_bal
+      LIMIT 8;
+release:
+  latest:
+    method: static-sdmx-api-csv-sample
+    url: https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/nrg_cb_pem/M.TOTAL+RA000+N9000.GWH.EU27_2020+DE+FR?startPeriod=2025-06&endPeriod=2025-06&format=SDMX-CSV
+discovery:
+  namespace: odd.eurostat_nrg.latest
+  discover_sql: |
+    SELECT 'electricity_production_monthly' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/nrg_cb_pem/M.TOTAL+RA000+N9000.GWH.EU27_2020+DE+FR?startPeriod=2025-06&endPeriod=2025-06&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","siec":"VARCHAR","unit":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options
+    UNION ALL
+    SELECT 'renewable_share' AS name,
+           'read_csv_auto' AS reader,
+           'https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/nrg_ind_ren/A.REN+REN_ELC.PC.EU27_2020+DE+FR+SE?startPeriod=2024&endPeriod=2024&format=SDMX-CSV' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"dataflow":"VARCHAR","last_updated":"VARCHAR","freq":"VARCHAR","nrg_bal":"VARCHAR","unit":"VARCHAR","geo":"VARCHAR","time_period":"VARCHAR","obs_value":"DOUBLE","obs_flag":"VARCHAR","conf_status":"VARCHAR"}}' AS reader_options;
