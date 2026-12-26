@@ -1,0 +1,68 @@
+# name: test/sql/sources/dzs_trade_network.test
+# description: dzs.trade source-specific network facade smoke (PxWeb API v1 POST through the sql reader)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.dzs_trade.latest.%';
+----
+odd.dzs_trade.latest.trade_by_country_cn2_annual:sql,odd.dzs_trade.latest.trade_by_country_cn2_ytd:sql
+
+# The host throttles, so read each facade once.
+statement ok
+CREATE TEMP TABLE hr_annual AS SELECT * FROM odd.dzs_trade.latest.trade_by_country_cn2_annual;
+
+statement ok
+CREATE TEMP TABLE hr_ytd AS SELECT * FROM odd.dzs_trade.latest.trade_by_country_cn2_ytd;
+
+query IIIII
+SELECT count(*) = 2 * 99 * count(DISTINCT country_code) AS full_cube,
+       count(*) = count(DISTINCT (country_code, cn2, flow)) AS unique_keys,
+       count(DISTINCT country_code) > 200 AS many_partners,
+       min(year) = '2025' AND max(year) = '2025' AS one_year,
+       count(value_eur) = count(*) AS no_null_values
+FROM hr_annual;
+----
+true	true	true	true	true
+
+query III
+SELECT count(*) = 2 * 99 * count(DISTINCT country_code) AS full_cube,
+       count(*) = count(DISTINCT (country_code, cn2, flow)) AS unique_keys,
+       count(DISTINCT period) = 1 AS one_period
+FROM hr_ytd;
+----
+true	true	true
+
+# Import is '1' and export is '2': Croatia runs a goods deficit. Ranges leave room for revisions.
+query TTI
+SELECT country_code, flow, value_eur BETWEEN low * 1e9 AND high * 1e9 AS value_ok
+FROM hr_annual
+JOIN (VALUES ('TOTAL', '1', 43, 48), ('TOTAL', '2', 23, 27), ('276', '1', 6, 7.3), ('276', '2', 2.9, 3.5)) AS expected(country_code, flow, low, high)
+USING (country_code, flow)
+WHERE cn2 = 'TOTAL CN'
+ORDER BY ALL;
+----
+276	1	true
+276	2	true
+TOTAL	1	true
+TOTAL	2	true
+
+# Countries and chapters each add up to the total rows.
+query I
+SELECT count(*)
+FROM (
+    SELECT flow, cn2 FROM hr_annual GROUP BY flow, cn2
+    HAVING abs(sum(value_eur) FILTER (WHERE country_code <> 'TOTAL') - max(value_eur) FILTER (WHERE country_code = 'TOTAL')) > 200
+    UNION ALL
+    SELECT flow, country_code FROM hr_annual GROUP BY flow, country_code
+    HAVING abs(sum(value_eur) FILTER (WHERE cn2 <> 'TOTAL CN') - max(value_eur) FILTER (WHERE cn2 = 'TOTAL CN')) > 200
+);
+----
+0
