@@ -74,6 +74,8 @@ def test_aec_transparency_register_is_a_cc_by_zipfs_source_with_floating_latest(
     assert "transparency.aec.gov.au" in source["attribution"]
     assert source["release"]["latest"]["method"] == "static-zip-member"
     assert source["discovery"]["namespace"] == NAMESPACE
+    # The host rejects HEAD and throttles bursts of range requests; the facade reads the 2.6 MB ZIP whole.
+    assert source["discovery"]["force_download"] is True
     assert [table["id"] for table in source["tables"]] == ["donations_made", "detailed_receipts"]
     for table in source["tables"]:
         assert table["ref"] == f"{NAMESPACE}.{table['id']}"
@@ -138,6 +140,7 @@ def test_aec_transparency_register_validation_pairs_match_the_facade_sql() -> No
         assert validation["compare"] == "exact"
         assert validation["limit"] == 5
         assert "INSTALL zipfs FROM community" in validation["direct_sql"]
+        assert "SET force_download = true;" in validation["direct_sql"]
         assert f"'{MEMBER_PATHS[table['id']]}'" in validation["direct_sql"]
         for column, column_type in COLUMNS[table["id"]].items():
             assert f"'{column}': '{column_type}'" in validation["direct_sql"]
