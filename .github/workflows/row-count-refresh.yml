@@ -2,16 +2,13 @@ name: Row-count refresh
 
 on:
   schedule:
-    # Weekly, Monday. Counts are dated estimates; the daily schema canary stays separate.
+    # Weekly, Monday. The hourly source contract canary does the counting; this job only
+    # collects its reports into one PR.
     - cron: "41 11 * * 1"
   workflow_dispatch:
-    inputs:
-      source:
-        description: Optional single source id to measure
-        required: false
-        type: string
 
 permissions:
+  actions: read
   contents: write
   pull-requests: write
 
@@ -21,9 +18,9 @@ concurrency:
 
 jobs:
   refresh:
-    name: Refresh tables[].rows_* estimates
+    name: Collect tables[].rows_* estimates
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 30
 
     steps:
       - name: Check out repo
@@ -40,38 +37,29 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra dev
 
-      - name: Expose system CA bundle at rdf extension's libcurl path
-        # Same workaround as the source contract canary: the rdf extension's
-        # bundled libcurl only looks at /etc/pki/tls/certs/ca-bundle.crt.
-        run: |
-          sudo mkdir -p /etc/pki/tls/certs
-          sudo ln -sf /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt
-
-      - name: Measure row counts
+      - name: Download canary reports
+        # 14 days, so counts survive one missed collection. Only reports from this repository's
+        # main branch: a fork PR can upload an artifact with the same name.
         env:
-          SOURCE_ID: ${{ inputs.source }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          args=()
-          if [ -n "${SOURCE_ID}" ]; then
-            args+=(--source "${SOURCE_ID}")
-          fi
-          uv run python scripts/row_count_refresh.py \
-            --report row-count-report.json \
-            --table-timeout-seconds 120 \
-            --jobs 4 \
-            --apply \
-            "${args[@]}"
+          reports="${RUNNER_TEMP}/reports"
+          mkdir -p "${reports}"
+          since="$(date -u -d '14 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=source-contract-report&per_page=100" \
+            --jq ".artifacts[] | select(.expired == false and .created_at >= \"${since}\" and .workflow_run.head_branch == \"main\" and .workflow_run.head_repository_id == .workflow_run.repository_id) | .id" \
+            > "${RUNNER_TEMP}/artifact-ids"
+          while read -r id; do
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "${RUNNER_TEMP}/report.zip" \
+              && python3 -m zipfile -e "${RUNNER_TEMP}/report.zip" "${reports}/${id}" \
+              || echo "::warning::could not download canary report ${id}"
+          done < "${RUNNER_TEMP}/artifact-ids"
+
+      - name: Apply the newest counts
+        run: uv run python scripts/row_count_refresh.py "${RUNNER_TEMP}/reports"
 
       - name: Validate registry
         run: uv run odd validate
-
-      - name: Upload row-count report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: row-count-report
-          path: row-count-report.json
-          if-no-files-found: error
 
       - name: Open or update the refresh PR
         uses: peter-evans/create-pull-request@v7
@@ -85,9 +73,10 @@ jobs:
           commit-message: Refresh table row-count estimates
           title: Refresh table row-count estimates
           body: |
-            Weekly `scripts/row_count_refresh.py` run: updates `rows_estimate`, `rows_as_of` and `rows_basis` on measured tables.
+            Newest row counts from the source contract canary: updates `rows_estimate`, `rows_as_of` and `rows_basis`.
 
             - Timeouts and failures keep the previous values.
             - `upstream-reported` tables are never overwritten.
-            - Per-table results: the `row-count-report` artifact of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
+            - Suspicious drops are left out. See the open `row-count-drop` issues.
+            - The log of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} lists every count that was left out.
           draft: true

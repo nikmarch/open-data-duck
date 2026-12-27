@@ -22,19 +22,35 @@ The three fields are all set or all absent; `odd validate` rejects a partial set
 
 Source pages and `odd show` render the estimate as `~56.3k rows (2026-12-15, full)`.
 
-## Weekly refresh
+## Weekly count
 
-`.github/workflows/row-count-refresh.yml` runs `scripts/row_count_refresh.py --apply` every Monday and on `workflow_dispatch` (optional single `source` input). It:
+The [source contract canary](source-contract-canary.md) does the counting. Each provider has one stable count day per week (UTC), derived from the same key as its hourly shard. On that day the provider's hourly run also runs `SELECT count(*) FROM <ref>`, after the schema result is saved.
 
-- measures every candidate/verified table that has a `ref` and a validation pair, with `SELECT count(*) FROM <ref>` in a separate process per table and a per-table timeout
-- keeps the previous values when a table times out, fails, or its upstream is unreachable
-- edits only the three `rows_*` lines of each table, so the diff stays small
-- opens or updates one draft PR from the `automation/row-count-refresh` branch, with the per-table report as a run artifact
+- Only tables whose direct schema read passed are counted. Counts never use `CANARY_HTTP_PROXY`.
+- `upstream-reported` tables and tables that need a filter are skipped.
+- Each count runs in its own process with a timeout. A timeout or error keeps the previous value and does not affect the source contract result.
+- Results are saved under `row_count` in the canary report, with an exact `counted_at` time.
+- If GitHub skips the provider's hourly run on its count day, the next count is a week later.
 
 How `rows_basis` is chosen for a table without one: `sample` when the table text calls the facade a fixed or bounded sample, or the source's discovery SQL caps its rows (`$limit=`, `resultRecordCount=`, `LIMIT n`); otherwise `full`. A basis already in the registry wins, so correct a wrong first guess once in review.
 
-Run it locally for one source:
+### Suspicious drops
+
+A `full` table that drops to 0 or loses more than 50% of `rows_estimate` is recounted once. If the recount agrees, the canary opens or updates one `row-count-drop` issue for the source. The issue also gets the `blocked` label, so no agent accepts the lower number on its own.
+
+The issue closes when a later count recovers. To accept the new count, set `rows_estimate` and `rows_as_of` in the registry. The source's next daily check closes the issue.
+
+## Weekly PR
+
+`.github/workflows/row-count-refresh.yml` runs every Monday and on `workflow_dispatch`. It counts nothing. It downloads the canary reports of the last 14 days, picks the newest count per table, and opens or updates one draft PR from the `automation/row-count-refresh` branch.
+
+The PR changes only `rows_*` lines. Suspicious drops, and counts not newer than `rows_as_of`, are left out and listed in the job log.
+
+## Run it locally
+
+For one source:
 
 ```text
-uv run python scripts/row_count_refresh.py --source owid.co2-energy --apply
+uv run python scripts/source_contract_canary.py --source owid.co2-energy --count-day all
+uv run python scripts/row_count_refresh.py source-contract-report.json
 ```
