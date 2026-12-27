@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import duckdb
@@ -31,7 +30,12 @@ SELECTED_COLUMNS = [
     "data_value_footnote",
     "locationid",
 ]
-SAMPLE_URL = (
+API_TEMPLATE = (
+    "https://data.cdc.gov/resource/dttw-5yxu.csv"
+    f"?$select={','.join(SELECTED_COLUMNS)}"
+    "&$where={where}&$order=:id"
+)
+DIRECT_SAMPLE_URL = (
     "https://data.cdc.gov/resource/dttw-5yxu.csv"
     f"?$select={','.join(SELECTED_COLUMNS)}"
     "&$where=year=%272024%27%20AND%20break_out=%27Overall%27"
@@ -67,7 +71,7 @@ def test_cdc_brfss_prevalence_is_a_public_domain_socrata_source() -> None:
     assert source["release"]["latest"]["url"] == "https://data.cdc.gov/resource/dttw-5yxu.csv"
 
 
-def test_cdc_brfss_prevalence_declares_bounded_soda_facade() -> None:
+def test_cdc_brfss_prevalence_declares_api_backed_soda_facade() -> None:
     source = _load_source()
     table = source["tables"][0]
     validation = table["validations"][0]
@@ -76,8 +80,8 @@ def test_cdc_brfss_prevalence_declares_bounded_soda_facade() -> None:
     assert table["id"] == "brfss_prevalence"
     assert table["ref"] == "odd.cdc.latest.brfss_prevalence"
     assert source["discovery"]["namespace"] == "odd.cdc.latest"
-    assert "'read_csv_auto' AS reader" in source["discovery"]["discover_sql"]
-    assert f"'{SAMPLE_URL}' AS path" in source["discovery"]["discover_sql"]
+    assert "'open_data_api_query' AS reader" in source["discovery"]["discover_sql"]
+    assert f"'{API_TEMPLATE}' AS path" in source["discovery"]["discover_sql"]
     assert validation["id"] == table["ref"]
     assert validation["release"] == "latest"
     assert validation["compare"] == "exact"
@@ -85,21 +89,32 @@ def test_cdc_brfss_prevalence_declares_bounded_soda_facade() -> None:
     assert validation["limit"] == 1
     assert "LOAD httpfs;" in validation["direct_sql"]
     assert "read_csv_auto(" in validation["direct_sql"]
-    assert f"'{SAMPLE_URL}'" in validation["direct_sql"]
+    assert f"'{DIRECT_SAMPLE_URL}'" in validation["direct_sql"]
     assert "all_varchar = true" in validation["direct_sql"]
     assert "header = true" in validation["direct_sql"]
-    assert "FROM odd.cdc.latest.brfss_prevalence" in validation["odd_sql"]
+    # The sample filter moved from the discovery URL into the validation pair's WHERE.
+    assert "FROM odd.cdc.latest.brfss_prevalence\nWHERE year = 2024\n  AND break_out = 'Overall';" in validation["odd_sql"]
     for fragment in FINGERPRINT_FRAGMENTS:
         assert fragment in validation["direct_sql"], fragment
         assert fragment in validation["odd_sql"], fragment
 
 
-def test_cdc_brfss_prevalence_sample_is_bounded_and_deterministic() -> None:
-    assert "$where=year=%272024%27%20AND%20break_out=%27Overall%27" in SAMPLE_URL
-    assert "$order=locationabbr,questionid,responseid" in SAMPLE_URL
-    assert "$limit=20000" in SAMPLE_URL
+def test_cdc_brfss_prevalence_api_block_requires_year() -> None:
+    table = _load_source()["tables"][0]
+    api = table["api"]
+
+    assert api["dialect"] == "socrata"
+    assert api["path"] == API_TEMPLATE
+    assert api["filters"]["year"] == {"type": "integer", "required": True}
+    assert [name for name, spec in api["filters"].items() if spec.get("required")] == ["year"]
+    assert {spec["type"] for name, spec in api["filters"].items() if name != "year"} == {"text"}
+    assert list(api["columns"]) == SELECTED_COLUMNS
+    assert api["columns"]["year"] == "BIGINT"
+    assert {kind for name, kind in api["columns"].items() if name != "year"} == {"VARCHAR"}
+    assert table["pushed_filter"]["narrow"].startswith(table["pushed_filter"]["wide"])
+    assert "questionid = '_RFSMOK3'" in table["pushed_filter"]["narrow"]
     # The upstream geolocation WKT embeds newlines, so the facade never selects it.
-    assert "geolocation" not in SAMPLE_URL
+    assert "geolocation" not in api["path"]
 
 
 def test_cdc_brfss_prevalence_discover_sql_yields_one_facade_row() -> None:
@@ -110,21 +125,10 @@ def test_cdc_brfss_prevalence_discover_sql_yields_one_facade_row() -> None:
     assert rows == [
         (
             "brfss_prevalence",
-            "read_csv_auto",
-            SAMPLE_URL,
-            None,
-            '{"header":true,"all_varchar":true}',
+            "open_data_api_query",
+            API_TEMPLATE,
         )
     ]
-
-
-def test_cdc_brfss_prevalence_reader_options_are_valid_json() -> None:
-    source = _load_source()
-    discover_sql = source["discovery"]["discover_sql"]
-    start = discover_sql.index("'{") + 1
-    end = discover_sql.index("}'", start) + 1
-    options = json.loads(discover_sql[start:end])
-    assert options == {"header": True, "all_varchar": True}
 
 
 def test_cdc_brfss_prevalence_columns_hint_cover_selected_columns() -> None:
@@ -148,7 +152,9 @@ def test_cdc_brfss_prevalence_metadata_warns_about_the_analytic_traps() -> None:
     assert "2011" in warnings
     assert "all_varchar" in warnings
     assert "geolocation" in warnings
-    assert "parameterized socrata paging" in warnings
+    assert "filters sent to the api" in warnings
+    assert "refuses to run without a year filter" in warnings
+    assert "parameterized socrata paging" not in warnings
     assert any("row_count=9075" in warning for warning in table["warnings"])
     for questionid in ("_rfsmok3", "_bmi5cat", "diabete4", "_totinda", "_hlthpl2", "checkup1"):
         assert questionid in ask_for, questionid

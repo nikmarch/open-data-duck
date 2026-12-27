@@ -25,7 +25,7 @@ tables:
   columns_hint:
     state: Jurisdiction code as text — two-letter USPS state code, 'DC', 'YC' for New York City (reported separately from New York State 'NY') and 'US' for the national total; filter before summing or you will double count.
     state_name: Jurisdiction display name, for example 'United States', 'New York City', 'Alaska'.
-    year: Calendar year of the period-ending month as text ('2015' … '2026'); cast to INTEGER for ranges.
+    year: Calendar year of the period-ending month as a number (2015 … 2026); sent to the API when filtered.
     month: Period-ending month as an English month NAME ('January' … 'December'), not a number; ORDER BY month sorts alphabetically, so derive a number (for example strptime(month, '%B')) for chronological order.
     period: Always '12 month-ending' — every value is a rolling 12-month sum ending in year/month, never a single-month count.
     indicator: Measure name, one of 12 — 'Number of Deaths', 'Number of Drug Overdose Deaths', 'Percent with drugs specified', 'Heroin (T40.1)', 'Natural & semi-synthetic opioids (T40.2)', 'Methadone (T40.3)', 'Synthetic opioids, excl. methadone (T40.4)', 'Cocaine (T40.5)', 'Psychostimulants with abuse potential (T43.6)', 'Opioids (T40.0-T40.4,T40.6)', 'Natural & semi-synthetic opioids, incl. methadone (T40.2, T40.3)', 'Natural, semi-synthetic, & synthetic opioids, incl. methadone (T40.2-T40.4)'. Drug-class rows overlap (one death can involve several drugs).
@@ -35,6 +35,31 @@ tables:
     percent_pending_investigation: Share of records still pending cause-of-death investigation, as decimal text such as '0.102618065'.
     footnote: Data-quality note, for example 'Numbers may differ from published reports using final data. See Technical Notes.', '... Data suppressed (<10).', '... Data not shown due to low data quality.' or 'Underreported due to incomplete data.'; NULL on about 7,100 rows.
     footnote_symbol: "Footnote marker '*' or '**' when a footnote applies, otherwise NULL."
+  api:
+    dialect: socrata
+    path: 'https://data.cdc.gov/resource/xkb8-kh2a.csv?$select=state,state_name,year,month,period,indicator,data_value,predicted_value,percent_complete,percent_pending_investigation,footnote,footnote_symbol&$where={where}&$order=state,year,month,indicator'
+    filters:
+      state: {type: text}
+      state_name: {type: text}
+      year: {type: integer}
+      month: {type: text}
+      indicator: {type: text}
+    columns:
+      state: VARCHAR
+      state_name: VARCHAR
+      year: BIGINT
+      month: VARCHAR
+      period: VARCHAR
+      indicator: VARCHAR
+      data_value: VARCHAR
+      predicted_value: VARCHAR
+      percent_complete: VARCHAR
+      percent_pending_investigation: VARCHAR
+      footnote: VARCHAR
+      footnote_symbol: VARCHAR
+  pushed_filter:
+    wide: state = 'US' AND year = 2025
+    narrow: state = 'US' AND year = 2025 AND indicator = 'Number of Drug Overdose Deaths'
   ask_for:
   - jurisdiction (state code, 'YC' for New York City or 'US' total)
   - year/month window of period-ending months
@@ -48,8 +73,8 @@ tables:
   - "Jurisdiction codes include 'US' (national total) and 'YC' (New York City, excluded from 'NY'); filter state before aggregating or the total is double counted."
   - Counts are provisional. The most recent months have percent_complete below 100 and are underreported; every monthly release revises prior months, so validation outputs float and results should cite the release date (Last-Modified 2026-12-16 at scouting).
   - Cells with fewer than 10 deaths are suppressed (data_value NULL, footnote mentions 'Data suppressed (<10)') and some state x drug-class series are not shown for low data quality (about 16,000 NULL data_value rows overall); small states have sparse drug-class detail.
-  - All columns are read as text with all_varchar = true so suppression and percent values survive; cast with TRY_CAST before arithmetic.
-  - The facade is the whole dataset through a bounded SODA export ($select of all 12 columns, $order=state,year,month,indicator, $limit=500000; 88,821 rows in about 3-4 s). Filter in SQL or add your own $where in a direct read for faster slices.
+  - year is a number; every other column is read as text (declared api.columns) so suppression and percent values survive; cast with TRY_CAST before arithmetic. Direct reads need all_varchar = true for the same text values.
+  - 'Filters sent to the API ($where): year with =, IN, BETWEEN, <, <=, >, >= on constants and IS [NOT] NULL, joined with AND; state, state_name, month and indicator with =, IN and IS [NOT] NULL. Other columns, text ranges, OR, LIKE, <> and functions are applied by DuckDB after reading every page that matches the pushed part. No WHERE reads the whole table, 88,821 rows in two 50,000-row pages.'
   - "Smoke sample on 2026-12-22 (DuckDB 2.0.0): 88,821 rows, 54 jurisdictions, 12 indicators, years 2015-2026; US 2025 Number of Drug Overdose Deaths December data_value 70646 / predicted_value 70735, January 79332 / 79626."
   - "Overlap: socrata.cdc.nchs-leading-causes-of-death has final annual age-adjusted death rates by cause through ~2017 with no drug-class or provisional detail — prefer VSRR for overdose trends and the leading-causes table for long-run final rates. Join census.popest-* population tables for rates."
   validations:
@@ -59,7 +84,7 @@ tables:
     source_release_floats: true
     direct_sql: |
       LOAD httpfs;
-      SELECT state, year, month, indicator, data_value, predicted_value, percent_complete
+      SELECT state, CAST(year AS BIGINT) AS year, month, indicator, data_value, predicted_value, percent_complete
       FROM read_csv_auto(
         'https://data.cdc.gov/resource/xkb8-kh2a.csv?$select=state,state_name,year,month,period,indicator,data_value,predicted_value,percent_complete,percent_pending_investigation,footnote,footnote_symbol&$order=state,year,month,indicator&$limit=500000',
         header = true,
@@ -73,7 +98,7 @@ tables:
       ATTACH ':memory:' AS odd (TYPE open_data_duck);
       SELECT state, year, month, indicator, data_value, predicted_value, percent_complete
       FROM odd.cdc.latest.vsrr_drug_overdose_deaths_state
-      WHERE state = 'US' AND year = '2025' AND indicator = 'Number of Drug Overdose Deaths'
+      WHERE state = 'US' AND year = 2025 AND indicator = 'Number of Drug Overdose Deaths'
       ORDER BY month
       LIMIT 12;
     compare: exact
@@ -87,7 +112,7 @@ tables:
   rows_basis: full
   description: VSRR provisional county-level drug overdose death counts (data.cdc.gov gb4e-yj24), whole dataset. One row is one county or county-equivalent (FIPS) x year x month, giving the provisional number of drug overdose deaths in the 12 months ending in that month (NULL when 1-9 and suppressed), with the NCHS 2013 urban-rural class, share of records pending investigation and period start/end dates. 235,800 rows for 3,142 counties, January 2020 through March 2026 at the 2026-10-04 data_as_of.
   columns_hint:
-    data_as_of: Release date of the whole file as a Socrata floating timestamp string, for example '2026-10-04T00:00:00.000'; identical on every row.
+    data_as_of: Release date of the whole file as a TIMESTAMP (midnight), for example 2026-10-04; identical on every row.
     year: Calendar year of the period-ending month as text ('2020' … '2026').
     month: Period-ending month as a NUMBER string without zero padding ('1' … '12'); cast to INTEGER before ordering or lpad(month, 2, '0').
     st_abbrev: Two-letter USPS state code.
@@ -101,9 +126,40 @@ tables:
     footnote: Suppression note — 'One or more data cells have counts between 1-9 and have been suppressed in accordance with NCHS confidentiality standards.' or 'Suppressed due to data quality.'; NULL when the count is shown.
     percentage_of_records_pending: Share of death records for the period still pending cause-of-death investigation, as text.
     historicaldatacompletenessnote: Completeness caveat text such as 'Completeness of provisional 2019 data under 90% after 6 months.' or NULL.
-    monthendingdate: Last day of the period-ending month as a floating timestamp string, for example '2025-12-31T00:00:00.000'.
-    start_date: Start of the 12-month period as a floating timestamp string (the first row's start_date is 2019-02-01 for the January 2020 period).
-    end_date: End of the 12-month period as a floating timestamp string; equals monthendingdate on most rows.
+    monthendingdate: Last day of the period-ending month as a TIMESTAMP (midnight), for example 2025-12-31; sent to the API when filtered, so use it for ranges.
+    start_date: Start of the 12-month period as a TIMESTAMP (the first row's start_date is 2019-02-01 for the January 2020 period).
+    end_date: End of the 12-month period as a TIMESTAMP; equals monthendingdate on most rows.
+  api:
+    dialect: socrata
+    path: 'https://data.cdc.gov/resource/gb4e-yj24.csv?$select=data_as_of,year,month,st_abbrev,state_name,countyname,fips,statefips,countyfips,code2013,provisional_drug_overdose,footnote,percentage_of_records_pending,historicaldatacompletenessnote,monthendingdate,start_date,end_date&$where={where}&$order=year,month,fips'
+    filters:
+      year: {type: text}
+      st_abbrev: {type: text}
+      state_name: {type: text}
+      countyname: {type: text}
+      fips: {type: text}
+      monthendingdate: {type: timestamp}
+    columns:
+      data_as_of: TIMESTAMP
+      year: VARCHAR
+      month: VARCHAR
+      st_abbrev: VARCHAR
+      state_name: VARCHAR
+      countyname: VARCHAR
+      fips: VARCHAR
+      statefips: VARCHAR
+      countyfips: VARCHAR
+      code2013: VARCHAR
+      provisional_drug_overdose: VARCHAR
+      footnote: VARCHAR
+      percentage_of_records_pending: VARCHAR
+      historicaldatacompletenessnote: VARCHAR
+      monthendingdate: TIMESTAMP
+      start_date: TIMESTAMP
+      end_date: TIMESTAMP
+  pushed_filter:
+    wide: st_abbrev = 'AK' AND year = '2025'
+    narrow: st_abbrev = 'AK' AND year = '2025' AND fips = '2020'
   ask_for:
   - state (st_abbrev) or county FIPS codes
   - period-ending year/month window
@@ -115,8 +171,8 @@ tables:
   - fips, statefips and countyfips are not zero-padded ('2020' = Anchorage 02020); lpad(fips, 5, '0') before joining census.popest-county-totals or TIGER county geometries.
   - month is a number string ('1' … '12') here but a month NAME in the state table; cast to INTEGER for ordering and do not join the two tables on month without converting.
   - Counts are provisional; each monthly release (data_as_of) revises prior months and the latest months are incomplete (percentage_of_records_pending), so validation outputs float and results should cite data_as_of.
-  - All columns are read as text with all_varchar = true; TRY_CAST provisional_drug_overdose before arithmetic and treat NULL as suppressed, not zero.
-  - The facade is the whole dataset through a bounded SODA export ($select of all 17 columns, $order=year,month,fips, $limit=500000; 235,800 rows in about 14 s). Filter by state and month in SQL, or add your own $where in a direct read for a faster slice.
+  - The four date columns are TIMESTAMP; every other column is read as text (declared api.columns). TRY_CAST provisional_drug_overdose before arithmetic and treat NULL as suppressed, not zero. Direct reads need all_varchar = true for the same text values.
+  - 'Filters sent to the API ($where): year, st_abbrev, state_name, countyname and fips with =, IN and IS [NOT] NULL; monthendingdate with =, IN, BETWEEN, <, <=, >, >= on constants and IS [NOT] NULL, joined with AND. month and code2013 are not sent because they are numbers upstream; DuckDB applies them, text ranges, OR, LIKE, <> and functions are applied by DuckDB after reading every page that matches the pushed part. No WHERE reads the whole table, 235,800 rows in five 50,000-row pages.'
   - "Smoke sample on 2026-12-22 (DuckDB 2.0.0): 235,800 rows, 3,142 FIPS codes, years 2020-2026, data_as_of 2026-10-04; Alaska December 2025 has 29 county rows, Anchorage (fips 2020) 186 deaths, Fairbanks North Star 22, most census areas NULL."
   validations:
   - id: odd.cdc.latest.vsrr_drug_overdose_deaths_county
@@ -154,13 +210,9 @@ discovery:
   namespace: odd.cdc.latest
   discover_sql: |
     SELECT 'vsrr_drug_overdose_deaths_state' AS name,
-           'read_csv_auto' AS reader,
-           'https://data.cdc.gov/resource/xkb8-kh2a.csv?$select=state,state_name,year,month,period,indicator,data_value,predicted_value,percent_complete,percent_pending_investigation,footnote,footnote_symbol&$order=state,year,month,indicator&$limit=500000' AS path,
-           NULL AS layer,
-           '{"header":true,"all_varchar":true}' AS reader_options
+           'open_data_api_query' AS reader,
+           'https://data.cdc.gov/resource/xkb8-kh2a.csv?$select=state,state_name,year,month,period,indicator,data_value,predicted_value,percent_complete,percent_pending_investigation,footnote,footnote_symbol&$where={where}&$order=state,year,month,indicator' AS path
     UNION ALL
     SELECT 'vsrr_drug_overdose_deaths_county' AS name,
-           'read_csv_auto' AS reader,
-           'https://data.cdc.gov/resource/gb4e-yj24.csv?$select=data_as_of,year,month,st_abbrev,state_name,countyname,fips,statefips,countyfips,code2013,provisional_drug_overdose,footnote,percentage_of_records_pending,historicaldatacompletenessnote,monthendingdate,start_date,end_date&$order=year,month,fips&$limit=500000' AS path,
-           NULL AS layer,
-           '{"header":true,"all_varchar":true}' AS reader_options;
+           'open_data_api_query' AS reader,
+           'https://data.cdc.gov/resource/gb4e-yj24.csv?$select=data_as_of,year,month,st_abbrev,state_name,countyname,fips,statefips,countyfips,code2013,provisional_drug_overdose,footnote,percentage_of_records_pending,historicaldatacompletenessnote,monthendingdate,start_date,end_date&$where={where}&$order=year,month,fips' AS path;

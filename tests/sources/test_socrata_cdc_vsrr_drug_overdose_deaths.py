@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
@@ -27,7 +26,11 @@ STATE_COLUMNS = [
     "footnote",
     "footnote_symbol",
 ]
-STATE_URL = (
+STATE_API_TEMPLATE = (
+    "https://data.cdc.gov/resource/xkb8-kh2a.csv"
+    "?$select=" + ",".join(STATE_COLUMNS) + "&$where={where}&$order=state,year,month,indicator"
+)
+STATE_DIRECT_URL = (
     "https://data.cdc.gov/resource/xkb8-kh2a.csv"
     "?$select=" + ",".join(STATE_COLUMNS) + "&$order=state,year,month,indicator&$limit=500000"
 )
@@ -53,7 +56,11 @@ COUNTY_COLUMNS = [
     "start_date",
     "end_date",
 ]
-COUNTY_URL = (
+COUNTY_API_TEMPLATE = (
+    "https://data.cdc.gov/resource/gb4e-yj24.csv"
+    "?$select=" + ",".join(COUNTY_COLUMNS) + "&$where={where}&$order=year,month,fips"
+)
+COUNTY_DIRECT_URL = (
     "https://data.cdc.gov/resource/gb4e-yj24.csv"
     "?$select=" + ",".join(COUNTY_COLUMNS) + "&$order=year,month,fips&$limit=500000"
 )
@@ -104,7 +111,7 @@ def test_vsrr_source_is_public_domain_keyless_socrata() -> None:
     assert [table["id"] for table in source["tables"]] == [STATE_TABLE_ID, COUNTY_TABLE_ID]
 
 
-def test_vsrr_discovery_exposes_both_bounded_soda_exports() -> None:
+def test_vsrr_discovery_exposes_both_api_templates() -> None:
     source = _load_source()
     discovery = source["discovery"]
     discover_sql = discovery["discover_sql"]
@@ -112,19 +119,41 @@ def test_vsrr_discovery_exposes_both_bounded_soda_exports() -> None:
     assert discovery["namespace"] == NAMESPACE
     assert f"'{STATE_TABLE_ID}' AS name" in discover_sql
     assert f"'{COUNTY_TABLE_ID}' AS name" in discover_sql
-    assert discover_sql.count("'read_csv_auto' AS reader") == 2
-    assert f"'{STATE_URL}' AS path" in discover_sql
-    assert f"'{COUNTY_URL}' AS path" in discover_sql
+    assert discover_sql.count("'open_data_api_query' AS reader") == 2
+    assert f"'{STATE_API_TEMPLATE}' AS path" in discover_sql
+    assert f"'{COUNTY_API_TEMPLATE}' AS path" in discover_sql
     assert "UNION ALL" in discover_sql
     assert discover_sql.strip().count(";") == 1 and discover_sql.strip().endswith(";")
 
     tokens = set(re.findall(r"[A-Za-z0-9_]+", discover_sql.lower()))
     assert not tokens & BLOCKED_SQL_TOKENS
 
-    options = re.findall(r"'(\{.*?\})' AS reader_options", discover_sql)
-    assert len(options) == 2
-    for raw in options:
-        assert json.loads(raw) == {"header": True, "all_varchar": True}
+
+def test_vsrr_api_blocks_push_optional_filters() -> None:
+    source = _load_source()
+    state, county = _table(source, STATE_TABLE_ID), _table(source, COUNTY_TABLE_ID)
+
+    for table, template, columns in (
+        (state, STATE_API_TEMPLATE, STATE_COLUMNS),
+        (county, COUNTY_API_TEMPLATE, COUNTY_COLUMNS),
+    ):
+        assert table["api"]["dialect"] == "socrata"
+        assert table["api"]["path"] == template
+        assert list(table["api"]["columns"]) == columns
+        assert not any(spec.get("required") for spec in table["api"]["filters"].values())
+        assert table["pushed_filter"]["narrow"].startswith(table["pushed_filter"]["wide"])
+        assert any(
+            "Filters sent to the API" in warning and "No WHERE reads the whole table" in warning
+            for warning in table["warnings"]
+        )
+    # year is a number in the state dataset and text in the county dataset.
+    assert state["api"]["filters"]["year"] == {"type": "integer"}
+    assert state["api"]["columns"]["year"] == "BIGINT"
+    assert county["api"]["filters"]["year"] == {"type": "text"}
+    assert county["api"]["columns"]["year"] == "VARCHAR"
+    assert county["api"]["columns"]["monthendingdate"] == "TIMESTAMP"
+    # month and code2013 are numbers upstream but text in the facade, so DuckDB applies them.
+    assert not {"month", "code2013"} & set(county["api"]["filters"])
 
 
 def test_vsrr_state_table_documents_twelve_month_ending_semantics() -> None:
@@ -150,7 +179,6 @@ def test_vsrr_state_table_documents_twelve_month_ending_semantics() -> None:
     assert any("'YC'" in warning and "'US'" in warning for warning in table["warnings"])
     assert any("suppressed" in warning.casefold() for warning in table["warnings"])
     assert any("all_varchar = true" in warning for warning in table["warnings"])
-    assert any("$limit=500000" in warning for warning in table["warnings"])
     assert any("Smoke sample" in warning and "88,821 rows" in warning for warning in table["warnings"])
     assert any("nchs-leading-causes-of-death" in warning for warning in table["warnings"])
     for fragment in [
@@ -171,12 +199,16 @@ def test_vsrr_state_table_documents_twelve_month_ending_semantics() -> None:
     assert validation["compare"] == "exact"
     assert validation["order_by"] == ["month"]
     assert validation["limit"] == 12
-    assert f"'{STATE_URL}'" in validation["direct_sql"]
+    assert f"'{STATE_DIRECT_URL}'" in validation["direct_sql"]
     assert "all_varchar = true" in validation["direct_sql"]
     assert f"FROM {STATE_REF}" in validation["odd_sql"]
+    # year is text in the direct all_varchar read and a number in the facade.
+    assert "CAST(year AS BIGINT) AS year" in validation["direct_sql"]
+    assert "WHERE state = 'US' AND year = '2025' AND" in validation["direct_sql"]
+    assert "WHERE state = 'US' AND year = 2025 AND" in validation["odd_sql"]
     for sql in (validation["direct_sql"], validation["odd_sql"]):
-        assert "SELECT state, year, month, indicator, data_value, predicted_value, percent_complete" in sql
-        assert "WHERE state = 'US' AND year = '2025' AND indicator = 'Number of Drug Overdose Deaths'" in sql
+        assert "month, indicator, data_value, predicted_value, percent_complete" in sql
+        assert "AND indicator = 'Number of Drug Overdose Deaths'" in sql
         assert "ORDER BY month" in sql
         assert "LIMIT 12" in sql
 
@@ -203,7 +235,6 @@ def test_vsrr_county_table_documents_suppression_and_fips_padding() -> None:
     assert any("lpad(fips, 5, '0')" in warning for warning in table["warnings"])
     assert any("month NAME in the state table" in warning for warning in table["warnings"])
     assert any("all_varchar = true" in warning for warning in table["warnings"])
-    assert any("$limit=500000" in warning for warning in table["warnings"])
     assert any("Smoke sample" in warning and "235,800 rows" in warning for warning in table["warnings"])
     for fragment in ["3,142 counties", "anchorage", "urban-rural", "data_as_of", "provisional"]:
         assert fragment in metadata
@@ -214,7 +245,7 @@ def test_vsrr_county_table_documents_suppression_and_fips_padding() -> None:
     assert validation["compare"] == "exact"
     assert validation["order_by"] == ["fips"]
     assert validation["limit"] == 10
-    assert f"'{COUNTY_URL}'" in validation["direct_sql"]
+    assert f"'{COUNTY_DIRECT_URL}'" in validation["direct_sql"]
     assert "all_varchar = true" in validation["direct_sql"]
     assert f"FROM {COUNTY_REF}" in validation["odd_sql"]
     for sql in (validation["direct_sql"], validation["odd_sql"]):

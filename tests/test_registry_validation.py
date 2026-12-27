@@ -792,7 +792,7 @@ def test_census_acs_api_source_exposes_keyed_flattened_facade_validation() -> No
     assert "TRY_CAST(row[2] AS BIGINT)" in validation["direct_sql"]
 
 
-def test_cdc_nchs_leading_causes_source_exposes_bounded_socrata_facade_validation() -> None:
+def test_cdc_nchs_leading_causes_source_exposes_api_backed_socrata_facade_validation() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "socrata.cdc.nchs-leading-causes-of-death")
 
@@ -800,13 +800,17 @@ def test_cdc_nchs_leading_causes_source_exposes_bounded_socrata_facade_validatio
     assert source["requirements"]["duckdb_extensions"] == ["httpfs"]
     assert source["release"]["latest"]["method"] == "static-soda-export"
     assert source["discovery"]["namespace"] == "odd.cdc.latest"
-    assert "bi63-dtpu.csv?$select=year,_113_cause_name,cause_name,state,deaths,aadr" in source["discovery"]["discover_sql"]
+    assert "'open_data_api_query' AS reader" in source["discovery"]["discover_sql"]
+    assert "bi63-dtpu.csv?$select=year,_113_cause_name,cause_name,state,deaths,aadr&$where={where}" in source["discovery"]["discover_sql"]
+    assert "$limit" not in source["discovery"]["discover_sql"]
     table = source["tables"][0]
     assert table["id"] == "leading_causes_of_death"
     assert table["ref"] == "odd.cdc.latest.leading_causes_of_death"
     assert "state" in table["ask_for"]
     assert any("row_count=209" in warning for warning in table["warnings"])
-    assert any("50000-row cap" in warning for warning in table["warnings"])
+    assert any("Filters sent to the API" in warning for warning in table["warnings"])
+    assert table["api"]["filters"] == {"year": {"type": "integer"}, "state": {"type": "text"}, "cause_name": {"type": "text"}}
+    assert table["pushed_filter"] == {"wide": "state = 'Alaska'", "narrow": "state = 'Alaska' AND year = 2017"}
     assert table["columns_hint"]["cause_name"].startswith("Cause-of-death grouping")
     validation = table["validations"][0]
     assert validation["id"] == table["ref"]
@@ -1975,7 +1979,7 @@ def test_project_gdelt_events_uses_zipfs_behind_facade() -> None:
     assert "cite the gdelt project" in rendered_metadata
 
 
-def test_project_bts_border_crossing_entry_exposes_bounded_socrata_facade_validation() -> None:
+def test_project_bts_border_crossing_entry_exposes_api_backed_socrata_facade_validation() -> None:
     registry = load_project_registry()
     source = next(source for source in registry["sources"] if source["id"] == "bts.border-crossing-entry")
     table = source["tables"][0]
@@ -2015,13 +2019,19 @@ def test_project_bts_border_crossing_entry_exposes_bounded_socrata_facade_valida
     assert "keg4-3bc2.csv?$select=border,port_name,state,port_code,date,measure,value" in source["discovery"][
         "discover_sql"
     ]
-    assert "2026-10-01T00:00:00.000" in source["discovery"]["discover_sql"]
-    assert '"all_varchar":true' in source["discovery"]["discover_sql"]
+    assert "'open_data_api_query' AS reader" in source["discovery"]["discover_sql"]
+    assert "&$where={where}&$order=:id' AS path" in source["discovery"]["discover_sql"]
+    assert "$limit" not in source["discovery"]["discover_sql"]
+    assert table["api"]["filters"]["date"] == {"type": "timestamp", "required": True}
+    assert table["api"]["columns"]["date"] == "TIMESTAMP"
+    assert table["api"]["columns"]["port_code"] == "VARCHAR"
+    assert "date = TIMESTAMP '2026-10-01'" in table["pushed_filter"]["narrow"]
     assert table["id"] == "border_crossing_entry"
     assert table["ref"] == "odd.bts.latest.border_crossing_entry"
     assert validation["id"] == table["ref"]
     assert "read_csv_auto('https://data.bts.gov/resource/keg4-3bc2.csv" in validation["direct_sql"]
-    assert "FROM odd.bts.latest.border_crossing_entry" in validation["odd_sql"]
+    assert "2026-10-01T00:00:00.000" in validation["direct_sql"]
+    assert "FROM odd.bts.latest.border_crossing_entry\nWHERE date = TIMESTAMP '2026-10-01'" in validation["odd_sql"]
     assert "all_varchar = true" in validation["direct_sql"]
     assert "row_count" not in validation["odd_sql"]
     assert "total_value" not in validation["odd_sql"]

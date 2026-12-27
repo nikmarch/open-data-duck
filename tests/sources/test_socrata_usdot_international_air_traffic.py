@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
@@ -30,7 +29,12 @@ SELECTED_COLUMNS = [
     "total",
     "primary_key",
 ]
-SAMPLE_URL = (
+API_TEMPLATE = (
+    "https://data.transportation.gov/resource/udzf-9fvh.csv"
+    f"?$select={','.join(SELECTED_COLUMNS)}"
+    "&$where={where}&$order=primary_key"
+)
+DIRECT_SAMPLE_URL = (
     "https://data.transportation.gov/resource/udzf-9fvh.csv"
     f"?$select={','.join(SELECTED_COLUMNS)}"
     "&$where=year=2024%20AND%20month=7"
@@ -47,7 +51,7 @@ def _load_source() -> dict:
     return next(source for source in registry["sources"] if source["id"] == SOURCE_ID)
 
 
-def test_usdot_international_air_traffic_declares_bounded_soda_facade() -> None:
+def test_usdot_international_air_traffic_declares_socrata_facade() -> None:
     source = _load_source()
     table = source["tables"][0]
 
@@ -74,10 +78,10 @@ def test_usdot_international_air_traffic_validation_pair_matches() -> None:
     assert validation["compare"] == "exact"
     assert validation["order_by"] == ["row_count"]
     assert validation["limit"] == 1
-    assert f"'{SAMPLE_URL}'" in validation["direct_sql"]
+    assert f"'{DIRECT_SAMPLE_URL}'" in validation["direct_sql"]
     assert "header = true" in validation["direct_sql"]
     assert "all_varchar = true" in validation["direct_sql"]
-    assert f"FROM {TABLE_REF};" in validation["odd_sql"]
+    assert f"FROM {TABLE_REF}\nWHERE year = 2024\n  AND month = 7;" in validation["odd_sql"]
     assert "httpfs" not in validation["odd_sql"]
 
     def _select_list(sql: str) -> str:
@@ -97,13 +101,23 @@ def test_usdot_international_air_traffic_discovery_row_shape() -> None:
     discover_sql = _load_source()["discovery"]["discover_sql"]
 
     assert "'international_air_traffic' AS name" in discover_sql
-    assert "'read_csv_auto' AS reader" in discover_sql
-    assert f"'{SAMPLE_URL}' AS path" in discover_sql
-    assert "NULL AS layer" in discover_sql
-    start = discover_sql.index("'{") + 1
-    end = discover_sql.index("}'", start) + 1
-    assert json.loads(discover_sql[start:end]) == {"header": True, "all_varchar": True}
+    assert "'open_data_api_query' AS reader" in discover_sql
+    assert f"'{API_TEMPLATE}' AS path" in discover_sql
     assert discover_sql.count(";") == 1
+
+
+def test_usdot_international_air_traffic_api_block_requires_year() -> None:
+    table = _load_source()["tables"][0]
+    api = table["api"]
+
+    assert api["dialect"] == "socrata"
+    assert api["path"] == API_TEMPLATE
+    assert api["filters"]["year"] == {"type": "integer", "required": True}
+    assert api["filters"]["month"] == {"type": "integer"}
+    assert [name for name, spec in api["filters"].items() if spec.get("required")] == ["year"]
+    assert list(api["columns"]) == SELECTED_COLUMNS
+    assert {name for name, kind in api["columns"].items() if kind == "BIGINT"} == {"year", "month"}
+    assert table["pushed_filter"]["narrow"].startswith(table["pushed_filter"]["wide"])
 
 
 def test_usdot_international_air_traffic_discover_sql_avoids_blocked_tokens() -> None:
@@ -130,7 +144,9 @@ def test_usdot_international_air_traffic_warnings_cover_measure_units_and_sample
     assert "filter or group by type" in warnings
     assert "tons of freight excluding mail" in warnings
     assert "not origin-destination" in warnings
-    assert "year=2024 and month=7" in warnings
+    assert "filters sent to the api" in warnings
+    assert "refuses to run without a year filter" in warnings
+    assert "parameterized socrata paging" not in warnings
     assert "row_count=11451" in warnings
     assert any("measure type" in item for item in table["ask_for"])
 
