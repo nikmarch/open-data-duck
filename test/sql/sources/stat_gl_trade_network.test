@@ -1,0 +1,60 @@
+# name: test/sql/sources/stat_gl_trade_network.test
+# description: stat_gl.trade source-specific network facade smoke (PxWeb API v1 POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+statement ok
+CREATE TEMP TABLE gl_trade AS SELECT * FROM odd.stat_gl.latest.trade_by_country;
+
+query IIII
+SELECT count(*) = 2 * 5 * count(DISTINCT year) * count(DISTINCT country),
+       min(year) = '2010' AND max(year) >= '2026',
+       count(DISTINCT flow) = 2 AND count(DISTINCT quarter) = 5,
+       count(*) FILTER (WHERE year IS NULL OR flow IS NULL OR country IS NULL OR quarter IS NULL) = 0
+FROM gl_trade;
+----
+true	true	true	true
+
+# Flow '1' is import and '2' is export: Greenland buys most from Denmark, and sells fish to Iceland.
+query TTI
+SELECT flow, country, value_thousand_dkk > 0
+FROM gl_trade
+WHERE year = '2024' AND quarter = '0' AND country IN ('DK', 'IS')
+ORDER BY flow, country;
+----
+1	DK	true
+1	IS	true
+2	DK	true
+2	IS	true
+
+statement ok
+CREATE TEMP TABLE gl_balance AS SELECT * FROM odd.stat_gl.latest.trade_balance_monthly;
+
+query III
+SELECT min(year) = '1993' AND max(year) >= '2026',
+       count(DISTINCT flow) = 3,
+       count(*) = count(DISTINCT year) * count(DISTINCT month) * 3
+FROM gl_balance;
+----
+true	true	true
+
+# Balance is export minus import.
+query I
+SELECT count(*)
+FROM (
+    SELECT sum(value_thousand_dkk) FILTER (WHERE flow = '2') - sum(value_thousand_dkk) FILTER (WHERE flow = '1') AS computed,
+           sum(value_thousand_dkk) FILTER (WHERE flow = '3') AS published
+    FROM gl_balance
+    WHERE month = '0' AND year BETWEEN '2015' AND '2025'
+    GROUP BY year
+)
+WHERE abs(computed - published) > 2;
+----
+0
