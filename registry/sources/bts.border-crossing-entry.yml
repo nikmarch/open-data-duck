@@ -19,34 +19,59 @@ requirements:
 tables:
 - id: border_crossing_entry
   ref: odd.bts.latest.border_crossing_entry
-  rows_estimate: 505
-  rows_as_of: '2026-12-24'
-  rows_basis: sample
-  description: BTS Border Crossing Entry Data monthly inbound land-border crossing counts. One row is one month, U.S. land border, port, state, measure type, and crossing count for entries into the United States.
+  rows_estimate: 277772
+  rows_as_of: '2026-12-27'
+  rows_basis: upstream-reported
+  description: BTS Border Crossing Entry Data monthly inbound land-border crossing counts from January 1996 to the latest month. One row is one month, U.S. land border, port, state, measure type, and crossing count for entries into the United States. Queries must filter on date; the filter is sent to the Socrata API.
   columns_hint:
     border: U.S. land-border side, such as US-Canada Border or US-Mexico Border.
     port_name: U.S. port of entry where the inbound crossing count was recorded.
     state: U.S. state containing the port of entry.
-    port_code: CBP/BTS port code when present.
-    date: Month of the inbound crossing count.
+    port_code: CBP/BTS port code as zero-padded text, for example 3104 or 0101.
+    date: Month of the inbound crossing count as a TIMESTAMP (first of the month, midnight); the required API filter.
     measure: Crossing measure type, such as Trucks, Personal Vehicles, Pedestrians, or Bus Passengers.
-    value: Count for the month, port, border, state, and measure.
+    value: Count for the month, port, border, state, and measure, as text; TRY_CAST to BIGINT.
     latitude: Port latitude when published by BTS.
     longitude: Port longitude when published by BTS.
+  api:
+    dialect: socrata
+    path: 'https://data.bts.gov/resource/keg4-3bc2.csv?$select=border,port_name,state,port_code,date,measure,value,latitude,longitude&$where={where}&$order=:id'
+    filters:
+      date: {type: timestamp, required: true}
+      border: {type: text}
+      port_name: {type: text}
+      state: {type: text}
+      port_code: {type: text}
+      measure: {type: text}
+    columns:
+      border: VARCHAR
+      port_name: VARCHAR
+      state: VARCHAR
+      port_code: VARCHAR
+      date: TIMESTAMP
+      measure: VARCHAR
+      value: VARCHAR
+      latitude: VARCHAR
+      longitude: VARCHAR
+  pushed_filter:
+    wide: date >= TIMESTAMP '2026-01-01' AND date < TIMESTAMP '2026-11-01' AND state = 'Alaska'
+    narrow: date = TIMESTAMP '2026-10-01' AND state = 'Alaska'
   ask_for:
   - border, either US-Canada Border or US-Mexico Border
   - port name, port code, or state
   - measure type
-  - date range or whether the fixed October 2026 smoke month is sufficient
+  - date range (use a half-open range on date)
   - whether latitude and longitude are needed for mapping
   - limit
   warnings:
   - Values are inbound-only crossings into the United States; CBP does not collect comparable outbound counts in this dataset.
-  - The facade is a bounded Socrata SODA CSV smoke sample for October 2026 with selected columns, deterministic ordering, and a 50000-row cap until ODD supports parameterized Socrata paging.
+  - The full keg4-3bc2 dataset holds about 278,000 rows from January 1996 onward. The ODD facade refuses to run without a date filter (WHERE date >= ... AND date < ...); direct SODA reads should filter by date and pass $limit (SODA defaults to 1000 rows).
+  - 'Filters sent to the API ($where): date with =, IN, BETWEEN, <, <=, >, >= on constants and IS [NOT] NULL, joined with AND; border, port_name, state, port_code and measure with =, IN and IS [NOT] NULL. Other columns, text ranges, OR, LIKE, <> and functions are applied by DuckDB after reading every page that matches the pushed part.'
+  - Facade reads nine selected columns in Socrata row order (:id), 50,000 rows per request; every column except date is text.
   - Socrata metadata reports license Public Domain and attribution to U.S. Department of Homeland Security, Customs and Border Protection.
   - Socrata data can be revised by the publisher; use explicit date filters and deterministic ordering for reproducible analyses.
   - U.S. DOT web policies and BTS/CBP attribution apply; cite BTS Border Crossing Entry Data and do not imply agency endorsement.
-  - 'Smoke sample: date=2026-10-01 rows returned row_count=505, ports=109, measures=8, total_value=26908817 on 2026-12-09.'
+  - 'Smoke sample: date=2026-10-01 rows returned row_count=505, ports=109, measures=8, total_value=26908817 on 2026-12-27.'
   validations:
   - id: odd.bts.latest.border_crossing_entry
     description: Compare the BTS Border Crossing Entry Data Socrata facade with the direct bounded SODA CSV recipe for the October 2026 smoke month.
@@ -57,7 +82,7 @@ tables:
              port_name,
              state,
              port_code,
-             date,
+             CAST(date AS TIMESTAMP) AS date,
              measure,
              value,
              latitude,
@@ -77,6 +102,7 @@ tables:
              latitude,
              longitude
       FROM odd.bts.latest.border_crossing_entry
+      WHERE date = TIMESTAMP '2026-10-01'
       ORDER BY border, port_name, measure, port_code, value;
     compare: exact
     order_by:
@@ -94,7 +120,5 @@ discovery:
   namespace: odd.bts.latest
   discover_sql: |
     SELECT 'border_crossing_entry' AS name,
-           'read_csv_auto' AS reader,
-           'https://data.bts.gov/resource/keg4-3bc2.csv?$select=border,port_name,state,port_code,date,measure,value,latitude,longitude&$where=date=%272026-10-01T00:00:00.000%27&$order=border,port_name,measure&$limit=50000' AS path,
-           NULL AS layer,
-           '{"all_varchar":true}' AS reader_options;
+           'open_data_api_query' AS reader,
+           'https://data.bts.gov/resource/keg4-3bc2.csv?$select=border,port_name,state,port_code,date,measure,value,latitude,longitude&$where={where}&$order=:id' AS path;

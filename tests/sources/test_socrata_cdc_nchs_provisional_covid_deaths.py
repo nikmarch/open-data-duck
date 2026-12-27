@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
@@ -34,7 +33,11 @@ COLUMNS = [
 ]
 # `group` is a SoQL reserved word and must be backtick-quoted (%60group%60) in SODA parameters.
 SODA_SELECT = ",".join("%60group%60" if column == "group" else column for column in COLUMNS)
-TABLE_URL = (
+API_TEMPLATE = (
+    "https://data.cdc.gov/resource/r8kw-7aab.csv"
+    "?$select=" + SODA_SELECT + "&$where={where}&$order=%60group%60,state,start_date"
+)
+DIRECT_URL = (
     "https://data.cdc.gov/resource/r8kw-7aab.csv"
     "?$select=" + SODA_SELECT + "&$order=%60group%60,state,start_date&$limit=100000"
 )
@@ -85,15 +88,15 @@ def test_nchs_covid_deaths_source_is_public_domain_keyless_socrata() -> None:
     assert [table["id"] for table in source["tables"]] == [TABLE_ID]
 
 
-def test_nchs_covid_deaths_discovery_quotes_group_in_bounded_soda_export() -> None:
+def test_nchs_covid_deaths_discovery_quotes_group_in_api_template() -> None:
     source = _load_source()
     discovery = source["discovery"]
     discover_sql = discovery["discover_sql"]
 
     assert discovery["namespace"] == NAMESPACE
     assert f"'{TABLE_ID}' AS name" in discover_sql
-    assert discover_sql.count("'read_csv_auto' AS reader") == 1
-    assert f"'{TABLE_URL}' AS path" in discover_sql
+    assert discover_sql.count("'open_data_api_query' AS reader") == 1
+    assert f"'{API_TEMPLATE}' AS path" in discover_sql
     assert "%60group%60" in discover_sql
     assert "$select=data_as_of,start_date,end_date,group," not in discover_sql
     assert discover_sql.strip().count(";") == 1 and discover_sql.strip().endswith(";")
@@ -101,9 +104,27 @@ def test_nchs_covid_deaths_discovery_quotes_group_in_bounded_soda_export() -> No
     tokens = set(re.findall(r"[A-Za-z0-9_]+", discover_sql.lower()))
     assert not tokens & BLOCKED_SQL_TOKENS
 
-    options = re.findall(r"'(\{.*?\})' AS reader_options", discover_sql)
-    assert len(options) == 1
-    assert json.loads(options[0]) == {"header": True, "all_varchar": True}
+
+def test_nchs_covid_deaths_api_block_pushes_state_and_dates() -> None:
+    table = _table(_load_source())
+    api = table["api"]
+
+    assert api["dialect"] == "socrata"
+    assert api["path"] == API_TEMPLATE
+    # `group` needs SoQL backticks, and month/mmwr_week are numbers upstream but text here:
+    # neither can be sent, so DuckDB applies them.
+    assert api["filters"] == {
+        "state": {"type": "text"},
+        "year": {"type": "text"},
+        "week_ending_date": {"type": "timestamp"},
+        "start_date": {"type": "timestamp"},
+        "end_date": {"type": "timestamp"},
+    }
+    assert list(api["columns"]) == COLUMNS
+    assert {name for name, kind in api["columns"].items() if kind == "TIMESTAMP"} == {
+        "data_as_of", "start_date", "end_date", "week_ending_date",
+    }
+    assert table["pushed_filter"]["narrow"].startswith(table["pushed_filter"]["wide"])
 
 
 def test_nchs_covid_deaths_table_documents_grain_mixing_and_suppression() -> None:
@@ -131,7 +152,7 @@ def test_nchs_covid_deaths_table_documents_grain_mixing_and_suppression() -> Non
     assert any("provisional" in warning.casefold() and "data_as_of" in warning for warning in table["warnings"])
     assert any("1-9" in warning and "NULL means suppressed, not zero" in warning for warning in table["warnings"])
     assert any("all_varchar = true" in warning for warning in table["warnings"])
-    assert any("$limit=100000" in warning for warning in table["warnings"])
+    assert any("Filters sent to the API" in warning and "No WHERE reads the whole table" in warning for warning in table["warnings"])
     assert any("Smoke sample" in warning and "24,570 rows" in warning for warning in table["warnings"])
     assert any("nhsn-hospital-respiratory-weekly" in warning and "nchs-leading-causes-of-death" in warning for warning in table["warnings"])
     for fragment in [
@@ -153,12 +174,14 @@ def test_nchs_covid_deaths_table_documents_grain_mixing_and_suppression() -> Non
     assert validation["compare"] == "exact"
     assert validation["order_by"] == ["week_ending_date"]
     assert validation["limit"] == 10
-    assert f"'{TABLE_URL}'" in validation["direct_sql"]
+    assert f"'{DIRECT_URL}'" in validation["direct_sql"]
     assert "all_varchar = true" in validation["direct_sql"]
+    # The direct side casts the text export so it matches the facade's TIMESTAMP column.
+    assert "SELECT CAST(week_ending_date AS TIMESTAMP) AS week_ending_date," in validation["direct_sql"]
     assert f"FROM {TABLE_REF}" in validation["odd_sql"]
     for sql in (validation["direct_sql"], validation["odd_sql"]):
         assert (
-            "SELECT week_ending_date, state, covid_19_deaths, influenza_deaths, pneumonia_deaths, total_deaths, percent_of_expected_deaths"
+            "state, covid_19_deaths, influenza_deaths, pneumonia_deaths, total_deaths, percent_of_expected_deaths"
             in sql
         )
         assert "WHERE \"group\" = 'By Week' AND state = 'United States' AND year = '2025'" in sql

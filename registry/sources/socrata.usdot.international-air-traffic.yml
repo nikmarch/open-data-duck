@@ -18,14 +18,14 @@ requirements:
 tables:
 - id: international_air_traffic
   ref: odd.usdot_aviation.latest.international_air_traffic
-  rows_estimate: 11451
-  rows_as_of: '2026-12-24'
-  rows_basis: sample
-  description: USDOT international nonstop commercial air traffic for a fixed July 2024 sample. One row per month x U.S. gateway airport x foreign gateway airport x carrier x measure type (Passengers, Freight, Departures, or Seats), with scheduled, charter, and total values for that measure.
+  rows_estimate: 3600992
+  rows_as_of: '2026-12-27'
+  rows_basis: upstream-reported
+  description: USDOT international nonstop commercial air traffic from January 1990 onward. One row per month x U.S. gateway airport x foreign gateway airport x carrier x measure type (Passengers, Freight, Departures, or Seats), with scheduled, charter, and total values for that measure. Queries must filter on year; the filter is sent to the Socrata API.
   columns_hint:
     data_dte: First day of the data month as a timestamp string, for example 2024-07-01T00:00:00.000.
-    year: Data year as text.
-    month: Data month (1-12) as text without zero padding.
+    year: Data year as a number, for example 2024; the required API filter.
+    month: Data month (1-12) as a number; sent to the API when filtered.
     usg_apt_id: DOT-assigned U.S. gateway airport ID as text; stable across airport code changes.
     usg_apt: U.S. gateway airport code, usually IATA, FAA code when no IATA code exists.
     usg_wac: DOT World Area Code of the U.S. gateway airport as text.
@@ -40,6 +40,37 @@ tables:
     charter: Measure value flown by charter operations, as text; TRY_CAST to BIGINT.
     total: scheduled plus charter, as text; TRY_CAST to BIGINT. Freight is in tons (excluding mail).
     primary_key: Unique row key concatenating date, airports, airline, and the first letter of type.
+  api:
+    dialect: socrata
+    path: 'https://data.transportation.gov/resource/udzf-9fvh.csv?$select=data_dte,year,month,usg_apt_id,usg_apt,usg_wac,fg_apt_id,fg_apt,fg_wac,airlineid,carrier,carriergroup,type,scheduled,charter,total,primary_key&$where={where}&$order=primary_key'
+    filters:
+      year: {type: integer, required: true}
+      month: {type: integer}
+      usg_apt: {type: text}
+      fg_apt: {type: text}
+      carrier: {type: text}
+      type: {type: text}
+    columns:
+      data_dte: VARCHAR
+      year: BIGINT
+      month: BIGINT
+      usg_apt_id: VARCHAR
+      usg_apt: VARCHAR
+      usg_wac: VARCHAR
+      fg_apt_id: VARCHAR
+      fg_apt: VARCHAR
+      fg_wac: VARCHAR
+      airlineid: VARCHAR
+      carrier: VARCHAR
+      carriergroup: VARCHAR
+      type: VARCHAR
+      scheduled: VARCHAR
+      charter: VARCHAR
+      total: VARCHAR
+      primary_key: VARCHAR
+  pushed_filter:
+    wide: year = 2024 AND month = 7 AND usg_apt = 'ANC'
+    narrow: year = 2024 AND month = 7 AND usg_apt = 'ANC' AND type = 'Passengers'
   ask_for:
   - measure type (Passengers, Freight, Departures, or Seats), because summing across types is meaningless
   - year and month window
@@ -50,13 +81,14 @@ tables:
   - Every row carries exactly one measure; always filter or GROUP BY type before summing scheduled, charter, or total.
   - Freight values are tons of freight excluding mail; the Socrata metadata omits the unit, but the December 2024 Freight total (1,093,047) matches DOT's published December 2024 freight-ton figure exactly.
   - Rows are nonstop gateway-to-gateway segments flown by U.S. and foreign carriers, not origin-destination itineraries; international segments only, no domestic T-100 traffic.
-  - All fields are read as text with all_varchar; TRY_CAST year, month, scheduled, charter, and total before arithmetic or numeric ordering.
-  - The full udzf-9fvh asset is about 3.6 million rows from 1990-01 onward, refreshed roughly quarterly with about a six-month lag; keep direct reads bounded with $where on year and month plus $limit, and record the access date.
-  - The facade is a fixed Socrata SODA CSV sample for year=2024 AND month=7 (all gateway pairs and all four measure types) with $order=primary_key and a 50000-row cap until ODD supports parameterized Socrata paging; other months need the matching $where in a direct read.
-  - "Smoke sample: July 2024 returned row_count=11451, distinct_keys=11451, us_gateways=217, foreign_gateways=422, carriers=221, passengers_total=25417882, seats_total=29207298, departures_total=166039, freight_tons_total=1033884 on 2026-12-13."
+  - year and month are numbers; every other field is read as text (declared api.columns), so TRY_CAST scheduled, charter, and total before arithmetic or numeric ordering. Direct reads need all_varchar = true for the same text values.
+  - The full udzf-9fvh asset is about 3.6 million rows from 1990-01 onward (about 133,000 per year), refreshed roughly quarterly with about a six-month lag. The ODD facade refuses to run without a year filter (WHERE year = 2024 or a range); direct SODA reads should filter on year and month and pass $limit. Record the access date.
+  - 'Filters sent to the API ($where): year and month with =, IN, BETWEEN, <, <=, >, >= on constants and IS [NOT] NULL, joined with AND; usg_apt, fg_apt, carrier and type with =, IN and IS [NOT] NULL. Other columns (including data_dte), text ranges, OR, LIKE, <> and functions are applied by DuckDB after reading every page that matches the pushed part.'
+  - Facade reads 17 selected columns in primary_key order, 50,000 rows per request. The portal is slow (5-15 s per request) and sometimes answers HTTP 503; retry, and add month or an airport to keep reads small.
+  - "Smoke sample: July 2024 returned row_count=11451, distinct_keys=11451, us_gateways=217, foreign_gateways=422, carriers=221, passengers_total=25417882, seats_total=29207298, departures_total=166039, freight_tons_total=1033884 on 2026-12-27."
   validations:
   - id: odd.usdot_aviation.latest.international_air_traffic
-    description: Compare the USDOT international air traffic Socrata facade with the direct bounded SODA CSV recipe for the fixed July 2024 sample.
+    description: Compare the USDOT international air traffic Socrata facade with the direct bounded SODA CSV recipe for July 2024.
     release: latest
     compare: exact
     order_by:
@@ -90,7 +122,9 @@ tables:
              sum(TRY_CAST(total AS BIGINT)) FILTER (WHERE type = 'Seats') AS seats_total,
              sum(TRY_CAST(total AS BIGINT)) FILTER (WHERE type = 'Departures') AS departures_total,
              sum(TRY_CAST(total AS BIGINT)) FILTER (WHERE type = 'Freight') AS freight_tons_total
-      FROM odd.usdot_aviation.latest.international_air_traffic;
+      FROM odd.usdot_aviation.latest.international_air_traffic
+      WHERE year = 2024
+        AND month = 7;
 release:
   latest:
     method: static-soda-export
@@ -99,7 +133,5 @@ discovery:
   namespace: odd.usdot_aviation.latest
   discover_sql: |
     SELECT 'international_air_traffic' AS name,
-           'read_csv_auto' AS reader,
-           'https://data.transportation.gov/resource/udzf-9fvh.csv?$select=data_dte,year,month,usg_apt_id,usg_apt,usg_wac,fg_apt_id,fg_apt,fg_wac,airlineid,carrier,carriergroup,type,scheduled,charter,total,primary_key&$where=year=2024%20AND%20month=7&$order=primary_key&$limit=50000' AS path,
-           NULL AS layer,
-           '{"header":true,"all_varchar":true}' AS reader_options;
+           'open_data_api_query' AS reader,
+           'https://data.transportation.gov/resource/udzf-9fvh.csv?$select=data_dte,year,month,usg_apt_id,usg_apt,usg_wac,fg_apt_id,fg_apt,fg_wac,airlineid,carrier,carriergroup,type,scheduled,charter,total,primary_key&$where={where}&$order=primary_key' AS path;
