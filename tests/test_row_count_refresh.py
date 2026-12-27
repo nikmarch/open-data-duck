@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +15,6 @@ from odd.registry_renderers import (
     render_source_detail,
 )
 from odd.row_count_refresh import (
-    apply_report,
-    build_report,
     measure_table,
     set_table_row_estimate,
     table_row_basis,
@@ -289,30 +286,6 @@ def test_set_table_row_estimate_handles_every_registry_table() -> None:
                 set_table_row_estimate(text, str(table["id"]), rows_estimate=1, rows_as_of="2026-12-14", rows_basis="full")
 
 
-def test_build_and_apply_report_writes_only_measured_tables(tmp_path: Path) -> None:
-    sources_dir = tmp_path / "sources"
-    sources_dir.mkdir()
-    (sources_dir / "local.rows.yml").write_text(SOURCE_YAML, encoding="utf-8")
-    registry = tmp_path / "sources.yml"
-    registry.write_text("sources_dir: sources\n", encoding="utf-8")
-
-    def counter(sql: str, *, setup_sql: list[str], timeout_seconds: int) -> int:
-        if "second" in sql:
-            raise TimeoutError("count(*) timed out after 1s")
-        return 1234
-
-    report = build_report(registry, install_repository=None, counter=counter, jobs=2)
-    assert report["summary"]["measured"] == 1
-    assert report["summary"]["timeout"] == 1
-
-    changed = apply_report(report, sources_dir, as_of=date(2026, 12, 14))
-
-    assert changed == [sources_dir / "local.rows.yml"]
-    tables = yaml.safe_load(changed[0].read_text(encoding="utf-8"))["tables"]
-    assert (tables[0]["rows_estimate"], tables[0]["rows_as_of"], tables[0]["rows_basis"]) == (1234, "2026-12-14", "full")
-    assert "rows_estimate" not in tables[1]
-
-
 def test_count_rows_with_timeout_counts_and_times_out() -> None:
     from odd.row_count_refresh import count_rows_with_timeout
 
@@ -323,7 +296,7 @@ def test_count_rows_with_timeout_counts_and_times_out() -> None:
         )
 
 
-def test_row_count_workflow_is_weekly_dispatchable_and_opens_one_pr() -> None:
+def test_row_count_workflow_only_collects_and_opens_one_draft_pr() -> None:
     workflow = yaml.safe_load(Path(".github/workflows/row-count-refresh.yml").read_text(encoding="utf-8"))
     triggers = workflow[True]  # PyYAML reads the `on:` key as boolean True
 
@@ -331,9 +304,21 @@ def test_row_count_workflow_is_weekly_dispatchable_and_opens_one_pr() -> None:
     assert triggers["schedule"][0]["cron"].split()[-1] == "1"
     steps = workflow["jobs"]["refresh"]["steps"]
     commands = "\n".join(str(step.get("run", "")) for step in steps)
+    assert workflow["permissions"] == {"actions": "read", "contents": "write", "pull-requests": "write"}
+    assert "name=source-contract-report" in commands
+    assert ".workflow_run.head_repository_id == .workflow_run.repository_id" in commands
     assert "scripts/row_count_refresh.py" in commands
-    assert "--apply" in commands
-    assert "--table-timeout-seconds" in commands
+    assert "source_contract_canary.py" not in commands
     pr_step = next(step for step in steps if str(step.get("uses", "")).startswith("peter-evans/create-pull-request"))
     assert pr_step["with"]["branch"] == "automation/row-count-refresh"
     assert pr_step["with"]["add-paths"] == "registry/sources/*.yml"
+    assert pr_step["with"]["draft"] is True
+
+
+def test_canary_workflow_counts_without_write_access_to_contents() -> None:
+    workflow = yaml.safe_load(Path(".github/workflows/source-contract-canary.yml").read_text(encoding="utf-8"))
+
+    assert workflow["permissions"] == {"contents": "read", "issues": "write"}
+    commands = "\n".join(str(step.get("run", "")) for step in workflow["jobs"]["schema-contract"]["steps"])
+    assert '--count-day "${count_day}"' in commands
+    assert "gh label create row-count-drop" in commands

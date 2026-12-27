@@ -19,6 +19,9 @@ For each queryable candidate/verified source table with a table validation pair,
 
 The daily check intentionally uses schema binding with `LIMIT 0` against the table facade, not broad row scans or validation aggregate output.
 
+Once a week, each provider's run also counts its tables after the schema check. See
+[row-count estimates](row-count-estimates.md).
+
 Skipped by design:
 
 - `metadata-only` sources

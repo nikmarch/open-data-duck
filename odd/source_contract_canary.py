@@ -427,16 +427,8 @@ def check_table(
     validation = _table_contract_validation(table)
     validation_id = str(validation.get("id", table_ref)) if validation else table_ref
     expected_columns = sorted(str(name) for name in dict(table.get("columns_hint", {})).keys())
-    validation_sql = str(validation.get("odd_sql", "")) if validation else ""
     sql = _table_contract_schema_sql(table_ref, where=_required_filter_where(table))
-    setup_sql = []
-    if install_repository:
-        setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
-    setup_sql.extend(
-        drop_auth_setting_statements(
-            _setup_statements_from_sql(validation_sql, table_ref=table_ref), source.auth.get("duckdb_setting")
-        )
-    )
+    setup_sql = table_setup_sql(source, table, install_repository=install_repository)
 
     via_proxy = False
     head_only: UpstreamHead | None = None
@@ -1248,6 +1240,13 @@ def _table_contract_schema_sql(table_ref: str, *, where: str | None = None) -> s
             f"SELECT * FROM {table_ref}{where_clause} LIMIT 0",
         ]
     )
+
+
+def table_setup_sql(source: Source, table: dict[str, Any], *, install_repository: str | None) -> list[str]:
+    """Statements to run before querying the table: the extension install plus its validation setup."""
+    install = [f"FORCE INSTALL open_data_duck FROM '{install_repository}'"] if install_repository else []
+    setup = _setup_statements_from_sql(_table_contract_sql(table) or "", table_ref=str(table.get("ref", "")))
+    return [*install, *drop_auth_setting_statements(setup, source.auth.get("duckdb_setting"))]
 
 
 def drop_auth_setting_statements(statements: list[str], auth_setting: Any) -> list[str]:

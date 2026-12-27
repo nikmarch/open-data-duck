@@ -1,14 +1,18 @@
-"""Weekly per-table row-count refresh for `tables[].rows_estimate` / `rows_as_of` / `rows_basis`.
+"""Weekly per-table row counts for `tables[].rows_estimate` / `rows_as_of` / `rows_basis`.
 
-The refresh measures each queryable table through its ODD facade with `count(*)` in a
-separate process with a timeout, then rewrites only the three `rows_*` lines of the table
-in `registry/sources/<source-id>.yml`. Failures and timeouts keep the previous values.
+The hourly source contract canary counts each provider on one stable day per week
+(`add_row_counts`) and saves the counts in its report. A weekly job collects those reports and
+rewrites only the three `rows_*` lines of each table in `registry/sources/<source-id>.yml`
+(`latest_counts`, `apply_counts`). Failures and timeouts keep the previous values.
 
 Basis rules:
 - `upstream-reported` tables are left alone: the number comes from the publisher, not ODD.
 - tables whose registry text says the facade is a fixed/bounded/smoke sample (or that are
   already marked `sample`) are recorded as `sample`; the count describes the slice.
 - everything else is recorded as `full`.
+
+A `full` table that drops to 0 or loses more than half of its rows is recounted once. A confirmed
+drop gets one `row-count-drop` issue per source and stays out of the registry until reviewed.
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ import multiprocessing as mp
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -27,14 +31,24 @@ from odd.registry_model import Source, load_sources
 from odd.source_contract_canary import (
     DEFAULT_INSTALL_REPOSITORY,
     DUCKDB_HELPERS_PATH,
+    _fit_issue_body,
+    _gh,
     _import_duckdb,
-    _setup_statements_from_sql,
-    _table_contract_sql,
+    _list_issues,
+    _required_filter_where,
+    _tracked_issues,
     _wait_for_worker_result,
     configure_gdal_ca_bundle,
     is_upstream_access_error,
-    should_check_source,
+    shard_key,
+    shard_of,
+    table_setup_sql,
 )
+
+ROW_DROP_LABEL = "row-count-drop"
+# Keeps repo-kanban workers off the issue: accepting a smaller count is a human decision.
+ROW_DROP_HOLD_LABEL = "blocked"
+COUNT_STATUSES = ("measured", "skipped", "timeout", "unreachable", "failed")
 
 ROW_FIELDS = ("rows_estimate", "rows_as_of", "rows_basis")
 SAMPLE_TEXT = re.compile(
@@ -49,17 +63,34 @@ BOUNDED_DISCOVERY = re.compile(r"[$]limit=|resultRecordCount=|\bLIMIT\s+\d+", re
 
 @dataclass(frozen=True)
 class RowCountResult:
-    source_id: str
-    table_id: str
-    table_ref: str
-    status: str  # measured | skipped | timeout | unreachable | failed
+    status: str  # one of COUNT_STATUSES
     rows_basis: str | None = None
     rows_estimate: int | None = None
+    previous_rows_estimate: int | None = None
+    drop: bool | None = None  # True when a recount confirmed a suspicious drop
+    counted_at: str | None = None
     error: str | None = None
     seconds: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {key: value for key, value in self.__dict__.items() if value is not None}
+
+
+def count_day_of(source: Source) -> int:
+    """The source's weekly count day, 0 = Sunday to 6 = Saturday (UTC), as in `date +%w`.
+
+    Uses the provider key of the hourly shards, so all sources of a provider are counted in one
+    run. 7 and 24 share no factor, so the day is independent of the hour.
+    """
+    return shard_of(shard_key(source), 7)
+
+
+def is_row_drop(table: dict[str, Any], rows: int) -> bool:
+    """True when `rows` is 0 or less than half of the registry's `full` count."""
+    previous = table.get("rows_estimate")
+    if table.get("rows_basis") != "full" or not isinstance(previous, int) or previous <= 0:
+        return False
+    return rows * 2 < previous
 
 
 def table_row_basis(table: dict[str, Any], source: Source | None = None) -> str | None:
@@ -101,28 +132,39 @@ def measure_table(
     timeout_seconds: int = 120,
     counter: Callable[..., int] | None = None,
 ) -> RowCountResult:
-    table_ref = str(table.get("ref", ""))
-    table_id = str(table.get("id", table_ref.rsplit(".", 1)[-1]))
     basis = table_row_basis(table, source)
     if basis is None:
-        return RowCountResult(source.id, table_id, table_ref, "skipped", error="rows_basis is upstream-reported")
-    setup_sql: list[str] = []
-    if install_repository:
-        setup_sql.append(f"FORCE INSTALL open_data_duck FROM '{install_repository}'")
-    setup_sql.extend(_setup_statements_from_sql(_table_contract_sql(table) or "", table_ref=table_ref))
+        return RowCountResult("skipped", error="rows_basis is upstream-reported")
+    if _required_filter_where(table):
+        return RowCountResult("skipped", basis, error="table needs a filter, so it cannot be counted whole")
+    sql = count_sql(str(table["ref"]))
+    setup_sql = table_setup_sql(source, table, install_repository=install_repository)
+    count = counter or count_rows_with_timeout
     started = datetime.now(UTC)
     try:
-        rows = (counter or count_rows_with_timeout)(count_sql(table_ref), setup_sql=setup_sql, timeout_seconds=timeout_seconds)
-    except TimeoutError as exc:
-        return RowCountResult(source.id, table_id, table_ref, "timeout", basis, error=str(exc), seconds=_elapsed(started))
+        rows = int(count(sql, setup_sql=setup_sql, timeout_seconds=timeout_seconds))
+        if is_row_drop(table, rows):
+            # One short upstream answer is not a drop. If the recount fails, nothing is confirmed.
+            rows = int(count(sql, setup_sql=setup_sql, timeout_seconds=timeout_seconds))
     except Exception as exc:  # noqa: BLE001 - reported per table, never aborts the run
-        status = "unreachable" if is_upstream_access_error(exc) else "failed"
-        return RowCountResult(source.id, table_id, table_ref, status, basis, error=str(exc), seconds=_elapsed(started))
-    return RowCountResult(source.id, table_id, table_ref, "measured", basis, int(rows), seconds=_elapsed(started))
+        if isinstance(exc, TimeoutError):
+            status = "timeout"
+        else:
+            status = "unreachable" if is_upstream_access_error(exc) else "failed"
+        return RowCountResult(status, basis, error=str(exc), seconds=_elapsed(started))
+    return RowCountResult(
+        "measured",
+        basis,
+        rows,
+        previous_rows_estimate=table.get("rows_estimate"),
+        drop=is_row_drop(table, rows) or None,
+        counted_at=datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        seconds=_elapsed(started),
+    )
 
 
 def count_rows_with_timeout(sql: str, *, setup_sql: list[str], timeout_seconds: int) -> int:
-    # build_report runs tables on a thread pool; fork() from a threaded parent can deadlock,
+    # add_row_counts runs tables on a thread pool; fork() from a threaded parent can deadlock,
     # so each count runs in a freshly spawned interpreter.
     context = mp.get_context("spawn")
     queue = context.Queue()
@@ -168,67 +210,194 @@ def count_rows(sql: str, *, setup_sql: list[str]) -> int:
     return int(row[0])
 
 
-def build_report(
+def add_row_counts(
+    report: dict[str, Any],
     registry_path: Path,
     *,
-    source_ids: list[str] | None = None,
+    count_day: int | None = None,
     install_repository: str | None = DEFAULT_INSTALL_REPOSITORY,
     table_timeout_seconds: int = 120,
     jobs: int = 4,
     counter: Callable[..., int] | None = None,
-) -> dict[str, Any]:
-    wanted = set(source_ids or [])
-    work = [
-        (source, table)
-        for source in load_sources(registry_path)
-        if (not wanted or source.id in wanted) and should_check_source(source)
-        for table in source.tables
-        if table.get("ref") and _table_contract_sql(table)
+    progress: Callable[[str], None] | None = None,
+) -> None:
+    """Count the canary report's tables that are due on `count_day` (None: all of them).
+
+    Each due result gains a `row_count` entry. The contract status is never touched, so a slow or
+    failing count cannot mark a source as broken.
+    """
+    tables = _tables_by_ref(registry_path)
+
+    def count(result: dict[str, Any]) -> None:
+        source, table = tables[result["table_ref"]]
+        # `via_proxy` means the direct read was refused, and counts never go through the proxy.
+        if result["status"] not in {"ok", "info"} or result.get("via_proxy"):
+            row_count = RowCountResult("skipped", error="no direct schema read passed")
+        else:
+            row_count = measure_table(
+                source,
+                table,
+                install_repository=install_repository,
+                timeout_seconds=table_timeout_seconds,
+                counter=counter,
+            )
+        result["row_count"] = row_count.to_dict()
+        if progress:
+            detail = row_count.error[:200].splitlines()[0] if row_count.error else f"{row_count.rows_estimate} rows"
+            progress(f"count {result['table_ref']} {row_count.status}{' DROP' if row_count.drop else ''}: {detail}")
+
+    due = [
+        result
+        for result in report["results"]
+        if count_day is None or count_day_of(tables[result["table_ref"]][0]) == count_day
     ]
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        results = list(
-            pool.map(
-                lambda item: measure_table(
-                    item[0],
-                    item[1],
-                    install_repository=install_repository,
-                    timeout_seconds=table_timeout_seconds,
-                    counter=counter,
-                ),
-                work,
-            )
-        )
-    statuses = ("measured", "skipped", "timeout", "unreachable", "failed")
-    return {
-        "generated_at": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-        "summary": {"checked": len(results), **{status: sum(1 for r in results if r.status == status) for status in statuses}},
-        "results": [result.to_dict() for result in results],
+        list(pool.map(count, due))
+    counts = [result["row_count"] for result in due]
+    report["row_counts"] = {
+        "due": len(due),
+        **{status: sum(1 for item in counts if item["status"] == status) for status in COUNT_STATUSES},
+        "drop": sum(1 for item in counts if item.get("drop")),
     }
 
 
-def apply_report(report: dict[str, Any], sources_dir: Path, *, as_of: date) -> list[Path]:
-    """Write measured rows_* values into the per-source YAML files. Returns changed paths."""
+def _tables_by_ref(registry_path: Path) -> dict[str, tuple[Source, dict[str, Any]]]:
+    return {
+        str(table["ref"]): (source, table)
+        for source in load_sources(registry_path)
+        for table in source.tables
+        if table.get("ref")
+    }
+
+
+# The issue body is the only memory of a drop between weekly counts, so its lines are parsed back.
+_DROP_LINE = re.compile(r"^- `(?P<ref>odd\.[^`]+)`: \d+ -> (?P<rows>\d+) rows, counted \S+", re.MULTILINE)
+
+
+def sync_row_drop_issues(
+    report: dict[str, Any], registry_path: Path, *, repo: str | None = None, dry_run: bool = False
+) -> list[str]:
+    """Keep one `row-count-drop` issue per source with a confirmed drop.
+
+    A listed table leaves the issue when a later count is no longer a drop, or when the registry
+    accepts the lower value. A table that was not counted in this run stays listed. This also runs
+    on days without counts, so an accepted value closes the issue at the next daily check.
+    """
+    tables = _tables_by_ref(registry_path)
     by_source: dict[str, list[dict[str, Any]]] = {}
-    for result in report.get("results", []):
-        if result.get("status") == "measured":
-            by_source.setdefault(str(result["source_id"]), []).append(result)
+    for result in report["results"]:
+        by_source.setdefault(str(result["source_id"]), []).append(result)
+    open_issues = _list_issues(repo=repo, label=ROW_DROP_LABEL)
+    actions: list[str] = []
+    for source_id, results in by_source.items():
+        title = f"Row count dropped: {source_id}"
+        tracked = _tracked_issues(open_issues, {title})
+        number = str(tracked[0]["number"]) if tracked else ""
+        body = _gh(["issue", "view", number, "--json", "body", "--jq", ".body"], repo=repo) if tracked else ""
+        listed = {match["ref"]: match for match in _DROP_LINE.finditer(body)}
+        counted = {
+            str(result["table_ref"]): result["row_count"]
+            for result in results
+            if result.get("row_count", {}).get("status") == "measured"
+        }
+        dropped = {
+            ref: match[0]
+            for ref, match in listed.items()
+            if ref not in counted and ref in tables and is_row_drop(tables[ref][1], int(match["rows"]))
+        }
+        for ref, count in counted.items():
+            if count.get("drop"):
+                before, after = count["previous_rows_estimate"], count["rows_estimate"]
+                dropped[ref] = f"- `{ref}`: {before} -> {after} rows, counted {count['counted_at']}"
+        if not dropped:
+            if tracked:
+                actions.append(f"close #{number}: {title}")
+                if not dry_run:
+                    comment = "The row count recovered, or the registry accepted the new value."
+                    _gh(["issue", "close", number, "--comment", comment], repo=repo)
+        elif not tracked:
+            actions.append(f"create: {title}")
+            if not dry_run:
+                create = ["issue", "create", "--title", title, "--body-file", "-"]
+                create += ["--label", ROW_DROP_LABEL, "--label", ROW_DROP_HOLD_LABEL]
+                _gh(create, repo=repo, input_text=row_drop_issue_body(source_id, dropped))
+        elif dropped != {ref: match[0] for ref, match in listed.items()}:
+            actions.append(f"update #{number}: {title}")
+            if not dry_run:
+                _gh(["issue", "edit", number, "--body-file", "-"], repo=repo, input_text=row_drop_issue_body(source_id, dropped))
+    return actions
+
+
+def row_drop_issue_body(source_id: str, dropped: dict[str, str]) -> str:
+    lines = [
+        "The weekly row count found tables that are empty or lost more than half of their rows. A recount agreed.",
+        "",
+        f"Source: `{source_id}`",
+        "",
+        "Registry count -> new count:",
+        "",
+        *(dropped[ref] for ref in sorted(dropped)),
+        "",
+        "The source contract check only compares columns, so it does not catch this. The new counts stay out of the row-count PR.",
+        "",
+        "Next step:",
+        "",
+        "- If upstream or the facade lost rows by mistake, fix it. The issue closes when a later count recovers.",
+        f"- If the new count is right, set `rows_estimate` and `rows_as_of` in `registry/sources/{source_id}.yml`. "
+        "The next daily check closes the issue.",
+    ]
+    return _fit_issue_body("\n".join(lines))
+
+
+def latest_counts(reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The newest successful count of each table across canary reports."""
+    newest: dict[tuple[str, str], dict[str, Any]] = {}
+    for report in reports:
+        for result in report.get("results", []):
+            count = result.get("row_count", {})
+            if count.get("status") != "measured":
+                continue
+            key = (str(result["source_id"]), str(result["table_id"]))
+            # `counted_at` is always UTC in one fixed format, so text order is time order.
+            if key not in newest or count["counted_at"] > newest[key]["counted_at"]:
+                newest[key] = {"source_id": key[0], "table_id": key[1], **count}
+    return [newest[key] for key in sorted(newest)]
+
+
+def apply_counts(counts: list[dict[str, Any]], sources_dir: Path) -> tuple[list[Path], list[str]]:
+    """Write counts into the per-source YAML files. Returns changed paths and one line per count left out."""
     changed: list[Path] = []
-    for source_id, results in sorted(by_source.items()):
+    left_out: list[str] = []
+    by_source: dict[str, list[dict[str, Any]]] = {}
+    for count in counts:
+        by_source.setdefault(count["source_id"], []).append(count)
+    for source_id, source_counts in by_source.items():
         path = sources_dir / f"{source_id}.yml"
-        original = path.read_text(encoding="utf-8")
-        text = original
-        for result in results:
-            text = set_table_row_estimate(
-                text,
-                str(result["table_id"]),
-                rows_estimate=int(result["rows_estimate"]),
-                rows_as_of=as_of.isoformat(),
-                rows_basis=str(result["rows_basis"]),
-            )
+        # A source or table can leave the registry between its count and the collection.
+        original = text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        tables = {table.get("id"): table for table in (yaml.safe_load(original) or {}).get("tables", [])}
+        for count in source_counts:
+            name = f"{source_id}/{count['table_id']}"
+            table = tables.get(count["table_id"])
+            rows, as_of = int(count["rows_estimate"]), count["counted_at"][:10]
+            if table is None:
+                left_out.append(f"{name}: no longer in the registry")
+            elif table.get("rows_basis") == "upstream-reported":
+                left_out.append(f"{name}: rows_basis is upstream-reported")
+            elif str(table.get("rows_as_of", "")) >= as_of:
+                left_out.append(f"{name}: the registry already has a count from {table['rows_as_of']}")
+            elif is_row_drop(table, rows):
+                left_out.append(f"{name}: suspicious drop {table['rows_estimate']} -> {rows}, needs review")
+            else:
+                # A basis corrected in the registry after the count wins.
+                basis = str(table.get("rows_basis") or count["rows_basis"])
+                text = set_table_row_estimate(
+                    text, count["table_id"], rows_estimate=rows, rows_as_of=as_of, rows_basis=basis
+                )
         if text != original:
             path.write_text(text, encoding="utf-8")
             changed.append(path)
-    return changed
+    return changed, left_out
 
 
 def set_table_row_estimate(text: str, table_id: str, *, rows_estimate: int, rows_as_of: str, rows_basis: str) -> str:

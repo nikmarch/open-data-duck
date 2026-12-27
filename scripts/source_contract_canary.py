@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import Any
 
+from odd.row_count_refresh import add_row_counts, sync_row_drop_issues
 from odd.source_contract_canary import (
     DEFAULT_INSTALL_REPOSITORY,
     HTTP_PROXY_ENV_VAR,
@@ -47,6 +49,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--count-day",
+        choices=[*"0123456", "all"],
+        default=None,
+        help=(
+            "also run count(*) on the sources whose weekly count day this is (0 = Sunday, as in date -u +%%w); "
+            "'all' counts every selected source; unset counts nothing"
+        ),
+    )
+    parser.add_argument(
         "--http-proxy",
         default=None,
         help=(
@@ -55,6 +66,21 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     return parser
+
+
+def write_report(path: Path, report: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"Wrote {path}")
+
+
+def print_actions(actions: list[str]) -> None:
+    if not actions:
+        print("Issue sync actions: none")
+        return
+    print("Issue sync actions:")
+    for action in actions:
+        print(f"- {action}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -74,19 +100,26 @@ def main(argv: list[str] | None = None) -> int:
         repo=args.repo,
         progress=lambda line: print(line, flush=True),
     )
-    args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"Wrote {args.report}")
+    write_report(args.report, report)
     print(json.dumps(report["summary"], sort_keys=True))
-
     if args.sync_issues:
-        actions = sync_github_issues(report, repo=args.repo, dry_run=args.dry_run)
-        if actions:
-            print("Issue sync actions:")
-            for action in actions:
-                print(f"- {action}")
-        else:
-            print("Issue sync actions: none")
+        print_actions(sync_github_issues(report, repo=args.repo, dry_run=args.dry_run))
+
+    # Counts run after the contract result is saved and synced, so a slow count cannot hide it.
+    if args.count_day is not None:
+        add_row_counts(
+            report,
+            args.registry,
+            count_day=None if args.count_day == "all" else int(args.count_day),
+            install_repository=install_repository,
+            table_timeout_seconds=args.table_timeout_seconds,
+            jobs=args.jobs,
+            progress=lambda line: print(line, flush=True),
+        )
+        write_report(args.report, report)
+        print(json.dumps(report["row_counts"], sort_keys=True))
+    if args.sync_issues:
+        print_actions(sync_row_drop_issues(report, args.registry, repo=args.repo, dry_run=args.dry_run))
 
     return 1 if report["summary"]["breaking"] else 0
 
