@@ -1305,11 +1305,17 @@ def test_canary_workflow_runs_hourly_shards_and_still_allows_single_source_dispa
     assert "SHARD: ${{ inputs.shard }}" in workflow
 
 
-_ALL_BUT_ALPHA = {"bravo.two", "charlie.three"}
+_ALL_BUT_ALPHA = {"odd.bravo.latest.rows", "odd.charlie.latest.rows"}
 
 
-def _build_with_published(monkeypatch: Any, tmp_path: Path, published: Any, landed_hours_ago: float | None) -> tuple[Any, list[str]]:
-    """Run build_report over _SHARD_REGISTRY; returns the report and the probed SQL."""
+def _build_with_published(
+    monkeypatch: Any,
+    tmp_path: Path,
+    published: Any,
+    landed_hours_ago: float | None,
+    registry_text: str = _SHARD_REGISTRY,
+) -> tuple[Any, list[str]]:
+    """Run build_report over `registry_text`; returns the report and the probed SQL."""
     from datetime import UTC, datetime, timedelta
 
     def fake_published(install_repository: str, *, timeout_seconds: int = 120) -> set[str]:
@@ -1325,11 +1331,13 @@ def _build_with_published(monkeypatch: Any, tmp_path: Path, published: Any, land
 
     probed: list[str] = []
     landed = None if landed_hours_ago is None else datetime.now(UTC) - timedelta(hours=landed_hours_ago)
-    monkeypatch.setattr(canary, "published_source_ids", fake_published)
-    monkeypatch.setattr(canary, "source_landed_at", lambda source_id, *, repo=None: landed)
+    monkeypatch.setattr(canary, "published_table_refs", fake_published)
+    monkeypatch.setattr(
+        canary, "tables_landed_at", lambda source_id, table_refs, *, repo=None: dict.fromkeys(table_refs, landed) if landed else {}
+    )
     monkeypatch.setattr(canary, "inspect_table_schema_with_timeout", fake_inspect)
     registry = tmp_path / "sources.yml"
-    registry.write_text(_SHARD_REGISTRY, encoding="utf-8")
+    registry.write_text(registry_text, encoding="utf-8")
     return canary.build_report(registry, install_repository="https://example.com/ext"), probed
 
 
@@ -1358,7 +1366,7 @@ def test_source_missing_past_grace_or_of_unknown_age_is_breaking(
     assert report["summary"]["breaking"] == 1
 
 
-@pytest.mark.parametrize("published", [{"alpha.one", *_ALL_BUT_ALPHA}, RuntimeError("Pages is down")])
+@pytest.mark.parametrize("published", [{"odd.alpha.latest.rows", *_ALL_BUT_ALPHA}, RuntimeError("Pages is down")])
 def test_published_source_or_unreadable_list_keeps_missing_schema_breaking(
     monkeypatch: Any, tmp_path: Path, published: Any
 ) -> None:
@@ -1387,14 +1395,79 @@ def test_sync_leaves_issues_alone_for_unpublished_tables(monkeypatch: Any) -> No
     assert all(call[:2] == ["issue", "list"] for call in calls)
 
 
-def test_source_landed_at_uses_the_oldest_commit(monkeypatch: Any) -> None:
+@pytest.mark.parametrize(
+    ("landed_hours_ago", "expected"),
+    [(1, ("skipped", "not-published-yet")), (25, ("breaking", "inspection-failed")), (None, ("breaking", "inspection-failed"))],
+)
+def test_new_table_of_a_published_source_is_judged_by_its_own_age(
+    monkeypatch: Any, tmp_path: Path, landed_hours_ago: float | None, expected: tuple[str, str]
+) -> None:
+    # bravo.two is already published and gains a second table.
+    rows = _SHARD_REGISTRY.split("    tables:\n")[2].split("  - id: charlie.three")[0]
+    extra = rows.replace("id: rows", "id: extra").replace("latest.rows", "latest.extra")
+    registry = _SHARD_REGISTRY.replace(rows, rows + extra)
+    published = {"odd.alpha.latest.rows", *_ALL_BUT_ALPHA}
+    report, probed = _build_with_published(monkeypatch, tmp_path, published, landed_hours_ago, registry)
+
+    results = {result["table_ref"]: result for result in report["results"]}
+    new = results["odd.bravo.latest.extra"]
+    assert (new["status"], new["issues"][0]["classification"]) == expected
+    assert not any("odd.bravo.latest.extra" in sql for sql in probed)
+    # Its published sibling is still checked.
+    assert results["odd.bravo.latest.rows"]["status"] == "ok"
+    assert any("odd.bravo.latest.rows" in sql for sql in probed)
+
+
+@pytest.mark.parametrize("sibling_status", ["ok", "unreachable"])
+def test_sync_keeps_a_source_issue_open_while_one_of_its_tables_is_unpublished(
+    monkeypatch: Any, sibling_status: str
+) -> None:
+    calls: list[list[str]] = []
+    broken = _held(21, "Source contract broken: abs.cpi")
+    monkeypatch.setattr(canary, "_gh", _fake_gh({"source-contract-broken": [broken]}, calls))
+    skipped = {
+        **_result("abs.cpi", "new", "skipped", "abs"),
+        "issues": [{"severity": "info", "classification": "not-published-yet", "message": "not yet"}],
+    }
+    report = {"results": [skipped, _result("abs.cpi", "cpi", sibling_status, "abs")]}
+
+    assert "keep #21 (partial run): Source contract broken: abs.cpi" in canary.sync_github_issues(report)
+    assert not any(call[:2] == ["issue", "close"] for call in calls)
+
+
+def _fake_history(history: list[tuple[str, list[str] | None]]) -> Any:
+    """`_gh` over a file history of (date, table refs), newest first; None makes that read fail."""
     import json
+    import subprocess
+
+    def gh(args: list[str]) -> str:
+        if "/commits?" in args[-1]:
+            return json.dumps([{"sha": str(n), "commit": {"committer": {"date": date}}} for n, (date, _) in enumerate(history)])
+        refs = history[int(args[-1].rsplit("=", 1)[1])][1]
+        if refs is None:
+            raise subprocess.CalledProcessError(1, args)
+        return json.dumps({"tables": [{"ref": ref} for ref in refs]})
+
+    return gh
+
+
+def test_tables_landed_at_dates_each_table_not_the_file(monkeypatch: Any) -> None:
     from datetime import UTC, datetime
 
-    dates = ["2026-12-26T16:19:29Z", "2026-12-20T08:00:00Z"]
-    commits = json.dumps([{"commit": {"committer": {"date": date}}} for date in dates])
-    monkeypatch.setattr(canary, "_gh", lambda args: commits)
-    assert canary.source_landed_at("a.one") == datetime(2026, 12, 20, 8, tzinfo=UTC)
+    history: list[tuple[str, list[str] | None]] = [
+        ("2026-12-26T16:00:00Z", ["old", "new"]),
+        ("2026-12-25T16:00:00Z", ["old", "new"]),
+        ("2026-12-20T08:00:00Z", ["old"]),
+    ]
+    monkeypatch.setattr(canary, "_gh", _fake_history(history))
+    assert canary.tables_landed_at("a.one", {"old", "new", "absent"}) == {
+        "new": datetime(2026, 12, 25, 16, tzinfo=UTC),
+        "old": datetime(2026, 12, 20, 8, tzinfo=UTC),
+    }
 
-    monkeypatch.setattr(canary, "_gh", lambda args: "[]")
-    assert canary.source_landed_at("a.one") is None
+    # An unreadable older commit leaves the age unknown instead of too recent.
+    monkeypatch.setattr(canary, "_gh", _fake_history([history[0], ("2026-12-25T16:00:00Z", None)]))
+    assert canary.tables_landed_at("a.one", {"new"}) == {}
+
+    monkeypatch.setattr(canary, "_gh", _fake_history([]))
+    assert canary.tables_landed_at("a.one", {"new"}) == {}
