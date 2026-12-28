@@ -1,0 +1,60 @@
+name: Launch query check
+
+# Does what a new user does: installs the published community build with no setup
+# and runs the launch query from #1369. Run it by hand before a launch post.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/launch-query-check.yml
+
+permissions:
+  contents: read
+
+jobs:
+  launch-query:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install duckdb==2.0.1
+      - name: Install from community and run the launch query
+        shell: python
+        run: |
+          import platform, time
+          import duckdb
+
+          con = duckdb.connect()
+          con.execute("INSTALL open_data_duck FROM community")
+          con.execute("LOAD open_data_duck")
+          con.execute("ATTACH ':memory:' AS odd (TYPE open_data_duck)")
+          version = con.execute(
+              "SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'open_data_duck'"
+          ).fetchone()[0]
+          start = time.time()
+          row = con.execute("""
+          WITH pop AS (
+            SELECT STATE || COUNTY AS fips,
+                   POPESTIMATE2025 AS people,
+                   POPESTIMATE2025 < ESTIMATESBASE2020 AS shrinking
+            FROM odd.census_popest.v2025.county_totals
+            WHERE SUMLEV = '050'
+          ), turbines AS (
+            SELECT t_fips AS fips, count(*) AS n
+            FROM odd.usgs_uswtdb.latest.wind_turbines
+            GROUP BY t_fips
+          )
+          SELECT round(100.0 * sum(n) FILTER (shrinking) / sum(n), 1),
+                 round(100.0 * sum(people) FILTER (shrinking) / sum(people), 1)
+          FROM pop LEFT JOIN turbines USING (fips)
+          """).fetchone()
+          print(platform.platform(), platform.machine(), "duckdb", duckdb.__version__, "odd", version)
+          print("turbines %, people % =", row, f"in {time.time() - start:.1f}s")
+          assert row == (57.4, 28.8), f"launch post says 57.4 and 28.8, got {row}"
