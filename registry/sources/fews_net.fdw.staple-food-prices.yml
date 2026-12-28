@@ -1,0 +1,137 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: fews_net.fdw.staple-food-prices
+name: FEWS NET Data Warehouse staple food prices - weekly and monthly retail and wholesale prices of food, fuel and livestock plus daily wages, by market, in famine-risk countries (Haiti, Nigeria, DR Congo, South Sudan, Ethiopia, Somalia, Kenya), 12 months per release, keyless CSV API
+status: candidate
+source_type: other
+categories:
+- agriculture-food
+- conflict-humanitarian
+geography:
+- level: country
+  code: HT
+- level: country
+  code: NG
+- level: country
+  code: CD
+- level: country
+  code: SS
+- level: country
+  code: ET
+- level: country
+  code: SO
+- level: country
+  code: KE
+authority: Famine Early Warning Systems Network (FEWS NET), the US-funded famine early-warning network, which publishes market prices from its own monitors and partners through the FEWS NET Data Warehouse (fdw.fews.net)
+license_url: https://help.fews.net/fdp/data-and-information-use-and-attribution-policy
+attribution: "FEWS NET Data Warehouse, Staple Food Price Data (https://fews.net), source document as given per row."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: market_prices
+  ref: odd.fews_net.latest.market_prices
+  rows_estimate: 71443
+  rows_as_of: '2026-12-28'
+  rows_basis: full
+  description: "Market prices for the 12 months that end with the release month. One row is one market x product x price type x local or import origin x unit on one period date, in local currency. The latest release ends two months before the current month, like FEWS NET's own HDX export."
+  columns_hint:
+    country: "Country name in English, for example 'Haiti', 'Somalia', 'Democratic Republic of the Congo'."
+    fnid: "FEWS NET market id (VARCHAR), for example SO0000M004 for Baidoa."
+    market: "Market name. Use fnid to join or group."
+    admin_1: "First-level admin area of the market."
+    longitude: "Market longitude (DOUBLE)."
+    latitude: "Market latitude (DOUBLE)."
+    cpcv2: "Product code based on UN CPC version 2, with FEWS NET suffixes (VARCHAR), for example R01701AA."
+    product: "Product name, for example 'Sorghum (Red)', 'Rice (Milled)', 'Goats (Local Quality)', or 'Casual Labor (unskilled, daily, without food)'."
+    source_document: "Publisher credit for the row, including partners such as FSNAU (Somalia) and CNSA (Haiti). Keep it when you share rows."
+    period_date: "Date of the price (DATE): the survey date for weekly series, the last day of the month for monthly series."
+    price_type: "'Retail', 'Wholesale' or 'Wage'."
+    product_source: "'Local' or 'Import'."
+    unit: "Quantity the price refers to, for example kg, 100_kg, 6_lb, L, gal, ea, day."
+    unit_type: "'Weight', 'Volume' or 'Item'."
+    currency: "ISO-style currency code. Somalia has rows in SOS and in SLS (Somaliland shilling)."
+    value: "Nominal price in the row's currency and unit (DOUBLE). NULL when no price was recorded."
+  key_columns:
+  - fnid
+  - cpcv2
+  - source_document
+  - period_date
+  - price_type
+  - product_source
+  - unit
+  - currency
+  ask_for:
+  - country
+  - product
+  - market
+  - "price type: Retail, Wholesale or Wage"
+  - period, and a release if it is outside the latest 12 months
+  warnings:
+  - "About one row in five has a NULL value: a survey date with no recorded price. Filter value IS NOT NULL before you count observations."
+  - "Prices are nominal local currency. Convert with an exchange rate before you compare countries, and do not mix SOS and SLS inside Somalia."
+  - "Compare prices only within one unit. The same product can be sold per kg, 50_kg, 100_kg or 6_lb."
+  - "Somalia and Kenya are monthly. The other countries are mostly weekly, so average by month before you compare them."
+  - "The table also holds livestock, fuel, water, soap and wages (price_type = 'Wage'). It is not a food-only list."
+  - "Older periods need a release: xYYYYMM is the 12 months that end in that month, so odd.fews_net.x202512.market_prices is calendar 2025. The series start in 1995, for Somalia only. Older releases also have countries that are no longer covered, such as Chad, Mauritania and Zimbabwe."
+  - "One read downloads the whole 12 months (about 17 MB). The API can take 15 seconds or more to build it the first time, so save the rows with CREATE TABLE AS when you explore."
+  - "Overlap: hdx_hapi.food_price (WFP) covers many more countries. Use this table for FEWS NET's own markets, wages and livestock series."
+  validations:
+  - id: odd.fews_net.x202512.market_prices
+    description: Compare the 2025 monthly retail prices of red sorghum in Baidoa, Somalia, between a Somalia-only API request and the ODD table for calendar 2025.
+    release: x202512
+    source_release: '202512'
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT fnid, market, product, period_date, price_type, unit, currency, value, source_document
+      FROM read_csv('https://fdw.fews.net/api/marketpricefacts/?dataset=FEWS_NET_Staple_Food_Price_Data&format=csv&fields=website&country_code=SO&start_date=2025-01-01&end_date=2025-12-31', header = true, sample_size = -1)
+      WHERE market = 'Baidoa' AND product = 'Sorghum (Red)' AND price_type = 'Retail'
+      ORDER BY period_date
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT fnid, market, product, period_date, price_type, unit, currency, value, source_document
+      FROM odd.fews_net.x202512.market_prices
+      WHERE country = 'Somalia' AND market = 'Baidoa' AND product = 'Sorghum (Red)' AND price_type = 'Retail'
+      ORDER BY period_date
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - period_date
+    limit: 12
+release:
+  latest:
+    method: second-last-calendar-month
+    url: https://data.humdata.org/dataset/fews-net-staple-food-prices
+    # FEWS NET's own HDX export stops at the second last month, because newer
+    # months are still being filled. make_timestamp(epoch_us(now())) is today's
+    # UTC date without the icu extension.
+    resolve_sql: |
+      SELECT 'x' || strftime(date_trunc('month', make_timestamp(epoch_us(now()))::DATE) - INTERVAL 2 MONTH, '%Y%m') AS release;
+  pinned:
+    duckdb_setting: fews_net_release
+    example: x202512
+discovery:
+  namespace: odd.fews_net.latest
+  # The API answers HEAD with HTTP 500 for most query strings, while GET works.
+  force_download: true
+  # Release xYYYYMM is the 12 months that end in that month. The full history is
+  # about 275 MB, so the API always gets a date window. Any other release gives a
+  # NULL path, so the facade reports "no table".
+  discover_sql: |
+    WITH release AS (
+      SELECT CASE WHEN regexp_full_match('{release}', 'x(19|20)[0-9]{2}(0[1-9]|1[0-2])')
+                  THEN make_date(TRY_CAST(substr('{release}', 2, 4) AS INTEGER), TRY_CAST(substr('{release}', 6, 2) AS INTEGER), 1)
+             END AS last_month
+    )
+    SELECT 'market_prices' AS name,
+           'read_csv' AS reader,
+           'https://fdw.fews.net/api/marketpricefacts/?dataset=FEWS_NET_Staple_Food_Price_Data&format=csv&fields=website&start_date='
+             || strftime(last_month - INTERVAL 11 MONTH, '%Y-%m-%d')
+             || '&end_date=' || strftime(last_day(last_month), '%Y-%m-%d') AS path,
+           NULL AS layer,
+           '{"header":true,"delim":",","quote":"\"","columns":{"country":"VARCHAR","fnid":"VARCHAR","market":"VARCHAR","admin_1":"VARCHAR","longitude":"DOUBLE","latitude":"DOUBLE","cpcv2":"VARCHAR","product":"VARCHAR","source_document":"VARCHAR","period_date":"DATE","price_type":"VARCHAR","product_source":"VARCHAR","unit":"VARCHAR","unit_type":"VARCHAR","currency":"VARCHAR","value":"DOUBLE"}}' AS reader_options
+    FROM release;
