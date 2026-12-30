@@ -1,0 +1,190 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statbel.real-estate
+name: Statbel Belgium real estate sales - number of sales and P25/median/P75 prices of houses and apartments by country, region, province, arrondissement and municipality (year, semester, quarter, 2010 onward) and by statistical sector (year, 2013-2024), keyless ZIP TXT via httpfs + community zipfs, CC BY 4.0
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: BE
+authority: Statbel (Directorate-General Statistics - Statistics Belgium, FPS Economy), Belgium's national statistical office
+license_url: https://statbel.fgov.be/en/cc-40
+attribution: "Source: Statbel (Directorate-General Statistics - Statistics Belgium), real estate sales according to the nature of the property in the deed of sale, CC BY 4.0 (https://statbel.fgov.be/en/cc-40). Changes: Open Data Duck renames columns to English snake_case and casts counts and prices to numbers."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: sales_by_municipality
+  ref: odd.statbel.latest.sales_by_municipality
+  rows_estimate: 288608
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Belgian house and apartment sales with quartile prices, from the Statbel file vastgoed_2010_9999.zip. One row is one year x one period (year, semester or quarter) x one area (Belgium, 3 regions, 10 provinces, 43 arrondissements or 565 municipalities) x one of 4 property types, 2010 onward."
+  columns_hint:
+    year: "Year of sale as INTEGER, 2010 onward."
+    period: "Period within the year: 'Y' full year, 'S1'/'S2' semesters, 'Q1'-'Q4' quarters."
+    refnis: "5-digit NIS/REFNIS area code as VARCHAR with leading zeros, for example '01000' Belgium, '02000' Flanders, '03000' Wallonia, '04000' Brussels region, '21004' City of Brussels, '11002' Antwerp."
+    area_level: "Area level as INTEGER: 1 country, 2 region, 3 province, 4 arrondissement, 5 municipality."
+    area_name_nl: "Area name in Dutch, upper case, for example 'BELGIE'."
+    area_name_fr: "Area name in French, upper case without accents, for example 'BELGIQUE'."
+    property_type_nl: "Property type in Dutch: 'Appartementen' (apartments), 'Huizen met 2 of 3 gevels (gesloten + halfopen bebouwing)' (terraced and semi-detached houses), 'Huizen met 4 of meer gevels (open bebouwing)' (detached houses), 'Alle huizen met 2, 3, 4 of meer gevels (excl. appartementen)' (all houses)."
+    property_type_fr: "The same property type in French, for example 'Appartements'."
+    surface_class: "Surface class, always 'totaal / total'."
+    transactions: "Number of sales (BIGINT). NULL, never 0, when the file gives no count."
+    p25_price_eur: "25th percentile price in euro (BIGINT), NULL when suppressed."
+    median_price_eur: "Median price in euro (BIGINT), NULL when suppressed."
+    p75_price_eur: "75th percentile price in euro (BIGINT), NULL when suppressed."
+  ask_for:
+  - municipality, province or region (REFNIS code or Dutch/French name)
+  - property type, houses or apartments
+  - year, and whether yearly, semester or quarterly figures are wanted
+  warnings:
+  - "Always filter period: 'Y', 'S1'/'S2' and 'Q1'-'Q4' rows count the same sales, so summing across them multiplies the totals."
+  - "Always filter area_level or refnis: country, region, province, arrondissement and municipality rows nest."
+  - "The all-houses type is the sum of the two house types. Do not add all four property types together."
+  - "Prices are NULL below 16 sales with a valid price. Medians and quartiles cannot be summed or averaged into a larger area; read that area's own row."
+  - "The latest year is partial and has no 'Y' row until it is complete. Statbel replaces the ZIP in place, so recent periods can be revised between reads."
+  - "Property types and area names are Dutch and French only."
+  - "Prices are for the sales in the period, not adjusted for quality or mix. For a price index use eurostat.prc-hpi.house-prices."
+  - "statbel.fgov.be sits behind a bot shield that can answer some clients with an HTML page or a connection reset. Retry if the ZIP cannot be opened."
+  - "zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  validations:
+  - id: odd.statbel.latest.sales_by_municipality
+    description: Compare 2020 and 2024 yearly sales and quartile prices for Belgium and the City of Brussels through a direct zipfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT CAST(CD_YEAR AS INTEGER) AS year, CD_REFNIS AS refnis, CD_TYPE_NL AS property_type_nl,
+             CAST(MS_TOTAL_TRANSACTIONS AS BIGINT) AS transactions,
+             CAST(MS_P_25 AS BIGINT) AS p25_price_eur,
+             CAST(MS_P_50_median AS BIGINT) AS median_price_eur,
+             CAST(MS_P_75 AS BIGINT) AS p75_price_eur
+      FROM read_csv('zip://https://statbel.fgov.be/sites/default/files/files/opendata/immo/vastgoed_2010_9999.zip/vastgoed_2010_9999.txt',
+                    delim = '|', header = true, encoding = 'latin-1', all_varchar = true)
+      WHERE CD_REFNIS IN ('01000', '21004') AND CD_PERIOD = 'Y' AND CD_YEAR IN ('2020', '2024')
+      ORDER BY refnis, year, property_type_nl
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, refnis, property_type_nl, transactions, p25_price_eur, median_price_eur, p75_price_eur
+      FROM odd.statbel.latest.sales_by_municipality
+      WHERE refnis IN ('01000', '21004') AND period = 'Y' AND year IN (2020, 2024)
+      ORDER BY refnis, year, property_type_nl
+      LIMIT 16;
+    compare: exact
+    order_by:
+    - refnis
+    - year
+    - property_type_nl
+    limit: 16
+- id: sales_by_statistical_sector
+  ref: odd.statbel.latest.sales_by_statistical_sector
+  rows_estimate: 499838
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Belgian house and apartment sales with percentile prices by neighbourhood, from the Statbel file TF_IMMO_SECTOR.zip. One row is one statistical sector (NIS9, the smallest Belgian statistical area) x one year x one of 4 property types, for combinations with at least one sale, 2013-2024."
+  columns_hint:
+    stat_sector: "Statistical sector code as VARCHAR: 5-digit municipality code plus a 4-character sector, for example '11001A00-'. '<municipality>_UNKNOWN' holds sales not assigned to a sector."
+    year: "Year of sale as INTEGER, 2013-2024."
+    property_type_code: "Property type code: 'B001' houses with 2 or 3 facades (terraced and semi-detached), 'B002' houses with 4 or more facades (detached), 'B00A' all houses, 'B015' apartments."
+    property_type_nl: "Property type in Dutch, the same labels as sales_by_municipality."
+    property_type_fr: "Property type in French, the same labels as sales_by_municipality."
+    transactions: "Number of sales (BIGINT), at least 1."
+    p10_price_eur: "10th percentile price in euro (BIGINT), NULL when suppressed."
+    p25_price_eur: "25th percentile price in euro (BIGINT), NULL when suppressed."
+    median_price_eur: "Median price in euro (BIGINT), NULL when suppressed."
+    p75_price_eur: "75th percentile price in euro (BIGINT), NULL when suppressed."
+    p90_price_eur: "90th percentile price in euro (BIGINT), NULL when suppressed."
+  ask_for:
+  - statistical sector code, or municipality code to match as a prefix
+  - property type, houses or apartments
+  - year
+  warnings:
+  - "About 94% of rows have no price, because Statbel publishes prices only from 16 sales with a valid price. Add median_price_eur IS NOT NULL for price questions, or use sales_by_municipality."
+  - "'B00A' (all houses) is the sum of 'B001' and 'B002'. Do not add all four property types together."
+  - "Some municipality prefixes in stat_sector are not in sales_by_municipality (55 of 608 on 2026-12-30), so joining on left(stat_sector, 5) drops those sectors."
+  - "Yearly figures only. Sector and year combinations without sales have no row."
+  - "Sector codes come without names or geometry."
+  - "Each query downloads the ZIP again (about 5 s). Materialize the table before running several queries."
+  - "statbel.fgov.be sits behind a bot shield that can answer some clients with an HTML page or a connection reset. Retry if the ZIP cannot be opened."
+  - "zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  validations:
+  - id: odd.statbel.latest.sales_by_statistical_sector
+    description: Compare 2013 and 2014 sales and percentile prices for sector 11001A00- (Aartselaar) through a direct zipfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT CD_STAT_SECTOR AS stat_sector, CAST(CD_YEAR AS INTEGER) AS year, CD_TYPE AS property_type_code,
+             CAST(MS_TRANSACTIONS AS BIGINT) AS transactions,
+             CAST(MS_P10 AS BIGINT) AS p10_price_eur,
+             CAST("MS_P50 (MEDIAN_PRICE)" AS BIGINT) AS median_price_eur,
+             CAST(MS_P90 AS BIGINT) AS p90_price_eur
+      FROM read_csv('zip://https://statbel.fgov.be/sites/default/files/files/opendata/Immo%20sector/TF_IMMO_SECTOR.zip/immo_open_data_stat_sector.txt',
+                    delim = ';', header = true, encoding = 'latin-1', all_varchar = true)
+      WHERE CD_STAT_SECTOR = '11001A00-' AND CD_YEAR IN ('2013', '2014')
+      ORDER BY year, property_type_code
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT stat_sector, year, property_type_code, transactions, p10_price_eur, median_price_eur, p90_price_eur
+      FROM odd.statbel.latest.sales_by_statistical_sector
+      WHERE stat_sector = '11001A00-' AND year IN (2013, 2014)
+      ORDER BY year, property_type_code
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - year
+    - property_type_code
+    limit: 8
+release:
+  latest:
+    method: static-zip-member
+    url: https://statbel.fgov.be/en/open-data/real-estate-sales-according-nature-property-deed-sale-belgium
+discovery:
+  namespace: odd.statbel.latest
+  # Two stable ZIP URLs that Statbel replaces in place. The members are Latin-1
+  # and use different delimiters. Everything is read as text and cast by name,
+  # so types do not depend on CSV sniffing.
+  # Source SQL may not contain a second semicolon, hence delim = chr(59).
+  discover_sql: |
+    SELECT 'sales_by_municipality' AS name,
+           'sql' AS reader,
+           'SELECT CAST(CD_YEAR AS INTEGER) AS year,
+                   CD_PERIOD AS period,
+                   CD_REFNIS AS refnis,
+                   CAST(CD_niveau_refnis AS INTEGER) AS area_level,
+                   CD_REFNIS_NL AS area_name_nl,
+                   CD_REFNIS_FR AS area_name_fr,
+                   CD_TYPE_NL AS property_type_nl,
+                   CD_TYPE_FR AS property_type_fr,
+                   CD_CLASS_SURFACE AS surface_class,
+                   CAST(MS_TOTAL_TRANSACTIONS AS BIGINT) AS transactions,
+                   CAST(MS_P_25 AS BIGINT) AS p25_price_eur,
+                   CAST(MS_P_50_median AS BIGINT) AS median_price_eur,
+                   CAST(MS_P_75 AS BIGINT) AS p75_price_eur
+            FROM read_csv(''zip://https://statbel.fgov.be/sites/default/files/files/opendata/immo/vastgoed_2010_9999.zip/vastgoed_2010_9999.txt'', delim = ''|'', header = true, encoding = ''latin-1'', all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'sales_by_statistical_sector' AS name,
+           'sql' AS reader,
+           'SELECT CD_STAT_SECTOR AS stat_sector,
+                   CAST(CD_YEAR AS INTEGER) AS year,
+                   CD_TYPE AS property_type_code,
+                   CD_TYPE_NL AS property_type_nl,
+                   CD_TYPE_FR AS property_type_fr,
+                   CAST(MS_TRANSACTIONS AS BIGINT) AS transactions,
+                   CAST(MS_P10 AS BIGINT) AS p10_price_eur,
+                   CAST(MS_P25 AS BIGINT) AS p25_price_eur,
+                   CAST("MS_P50 (MEDIAN_PRICE)" AS BIGINT) AS median_price_eur,
+                   CAST(MS_P75 AS BIGINT) AS p75_price_eur,
+                   CAST(MS_P90 AS BIGINT) AS p90_price_eur
+            FROM read_csv(''zip://https://statbel.fgov.be/sites/default/files/files/opendata/Immo%20sector/TF_IMMO_SECTOR.zip/immo_open_data_stat_sector.txt'', delim = chr(59), header = true, encoding = ''latin-1'', all_varchar = true)' AS path;
