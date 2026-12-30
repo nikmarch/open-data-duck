@@ -65,7 +65,9 @@ def _posts(sql: str) -> list[tuple[str, list[dict]]]:
     return [(url, json.loads(body)["query"]) for url, body in POST.findall(sql)]
 
 
-def _run_offline(table_id: str, files: dict[str, tuple[list[list[str]], list[str]]], tmp_path: Path) -> list[dict]:
+def _run_offline(
+    table_id: str, files: dict[str, tuple[list[list[str]], list[str]]], tmp_path: Path, where: str = "true"
+) -> list[dict]:
     """Run the real facade SQL on local metadata files and cubes given as VALUES lists, one per POST."""
     sql = _facades()[table_id]
     cubes = iter([cube for _, cubes in files.values() for cube in cubes])
@@ -79,7 +81,7 @@ def _run_offline(table_id: str, files: dict[str, tuple[list[list[str]], list[str
         metadata.write_text(json.dumps({"title": "t", "variables": variables}), encoding="utf-8")
         sql = sql.replace(url, str(metadata))
     assert "https://" not in sql
-    result = duckdb.connect().execute(sql)
+    result = duckdb.connect().execute(f"SELECT * FROM ({sql}) WHERE {where}")
     columns = [column[0] for column in result.description]
     assert columns == list(_tables()[table_id]["columns_hint"])
     return [dict(zip(columns, row)) for row in result.fetchall()]
@@ -158,6 +160,18 @@ def test_dzs_justice_matches_the_two_files_by_label(tmp_path: Path) -> None:
         (2025, "COUNTERFEITING"): ("chapter", "COUNTERFEITING", 6.0, None),
         (2025, "Larceny, Art. 228."): ("offence", "AGAINST PROPERTY", 7.0, 2.0),
     }
+
+
+def test_dzs_justice_filters_on_year(tmp_path: Path) -> None:
+    # DuckDB pushes the filter below the join, where the year cast meets every label.
+    (url,) = TABLES["misdemeanours_accused"][0]
+    labels = [["TOTAL", "ECONOMY", "Violation of regulations on wine"], ["2016", "2025"], ["Total", "Women"]]
+    files = {url: (labels, ["('0','0','0',9.0), ('0','1','0',7.0), ('2','1','1',3.0)"])}
+    rows = _run_offline("misdemeanours_accused", files, tmp_path, where="year IN (2025, 2030)")
+    assert sorted((row["offence_code"], row["year"], row["accused"], row["accused_women"]) for row in rows) == [
+        ("0", 2025, 7.0, None),
+        ("2", 2025, None, 3.0),
+    ]
 
 
 def test_dzs_justice_splits_decision_sex_and_age(tmp_path: Path) -> None:
