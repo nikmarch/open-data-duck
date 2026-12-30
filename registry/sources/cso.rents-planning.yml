@@ -1,0 +1,153 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cso.rents-planning
+name: CSO / RTB Ireland average monthly rents and planning permissions for new homes (PxStat RIA02, BHQ16)
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: IE
+authority: Central Statistics Office Ireland (CSO), PxStat open data database (data.cso.ie) — RIA02 is Residential Tenancies Board (RTB) data hosted by the CSO; BHQ16 is the CSO Planning Permissions release
+license_url: https://www.cso.ie/en/aboutus/whoweare/copyrightpolicy/
+attribution: 'Source: Residential Tenancies Board and Central Statistics Office Ireland, PxStat tables RIA02 / BHQ16, licensed under Creative Commons Attribution 4.0 (CC BY 4.0). The CSO logo is not covered by the licence.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: rents_annual
+  ref: odd.cso_rents_planning.latest.rents_annual
+  rows_estimate: 337176
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: PxStat cube RIA02 (RTB Average Monthly Rent Report) as CSV from the PxStat RESTful ReadDataset API. One row is one location x bedroom group x property type x year with the average monthly rent in euro; 446 locations x 7 bedroom groups x 6 property types x 2008-2025.
+  columns_hint:
+    STATISTIC: PxStat statistic code; always RIA02 in this table.
+    Statistic Label: Human-readable statistic label, 'RTB Average Monthly Rent Report'.
+    TLIST(A1): Year as BIGINT; same value as Year.
+    Year: Reference year as BIGINT, from 2008.
+    C02970V03592: Bedroom group code as VARCHAR; '-' = all bedrooms, '01' = one, '02' = two, '03' = three, '06' = 1 to 2, '07' = 1 to 3, '08' = four plus.
+    Number of Bedrooms: Bedroom group label such as 'All bedrooms', 'Two bed' or '1 to 2 bed'.
+    C02969V03591: Property type code as VARCHAR; '-' = all types, '01' = detached house, '02' = semi detached house, '03' = terrace house, '04' = apartment, '05' = other flats.
+    Property Type: Property type label such as 'All property types' or 'Apartment'.
+    C03004V03625: Location code as VARCHAR, for example '120500' for Dublin; unique per location.
+    Location: Location label; a county ('Cork'), a city ('Cork City'), a town ('Bandon, Cork') or a Dublin area ('Dublin 8', 'Rialto, Dublin 8').
+    UNIT: Unit label, always 'Euro'.
+    VALUE: Average monthly rent in euro as DOUBLE; NULL where the RTB publishes no value.
+  ask_for:
+  - location (label or C03004V03625 code)
+  - bedroom group ('All bedrooms' for the overall average)
+  - property type ('All property types' for the overall average)
+  - year range
+  warnings:
+  - Filter Number of Bedrooms and Property Type to one value each; both columns hold an all-categories row beside the detail rows, and the bedroom groups overlap ('1 to 2 bed', '1 to 3 bed').
+  - Location mixes counties, cities, towns and Dublin areas that contain each other; never average or sum across locations.
+  - NULL means suppressed or not published, not zero. About two thirds of rows are NULL (113,679 of 337,176 had a value on 2026-12-30).
+  - Coverage thins over time, from 7,232 values in 2016 to 3,891 in 2025; check that a location has values in both years before comparing them.
+  - Rents are nominal euro, not adjusted for inflation.
+  - Column names contain spaces and parentheses and CSO-internal dimension codes such as C03004V03625; double-quote them in SQL.
+  - Every read downloads the full ~46 MB cube, even with a filter; copy it to a local table before running several queries.
+  - 'Smoke sample on 2026-12-30: 337,176 rows and 12 columns, 2008 to 2025; the all-bedrooms, all-types average for Dublin was 1,271.28 in 2008, 1,027.43 in 2012 and 2,158.80 in 2025.'
+  validations:
+  - id: odd.cso_rents_planning.latest.rents_annual
+    description: Compare average rents in Dublin, Cork City and Leitrim for 2008, 2012 and 2025 through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "Year", "Location", "UNIT", "VALUE"
+      FROM read_csv_auto('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/RIA02/CSV/1.0/en', header = true)
+      WHERE "Number of Bedrooms" = 'All bedrooms' AND "Property Type" = 'All property types' AND "Location" IN ('Dublin', 'Cork City', 'Leitrim') AND "Year" IN (2008, 2012, 2025)
+      ORDER BY "Location", "Year"
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "Year", "Location", "UNIT", "VALUE"
+      FROM odd.cso_rents_planning.latest.rents_annual
+      WHERE "Number of Bedrooms" = 'All bedrooms' AND "Property Type" = 'All property types' AND "Location" IN ('Dublin', 'Cork City', 'Leitrim') AND "Year" IN (2008, 2012, 2025)
+      ORDER BY "Location", "Year"
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - Location
+    - Year
+    limit: 9
+- id: planning_permissions_quarterly
+  ref: odd.cso_rents_planning.latest.planning_permissions_quarterly
+  rows_estimate: 29808
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: CSO PxStat cube BHQ16 (Planning Permissions Granted for New Houses and Apartments) as CSV from the PxStat RESTful ReadDataset API. One row is one statistic x region x dwelling type x quarter; four statistics, Ireland plus eight NUTS 3 regions, four dwelling types, from 1975 Q1.
+  columns_hint:
+    STATISTIC: PxStat statistic code; BHQ16C01 = permissions granted, BHQ16C02 = units (homes) granted permission, BHQ16C03 = total floor area, BHQ16C04 = average floor area per unit.
+    Statistic Label: Human-readable statistic label, for example 'Units for which Permission Granted'.
+    TLIST(Q1): Quarter as a YYYYQ BIGINT, for example 20263; use it for ordering and range filters.
+    Quarter: Quarter label such as '2026Q3'.
+    C03788V04538: Region code as VARCHAR; 'IE0' for Ireland, a GUID-style identifier for each NUTS 3 region.
+    NUTS 3 Region: Region label; 'Ireland', 'Border', 'Dublin', 'Mid-East', 'Mid-West', 'Midlands', 'South-East', 'South-West' or 'West'.
+    C01912V02351: Dwelling type code as VARCHAR; '11' = all houses, '101' = one off houses, '105' = multi development houses, '102' = apartments.
+    Type of Dwelling: Dwelling type label such as 'All houses' or 'Apartments'.
+    UNIT: Unit label; 'Number', '000 Sq Metres' or 'Sq Metres', depending on the statistic.
+    VALUE: Value of the statistic as DOUBLE; NULL where the CSO publishes no value.
+  ask_for:
+  - statistic (BHQ16C02 for the number of homes)
+  - region name (or 'Ireland' for the national total)
+  - dwelling type
+  - quarter range as YYYYQ values of TLIST(Q1)
+  warnings:
+  - Always filter STATISTIC to one code; VALUE mixes permissions, homes and floor areas in different units.
+  - A permission can cover many homes; use BHQ16C02 (units) for homes, not BHQ16C01 (permissions).
+  - All houses already includes one off and multi development houses. Total homes = All houses + Apartments.
+  - Ireland (C03788V04538 = 'IE0') is a row beside the eight regions; exclude it before summing regions. BHQ16C04 is an average and must not be summed at all.
+  - Only Ireland-level all houses and apartments go back before 2018; units start in 1975 Q1 and the other statistics in 1977 Q1. Regions and the one off / multi development split start in 2018 Q1. Earlier cells are NULL, not zero.
+  - A permission is not a completed home; for completions use odd.cso_housing.latest.new_dwelling_completions.
+  - The CSO revises quarters in place (2026 Q2 was revised on 2026-12-08); the facade always reads the current cube.
+  - Column names contain spaces and parentheses and CSO-internal dimension codes such as C03788V04538; double-quote them in SQL.
+  - Every read downloads the full ~4.5 MB cube.
+  - 'Smoke sample on 2026-12-30: 29,808 rows and 10 columns (6,332 with a value), 19751 to 20263; Ireland granted permission for 6,065 houses and 4,655 apartments in 2026 Q3.'
+  validations:
+  - id: odd.cso_rents_planning.latest.planning_permissions_quarterly
+    description: Compare 2025 homes granted permission in Ireland and Dublin through direct httpfs read_csv_auto and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "TLIST(Q1)", "NUTS 3 Region", "Type of Dwelling", "UNIT", "VALUE"
+      FROM read_csv_auto('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/BHQ16/CSV/1.0/en', header = true, sample_size = -1)
+      WHERE "STATISTIC" = 'BHQ16C02' AND "NUTS 3 Region" IN ('Ireland', 'Dublin') AND "Type of Dwelling" IN ('All houses', 'Apartments') AND "TLIST(Q1)" BETWEEN 20251 AND 20254
+      ORDER BY "TLIST(Q1)", "NUTS 3 Region", "Type of Dwelling"
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "TLIST(Q1)", "NUTS 3 Region", "Type of Dwelling", "UNIT", "VALUE"
+      FROM odd.cso_rents_planning.latest.planning_permissions_quarterly
+      WHERE "STATISTIC" = 'BHQ16C02' AND "NUTS 3 Region" IN ('Ireland', 'Dublin') AND "Type of Dwelling" IN ('All houses', 'Apartments') AND "TLIST(Q1)" BETWEEN 20251 AND 20254
+      ORDER BY "TLIST(Q1)", "NUTS 3 Region", "Type of Dwelling"
+      LIMIT 16;
+    compare: exact
+    order_by:
+    - TLIST(Q1)
+    - NUTS 3 Region
+    - Type of Dwelling
+    limit: 16
+release:
+  latest:
+    method: static-pxstat-restful-csv
+    url: https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/RIA02/CSV/1.0/en
+discovery:
+  namespace: odd.cso_rents_planning.latest
+  discover_sql: |
+    SELECT 'rents_annual' AS name,
+           'read_csv_auto' AS reader,
+           'https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/RIA02/CSV/1.0/en' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"STATISTIC":"VARCHAR","Statistic Label":"VARCHAR","TLIST(A1)":"BIGINT","Year":"BIGINT","C02970V03592":"VARCHAR","Number of Bedrooms":"VARCHAR","C02969V03591":"VARCHAR","Property Type":"VARCHAR","C03004V03625":"VARCHAR","Location":"VARCHAR","UNIT":"VARCHAR","VALUE":"DOUBLE"}}' AS reader_options
+    UNION ALL
+    SELECT 'planning_permissions_quarterly' AS name,
+           'read_csv_auto' AS reader,
+           'https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/BHQ16/CSV/1.0/en' AS path,
+           NULL AS layer,
+           '{"header":true,"columns":{"STATISTIC":"VARCHAR","Statistic Label":"VARCHAR","TLIST(Q1)":"BIGINT","Quarter":"VARCHAR","C03788V04538":"VARCHAR","NUTS 3 Region":"VARCHAR","C01912V02351":"VARCHAR","Type of Dwelling":"VARCHAR","UNIT":"VARCHAR","VALUE":"DOUBLE"}}' AS reader_options
