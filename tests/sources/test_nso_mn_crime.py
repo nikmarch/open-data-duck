@@ -78,7 +78,7 @@ def test_nso_mn_crime_facades_join_labels_from_the_same_table() -> None:
         assert set(re.findall(r"https://[^']+", sql)) == {BASE_URL + px_table}
         # A code missing from the metadata must surface as a NULL label, not a dropped row.
         assert sql.count("LEFT JOIN") == sql.count("JOIN") == 3
-        select_list = sql[sql.index("\nSELECT ") : sql.index("\nFROM open_data_pxweb_v1_post(")]
+        select_list = _normalize(sql).split(" FROM open_data_pxweb_v1_post(")[0].rsplit("SELECT ", 1)[1]
         assert re.findall(r" AS (\w+)", select_list) == columns
 
 
