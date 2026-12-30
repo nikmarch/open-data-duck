@@ -1,0 +1,73 @@
+# name: test/sql/sources/eurostat_ext_trade_by_enterprise_network.test
+# description: eurostat.ext.trade-by-enterprise source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Eurostat revises values, so check documented identities and wide ranges, not exact figures.
+# nace_r2 and partner fall back to the totals.
+query IIII
+SELECT count(*), bool_and(obs_value BETWEEN 1000 AND 500000), bool_and(nace_r2 = 'TOTAL'), bool_and(partner = 'WORLD')
+FROM odd.eurostat_tec.latest.trade_by_size_class
+WHERE unit = 'NR_ENT' AND stk_flow = 'EXP' AND sizeclas IN ('TOTAL', 'LT10', 'GE250') AND geo IN ('DE', 'IT') AND time_period = 2024;
+----
+6	true	true	true
+
+# Size classes, UNK included, add up to TOTAL.
+query II
+SELECT count(*), abs(sum(CASE sizeclas WHEN 'TOTAL' THEN obs_value ELSE -obs_value END)) <= 1
+FROM odd.eurostat_tec.latest.trade_by_size_class
+WHERE unit = 'NR_ENT' AND stk_flow = 'EXP' AND geo = 'DE' AND time_period = 2024;
+----
+6	true
+
+# Trade values of the two zones add up to the world; company counts do not.
+query II
+SELECT unit, abs(sum(CASE partner WHEN 'WORLD' THEN obs_value ELSE -obs_value END)) <= 1
+FROM odd.eurostat_tec.latest.trade_by_partner
+WHERE partner IN ('WORLD', 'INT_EU', 'EXT_EU') AND stk_flow = 'EXP' AND geo = 'DE' AND time_period = 2024
+GROUP BY unit
+ORDER BY unit;
+----
+NR_ENT	false
+THS_EUR	true
+
+query II
+SELECT count(*), abs(sum(CASE enterpr WHEN 'TOTAL' THEN obs_value ELSE -obs_value END)) <= 1
+FROM odd.eurostat_tec.latest.trade_by_ownership
+WHERE enterpr IN ('TOTAL', 'DOMC', 'FORC', 'UNK') AND unit = 'NR_ENT' AND stk_flow = 'EXP' AND geo = 'DE' AND time_period = 2024;
+----
+4	true
+
+# The license does not cover UK, UKN and XK, and EU includes the UK until 2019. Eurostat returns rows for them; the facades must not.
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE geo IN ('UK', 'UKN', 'XK', 'EU'))
+FROM odd.eurostat_tec.latest.trade_by_size_class
+WHERE time_period BETWEEN 2018 AND 2021;
+----
+true	0
+
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE geo IN ('UK', 'UKN', 'XK', 'EU'))
+FROM odd.eurostat_tec.latest.trade_by_partner
+WHERE partner = 'WORLD' AND time_period BETWEEN 2018 AND 2021;
+----
+true	0
+
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE geo IN ('UK', 'UKN', 'XK', 'EU'))
+FROM odd.eurostat_tec.latest.trade_by_ownership
+WHERE time_period BETWEEN 2017 AND 2021;
+----
+true	0
+
+query I
+SELECT count(*)
+FROM odd.eurostat_tec.latest.trade_by_size_class
+WHERE geo = 'UK' AND time_period = 2018;
+----
+0
