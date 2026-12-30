@@ -96,6 +96,8 @@ def test_dzs_justice_is_an_attribution_only_pxweb_source() -> None:
     assert "Open Licence of the Republic of Croatia" in source["attribution"]
     assert source["release"]["latest"] == {"method": "static-pxweb-v1-post-query", "url": BASE_URL}
     assert source["discovery"]["namespace"] == NAMESPACE
+    # Saves the HEAD and range requests that would run into the host's rate limit.
+    assert source["discovery"]["force_download"] is True
     assert [table["ref"] for table in source["tables"]] == [f"{NAMESPACE}.{name}" for name in TABLES]
 
 
