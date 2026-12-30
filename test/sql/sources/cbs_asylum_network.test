@@ -1,0 +1,104 @@
+# name: test/sql/sources/cbs_asylum_network.test
+# description: cbs.asylum source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE monthly AS FROM odd.cbs_asylum.latest.asylum_monthly;
+
+statement ok
+CREATE TEMP TABLE age_monthly AS FROM odd.cbs_asylum.latest.asylum_by_age_monthly;
+
+statement ok
+CREATE TEMP TABLE age_yearly AS FROM odd.cbs_asylum.latest.asylum_by_age_yearly;
+
+statement ok
+CREATE TEMP TABLE yearly AS FROM odd.cbs_asylum.latest.asylum_yearly;
+
+statement ok
+CREATE TEMP TABLE codes AS FROM odd.cbs_asylum.latest.asylum_codes;
+
+# Full cubes: no missing slice and no duplicate key.
+query TIII
+SELECT 'monthly', min(year) = 2013 AND max(year) >= 2026,
+       count(*) = count(DISTINCT period_code) * count(DISTINCT nationality_code) * 3,
+       count(*) - count(DISTINCT (period_code, nationality_code, sex_code))
+FROM monthly
+UNION ALL
+SELECT 'age_monthly', min(year) = 2013 AND max(year) >= 2026,
+       count(*) = count(DISTINCT period_code) * 13 * 3,
+       count(*) - count(DISTINCT (period_code, age_code, sex_code))
+FROM age_monthly
+UNION ALL
+SELECT 'age_yearly', min(year) = 2013 AND max(year) >= 2025,
+       count(*) = count(DISTINCT year) * count(DISTINCT nationality_code) * 13 * 3,
+       count(*) - count(DISTINCT (year, nationality_code, age_code, sex_code))
+FROM age_yearly
+UNION ALL
+SELECT 'yearly', min(year) = 1975 AND max(year) >= 2025,
+       count(*) = count(DISTINCT year) * count(DISTINCT nationality_code),
+       count(*) - count(DISTINCT (year, nationality_code))
+FROM yearly;
+----
+monthly	true	true	0
+age_monthly	true	true	0
+age_yearly	true	true	0
+yearly	true	true	0
+
+query I
+SELECT count(*) FROM monthly WHERE period_type IS NULL;
+----
+0
+
+# The three 83102NED tables agree where they overlap.
+query II
+SELECT count(*) > 7000, count(*) FILTER (WHERE m.asylum_applications <> a.asylum_applications
+                                            OR m.following_family_members <> a.following_family_members)
+FROM monthly m
+JOIN age_yearly a USING (year, nationality_code, sex_code)
+WHERE m.period_type = 'year' AND a.age_code = '10000';
+----
+true	0
+
+query II
+SELECT count(*) > 500, count(*) FILTER (WHERE m.asylum_applications <> a.asylum_applications
+                                           OR m.following_family_members <> a.following_family_members)
+FROM monthly m
+JOIN age_monthly a USING (period_code, sex_code)
+WHERE m.nationality_code = 'T001059' AND a.age_code = '10000';
+----
+true	0
+
+# Repeat applications are known from 2007 and family members from 2013.
+query II
+SELECT min(year) FILTER (WHERE repeat_applications IS NOT NULL),
+       min(year) FILTER (WHERE following_family_members IS NOT NULL)
+FROM yearly;
+----
+2007	2013
+
+# Every code has one label.
+query I
+SELECT count(*)
+FROM (
+  SELECT 'nationality' AS dimension, nationality_code AS code FROM monthly
+  UNION SELECT 'nationality', nationality_code FROM yearly
+  UNION SELECT 'sex', sex_code FROM monthly
+  UNION SELECT 'age', age_code FROM age_yearly
+)
+ANTI JOIN codes USING (dimension, code);
+----
+0
+
+query I
+SELECT count(*) - count(DISTINCT (dimension, code)) FROM codes;
+----
+0
