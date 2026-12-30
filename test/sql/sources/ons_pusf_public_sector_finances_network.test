@@ -1,0 +1,76 @@
+# name: test/sql/sources/ons_pusf_public_sector_finances_network.test
+# description: ons.pusf.public-sector-finances source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# ONS PUSF public sector finances CSV on www.ons.gov.uk, unpivoted from one
+# column per series to one row per series x period.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ons_pusf.latest.%';
+----
+odd.ons_pusf.latest.public_sector_finances
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.ons_pusf.latest.public_sector_finances);
+----
+cdid	VARCHAR
+title	VARCHAR
+unit	VARCHAR
+release_date	DATE
+period	VARCHAR
+period_type	VARCHAR
+period_start	DATE
+value	DOUBLE
+
+# The headline series exist with their published units. The file is replaced and
+# revised monthly, so values are not pinned here.
+query TT
+SELECT cdid, unit
+FROM odd.ons_pusf.latest.public_sector_finances
+WHERE cdid IN ('J5II', 'DZLS', 'HF6W', 'HF6X', 'A3PT')
+GROUP BY ALL
+ORDER BY cdid;
+----
+A3PT	NULL
+DZLS	million
+HF6W	bn
+HF6X	%
+J5II	m
+
+# J5II and DZLS are the same deficit with opposite signs.
+query I
+SELECT count(*)
+FROM odd.ons_pusf.latest.public_sector_finances a
+JOIN odd.ons_pusf.latest.public_sector_finances b USING (period)
+WHERE a.cdid = 'J5II' AND b.cdid = 'DZLS' AND a.value <> -b.value;
+----
+0
+
+# The % of GDP borrowing series carries financial-year values on Q1 labels only.
+query TI
+SELECT DISTINCT period_type, month(period_start)
+FROM odd.ons_pusf.latest.public_sector_finances
+WHERE cdid = 'J5IJ';
+----
+quarter	1
+
+# Every observation has a parsed period and a numeric value, no metadata rows
+# leak into the observations, no unit keeps stray whitespace, and
+# (cdid, period) is unique.
+query IIIII
+SELECT count(*) FILTER (WHERE period_start IS NULL),
+       count(*) FILTER (WHERE value IS NULL),
+       count(*) FILTER (WHERE period NOT SIMILAR TO '[0-9]{4}( Q[1-4]| [A-Z]{3})?'),
+       count(*) FILTER (WHERE unit <> trim(unit, ' ' || chr(9) || chr(10) || chr(13)) OR unit = ''),
+       count(*) - count(DISTINCT (cdid, period))
+FROM odd.ons_pusf.latest.public_sector_finances;
+----
+0	0	0	0	0
