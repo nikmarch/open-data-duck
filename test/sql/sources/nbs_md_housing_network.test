@@ -1,0 +1,94 @@
+# name: test/sql/sources/nbs_md_housing_network.test
+# description: nbs_md.housing source-specific network facade smoke (PxWeb API v1 POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The host answers bursts with HTTP 429, so read each cube once and check the local copy.
+statement ok
+CREATE TEMP TABLE md_stock AS FROM odd.nbs_md.latest.dwelling_stock_by_district;
+
+statement ok
+CREATE TEMP TABLE md_amenities AS FROM odd.nbs_md.latest.dwelling_amenities_by_district;
+
+statement ok
+CREATE TEMP TABLE md_ownership AS FROM odd.nbs_md.latest.dwelling_stock_by_ownership;
+
+# Full cubes, every code labelled.
+query IIII
+SELECT count(*) = 39 * 3 * 3 * count(DISTINCT year),
+       count(*) = count(DISTINCT (region, area, year, indicator)),
+       min(year) = '2005' AND max(year) >= '2025',
+       count(*) FILTER (WHERE region IS NULL OR area IS NULL OR indicator IS NULL)
+FROM md_stock;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) = 39 * 3 * 4 * count(DISTINCT year),
+       count(*) = count(DISTINCT (region, year, area, amenity)),
+       min(year) = '2010' AND max(year) >= '2025',
+       count(*) FILTER (WHERE region IS NULL OR area IS NULL OR amenity IS NULL)
+FROM md_amenities;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) = 4 * count(DISTINCT year),
+       count(*) = count(DISTINCT (ownership, year)),
+       min(year) = '2005' AND max(year) >= '2025',
+       count(*) FILTER (WHERE ownership IS NULL OR total_area_thousand_m2 IS NULL)
+FROM md_ownership;
+----
+true	true	true	0
+
+# Only urban Dubasari has no housing stock.
+query I
+SELECT DISTINCT region || ' ' || area
+FROM md_stock
+WHERE value IS NULL;
+----
+Dubasari Urban
+
+# The regions add up to the country, and the districts to North, Centre and South, for
+# urban and rural together, so area_level puts every area on the right level.
+query I
+SELECT count(*)
+FROM (
+    SELECT year, indicator
+    FROM md_stock
+    WHERE area = 'Urban and rural'
+    GROUP BY year, indicator
+    HAVING abs(sum(value) FILTER (WHERE area_level = 'region') - max(value) FILTER (WHERE area_level = 'country')) > 1
+        OR abs(sum(value) FILTER (WHERE area_level = 'district')
+               - sum(value) FILTER (WHERE region IN ('North', 'Centre', 'South'))) > 3
+);
+----
+0
+
+# The equipped area is a part of the total area, so both are in thousand m2.
+query II
+SELECT count(*) > 7000, count(*) FILTER (WHERE a.equipped_area_thousand_m2 > s.value + 0.2)
+FROM md_amenities a
+JOIN md_stock s USING (region_code, area_code, year)
+WHERE s.indicator_code = '1' AND a.equipped_area_thousand_m2 IS NOT NULL;
+----
+true	0
+
+# The ownership total is the total area of the country, and its parts add up to it.
+query I
+SELECT count(*)
+FROM (
+    SELECT o.year
+    FROM md_ownership o
+    JOIN md_stock s ON s.year = o.year AND s.region_code = '0' AND s.area_code = '0' AND s.indicator_code = '1'
+    GROUP BY o.year
+    HAVING abs(max(o.total_area_thousand_m2) FILTER (WHERE ownership = 'Total') - max(s.value)) > 0.2
+        OR abs(sum(o.total_area_thousand_m2) FILTER (WHERE ownership <> 'Total') - max(s.value)) > 0.3
+);
+----
+0
