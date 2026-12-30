@@ -116,7 +116,8 @@ def test_statfin_elections_posts_stay_under_the_cell_cap_and_cover_every_electio
             assert prod(counts.values()) <= MAX_CELLS
             rows += prod(counts.values()) // counts["contentscode"]
             years += selections["timeperiod_y"]["values"]
-        assert rows == _tables()[name]["rows_estimate"]
+        # The whole cube, with the sex of the candidate fixed to the total.
+        assert rows == prod(size for code, size in sizes.items() if not code.startswith("sukupuoli"))
         assert len(years) == len(set(years)) == sizes["timeperiod_y"]
         if name in (MUNICIPAL, EUROPEAN):
             assert re.findall(r"\d{4}", _tables()[name]["columns_hint"]["year"]) == years
