@@ -1,0 +1,79 @@
+# name: test/sql/sources/psa_building_permits_network.test
+# description: psa.building-permits source-specific network facade smoke (PxWeb API v1 POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Every read downloads a whole PSA table, so read each one once and check the local copy.
+statement ok
+CREATE TEMP TABLE ph_old AS FROM odd.psa_building_permits.latest.permits_2006_2021;
+
+statement ok
+CREATE TEMP TABLE ph_mid AS FROM odd.psa_building_permits.latest.permits_2022_2024;
+
+statement ok
+CREATE TEMP TABLE ph_2025 AS FROM odd.psa_building_permits.latest.permits_2025;
+
+statement ok
+CREATE TEMP TABLE ph_month AS FROM odd.psa_building_permits.latest.permits_2026_monthly;
+
+# One row per key and every code labelled.
+query TIII
+SELECT 'old', count(*) > 640000, count(*) - count(DISTINCT (area_code, year, period, construction_type)),
+       count(*) FILTER (WHERE area IS NULL OR construction_type IS NULL)
+FROM ph_old
+UNION ALL
+SELECT 'mid', count(*) > 120000, count(*) - count(DISTINCT (area_code, year, period, construction_type)),
+       count(*) FILTER (WHERE area IS NULL OR construction_type IS NULL)
+FROM ph_mid
+UNION ALL
+SELECT '2025', count(*) > 42000, count(*) - count(DISTINCT (area_code, year, period, construction_type)),
+       count(*) FILTER (WHERE area IS NULL OR construction_type IS NULL)
+FROM ph_2025
+UNION ALL
+SELECT 'month', count(*) > 84000, count(*) - count(DISTINCT (area_code, month, construction_type)),
+       count(*) FILTER (WHERE area IS NULL OR construction_type IS NULL)
+FROM ph_month;
+----
+old	true	0	0
+mid	true	0	0
+2025	true	0	0
+month	true	0	0
+
+# The area levels are right: cities and municipalities add up to the country.
+query II
+SELECT year, sum(constructions) FILTER (WHERE area_level = 'city or municipality')
+             - sum(constructions) FILTER (WHERE area_level = 'country')
+FROM (FROM ph_old UNION ALL FROM ph_mid)
+WHERE period = 'Annual' AND construction_type = 'Total' AND year IN (2007, 2021, 2022)
+GROUP BY year
+ORDER BY year;
+----
+2007	0
+2021	0
+2022	0
+
+# A month keeps its areas only when the regions add up to the country.
+query I
+SELECT count(*)
+FROM (
+    SELECT month, sum(constructions) FILTER (WHERE area_level = 'region') AS regions,
+           max(constructions) FILTER (WHERE area_level = 'country') AS country
+    FROM ph_month WHERE construction_type = 'Total' GROUP BY month
+)
+WHERE country IS NULL OR abs(regions - country) > 0.02 * country;
+----
+0
+
+query TIR
+SELECT area, year, constructions
+FROM ph_mid
+WHERE area_level = 'country' AND period = 'Annual' AND construction_type = 'Total' AND year IN (2022, 2024)
+ORDER BY year;
+----
+PHILIPPINES	2022	174203.0
+PHILIPPINES	2024	180341.0
