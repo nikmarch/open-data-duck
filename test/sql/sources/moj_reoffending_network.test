@@ -1,0 +1,59 @@
+# name: test/sql/sources/moj_reoffending_network.test
+# description: moj.reoffending source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read the newest release once and check the local copy.
+statement ok
+CREATE TEMP TABLE cohorts AS FROM odd.moj_reoffending.latest.by_area;
+
+# Whole 12-month cohorts, and one row per cohort, area, age group and category.
+query III
+SELECT count(DISTINCT cohort_start) >= 11,
+       count(*) FILTER (cohort_end <> last_day(cohort_start + INTERVAL 11 MONTH)),
+       count(*) - count(DISTINCT (cohort_start, area_level, area, age_group, breakdown, category))
+FROM cohorts;
+----
+true	0	0
+
+query TI
+SELECT breakdown, count(DISTINCT category)
+FROM cohorts
+GROUP BY breakdown
+ORDER BY breakdown;
+----
+age	10
+ethnicity	5
+index_offence	13
+sex	2
+total	1
+
+query I
+SELECT count(DISTINCT area_level) FROM cohorts;
+----
+7
+
+# Only the number of offenders is hidden, and only in small groups.
+query II
+SELECT count(*) FILTER (reoffenders IS NULL OR reoffences IS NULL OR previous_offences IS NULL),
+       count(*) FILTER (reoffenders > offenders)
+FROM cohorts;
+----
+0	0
+
+# Every breakdown gives the national total.
+query I
+SELECT count(*)
+FROM (SELECT cohort_start, age_group, breakdown, sum(offenders) AS n FROM cohorts WHERE area_level = 'England and Wales' GROUP BY ALL) AS part
+JOIN (SELECT cohort_start, age_group, offenders FROM cohorts WHERE area_level = 'England and Wales' AND breakdown = 'total') AS whole
+  USING (cohort_start, age_group)
+WHERE part.n <> whole.offenders;
+----
+0

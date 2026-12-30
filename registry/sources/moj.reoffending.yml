@@ -1,0 +1,162 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: moj.reoffending
+name: "England and Wales reoffending - offenders, reoffenders and reoffences by police force, local authority and youth offending team, with age, sex, ethnicity and offence, yearly cohorts from 2014 to 2024 (Ministry of Justice Proven Reoffending Statistics, CSV ZIP)"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+- demographics
+geography:
+- level: state
+  code: GB-ENG
+- level: state
+  code: GB-WLS
+authority: Ministry of Justice (UK Government), which produces the official reoffending measure for England and Wales and publishes it as Accredited Official Statistics
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Ministry of Justice, Proven Reoffending Statistics (https://www.gov.uk/government/collections/proven-reoffending-statistics). Contains public sector information licensed under the Open Government Licence v3.0. Changes: ODD renames the columns, splits the category into area level and breakdown, writes the cohort as two dates, adds together the rows that differ only in the spelling of 'Not recorded', trims spaces and converts counts to integers."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: by_area
+  ref: odd.moj_reoffending.latest.by_area
+  rows_estimate: 252481
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "How many people who were cautioned, convicted or released from custody in England and Wales offended again within a year. One row is one 12-month cohort x area x adults or children x category of one breakdown (total, age, sex, ethnicity or offence)."
+  columns_hint:
+    cohort_start: "First day of the 12-month cohort (DATE), for example 2024-01-01. People enter the cohort when they are cautioned, get a non-custodial conviction or leave custody."
+    cohort_end: "Last day of the cohort (DATE), for example 2024-12-31."
+    area_level: "'England and Wales', 'Region', 'Police force area', 'County', 'UTLA' (upper-tier local authority), 'LTLA' (lower-tier local authority) or 'YOT' (youth offending team, children only). Always filter to one."
+    area: "Area name as published, for example 'Metropolitan Police', 'Leeds'. 'Unknown' where the area is not known. There are no area codes."
+    age_group: "'Adult' (18 and over) or 'Child' (10 to 17)."
+    breakdown: "'total', 'age', 'sex', 'ethnicity' or 'index_offence'. Always filter to one."
+    category: "Group inside the breakdown. Total: 'All'. Age: '10 to 14', '15 to 17', '18 to 20' ... '50+'. Sex: 'Female', 'Male'. Ethnicity: 'White', 'Black', 'Asian', 'Other', 'Not recorded'. Index offence, the offence that put the person in the cohort: for example 'Theft', 'Drug', 'Summary Motoring'."
+    offenders: "People in the cohort (BIGINT). NULL where the number is hidden, because a group has five or fewer people."
+    reoffenders: "Offenders who committed a proven reoffence within one year (BIGINT). Filled also where offenders is NULL."
+    reoffences: "Proven reoffences by those reoffenders (BIGINT)."
+    previous_offences: "Offences that the people in the cohort had before they entered it, added together (BIGINT)."
+  ask_for:
+  - area level and area
+  - adults or children
+  - breakdown (total, age, sex, ethnicity or offence)
+  - cohort year
+  warnings:
+  - "Always filter to one area_level and one breakdown. The same people are in every area level and every breakdown."
+  - "There is no rate column. Use 100.0 * sum(reoffenders) / sum(offenders). Do not average the rates of areas or groups."
+  - "offenders is NULL in 12% of the rows, because groups of five or fewer are hidden. It is not zero. When you add rows, leave these out of both sums with FILTER (offenders IS NOT NULL), or the rate is too high. For a whole area, read the 'total' row instead of adding groups."
+  - "A person can be counted up to four times in one cohort, once per quarter. This is not a count of different people."
+  - "The offence breakdown is for adults only, and not for LTLA or YOT. YOT rows are for children only."
+  - "A reoffence counts only if it happens within one year and leads to a conviction or caution in that year or the next six months. Court delays push some reoffences out of the count. Undetected crime is not in it."
+  - "The data source changed in October 2015. The Ministry of Justice asks for caution when comparing cohorts before and after it. The Ministry of Justice says that Covid lowered the rates of the cohorts from late 2018 to 2020, and early-release and probation policy changes affect those from about 2023."
+  - "These are raw rates. Areas have different mixes of offenders, so a higher rate does not prove that local services are worse."
+  - "The ethnicity group 'Not recorded' is NULL more often in cohorts that include 2018. The file has it in two parts there, and ODD adds them only if both numbers are shown."
+  - "LTLA also has areas in Scotland and Northern Ireland, for example 'Glasgow City' and 'Belfast', from the 2016 cohort. The numbers are small and cover only offences dealt with in England and Wales. They are not the reoffending rates of those places."
+  - "Areas are matched by name only. One name can be at several levels, for example 'Warwickshire' is a county, a UTLA, a police force and a YOT. The areas do not follow all council mergers: Bournemouth and Poole are still separate."
+  - "Each release covers about 11 rolling years and revises older ones. ODD reads the newest release on GOV.UK, so the cohort months move every quarter: the next release can have April to March years. To repeat a result, run SET VARIABLE moj_reoffending_release = 'october-to-december-2024'. This works for releases from 'october-to-december-2019', except 'july-and-september-2023'."
+  - "This is what happens after a caution, sentence or release. For court results use odd.moj_cjs.latest.prosecutions_convictions, and for people in prison use odd.moj_prison_population.latest.prison_population."
+  validations:
+  - id: odd.moj_reoffending.latest.by_area
+    description: Compare the adult reoffending rate in England and Wales for the five newest cohorts.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-([a-z]+-[0-9]{4})$', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/proven-reoffending-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/proven-reoffending-statistics-.+-[a-z]+-[0-9]{4}$')
+      );
+      SET VARIABLE moj_reoffending_csv = (
+        SELECT 'zip://' || a.url || '/*eographic*.csv'
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'CSV format of data tool')
+      );
+      SELECT CAST(strptime(split_part("Cohort", ' to ', 1), '%b %Y') AS DATE) AS cohort_start,
+             "Geography" AS area,
+             CAST(offenders AS BIGINT) AS offenders,
+             CAST(reoffenders AS BIGINT) AS reoffenders,
+             round(100.0 * CAST(reoffenders AS BIGINT) / CAST(offenders AS BIGINT), 1) AS reoffending_pct
+      FROM read_csv(getvariable('moj_reoffending_csv'), header = true, all_varchar = true)
+      WHERE "Category" = 'England and Wales total' AND "Adult / Child" = 'Adult'
+      ORDER BY cohort_start DESC
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT cohort_start, area, offenders, reoffenders, round(100.0 * reoffenders / offenders, 1) AS reoffending_pct
+      FROM odd.moj_reoffending.latest.by_area
+      WHERE area_level = 'England and Wales' AND breakdown = 'total' AND age_group = 'Adult'
+      ORDER BY cohort_start DESC
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - cohort_start DESC
+    limit: 5
+release:
+  latest:
+    method: govuk-collection-newest-release
+    url: https://www.gov.uk/api/content/government/collections/proven-reoffending-statistics
+    # Every release has its own page. The release id is the end of the page address,
+    # for example october-to-december-2024. The newest one has the latest end month.
+    resolve_sql: |
+      SELECT arg_max(slug, strptime(regexp_extract(slug, '-([a-z]+-[0-9]{4})$', 1), '%B-%Y')) AS release
+      FROM (
+        SELECT regexp_extract(d.base_path, '/proven-reoffending-statistics-(.+-[a-z]+-[0-9]{4})$', 1) AS slug
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/proven-reoffending-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(base_path VARCHAR)[])'}))
+      )
+      WHERE slug <> '';
+  pinned:
+    duckdb_setting: moj_reoffending_release
+    example: october-to-december-2024
+discovery:
+  namespace: odd.moj_reoffending.latest
+  # The ZIP URL carries a media hash and the CSV name carries the dates, so discovery
+  # finds the ZIP by title and the CSV by pattern. Some ZIPs hold other data tools too.
+  # The july-and-september-2023 ZIP has a folder, which this pattern does not read.
+  # Releases before October to December 2023 call the third column
+  # 'Adult / Juvenile', and those before July to September 2021 write 'NA' for a hidden
+  # count. Any other text fails the CAST instead of losing people.
+  # The spelling changes from 'Not recorded' to 'Not Recorded' in 2018, so a cohort with
+  # that year has both rows with different people. GROUP BY adds them.
+  discover_sql: |
+    SELECT 'by_area' AS name,
+           'sql' AS reader,
+           'SELECT cohort_start, cohort_end, area_level, area, age_group, breakdown, category,
+                   CASE WHEN count(offenders) = count(*) THEN CAST(sum(offenders) AS BIGINT) END AS offenders,
+                   CAST(sum(reoffenders) AS BIGINT) AS reoffenders,
+                   CAST(sum(reoffences) AS BIGINT) AS reoffences,
+                   CAST(sum(previous_offences) AS BIGINT) AS previous_offences
+            FROM (
+              SELECT CAST(strptime(split_part("Cohort", '' to '', 1), ''%b %Y'') AS DATE) AS cohort_start,
+                     last_day(CAST(strptime(split_part("Cohort", '' to '', 2), ''%b %Y'') AS DATE)) AS cohort_end,
+                     regexp_replace("Category", ''( by .*| total)$'', '''') AS area_level,
+                     trim("Geography") AS area,
+                     replace(COLUMNS(''^Adult / ''), ''Juvenile'', ''Child'') AS age_group,
+                     CASE WHEN "Category" LIKE ''% total'' THEN ''total''
+                          ELSE replace(lower(regexp_extract("Category", '' by (.*)$'', 1)), '' '', ''_'') END AS breakdown,
+                     CASE "Subcategory 1" WHEN ''-'' THEN ''All''
+                                          WHEN ''Not Recorded'' THEN ''Not recorded''
+                                          ELSE "Subcategory 1" END AS category,
+                     CAST(nullif(offenders, ''NA'') AS BIGINT) AS offenders,
+                     CAST(reoffenders AS BIGINT) AS reoffenders,
+                     CAST(reoffences AS BIGINT) AS reoffences,
+                     CAST("Number of previous offences" AS BIGINT) AS previous_offences
+              FROM read_csv(''zip://' || a.url || '/*eographic*.csv'', header = true, all_varchar = true)
+            )
+            GROUP BY ALL' AS path
+    FROM (SELECT unnest(details.attachments) AS a
+          FROM read_json('https://www.gov.uk/api/content/government/statistics/proven-reoffending-statistics-{release}',
+                         columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+    WHERE starts_with(a.title, 'CSV format of data tool');
