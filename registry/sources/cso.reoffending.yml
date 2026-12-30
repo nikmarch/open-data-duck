@@ -1,0 +1,228 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cso.reoffending
+name: CSO Ireland prison reoffending - released prisoners who reoffend within 1 and 3 years, by offence and by county (PxStat PRA02, PRA12, PRA19)
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: IE
+authority: Central Statistics Office Ireland (CSO) - Prison Re-offending Statistics, from matched Irish Prison Service and Garda PULSE records, disseminated through the PxStat open data database (data.cso.ie)
+license_url: https://www.cso.ie/en/aboutus/whoweare/copyrightpolicy/
+attribution: 'Source: Central Statistics Office Ireland, PxStat tables PRA02 / PRA12 / PRA19, licensed under Creative Commons Attribution 4.0 (CC BY 4.0). The CSO logo is not covered by the licence. Changes: ODD renames the columns and adds an area_level column.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: prison_reoffending
+  ref: odd.cso_reoffending.latest.prison_reoffending
+  rows_estimate: 65
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: People released from custodial sentences in Ireland and how many reoffended within 1 year (releases 2011-2023) and within 3 years (releases 2011-2020), CSO PxStat table PRA02. One row is one statistic for one release year, for the whole state.
+  columns_hint:
+    year: "Year of release from prison (INTEGER), 2011 to 2023. It is not the year of the new offence."
+    statistic_code: "PxStat statistic code (VARCHAR): PRA02C01 reoffended within 1 year, PRA02C02 1-year rate, PRA02C03 reoffended within 3 years, PRA02C04 3-year rate, PRA02C05 people released."
+    statistic: "Statistic label as published (VARCHAR), for example 'Rate of re-offending within 1 year'."
+    unit: "'Number' for counts of people, '%' for rates (VARCHAR)."
+    value: "Count or whole-number percentage (DOUBLE); NULL where CSO has no value yet."
+  ask_for:
+  - release year or period
+  - 1-year or 3-year measure
+  warnings:
+  - "Counts and percentages share the value column. Always filter on statistic_code or statistic."
+  - "The 3-year count and rate are NULL for releases in 2021 to 2023, because the follow-up is not finished. NULL is not zero."
+  - "Reoffending means the person went back into custody, or committed an offence that led to a conviction, within the period after release. Other countries use other definitions, so do not compare the rates directly."
+  - "Only custodial sentences are covered. People committed to prison for an unpaid fine are not included."
+  - "The method changed in the 2021 revision and CSO adjusted the 2011-2018 figures. Older CSO publications show different rates."
+  - "CSO revises figures in place, and the facade always reads the current table."
+  - "Smoke sample on 2026-12-30: 2,987 people released in 2023, 1,251 of them reoffended within 1 year (42%); 58% of the 2,747 released in 2020 reoffended within 3 years."
+  validations:
+  - id: odd.cso_reoffending.latest.prison_reoffending
+    description: Compare all five statistics for releases in 2020 and 2023, including the NULL 3-year values, through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT CAST("Year" AS INTEGER) AS year, "STATISTIC" AS statistic_code, "Statistic Label" AS statistic, "UNIT" AS unit, CAST("VALUE" AS DOUBLE) AS value
+      FROM read_csv('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PRA02/CSV/1.0/en', header = true, all_varchar = true)
+      WHERE "Year" IN ('2020', '2023')
+      ORDER BY year, statistic_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, statistic_code, statistic, unit, value
+      FROM odd.cso_reoffending.latest.prison_reoffending
+      WHERE year IN (2020, 2023)
+      ORDER BY year, statistic_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - year
+    - statistic_code
+    limit: 10
+- id: prison_reoffending_by_offence
+  ref: odd.cso_reoffending.latest.prison_reoffending_by_offence
+  rows_estimate: 595
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: People released from custodial sentences in Ireland and how many reoffended within 1 year, by the offence they were in prison for, releases 2017-2023, CSO PxStat table PRA12. One row is one statistic for one offence group and release year; 16 offence groups and the total.
+  columns_hint:
+    year: "Year of release from prison (INTEGER), 2017 to 2023."
+    offence_code: "Offence group code (VARCHAR): '01' to '16', and '200' for all offences. The same two-digit codes as in cso.crime."
+    offence: "Offence the person was in prison for, label as published (VARCHAR), for example 'Burglary and related offences (07)'."
+    statistic_code: "PxStat statistic code (VARCHAR): PRA12C01 reoffended, PRA12C02 did not reoffend, PRA12C03 reoffending rate, PRA12C04 rate of not reoffending, PRA12C05 people released. All within 1 year."
+    statistic: "Statistic label as published (VARCHAR), for example 'Re-offended within 1 year'."
+    unit: "'Number' for counts of people, '%' for rates (VARCHAR)."
+    value: "Count or whole-number percentage (DOUBLE)."
+  ask_for:
+  - release year or period
+  - offence group, or all offences
+  - count or rate
+  warnings:
+  - "Counts and percentages share the value column. Always filter on statistic_code or statistic."
+  - "The row with offence_code '200' is the total of the 16 groups. Exclude it before you sum, or the result doubles."
+  - "offence is the offence that led to the prison sentence, not the new offence. A person released after a burglary sentence counts as reoffending after any new offence."
+  - "Some groups are very small: 14 people were released after a kidnapping sentence in 2023. One person moves such a rate by several points, so show the number released next to the rate."
+  - "Never average the rates. Divide the sum of PRA12C01 by the sum of PRA12C05."
+  - "The 2017 total here is 2,600 people released, but 2,604 in prison_reoffending. The other years agree."
+  - "Reoffending means the person went back into custody, or committed an offence that led to a conviction, within the period after release. Other countries use other definitions, so do not compare the rates directly."
+  - "Only custodial sentences are covered. People committed to prison for an unpaid fine are not included."
+  - "CSO revises figures in place, and the facade always reads the current table."
+  - "Smoke sample on 2026-12-30: 1-year reoffending rate for 2023 releases was 42% for all offences, 53% for burglary (91 of 172) and 12% for sexual offences (21 of 173)."
+  validations:
+  - id: odd.cso_reoffending.latest.prison_reoffending_by_offence
+    description: Compare released, reoffended and the 1-year rate for all, burglary and sexual offences in 2023 through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "Offence relating to custodial period" AS offence, CAST("Year" AS INTEGER) AS year, "Statistic Label" AS statistic, CAST("VALUE" AS DOUBLE) AS value
+      FROM read_csv('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PRA12/CSV/1.0/en', header = true, all_varchar = true)
+      WHERE "Year" = '2023'
+        AND "STATISTIC" IN ('PRA12C01', 'PRA12C03', 'PRA12C05')
+        AND "C02480V03003" IN ('200', '07', '02')
+      ORDER BY offence, statistic
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT offence, year, statistic, value
+      FROM odd.cso_reoffending.latest.prison_reoffending_by_offence
+      WHERE year = 2023
+        AND statistic_code IN ('PRA12C01', 'PRA12C03', 'PRA12C05')
+        AND offence_code IN ('200', '07', '02')
+      ORDER BY offence, statistic
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - offence
+    - statistic
+    limit: 9
+- id: prison_reoffending_by_county
+  ref: odd.cso_reoffending.latest.prison_reoffending_by_county
+  rows_estimate: 680
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: People released from custodial sentences in Ireland and how many reoffended within 1 year, by region and county of their address, releases 2019-2023, CSO PxStat table PRA19. One row is one statistic for one area and release year; 26 counties, 7 regions and the state.
+  columns_hint:
+    year: "Year of release from prison (INTEGER), 2019 to 2023."
+    area_level: "Added by ODD (VARCHAR): 'state', 'region' or 'county'."
+    area_code: "PxStat area code (VARCHAR): 'IE0' for Ireland, a GUID-style identifier for each region and county."
+    area: "Area label as published (VARCHAR), for example 'Ireland', 'Mid-West' or 'Co. Limerick'."
+    statistic_code: "PxStat statistic code (VARCHAR): PRA19C01 reoffended, PRA19C02 did not reoffend, PRA19C03 people released, PRA19C04 reoffending rate. All within 1 year."
+    statistic: "Statistic label as published (VARCHAR), for example 'Total individuals released'."
+    unit: "'Number' for counts of people, '%' for rates (VARCHAR)."
+    value: "Count or percentage (DOUBLE). Rates have one decimal for 2019 and none from 2020 on."
+  ask_for:
+  - release year or period
+  - county or region
+  - count or rate
+  warnings:
+  - "Counts and percentages share the value column. Always filter on statistic_code or statistic."
+  - "State, region and county rows overlap. Filter area_level to one level before you sum."
+  - "Dublin is a region of its own, but it appears only as the county row 'Co. Dublin'. The 7 region rows do not cover Dublin."
+  - "Source error, kept as published: the South-East region row for 2021 has 62 people released, but its four counties add up to 194 (22 against 66 who reoffended). Use the county rows for the South-East in 2021."
+  - "Source error, kept as published: Co. Dublin 2022 has 384 who reoffended and 550 who did not, which is 934 people, but 921 released."
+  - "The published rate for Ireland in 2023 is 41 here and 42 in the other two tables, from the same counts (1,251 of 2,987 = 41.9%). Compute the rate from the counts."
+  - "The counties add up to less than Ireland (2,484 of 2,987 released in 2023). CSO leaves people with an address outside the state out of the county and region rows."
+  - "County numbers can be very small: Co. Leitrim had 9 people released in 2023. Show the number released next to the rate."
+  - "Reoffending means the person went back into custody, or committed an offence that led to a conviction, within the period after release. Other countries use other definitions, so do not compare the rates directly."
+  - "Only custodial sentences are covered. People committed to prison for an unpaid fine are not included."
+  - "CSO revises figures in place, and the facade always reads the current table."
+  - "Smoke sample on 2026-12-30: 1-year reoffending rate for 2023 releases was 52% in the Mid-West and 34% in the Mid-East."
+  validations:
+  - id: odd.cso_reoffending.latest.prison_reoffending_by_county
+    description: Compare released, reoffended and the 1-year rate for Ireland, the Mid-West and Co. Limerick in 2023 through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT "Region and County" AS area, CAST("Year" AS INTEGER) AS year, "Statistic Label" AS statistic, CAST("VALUE" AS DOUBLE) AS value
+      FROM read_csv('https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PRA19/CSV/1.0/en', header = true, all_varchar = true)
+      WHERE "Year" = '2023'
+        AND "STATISTIC" IN ('PRA19C01', 'PRA19C03', 'PRA19C04')
+        AND "Region and County" IN ('Ireland', 'Mid-West', 'Co. Limerick')
+      ORDER BY area, statistic
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area, year, statistic, value
+      FROM odd.cso_reoffending.latest.prison_reoffending_by_county
+      WHERE year = 2023
+        AND statistic_code IN ('PRA19C01', 'PRA19C03', 'PRA19C04')
+        AND area IN ('Ireland', 'Mid-West', 'Co. Limerick')
+      ORDER BY area, statistic
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - area
+    - statistic
+    limit: 9
+release:
+  latest:
+    method: static-pxstat-restful-csv
+    url: https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PRA02/CSV/1.0/en
+discovery:
+  namespace: odd.cso_reoffending.latest
+  discover_sql: |
+    SELECT 'prison_reoffending' AS name,
+           'sql' AS reader,
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "STATISTIC" AS statistic_code,
+                   "Statistic Label" AS statistic,
+                   "UNIT" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value
+            FROM read_csv(''https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PRA02/CSV/1.0/en'',
+                          header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'prison_reoffending_by_offence' AS name,
+           'sql' AS reader,
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "C02480V03003" AS offence_code,
+                   "Offence relating to custodial period" AS offence,
+                   "STATISTIC" AS statistic_code,
+                   "Statistic Label" AS statistic,
+                   "UNIT" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value
+            FROM read_csv(''https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PRA12/CSV/1.0/en'',
+                          header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'prison_reoffending_by_county' AS name,
+           'sql' AS reader,
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   CASE WHEN "C03788V04538" = ''IE0'' THEN ''state''
+                        WHEN starts_with("Region and County", ''Co. '') THEN ''county''
+                        ELSE ''region'' END AS area_level,
+                   "C03788V04538" AS area_code,
+                   "Region and County" AS area,
+                   "STATISTIC" AS statistic_code,
+                   "Statistic Label" AS statistic,
+                   "UNIT" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value
+            FROM read_csv(''https://ws.cso.ie/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PRA19/CSV/1.0/en'',
+                          header = true, all_varchar = true)' AS path
