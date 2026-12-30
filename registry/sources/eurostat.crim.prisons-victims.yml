@@ -1,0 +1,492 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: eurostat.crim.prisons-victims
+name: Eurostat prisons and crime victims - prison capacity and occupancy, prisoners by age, sex and offence, homicide by victim-offender relationship, suspects and convictions, trafficking victims (crim_pris_cap, crim_pris_age, crim_pris_off, crim_hom_vrel, crim_hom_soff, crim_thb_vctz)
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: region
+  code: EU
+authority: Eurostat / European Commission, compiled from national police, prosecution, court and prison authorities (crime data jointly with UNODC)
+license_url: https://ec.europa.eu/eurostat/help/copyright-notice
+attribution: "Source: Eurostat, crime and criminal justice statistics (crim_pris_cap, crim_pris_age, crim_pris_off, crim_hom_vrel, crim_hom_soff, crim_thb_vctz), reused under Commission Decision 2011/833/EU; cite the dataset code, selected dimensions and access date. Changes: ODD leaves out areas that Eurostat does not license for commercial reuse and renames the columns."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: prison_capacity
+  ref: odd.eurostat_justice.latest.prison_capacity
+  rows_estimate: 2274
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Prison capacity and number of prisoners, yearly (crim_pris_cap). One row is one country x year x unit, with either the persons held (PRIS_ACT_CAP) or the official number of places (PRIS_OFF_CAP). 37 countries (EU, EFTA and candidates), 2008 to 2024."
+  columns_hint:
+    dataflow: "SDMX dataflow reference, ESTAT:CRIM_PRIS_CAP(1.0)."
+    last_updated: "When Eurostat last changed the dataset, as text in dd/mm/yy hh:mm:ss form (29/04/26 is 29 April 2026)."
+    freq: "Always A (annual)."
+    indic_cr: "PRIS_ACT_CAP persons actually held in prison, PRIS_OFF_CAP official capacity in places. Despite its name, PRIS_ACT_CAP is not a capacity."
+    unit: "NR number of persons or places, P_HTHAB per 100,000 inhabitants."
+    geo: "Reporting country as a Eurostat code (EL is Greece). Every licensed country when not filtered."
+    time_period: "Calendar year as BIGINT."
+    obs_value: "Persons held or places (DOUBLE), as a number or per 100,000 inhabitants depending on unit."
+    obs_flag: "Eurostat observation flag. NULL in every row on 2026-12-30."
+    conf_status: "Eurostat confidentiality status. NULL in every row on 2026-12-30."
+  key_columns:
+  - indic_cr
+  - unit
+  - geo
+  - time_period
+  pushed_filter:
+    wide: unit = 'NR' AND geo IN ('DE', 'FR', 'IT') AND time_period BETWEEN 2022 AND 2024
+    narrow: unit = 'NR' AND geo IN ('DE', 'FR', 'IT') AND time_period = 2024
+  ask_for:
+  - "countries (geo codes)"
+  - "year or year range"
+  - "number (NR) or rate per 100,000 inhabitants (P_HTHAB)"
+  - "persons held, official capacity, or both for occupancy"
+  warnings:
+  - "Always filter unit. Counts (NR) and rates per 100,000 inhabitants (P_HTHAB) share obs_value."
+  - "Occupancy in percent = 100 * PRIS_ACT_CAP / PRIS_OFF_CAP for the same geo, year and unit. Above 100 means more prisoners than places."
+  - "Prison figures count people on one day, not everyone imprisoned during the year. The day is 31 December in most countries; Denmark, Germany, Slovenia, Sweden, Norway and Switzerland use other dates."
+  - "Official capacity leaves out places for immigration detention. Each country sets its own capacity standard, so occupancy is not fully comparable."
+  - "Very small systems give extreme ratios. Liechtenstein, for example, shows 350 percent in 2024."
+  - "License: England and Wales (UKC-L), Scotland (UKM), Northern Ireland (UKN) and Kosovo (XK) are left out. Eurostat does not allow commercial reuse of data for countries outside the EU, EFTA and the official candidate countries, so a filter on those geo codes returns no rows. Eurostat has the data for non-commercial use."
+  - "Some countries miss years: BA starts in 2010, TR in 2009, and MK has 9 of the 17 years and no 2024 capacity. A missing row means not reported, not zero."
+  - "Filters sent to the API: = and IN on indic_cr, unit and geo, and =, IN, BETWEEN and comparisons on time_period. No filter is required; the whole table takes one to two seconds."
+  - "A code that the dataset does not have (for example geo = 'UA'), or years wholly outside the data (after 2024), gives an HTTP 400 INVALID_QUERY_DIMENSION_VALUE error, not an empty result."
+  - "Smoke sample on 2026-12-30, 2024 persons held / official capacity: DE 58,798 / 72,096, FR 80,669 / 62,385, IT 63,524 / 51,901."
+  - "Overlap: cbs.detainees covers the Netherlands in more detail. prisoners_by_age_sex splits the same prisoners by age and sex."
+  validations:
+  - id: odd.eurostat_justice.latest.prison_capacity
+    description: Compare 2024 persons held and official capacity for Germany, France and Italy through a keyed direct SDMX-CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geo
+    - indic_cr
+    limit: 6
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, indic_cr, time_period, obs_value
+      FROM read_csv('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/crim_pris_cap/A..NR.DE+FR+IT?startPeriod=2024&endPeriod=2024&format=SDMX-CSV',
+                    header = true,
+                    columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'indic_cr': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'BIGINT', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, indic_cr
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, indic_cr, time_period, obs_value
+      FROM odd.eurostat_justice.latest.prison_capacity
+      WHERE unit = 'NR'
+        AND geo IN ('DE', 'FR', 'IT')
+        AND time_period = 2024
+      ORDER BY geo, indic_cr
+      LIMIT 6;
+- id: prisoners_by_age_sex
+  ref: odd.eurostat_justice.latest.prisoners_by_age_sex
+  rows_estimate: 10478
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Prisoners by age group and sex, yearly (crim_pris_age). One row is the number or rate of prisoners in one country and year for one age group (adult, juvenile or all) x sex. 37 countries (EU, EFTA and candidates), 2008 to 2024."
+  columns_hint:
+    dataflow: "SDMX dataflow reference, ESTAT:CRIM_PRIS_AGE(1.0)."
+    last_updated: "When Eurostat last changed the dataset, as text in dd/mm/yy hh:mm:ss form (29/04/26 is 29 April 2026)."
+    freq: "Always A (annual)."
+    age: "TOTAL all ages, ADULT adults, JUVENILE juveniles. The age limit between juvenile and adult is set by each country."
+    sex: "T both sexes, M men, F women. T is the reported total, so it can differ from M + F."
+    unit: "NR number of prisoners, P_HTHAB per 100,000 inhabitants of the same sex and age group (JUVENILE is per 100,000 young people, not per 100,000 of everyone)."
+    geo: "Reporting country as a Eurostat code (EL is Greece). Every licensed country when not filtered."
+    time_period: "Calendar year as BIGINT."
+    obs_value: "Prisoners (DOUBLE), as a number or a rate depending on unit."
+    obs_flag: "Eurostat observation flag. NULL in every row on 2026-12-30."
+    conf_status: "Eurostat confidentiality status. NULL in every row on 2026-12-30."
+  key_columns:
+  - age
+  - sex
+  - unit
+  - geo
+  - time_period
+  pushed_filter:
+    wide: age IN ('TOTAL', 'JUVENILE') AND sex IN ('T', 'F') AND unit = 'NR' AND geo IN ('AT', 'FR') AND time_period BETWEEN 2022 AND 2024
+    narrow: age IN ('TOTAL', 'JUVENILE') AND sex IN ('T', 'F') AND unit = 'NR' AND geo IN ('AT', 'FR') AND time_period = 2024
+  ask_for:
+  - "countries (geo codes)"
+  - "year or year range"
+  - "number (NR) or rate (P_HTHAB)"
+  - "age group (TOTAL unless the user wants adults or juveniles)"
+  - "sex (T unless the user wants men or women)"
+  warnings:
+  - "Always filter unit. Counts (NR) and rates per 100,000 inhabitants (P_HTHAB) share obs_value."
+  - "Fix age and sex, or group by them. Both contain their own totals, so summing all rows counts people several times."
+  - "Totals do not always equal the sum of their parts, because some countries report people of unknown sex or age only in the total, and some reports are inconsistent. Use the T and TOTAL rows for totals."
+  - "Prison figures count people on one day, not everyone imprisoned during the year. The day is 31 December in most countries; Denmark, Germany, Slovenia, Sweden, Norway and Switzerland use other dates."
+  - "Juvenile figures depend on national age limits and on whether youth institutions count as prisons. Compare them between countries with care."
+  - "License: England and Wales (UKC-L), Scotland (UKM), Northern Ireland (UKN) and Kosovo (XK) are left out. Eurostat does not allow commercial reuse of data for countries outside the EU, EFTA and the official candidate countries, so a filter on those geo codes returns no rows. Eurostat has the data for non-commercial use."
+  - "Not every country reports age groups every year; Germany, for example, has only TOTAL for 2024. A missing row means not reported, not zero."
+  - "Filters sent to the API: = and IN on age, sex, unit and geo, and =, IN, BETWEEN and comparisons on time_period. No filter is required; the whole table takes one to two seconds."
+  - "A code that the dataset does not have (for example geo = 'UA'), or years wholly outside the data (after 2024), gives an HTTP 400 INVALID_QUERY_DIMENSION_VALUE error, not an empty result."
+  - "Smoke sample on 2026-12-30, 2024 prisoners, both sexes, all ages / juveniles: FR 80,669 / 745, AT 9,657 / 134. Women in France: 2,729."
+  - "Overlap: prison_capacity has the same totals together with the number of places."
+  validations:
+  - id: odd.eurostat_justice.latest.prisoners_by_age_sex
+    description: Compare 2024 prisoners, all ages and juveniles, both sexes and women, for Austria and France through a keyed direct SDMX-CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geo
+    - age
+    - sex
+    limit: 8
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, age, sex, time_period, obs_value
+      FROM read_csv('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/crim_pris_age/A.TOTAL+JUVENILE.T+F.NR.AT+FR?startPeriod=2024&endPeriod=2024&format=SDMX-CSV',
+                    header = true,
+                    columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'age': 'VARCHAR', 'sex': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'BIGINT', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, age, sex
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, age, sex, time_period, obs_value
+      FROM odd.eurostat_justice.latest.prisoners_by_age_sex
+      WHERE age IN ('TOTAL', 'JUVENILE')
+        AND sex IN ('T', 'F')
+        AND unit = 'NR'
+        AND geo IN ('AT', 'FR')
+        AND time_period = 2024
+      ORDER BY geo, age, sex
+      LIMIT 8;
+- id: prisoners_by_offence
+  ref: odd.eurostat_justice.latest.prisoners_by_offence
+  rows_estimate: 8340
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Prisoners by offence and sex, yearly (crim_pris_off). One row is the number or rate of prisoners held for one offence (intentional homicide, rape, sexual assault or bribery) in one country and year, by sex. 35 countries (EU, EFTA and candidates), 2008 to 2024."
+  columns_hint:
+    dataflow: "SDMX dataflow reference, ESTAT:CRIM_PRIS_OFF(1.0)."
+    last_updated: "When Eurostat last changed the dataset, as text in dd/mm/yy hh:mm:ss form (29/04/26 is 29 April 2026)."
+    freq: "Always A (annual)."
+    iccs: "Offence as an ICCS code: ICCS0101 intentional homicide, ICCS03011 rape, ICCS03012 sexual assault, ICCS07031 bribery (almost only from 2020)."
+    sex: "T both sexes, M men, F women. T is the reported total, so it can differ from M + F."
+    unit: "NR number of persons, P_HTHAB per 100,000 inhabitants of the same sex (sex = 'M' is per 100,000 men)."
+    geo: "Reporting country as a Eurostat code (EL is Greece). Every licensed country when not filtered."
+    time_period: "Calendar year as BIGINT."
+    obs_value: "Prisoners held for the offence (DOUBLE), as a number or a rate depending on unit."
+    obs_flag: "Eurostat observation flag. NULL in every row on 2026-12-30."
+    conf_status: "Eurostat confidentiality status. NULL in every row on 2026-12-30."
+  key_columns:
+  - iccs
+  - sex
+  - unit
+  - geo
+  - time_period
+  pushed_filter:
+    wide: iccs IN ('ICCS0101', 'ICCS07031') AND sex = 'T' AND unit = 'NR' AND geo IN ('ES', 'FR', 'IT') AND time_period BETWEEN 2022 AND 2024
+    narrow: iccs IN ('ICCS0101', 'ICCS07031') AND sex = 'T' AND unit = 'NR' AND geo IN ('ES', 'FR', 'IT') AND time_period = 2024
+  ask_for:
+  - "offence (homicide, rape, sexual assault or bribery)"
+  - "countries (geo codes)"
+  - "year or year range"
+  - "number (NR) or rate (P_HTHAB)"
+  - "sex (T unless the user wants men or women)"
+  warnings:
+  - "Always filter unit. Counts (NR) and rates per 100,000 inhabitants (P_HTHAB) share obs_value."
+  - "The table has four offences only and no all-offences row. For all prisoners use prisoners_by_age_sex or prison_capacity."
+  - "Fix sex, or group by it: T already contains M and F."
+  - "Prison figures count people on one day, not everyone imprisoned during the year. The day is 31 December in most countries; Denmark, Germany, Slovenia, Sweden, Norway and Switzerland use other dates."
+  - "Legal definitions, counting rules and recording practice differ by country. Trends within one country are safer than rankings between countries."
+  - "License: England and Wales (UKC-L), Scotland (UKM), Northern Ireland (UKN) and Kosovo (XK) are left out. Eurostat does not allow commercial reuse of data for countries outside the EU, EFTA and the official candidate countries, so a filter on those geo codes returns no rows. Eurostat has the data for non-commercial use."
+  - "Coverage is uneven. NL and MK have no rows, BE stops at 2012, IE has only 2013 and 2014, and IS, LI and LU stop between 2017 and 2020. A missing row means not reported, not zero."
+  - "A few reports are clearly wrong: Czechia 2020 bribery shows 24 prisoners in total but 3,604 men. Check outliers against the years around them."
+  - "Filters sent to the API: = and IN on iccs, sex, unit and geo, and =, IN, BETWEEN and comparisons on time_period. No filter is required; the whole table takes one to two seconds."
+  - "A code that the dataset does not have (for example geo = 'UA'), or years wholly outside the data (after 2024), gives an HTTP 400 INVALID_QUERY_DIMENSION_VALUE error, not an empty result."
+  - "Smoke sample on 2026-12-30, 2024 prisoners, both sexes: homicide ES 3,545, FR 5,493, IT 8,773; bribery ES 1,342, FR 103, IT 355."
+  - "Overlap: homicide_sexual_offences_by_legal_status has convictions per year for the first three offences. This table has people in prison on one day."
+  validations:
+  - id: odd.eurostat_justice.latest.prisoners_by_offence
+    description: Compare 2024 prisoners held for homicide and bribery in Spain, France and Italy through a keyed direct SDMX-CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geo
+    - iccs
+    limit: 6
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, iccs, time_period, obs_value
+      FROM read_csv('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/crim_pris_off/A.ICCS0101+ICCS07031.T.NR.ES+FR+IT?startPeriod=2024&endPeriod=2024&format=SDMX-CSV',
+                    header = true,
+                    columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'iccs': 'VARCHAR', 'sex': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'BIGINT', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, iccs
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, iccs, time_period, obs_value
+      FROM odd.eurostat_justice.latest.prisoners_by_offence
+      WHERE iccs IN ('ICCS0101', 'ICCS07031')
+        AND sex = 'T'
+        AND unit = 'NR'
+        AND geo IN ('ES', 'FR', 'IT')
+        AND time_period = 2024
+      ORDER BY geo, iccs
+      LIMIT 6;
+- id: homicide_by_relationship
+  ref: odd.eurostat_justice.latest.homicide_by_relationship
+  rows_estimate: 4850
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Intentional homicide victims killed by an intimate partner or family member, yearly (crim_hom_vrel). One row is the number or rate of victims in one country and year by relationship to the offender and sex of the victim. 27 countries (EU, EFTA and candidates), 2008 to 2024."
+  columns_hint:
+    dataflow: "SDMX dataflow reference, ESTAT:CRIM_HOM_VREL(1.0)."
+    last_updated: "When Eurostat last changed the dataset, as text in dd/mm/yy hh:mm:ss form (29/04/26 is 29 April 2026)."
+    freq: "Always A (annual)."
+    pers_cat: "Relationship of the offender to the victim: IPTN intimate partner, FAM family member, IPTN_FAM either of the two."
+    sex: "Sex of the victim: T both sexes, M men, F women."
+    unit: "NR number of persons, P_HTHAB per 100,000 inhabitants of the same sex (sex = 'M' is per 100,000 men)."
+    geo: "Reporting country as a Eurostat code (EL is Greece). Every licensed country when not filtered."
+    time_period: "Calendar year as BIGINT."
+    obs_value: "Homicide victims (DOUBLE), as a number or a rate depending on unit."
+    obs_flag: "Eurostat observation flag. NULL in every row on 2026-12-30."
+    conf_status: "Eurostat confidentiality status. NULL in every row on 2026-12-30."
+  key_columns:
+  - pers_cat
+  - sex
+  - unit
+  - geo
+  - time_period
+  pushed_filter:
+    wide: pers_cat IN ('IPTN', 'FAM') AND sex = 'F' AND unit = 'NR' AND geo IN ('ES', 'FR', 'IT') AND time_period BETWEEN 2022 AND 2024
+    narrow: pers_cat IN ('IPTN', 'FAM') AND sex = 'F' AND unit = 'NR' AND geo IN ('ES', 'FR', 'IT') AND time_period = 2024
+  ask_for:
+  - "relationship (intimate partner, family member or either)"
+  - "sex of the victim"
+  - "countries (geo codes)"
+  - "year or year range"
+  - "number (NR) or rate (P_HTHAB)"
+  warnings:
+  - "Always filter unit. Counts (NR) and rates per 100,000 inhabitants (P_HTHAB) share obs_value."
+  - "IPTN_FAM is the sum of IPTN and FAM, and T contains M and F. Never add them together. In a few rows the reported totals differ from their parts."
+  - "The table has only partner and family homicides. For all homicide victims use homicide_sexual_offences_by_legal_status with iccs = 'ICCS0101' and leg_stat = 'PER_VICT'."
+  - "Numbers are small in most countries, so rates jump from year to year. Combine several years before comparing."
+  - "BE, BG, DK, EE, LU, PL, PT, NO, RS and TR have no rows, and many others start between 2011 and 2017. A sum over countries is not an EU total and its trend follows the coverage. A missing row means not reported, not zero."
+  - "Legal definitions, counting rules and recording practice differ by country. Trends within one country are safer than rankings between countries."
+  - "License: England and Wales (UKC-L), Scotland (UKM), Northern Ireland (UKN) are left out. Eurostat does not allow commercial reuse of data for countries outside the EU, EFTA and the official candidate countries, so a filter on those geo codes returns no rows. Eurostat has the data for non-commercial use. The EU aggregate (EU_V) is left out too, because its membership changes over time and its older years include the United Kingdom."
+  - "Filters sent to the API: = and IN on pers_cat, sex, unit and geo, and =, IN, BETWEEN and comparisons on time_period. No filter is required; the whole table takes one to two seconds."
+  - "A code that the dataset does not have (for example geo = 'UA'), or years wholly outside the data (after 2024), gives an HTTP 400 INVALID_QUERY_DIMENSION_VALUE error, not an empty result."
+  - "Smoke sample on 2026-12-30, 2024 women killed by an intimate partner / by a family member: ES 49 / 28, FR 96 / 43, IT 62 / 40."
+  - "Overlap: eurostat.crime counts homicide offences recorded by police, without the relationship."
+  validations:
+  - id: odd.eurostat_justice.latest.homicide_by_relationship
+    description: Compare 2024 women killed by a partner or family member in Spain, France and Italy through a keyed direct SDMX-CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geo
+    - pers_cat
+    limit: 6
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, pers_cat, time_period, obs_value
+      FROM read_csv('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/crim_hom_vrel/A.IPTN+FAM.F.NR.ES+FR+IT?startPeriod=2024&endPeriod=2024&format=SDMX-CSV',
+                    header = true,
+                    columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'pers_cat': 'VARCHAR', 'sex': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'BIGINT', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, pers_cat
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, pers_cat, time_period, obs_value
+      FROM odd.eurostat_justice.latest.homicide_by_relationship
+      WHERE pers_cat IN ('IPTN', 'FAM')
+        AND sex = 'F'
+        AND unit = 'NR'
+        AND geo IN ('ES', 'FR', 'IT')
+        AND time_period = 2024
+      ORDER BY geo, pers_cat
+      LIMIT 6;
+- id: homicide_sexual_offences_by_legal_status
+  ref: odd.eurostat_justice.latest.homicide_sexual_offences_by_legal_status
+  rows_estimate: 33263
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Victims, suspects, prosecuted and convicted persons for intentional homicide, rape and sexual assault, yearly (crim_hom_soff). One row is the number or rate of persons in one country and year by offence, legal status and sex. 37 countries (EU, EFTA and candidates), 2008 to 2024."
+  columns_hint:
+    dataflow: "SDMX dataflow reference, ESTAT:CRIM_HOM_SOFF(1.0)."
+    last_updated: "When Eurostat last changed the dataset, as text in dd/mm/yy hh:mm:ss form (03/12/26 is 3 December 2026)."
+    freq: "Always A (annual)."
+    iccs: "Offence as an ICCS code: ICCS0101 intentional homicide, ICCS03011 rape, ICCS03012 sexual assault."
+    leg_stat: "Role of the person: PER_VICT victim, PER_SUSP suspected, PER_PRSC prosecuted, PER_CNV convicted."
+    sex: "Sex of the person in that role (of the victim for PER_VICT). T both sexes, M men, F women. T is the reported total, so it can differ from M + F."
+    unit: "NR number of persons, P_HTHAB per 100,000 inhabitants of the same sex (sex = 'M' is per 100,000 men)."
+    geo: "Reporting country as a Eurostat code (EL is Greece). Every licensed country when not filtered."
+    time_period: "Calendar year as BIGINT."
+    obs_value: "Persons (DOUBLE), as a number or a rate depending on unit."
+    obs_flag: "Eurostat observation flag. NULL in every row on 2026-12-30."
+    conf_status: "Eurostat confidentiality status. NULL in every row on 2026-12-30."
+  key_columns:
+  - iccs
+  - leg_stat
+  - sex
+  - unit
+  - geo
+  - time_period
+  pushed_filter:
+    wide: iccs = 'ICCS0101' AND leg_stat IN ('PER_VICT', 'PER_SUSP', 'PER_CNV') AND sex = 'T' AND unit = 'NR' AND geo IN ('ES', 'FR', 'IT') AND time_period BETWEEN 2022 AND 2024
+    narrow: iccs = 'ICCS0101' AND leg_stat IN ('PER_VICT', 'PER_SUSP', 'PER_CNV') AND sex = 'T' AND unit = 'NR' AND geo IN ('ES', 'FR', 'IT') AND time_period = 2024
+  ask_for:
+  - "offence (homicide, rape or sexual assault)"
+  - "legal status (victim, suspected, prosecuted or convicted)"
+  - "countries (geo codes)"
+  - "year or year range"
+  - "number (NR) or rate (P_HTHAB)"
+  - "sex (T unless the user wants men or women)"
+  warnings:
+  - "Always filter unit. Counts (NR) and rates per 100,000 inhabitants (P_HTHAB) share obs_value."
+  - "Fix leg_stat. Victims, suspects, prosecuted and convicted persons are different people and must not be summed."
+  - "Convictions divided by suspects is not a conviction rate. A case often ends in a later year than it was recorded, and police, prosecutors and courts count differently. France 2024, for example, has 3,799 people prosecuted for homicide but 1,305 suspects."
+  - "Fix sex, or group by it. Totals do not always equal the sum of their parts, because some countries report people of unknown sex or age only in the total, and some reports are inconsistent. Use the T and TOTAL rows for totals."
+  - "Definitions of rape and sexual assault differ by country and change with new laws, and more reporting raises the numbers. A high rate does not prove more offences."
+  - "BE has no victims, and CH and ES have no prosecuted persons. A missing row means not reported, not zero."
+  - "License: England and Wales (UKC-L), Scotland (UKM), Northern Ireland (UKN) and Kosovo (XK) are left out. Eurostat does not allow commercial reuse of data for countries outside the EU, EFTA and the official candidate countries, so a filter on those geo codes returns no rows. Eurostat has the data for non-commercial use. The EU aggregate (EU_V) is left out too, because its membership changes over time and its older years include the United Kingdom."
+  - "Filters sent to the API: = and IN on iccs, leg_stat, sex, unit and geo, and =, IN, BETWEEN and comparisons on time_period. No filter is required; the whole table takes about 5 seconds."
+  - "A code that the dataset does not have (for example geo = 'UA'), or years wholly outside the data (after 2024), gives an HTTP 400 INVALID_QUERY_DIMENSION_VALUE error, not an empty result."
+  - "Smoke sample on 2026-12-30, 2024 homicide, both sexes, victims / suspected / convicted: ES 349 / 415 / 249, FR 882 / 1,305 / 333, IT 336 / 770 / 957."
+  - "Overlap: eurostat.crime counts offences recorded by police. This table counts persons."
+  validations:
+  - id: odd.eurostat_justice.latest.homicide_sexual_offences_by_legal_status
+    description: Compare 2024 homicide victims, suspects and convicted persons in Spain, France and Italy through a keyed direct SDMX-CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geo
+    - leg_stat
+    limit: 9
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, leg_stat, time_period, obs_value
+      FROM read_csv('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/crim_hom_soff/A.ICCS0101.PER_VICT+PER_SUSP+PER_CNV.T.NR.ES+FR+IT?startPeriod=2024&endPeriod=2024&format=SDMX-CSV',
+                    header = true,
+                    columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'iccs': 'VARCHAR', 'leg_stat': 'VARCHAR', 'sex': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'BIGINT', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, leg_stat
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, leg_stat, time_period, obs_value
+      FROM odd.eurostat_justice.latest.homicide_sexual_offences_by_legal_status
+      WHERE iccs = 'ICCS0101'
+        AND leg_stat IN ('PER_VICT', 'PER_SUSP', 'PER_CNV')
+        AND sex = 'T'
+        AND unit = 'NR'
+        AND geo IN ('ES', 'FR', 'IT')
+        AND time_period = 2024
+      ORDER BY geo, leg_stat
+      LIMIT 9;
+- id: trafficking_victims_by_citizenship
+  ref: odd.eurostat_justice.latest.trafficking_victims_by_citizenship
+  rows_estimate: 2333
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Registered victims of trafficking in human beings by citizenship group, yearly (crim_thb_vctz). One row is the number or rate of victims in one country and year for one citizenship group (own country, other EU country or non-EU country). 32 countries (EU and candidates), 2008 to 2024."
+  columns_hint:
+    dataflow: "SDMX dataflow reference, ESTAT:CRIM_THB_VCTZ(1.0)."
+    last_updated: "When Eurostat last changed the dataset, as text in dd/mm/yy hh:mm:ss form (10/09/26 is 10 September 2026)."
+    freq: "Always A (annual)."
+    citizen: "Citizenship of the victim: NAT the reporting country, EU27_2020_FOR another EU country, NEU27_2020_FOR a non-EU country. There is no total row."
+    unit: "NR number of victims, P_HTHAB per 100,000 inhabitants of the reporting country."
+    geo: "Reporting country as a Eurostat code (EL is Greece). Every licensed country when not filtered."
+    time_period: "Calendar year as BIGINT."
+    obs_value: "Registered victims (DOUBLE), as a number or a rate depending on unit."
+    obs_flag: "Eurostat observation flag. NULL in every row on 2026-12-30."
+    conf_status: "Eurostat confidentiality status. NULL in every row on 2026-12-30."
+  key_columns:
+  - citizen
+  - unit
+  - geo
+  - time_period
+  pushed_filter:
+    wide: unit = 'NR' AND geo IN ('DE', 'FR', 'IT') AND time_period BETWEEN 2022 AND 2024
+    narrow: unit = 'NR' AND geo IN ('DE', 'FR', 'IT') AND time_period = 2024
+  ask_for:
+  - "countries where the victims were registered (geo codes)"
+  - "year or year range"
+  - "citizenship group, or all three"
+  - "number (NR) or rate (P_HTHAB)"
+  warnings:
+  - "Always filter unit. Counts (NR) and rates per 100,000 inhabitants (P_HTHAB) share obs_value."
+  - "These are victims known to authorities or support organisations, not all victims. A high number can mean better detection."
+  - "geo is the country that registered the victim, not where the victim comes from."
+  - "There is no total row. The three groups add up to all victims with known citizenship, which can be below the country's published total (Germany 2024: 814 of 839)."
+  - "SE has rows only for 2013 to 2016, and AL, BA, ME, RS and TR only for 2023 and 2024. MK and the EFTA countries have none. A missing row means not reported, not zero."
+  - "Legal definitions, counting rules and recording practice differ by country. Trends within one country are safer than rankings between countries."
+  - "License: every reporting country in this dataset on 2026-12-30 is covered, so nothing is left out now. The facade returns EU, EFTA and official candidate countries only, because Eurostat does not allow commercial reuse of data for other countries."
+  - "Filters sent to the API: = and IN on citizen, unit and geo, and =, IN, BETWEEN and comparisons on time_period. No filter is required; the whole table takes one to two seconds."
+  - "A code that the dataset does not have (for example geo = 'UA'), or years wholly outside the data (after 2024), gives an HTTP 400 INVALID_QUERY_DIMENSION_VALUE error, not an empty result."
+  - "Smoke sample on 2026-12-30, 2024 victims, own / other EU / non-EU citizens: DE 261 / 251 / 302, FR 986 / 56 / 1,044, IT 3 / 29 / 1,871."
+  validations:
+  - id: odd.eurostat_justice.latest.trafficking_victims_by_citizenship
+    description: Compare 2024 trafficking victims by citizenship group in Germany, France and Italy through a keyed direct SDMX-CSV read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geo
+    - citizen
+    limit: 9
+    direct_sql: |
+      LOAD httpfs;
+      SELECT geo, citizen, time_period, obs_value
+      FROM read_csv('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/crim_thb_vctz/A..NR.DE+FR+IT?startPeriod=2024&endPeriod=2024&format=SDMX-CSV',
+                    header = true,
+                    columns = {'dataflow': 'VARCHAR', 'last_updated': 'VARCHAR', 'freq': 'VARCHAR', 'citizen': 'VARCHAR', 'unit': 'VARCHAR', 'geo': 'VARCHAR', 'time_period': 'BIGINT', 'obs_value': 'DOUBLE', 'obs_flag': 'VARCHAR', 'conf_status': 'VARCHAR'})
+      ORDER BY geo, citizen
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geo, citizen, time_period, obs_value
+      FROM odd.eurostat_justice.latest.trafficking_victims_by_citizenship
+      WHERE unit = 'NR'
+        AND geo IN ('DE', 'FR', 'IT')
+        AND time_period = 2024
+      ORDER BY geo, citizen
+      LIMIT 9;
+release:
+  latest:
+    method: sdmx-rest-api
+    url: https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/crim_pris_cap
+discovery:
+  namespace: odd.eurostat_justice.latest
+  # Eurostat's copyright notice bars commercial reuse of data for countries outside
+  # the EU, EFTA and the official candidates. The geo list in the reader SQL is that
+  # license boundary. A new code stays out until someone adds it here. EU_V stays out
+  # because its older years include the United Kingdom.
+  # The filter is a regexp, not IN: IN with five or more values becomes a join.
+  # key, filters and columns hold the dimensions between freq and geo, in key order.
+  discover_sql: |
+    SELECT name,
+           'sql' AS reader,
+           'SELECT * FROM open_data_api_query(
+              ''https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/' || code || '/A.' || key || '.{unit}.{geo}?startPeriod={time_period:min}&endPeriod={time_period:max}&format=SDMX-CSV'',
+              ''{"api":{"dialect":"sdmx","filters":{' || filters || ',"unit":{"type":"text","default":""},"geo":{"type":"text","default":""},"time_period":{"type":"integer"}},"columns":[["dataflow","VARCHAR"],["last_updated","VARCHAR"],["freq","VARCHAR"],' || columns || ',["unit","VARCHAR"],["geo","VARCHAR"],["time_period","BIGINT"],["obs_value","DOUBLE"],["obs_flag","VARCHAR"],["conf_status","VARCHAR"]]}}'')
+            WHERE regexp_full_match(geo, ''AT|BE|BG|CY|CZ|DE|DK|EE|EL|ES|FI|FR|HR|HU|IE|IT|LT|LU|LV|MT|NL|PL|PT|RO|SE|SI|SK|CH|IS|LI|NO|AL|BA|GE|MD|ME|MK|RS|TR|UA'')' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM (VALUES
+      ('prison_capacity', 'crim_pris_cap', '{indic_cr}', '"indic_cr":{"type":"text","default":""}', '["indic_cr","VARCHAR"]'),
+      ('prisoners_by_age_sex', 'crim_pris_age', '{age}.{sex}', '"age":{"type":"text","default":""},"sex":{"type":"text","default":""}', '["age","VARCHAR"],["sex","VARCHAR"]'),
+      ('prisoners_by_offence', 'crim_pris_off', '{iccs}.{sex}', '"iccs":{"type":"text","default":""},"sex":{"type":"text","default":""}', '["iccs","VARCHAR"],["sex","VARCHAR"]'),
+      ('homicide_by_relationship', 'crim_hom_vrel', '{pers_cat}.{sex}', '"pers_cat":{"type":"text","default":""},"sex":{"type":"text","default":""}', '["pers_cat","VARCHAR"],["sex","VARCHAR"]'),
+      ('homicide_sexual_offences_by_legal_status', 'crim_hom_soff', '{iccs}.{leg_stat}.{sex}', '"iccs":{"type":"text","default":""},"leg_stat":{"type":"text","default":""},"sex":{"type":"text","default":""}', '["iccs","VARCHAR"],["leg_stat","VARCHAR"],["sex","VARCHAR"]'),
+      ('trafficking_victims_by_citizenship', 'crim_thb_vctz', '{citizen}', '"citizen":{"type":"text","default":""}', '["citizen","VARCHAR"]')
+    ) AS t(name, code, key, filters, columns);
