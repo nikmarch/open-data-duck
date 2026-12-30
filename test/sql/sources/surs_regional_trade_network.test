@@ -1,0 +1,72 @@
+# name: test/sql/sources/surs_regional_trade_network.test
+# description: surs.regional-trade source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+statement ok
+CREATE TEMP TABLE si_country AS FROM odd.surs_regional_trade.latest.trade_by_region_country;
+
+statement ok
+CREATE TEMP TABLE si_quarter AS FROM odd.surs_regional_trade.latest.trade_by_region_quarterly;
+
+# Whole cubes, one row per key, every code labelled.
+query TIIII
+SELECT 'country',
+       count(*) = 2 * 14 * count(DISTINCT country_code) * count(DISTINCT year),
+       count(*) = count(DISTINCT (country_code, region_code, year, flow_code)),
+       count(*) FILTER (WHERE country IS NULL OR region IS NULL OR flow IS NULL),
+       min(year) = 2017 AND max(year) >= 2025
+FROM si_country
+UNION ALL
+SELECT 'quarter',
+       count(*) = 2 * 14 * count(DISTINCT quarter),
+       count(*) = count(DISTINCT (region_code, quarter, flow_code)),
+       count(*) FILTER (WHERE region IS NULL OR flow IS NULL OR value_1000_eur IS NULL),
+       min(quarter) = '2017Q1' AND max(quarter) >= '2026Q3'
+FROM si_quarter;
+----
+country	true	true	0	true
+quarter	true	true	0	true
+
+# Regions add up to Slovenia and countries to the total, apart from rounding.
+query II
+SELECT (SELECT count(*) FROM (SELECT year, flow FROM si_country WHERE country_code = '0' GROUP BY ALL
+                              HAVING abs(sum(value_1000_eur) - 2 * max(value_1000_eur) FILTER (WHERE region_code = '0')) > 20)),
+       (SELECT count(*) FROM (SELECT year, flow FROM si_country WHERE region_code = '0' GROUP BY ALL
+                              HAVING abs(sum(value_1000_eur) - 2 * max(value_1000_eur) FILTER (WHERE country_code = '0')) > 150));
+----
+0	0
+
+# Confidential cells are NULL, so the regions of Switzerland miss most of its trade.
+query I
+SELECT sum(value_1000_eur) FILTER (WHERE region_code <> '0') < 0.1 * sum(value_1000_eur) FILTER (WHERE region_code = '0')
+FROM si_country
+WHERE country_code = 'CH' AND year = 2025;
+----
+true
+
+# 2017 is final.
+query TTTR
+SELECT country, region, flow, value_1000_eur
+FROM si_country
+WHERE country_code = '0' AND region_code IN ('0', '02') AND year = 2017
+ORDER BY region_code, flow_code;
+----
+Countries - TOTAL	Slovenia	Imports	27606242.0
+Countries - TOTAL	Slovenia	Exports	28265070.0
+Countries - TOTAL	Podravska	Imports	2301886.0
+Countries - TOTAL	Podravska	Exports	2694112.0
+
+# The quarters of 2017 give the same regional year totals.
+query I
+SELECT count(*)
+FROM (SELECT region_code, region, flow, sum(value_1000_eur) AS quarters FROM si_quarter WHERE quarter LIKE '2017%' GROUP BY ALL) AS q
+JOIN si_country AS y USING (region_code, region, flow)
+WHERE y.country_code = '0' AND y.year = 2017 AND abs(q.quarters - y.value_1000_eur) <= 4;
+----
+28
