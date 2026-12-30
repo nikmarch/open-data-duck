@@ -1,0 +1,137 @@
+# name: test/sql/sources/ssb_statbank_local_elections_network.test
+# description: ssb.statbank.local-elections source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference IN (
+  'odd.ssb_statbank.latest.municipal_party_votes',
+  'odd.ssb_statbank.latest.county_party_votes',
+  'odd.ssb_statbank.latest.municipal_councillors',
+  'odd.ssb_statbank.latest.municipal_turnout'
+)
+ORDER BY table_reference;
+----
+odd.ssb_statbank.latest.county_party_votes	sql
+odd.ssb_statbank.latest.municipal_councillors	sql
+odd.ssb_statbank.latest.municipal_party_votes	sql
+odd.ssb_statbank.latest.municipal_turnout	sql
+
+statement ok
+CREATE TEMP TABLE municipal AS SELECT * FROM odd.ssb_statbank.latest.municipal_party_votes;
+
+statement ok
+CREATE TEMP TABLE county AS SELECT * FROM odd.ssb_statbank.latest.county_party_votes;
+
+statement ok
+CREATE TEMP TABLE councillors AS SELECT * FROM odd.ssb_statbank.latest.municipal_councillors;
+
+statement ok
+CREATE TEMP TABLE turnout AS SELECT * FROM odd.ssb_statbank.latest.municipal_turnout;
+
+# Full cubes, one row per key, every code labelled.
+query IIII
+SELECT count(*) >= 1578192,
+       count(*) = count(DISTINCT (region, party_code, year)),
+       count(*) = count(DISTINCT region) * count(DISTINCT party_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE area IS NULL OR party IS NULL OR valid_votes IS NULL)
+FROM municipal;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 720720,
+       count(*) = count(DISTINCT (region, party_code, year)),
+       count(*) = count(DISTINCT region) * count(DISTINCT party_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE area IS NULL OR party IS NULL OR valid_votes IS NULL)
+FROM county;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 463680,
+       count(*) = count(DISTINCT (region, sex, party_code, year)),
+       count(*) = count(DISTINCT region) * 2 * count(DISTINCT party_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE area IS NULL OR sex IS NULL OR party IS NULL OR elected IS NULL)
+FROM councillors;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 22824,
+       count(*) = count(DISTINCT (region, year)),
+       count(*) = count(DISTINCT region) * count(DISTINCT year),
+       count(*) FILTER (WHERE area IS NULL)
+FROM turnout;
+----
+true	true	true	0
+
+# The three year ranges of municipal_party_votes leave no gap: 1945, then every fourth year from 1947.
+query I
+SELECT min(year) = 1945 AND count(DISTINCT year) = (max(year) - 1947) // 4 + 2
+FROM municipal;
+----
+true
+
+# Party votes match the valid votes in the turnout table; from 2019 those include blank votes.
+query IIII
+SELECT p.year, p.votes, t.valid_votes, t.blank_votes
+FROM (SELECT year, sum(valid_votes) AS votes FROM municipal GROUP BY year) AS p
+JOIN turnout AS t ON t.year = p.year AND t.region = '0'
+WHERE p.year IN (1963, 1991, 2015, 2023)
+ORDER BY p.year;
+----
+1963	1901114	1901114	0
+1991	2174535	2174535	0
+2015	2392381	2392381	15474
+2023	2668317	2699900	31583
+
+query TTTII
+SELECT region, area, party, year, valid_votes
+FROM municipal
+WHERE region IN ('0301', '4601') AND party_code IN ('01', '03') AND year = 2023
+ORDER BY region, party;
+----
+0301	Oslo - Oslove	Conservative Party	2023	117998
+0301	Oslo - Oslove	Labour Party	2023	66804
+4601	Bergen	Conservative Party	2023	38798
+4601	Bergen	Labour Party	2023	27061
+
+# Oslo has no county council election in the table.
+query II
+SELECT sum(valid_votes) FILTER (WHERE region = '0301'), sum(valid_votes) FILTER (WHERE year = 2023)
+FROM county;
+----
+0	2112570
+
+query TII
+SELECT sex, year, sum(elected)
+FROM councillors
+WHERE year IN (1979, 2023)
+GROUP BY sex, year
+ORDER BY sex, year;
+----
+female	1979	3140
+female	2023	3704
+male	1979	10632
+male	2023	5411
+
+query TTTIIIR
+SELECT region, area, area_level, year, votes_cast, blank_votes, turnout_pct
+FROM turnout
+WHERE region IN ('0', '0301', '46') AND year IN (2007, 2023)
+ORDER BY region, year;
+----
+0	The whole country	country	2007	2212554	NULL	61.2
+0	The whole country	country	2023	2711460	31583	62.4
+0301	Oslo - Oslove	municipality	2007	272051	NULL	61.5
+0301	Oslo - Oslove	municipality	2023	366133	2469	64.2
+46	Vestland	county	2007	NULL	NULL	NULL
+46	Vestland	county	2023	331301	3581	65.2

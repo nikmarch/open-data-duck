@@ -1,0 +1,356 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ssb.statbank.local-elections
+name: "Statistics Norway (SSB) local elections - party votes by municipality in municipal elections 1945-2023 and county elections 1975-2023, turnout from 1955, and council members by sex and party from 1979 (PxWebApi v2 tables 01180, 01181, 01182, 09475)"
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: 'NO'
+authority: "Statistics Norway (SSB, Statistisk sentralbyrå), the national statistical office. The four tables are official election statistics, published in StatBank through PxWebApi v2"
+license_url: https://www.ssb.no/en/diverse/lisens
+attribution: "Source: Statistics Norway (SSB), StatBank tables 01180 / 01181 / 01182 / 09475, CC BY 4.0"
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: municipal_party_votes
+  ref: odd.ssb_statbank.latest.municipal_party_votes
+  rows_estimate: 1578192
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Votes for each party in Norwegian municipal council elections by municipality, the whole SSB table 01180. One row is one municipality x party or list x election. 1,232 municipality codes x 61 parties x 21 elections (1945-2023) = 1,578,192 rows, 56,221 of them with votes."
+  columns_hint:
+    region: "SSB municipality code (VARCHAR, leading zeros kept): '0301' = Oslo, '4601' = Bergen from 2019, '5001' = Trondheim from 2019. Codes of municipalities merged away early end in 'u' or 'ut'."
+    area: "Municipality name as SSB publishes it (VARCHAR). A closed code has its last year in the name, for example 'Sør-Varanger (-2019)'. Some names carry a second Sami or Kven name, for example 'Oslo - Oslove'."
+    party_code: "Party or list code (VARCHAR): '01' Labour, '02' Progress, '03' Conservative, '04' Christian Democratic, '05' Centre, '06' Socialist Left, '07' Liberal, '08' Green, '55' Red, '90' common lists, '91' local lists, '92' other lists."
+    party: "Party or list name (VARCHAR), in English where SSB has a translation, for example 'Labour Party'."
+    year: "Election year (INTEGER), every fourth year from 1947 to 2023, and also 1945."
+    valid_votes: "Valid votes for the party (BIGINT). 0 when the party got no votes, did not stand, or the municipality did not exist that year."
+  ask_for:
+  - "municipality or the whole country"
+  - "election year or range of years (1945-2023)"
+  - "party"
+  - "votes or share of votes"
+  warnings:
+  - "Filter valid_votes > 0. Every party is listed for every municipality code and year, so 96 percent of the rows are 0. A 0 does not show if the party stood."
+  - "There is no row for the whole country. Sum the municipalities; no municipality is counted twice."
+  - "For a vote share, divide by the sum of valid_votes for the same region and year. Blank votes are not included here, but valid_votes in municipal_turnout includes them in 2019 and 2023."
+  - "Municipality codes change with mergers, and the election just before a merger already uses the new codes. Halden is '0101' to 2015, '3001' in 2019 and '3101' in 2023; Bergen is '1201' from 1971 to 2015 and '4601' from 2019. A long series for one town needs all its codes."
+  - "Party codes change too: Red is '11' (Red Electoral Alliance) to 2007 and '55' from 2011, and the Centre Party is '71' (Bondepartiet) to 1955 and '05' from 1959."
+  - "In 1955, 19 municipalities have turnout but no party votes."
+  - "SSB refuses more than 800,000 cells per request, so the facade reads three parts: to 1967, 1971-1995 and from 1999."
+  - "SSB allows 40 requests per minute per IP. Every read downloads the full table before filters apply (three requests for the data and two for the names, about 35 MB), so copy the table into a local table for repeated queries."
+  - "SSB sometimes cuts a large CSV answer in the middle, and DuckDB then reports a CSV error. Run the query again."
+  - "Overlap: party_votes_municipality in the same namespace is the Storting (national) election."
+  - "Smoke sample on 2026-12-30: 2,668,317 votes in 2023, of them Conservative 689,952 and Labour 576,082. Oslo 2023: Conservative 117,998, Labour 66,804."
+  validations:
+  - id: odd.ssb_statbank.latest.municipal_party_votes
+    description: "Compare votes for Labour, Progress and the Conservatives in Oslo and Bergen in 1963, 1991 and 2023, one election from each part of the facade, through a direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region, PolitParti AS party_code, Tid AS year, Godkjente1 AS valid_votes
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/01180/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0301,4601,1201&valueCodes%5BPolitParti%5D=01,02,03&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=1963,1991,2023&stub=Region,PolitParti,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':', '...'], encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'PolitParti': 'VARCHAR', 'Tid': 'INTEGER', 'Godkjente1': 'BIGINT'}
+      )
+      ORDER BY region, party_code, year
+      LIMIT 27;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region, party_code, year, valid_votes
+      FROM odd.ssb_statbank.latest.municipal_party_votes
+      WHERE region IN ('0301', '4601', '1201') AND party_code IN ('01', '02', '03') AND year IN (1963, 1991, 2023)
+      ORDER BY region, party_code, year
+      LIMIT 27;
+    compare: exact
+    order_by:
+    - region
+    - party_code
+    - year
+    limit: 27
+- id: county_party_votes
+  ref: odd.ssb_statbank.latest.county_party_votes
+  rows_estimate: 720720
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Votes for each party in Norwegian county council elections by municipality, the whole SSB table 01181. One row is one municipality x party or list x election. 1,232 municipality codes x 45 parties x 13 elections (1975-2023) = 720,720 rows, 58,241 of them with votes."
+  columns_hint:
+    region: "SSB municipality code (VARCHAR, leading zeros kept): '0301' = Oslo, '4601' = Bergen from 2019, '5001' = Trondheim from 2019. Codes of municipalities merged away early end in 'u' or 'ut'."
+    area: "Municipality name as SSB publishes it (VARCHAR). A closed code has its last year in the name, for example 'Sør-Varanger (-2019)'. Some names carry a second Sami or Kven name, for example 'Oslo - Oslove'."
+    party_code: "Party or list code (VARCHAR): '01' Labour, '02' Progress, '03' Conservative, '04' Christian Democratic, '05' Centre, '06' Socialist Left, '07' Liberal, '08' Green, '55' Red, '90' common lists, '91' local lists, '99' other lists."
+    party: "Party or list name (VARCHAR), in English where SSB has a translation, for example 'Labour Party'."
+    year: "Election year (INTEGER), every fourth year from 1975 to 2023."
+    valid_votes: "Valid votes for the party in the county council election (BIGINT). 0 when the party got no votes, did not stand, or the municipality did not exist that year."
+  ask_for:
+  - "municipality or the whole country"
+  - "election year or range of years (1975-2023)"
+  - "party"
+  - "votes or share of votes"
+  warnings:
+  - "Filter valid_votes > 0. Every party is listed for every municipality code and year, so 92 percent of the rows are 0. A 0 does not show if the party stood."
+  - "Oslo ('0301') is 0 in every year. Oslo is both a municipality and a county, and its city council election is in municipal_party_votes."
+  - "Votes are counted by municipality. There are no county rows and no row for the whole country; sum the municipalities."
+  - "Municipality codes change with mergers, and the election just before a merger already uses the new codes. Halden is '0101' to 2015, '3001' in 2019 and '3101' in 2023; Bergen is '1201' from 1971 to 2015 and '4601' from 2019. A long series for one town needs all its codes."
+  - "Other lists have code '99' here and '92' in municipal_party_votes. Red is '11' (Red Electoral Alliance) to 2007 and '55' from 2011."
+  - "SSB refuses more than 800,000 cells per request. The table has 720,720 cells and passes the limit when a second new election is added (2031)."
+  - "SSB allows 40 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and two for the names, about 16 MB), so copy the table into a local table for repeated queries."
+  - "SSB sometimes cuts a large CSV answer in the middle, and DuckDB then reports a CSV error. Run the query again."
+  - "Smoke sample on 2026-12-30: 2,112,570 votes in 2023, of them Conservative 538,861 and Labour 460,771. Labour had 630,805 in 1975."
+  validations:
+  - id: odd.ssb_statbank.latest.county_party_votes
+    description: "Compare county council votes for Labour, Progress and the Conservatives in Stavanger and Bergen in 1975 and 2023, through a direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region, PolitParti AS party_code, Tid AS year, Godkjente1 AS valid_votes
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/01181/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=1103,4601,1201&valueCodes%5BPolitParti%5D=01,02,03&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=1975,2023&stub=Region,PolitParti,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':', '...'], encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'PolitParti': 'VARCHAR', 'Tid': 'INTEGER', 'Godkjente1': 'BIGINT'}
+      )
+      ORDER BY region, party_code, year
+      LIMIT 18;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region, party_code, year, valid_votes
+      FROM odd.ssb_statbank.latest.county_party_votes
+      WHERE region IN ('1103', '4601', '1201') AND party_code IN ('01', '02', '03') AND year IN (1975, 2023)
+      ORDER BY region, party_code, year
+      LIMIT 18;
+    compare: exact
+    order_by:
+    - region
+    - party_code
+    - year
+    limit: 18
+- id: municipal_councillors
+  ref: odd.ssb_statbank.latest.municipal_councillors
+  rows_estimate: 463680
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Members elected to Norwegian municipal councils by municipality, sex and party, the whole SSB table 01182. One row is one municipality x sex x party or list x election. 966 area codes x 2 sexes x 20 parties x 12 elections (1979-2023) = 463,680 rows, 49,991 of them with members."
+  columns_hint:
+    region: "SSB municipality code (VARCHAR, leading zeros kept): '0301' = Oslo, '4601' = Bergen from 2019, '5001' = Trondheim from 2019. Codes of municipalities merged away early end in 'u' or 'ut'."
+    area: "Municipality name as SSB publishes it (VARCHAR). A closed code has its last year in the name, for example 'Sør-Varanger (-2019)'. Some names carry a second Sami or Kven name, for example 'Oslo - Oslove'."
+    sex_code: "Sex code (VARCHAR): '1' male, '2' female."
+    sex: "Sex in English (VARCHAR): 'male' or 'female'."
+    party_code: "Party or list code (VARCHAR): '01' Labour, '02' Progress, '03' Conservative, '04' Christian Democratic, '05' Centre, '06' Socialist Left, '07' Liberal, '08' Green, '55' Red, '90' common lists, '91' local lists, '92' other lists."
+    party: "Party or list name (VARCHAR), in English where SSB has a translation, for example 'Labour Party'."
+    year: "Election year (INTEGER), every fourth year from 1979 to 2023."
+    elected: "Members elected (BIGINT). 0 when none, or when the municipality did not exist that year."
+  ask_for:
+  - "municipality or the whole country"
+  - "election year or range of years (1979-2023)"
+  - "party"
+  - "men, women or both"
+  warnings:
+  - "Filter elected > 0 when you list rows. Every party is listed for every area code and year, so 89 percent of the rows are 0."
+  - "There is no row for both sexes and no row for the whole country. Sum the rows you need."
+  - "The number of members falls over time (13,772 in 1979, 9,115 in 2023). Compare shares, not counts."
+  - "Municipality codes change with mergers, and the election just before a merger already uses the new codes. Halden is '0101' to 2015, '3001' in 2019 and '3101' in 2023; Bergen is '1201' from 1971 to 2015 and '4601' from 2019. A long series for one town needs all its codes."
+  - "The area codes include places without a council, such as Jan Mayen and 'Unknown municipality'. They are always 0."
+  - "SSB allows 40 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and two for the names, about 12 MB), so copy the table into a local table for repeated queries."
+  - "SSB sometimes cuts a large CSV answer in the middle, and DuckDB then reports a CSV error. Run the query again."
+  - "Overlap: elected_representatives in the same namespace has members of the Storting (national parliament)."
+  - "Smoke sample on 2026-12-30: 5,411 men and 3,704 women in 2023 (40.6 percent women), 10,632 men and 3,140 women in 1979 (22.8 percent)."
+  validations:
+  - id: odd.ssb_statbank.latest.municipal_councillors
+    description: "Compare members elected by sex for Labour, Progress and the Conservatives in Oslo and Trondheim in 1979 and 2023, through a direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region, Kjonn AS sex_code, PolitParti AS party_code, Tid AS year, Valgte1 AS elected
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/01182/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0301,5001,1601&valueCodes%5BKjonn%5D=1,2&valueCodes%5BPolitParti%5D=01,02,03&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=1979,2023&stub=Region,Kjonn,PolitParti,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':', '...'], encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'Kjonn': 'VARCHAR', 'PolitParti': 'VARCHAR', 'Tid': 'INTEGER', 'Valgte1': 'BIGINT'}
+      )
+      ORDER BY region, sex_code, party_code, year
+      LIMIT 36;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region, sex_code, party_code, year, elected
+      FROM odd.ssb_statbank.latest.municipal_councillors
+      WHERE region IN ('0301', '5001', '1601') AND sex_code IN ('1', '2') AND party_code IN ('01', '02', '03') AND year IN (1979, 2023)
+      ORDER BY region, sex_code, party_code, year
+      LIMIT 36;
+    compare: exact
+    order_by:
+    - region
+    - sex_code
+    - party_code
+    - year
+    limit: 36
+- id: municipal_turnout
+  ref: odd.ssb_statbank.latest.municipal_turnout
+  rows_estimate: 22824
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Votes cast, rejected, blank and advance votes and turnout in Norwegian municipal council elections, the whole SSB table 09475. One row is one area x election. 1,268 areas (country, 35 county codes, 1,232 municipality codes) x 18 elections (1955-2023) = 22,824 rows, 8,541 of them with votes cast."
+  columns_hint:
+    region: "SSB area code (VARCHAR, leading zeros kept): '0' = Norway, 2 digits = county ('46' = Vestland), 4 digits = municipality ('0301' = Oslo). Codes of municipalities merged away early end in 'u' or 'ut'."
+    area: "Area name as SSB publishes it (VARCHAR), for example 'The whole country'. A closed code has its last year in the name."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county' or 'municipality'."
+    year: "Election year (INTEGER), every fourth year from 1955 to 2023."
+    votes_cast: "All votes cast (BIGINT). NULL when SSB has no figure, mostly because the area did not exist that year."
+    rejected_votes: "Rejected votes (BIGINT)."
+    valid_votes: "Valid votes (BIGINT). Includes blank votes in 2019 and 2023."
+    corrected_votes: "SSB's 'Corrected votes' (Rettede), ballots changed by the voter (BIGINT). 0 before 1979 means no data."
+    blank_votes: "Blank votes (BIGINT). 0 before 2007 means no data, and 2007 is NULL."
+    turnout_pct: "Voter turnout in percent (DOUBLE)."
+    advance_votes: "Votes cast in advance (BIGINT), from 2007."
+    advance_pct: "Votes cast in advance as a percent of valid votes (DOUBLE), from 2007. The 2007 and 2011 values can differ slightly from advance_votes / valid_votes."
+  ask_for:
+  - "municipality, county or the whole country"
+  - "election year or range of years (1955-2023)"
+  - "turnout, votes cast, blank votes or advance votes"
+  warnings:
+  - "Rows mix the country, counties and municipalities. Filter area_level to one value before you sum, or votes are counted up to three times. County rows have values only from 2007."
+  - "Break in 2019: valid_votes includes blank votes in 2019 and 2023, but not in 2011 and 2015. Subtract blank_votes in 2019 and 2023 to match the party votes in municipal_party_votes."
+  - "Never average turnout_pct over municipalities. Use the county and country rows."
+  - "Filter votes_cast IS NOT NULL. 14,283 of the 22,824 rows have no figures."
+  - "Before 1979 the municipalities do not always add up exactly to SSB's country row. The largest gap is valid votes in 1955: 1,612,450 against 1,604,823."
+  - "Municipality codes change with mergers, and the election just before a merger already uses the new codes. Halden is '0101' to 2015, '3001' in 2019 and '3101' in 2023; Bergen is '1201' from 1971 to 2015 and '4601' from 2019. A long series for one town needs all its codes."
+  - "This is the municipal council election only, not the county council election."
+  - "SSB allows 40 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names, about 1 MB), so copy the table into a local table for repeated queries."
+  - "Overlap: turnout_municipality in the same namespace is the Storting (national) election."
+  - "Smoke sample on 2026-12-30: turnout in Norway 71.5 percent in 1955, 81.0 in 1963, 59.0 in 2003 and 62.4 in 2023. Oslo 64.2 in 2023."
+  validations:
+  - id: odd.ssb_statbank.latest.municipal_turnout
+    description: "Compare votes and turnout for Norway, Oslo and Bergen in 1955, 2007 and 2023, through a direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region, Tid AS year, AvgitteStemmer AS votes_cast, Forkastede AS rejected_votes, Godkjente AS valid_votes, Rettede AS corrected_votes, Blanke AS blank_votes, DeltaProsent AS turnout_pct, Forhand AS advance_votes, ForhandProsent AS advance_pct
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/09475/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0,0301,4601&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=1955,2007,2023&stub=Region,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':', '...'], encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'Tid': 'INTEGER', 'AvgitteStemmer': 'BIGINT', 'Forkastede': 'BIGINT', 'Godkjente': 'BIGINT', 'Rettede': 'BIGINT', 'Blanke': 'BIGINT', 'DeltaProsent': 'DOUBLE', 'Forhand': 'BIGINT', 'ForhandProsent': 'DOUBLE'}
+      )
+      ORDER BY region, year
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region, year, votes_cast, rejected_votes, valid_votes, corrected_votes, blank_votes, turnout_pct, advance_votes, advance_pct
+      FROM odd.ssb_statbank.latest.municipal_turnout
+      WHERE region IN ('0', '0301', '4601') AND year IN (1955, 2007, 2023)
+      ORDER BY region, year
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - region
+    - year
+    limit: 9
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://data.ssb.no/api/pxwebapi/v2/tables/01180
+discovery:
+  namespace: odd.ssb_statbank.latest
+  # SSB builds each CSV answer on request. Range reads take more than 60 requests
+  # for municipal_party_votes against the limit of 40 per minute (75 s); whole
+  # downloads take 5 requests (8 s).
+  force_download: true
+  discover_sql: |
+    SELECT 'municipal_party_votes' AS name,
+           'sql' AS reader,
+           'WITH areas AS (
+      SELECT split_part(label, '' - '', 1) AS region, regexp_replace(label, ''^[^ ]+ - [^ ]+ '', '''') AS area
+      FROM read_csv(
+          ''https://data.ssb.no/api/pxwebapi/v2/tables/01180/data?lang=en&outputFormat=csv&outputFormatParams=UseCodesAndTexts&valueCodes%5BRegion%5D=%2A&valueCodes%5BPolitParti%5D=01&valueCodes%5BContentsCode%5D=Godkjente1&valueCodes%5BTid%5D=2023&stub=Region,PolitParti,Tid&heading=ContentsCode'',
+          header = true, nullstr = [''..'', ''.'', '':'', ''...''], encoding = ''latin-1'',
+          columns = {''label'': ''VARCHAR'', ''party_code'': ''VARCHAR'', ''year'': ''VARCHAR'', ''cell'': ''VARCHAR''})
+    ),
+    parties AS (
+      SELECT split_part(label, '' - '', 1) AS party_code, regexp_replace(label, ''^[^ ]+ - '', '''') AS party
+      FROM read_csv(
+          ''https://data.ssb.no/api/pxwebapi/v2/tables/01180/data?lang=en&outputFormat=csv&outputFormatParams=UseCodesAndTexts&valueCodes%5BRegion%5D=0301&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=Godkjente1&valueCodes%5BTid%5D=2023&stub=Region,PolitParti,Tid&heading=ContentsCode'',
+          header = true, nullstr = [''..'', ''.'', '':'', ''...''], encoding = ''latin-1'',
+          columns = {''region'': ''VARCHAR'', ''label'': ''VARCHAR'', ''year'': ''VARCHAR'', ''cell'': ''VARCHAR''})
+    )
+    SELECT d.region, a.area, d.party_code, p.party, d.year, d.valid_votes
+    FROM read_csv(
+          [''https://data.ssb.no/api/pxwebapi/v2/tables/01180/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=to(1967)&stub=Region,PolitParti,Tid&heading=ContentsCode'',
+           ''https://data.ssb.no/api/pxwebapi/v2/tables/01180/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=1971,1975,1979,1983,1987,1991,1995&stub=Region,PolitParti,Tid&heading=ContentsCode'',
+           ''https://data.ssb.no/api/pxwebapi/v2/tables/01180/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=from(1999)&stub=Region,PolitParti,Tid&heading=ContentsCode''],
+          header = true, nullstr = [''..'', ''.'', '':'', ''...''], encoding = ''latin-1'',
+          columns = {''region'': ''VARCHAR'', ''party_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''valid_votes'': ''BIGINT''}) AS d
+    LEFT JOIN areas AS a ON a.region = d.region
+    LEFT JOIN parties AS p ON p.party_code = d.party_code' AS path
+    UNION ALL
+    SELECT 'county_party_votes' AS name,
+           'sql' AS reader,
+           'WITH areas AS (
+      SELECT split_part(label, '' - '', 1) AS region, regexp_replace(label, ''^[^ ]+ - [^ ]+ '', '''') AS area
+      FROM read_csv(
+          ''https://data.ssb.no/api/pxwebapi/v2/tables/01181/data?lang=en&outputFormat=csv&outputFormatParams=UseCodesAndTexts&valueCodes%5BRegion%5D=%2A&valueCodes%5BPolitParti%5D=01&valueCodes%5BContentsCode%5D=Godkjente1&valueCodes%5BTid%5D=2023&stub=Region,PolitParti,Tid&heading=ContentsCode'',
+          header = true, nullstr = [''..'', ''.'', '':'', ''...''], encoding = ''latin-1'',
+          columns = {''label'': ''VARCHAR'', ''party_code'': ''VARCHAR'', ''year'': ''VARCHAR'', ''cell'': ''VARCHAR''})
+    ),
+    parties AS (
+      SELECT split_part(label, '' - '', 1) AS party_code, regexp_replace(label, ''^[^ ]+ - '', '''') AS party
+      FROM read_csv(
+          ''https://data.ssb.no/api/pxwebapi/v2/tables/01181/data?lang=en&outputFormat=csv&outputFormatParams=UseCodesAndTexts&valueCodes%5BRegion%5D=0301&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=Godkjente1&valueCodes%5BTid%5D=2023&stub=Region,PolitParti,Tid&heading=ContentsCode'',
+          header = true, nullstr = [''..'', ''.'', '':'', ''...''], encoding = ''latin-1'',
+          columns = {''region'': ''VARCHAR'', ''label'': ''VARCHAR'', ''year'': ''VARCHAR'', ''cell'': ''VARCHAR''})
+    )
+    SELECT d.region, a.area, d.party_code, p.party, d.year, d.valid_votes
+    FROM read_csv(
+          ''https://data.ssb.no/api/pxwebapi/v2/tables/01181/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,PolitParti,Tid&heading=ContentsCode'',
+          header = true, nullstr = [''..'', ''.'', '':'', ''...''], encoding = ''latin-1'',
+          columns = {''region'': ''VARCHAR'', ''party_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''valid_votes'': ''BIGINT''}) AS d
+    LEFT JOIN areas AS a ON a.region = d.region
+    LEFT JOIN parties AS p ON p.party_code = d.party_code' AS path
+    UNION ALL
+    SELECT 'municipal_councillors' AS name,
+           'sql' AS reader,
+           'WITH areas AS (
+      SELECT split_part(label, '' - '', 1) AS region, regexp_replace(label, ''^[^ ]+ - [^ ]+ '', '''') AS area
+      FROM read_csv(
+          ''https://data.ssb.no/api/pxwebapi/v2/tables/01182/data?lang=en&outputFormat=csv&outputFormatParams=UseCodesAndTexts&valueCodes%5BRegion%5D=%2A&valueCodes%5BKjonn%5D=1&valueCodes%5BPolitParti%5D=01&valueCodes%5BContentsCode%5D=Valgte1&valueCodes%5BTid%5D=2023&stub=Region,Kjonn,PolitParti,Tid&heading=ContentsCode'',
+          header = true, nullstr = [''..'', ''.'', '':'', ''...''], encoding = ''latin-1'',
+          columns = {''label'': ''VARCHAR'', ''sex_code'': ''VARCHAR'', ''party_code'': ''VARCHAR'', ''year'': ''VARCHAR'', ''cell'': ''VARCHAR''})
+    ),
+    parties AS (
+      SELECT split_part(label, '' - '', 1) AS party_code, regexp_replace(label, ''^[^ ]+ - '', '''') AS party
+      FROM read_csv(
+          ''https://data.ssb.no/api/pxwebapi/v2/tables/01182/data?lang=en&outputFormat=csv&outputFormatParams=UseCodesAndTexts&valueCodes%5BRegion%5D=0301&valueCodes%5BKjonn%5D=1&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=Valgte1&valueCodes%5BTid%5D=2023&stub=Region,Kjonn,PolitParti,Tid&heading=ContentsCode'',
+          header = true, nullstr = [''..'', ''.'', '':'', ''...''], encoding = ''latin-1'',
+          columns = {''region'': ''VARCHAR'', ''sex_code'': ''VARCHAR'', ''label'': ''VARCHAR'', ''year'': ''VARCHAR'', ''cell'': ''VARCHAR''})
+    )
+    SELECT d.region, a.area, d.sex_code, CASE d.sex_code WHEN ''1'' THEN ''male'' WHEN ''2'' THEN ''female'' END AS sex, d.party_code, p.party, d.year, d.elected
+    FROM read_csv(
+          ''https://data.ssb.no/api/pxwebapi/v2/tables/01182/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BKjonn%5D=%2A&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Kjonn,PolitParti,Tid&heading=ContentsCode'',
+          header = true, nullstr = [''..'', ''.'', '':'', ''...''], encoding = ''latin-1'',
+          columns = {''region'': ''VARCHAR'', ''sex_code'': ''VARCHAR'', ''party_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''elected'': ''BIGINT''}) AS d
+    LEFT JOIN areas AS a ON a.region = d.region
+    LEFT JOIN parties AS p ON p.party_code = d.party_code' AS path
+    UNION ALL
+    SELECT 'municipal_turnout' AS name,
+           'sql' AS reader,
+           'WITH areas AS (
+      SELECT split_part(label, '' - '', 1) AS region, regexp_replace(label, ''^[^ ]+ - [^ ]+ '', '''') AS area
+      FROM read_csv(
+          ''https://data.ssb.no/api/pxwebapi/v2/tables/09475/data?lang=en&outputFormat=csv&outputFormatParams=UseCodesAndTexts&valueCodes%5BRegion%5D=%2A&valueCodes%5BContentsCode%5D=AvgitteStemmer&valueCodes%5BTid%5D=2023&stub=Region,Tid&heading=ContentsCode'',
+          header = true, nullstr = [''..'', ''.'', '':'', ''...''], encoding = ''latin-1'',
+          columns = {''label'': ''VARCHAR'', ''year'': ''VARCHAR'', ''cell'': ''VARCHAR''})
+    )
+    SELECT d.region, a.area, CASE WHEN d.region = ''0'' THEN ''country'' WHEN length(d.region) = 2 THEN ''county'' ELSE ''municipality'' END AS area_level, d.year, d.votes_cast, d.rejected_votes, d.valid_votes, d.corrected_votes, d.blank_votes, d.turnout_pct, d.advance_votes, d.advance_pct
+    FROM read_csv(
+          ''https://data.ssb.no/api/pxwebapi/v2/tables/09475/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Tid&heading=ContentsCode'',
+          header = true, nullstr = [''..'', ''.'', '':'', ''...''], encoding = ''latin-1'',
+          columns = {''region'': ''VARCHAR'', ''year'': ''INTEGER'', ''votes_cast'': ''BIGINT'', ''rejected_votes'': ''BIGINT'', ''valid_votes'': ''BIGINT'', ''corrected_votes'': ''BIGINT'', ''blank_votes'': ''BIGINT'', ''turnout_pct'': ''DOUBLE'', ''advance_votes'': ''BIGINT'', ''advance_pct'': ''DOUBLE''}) AS d
+    LEFT JOIN areas AS a ON a.region = d.region' AS path;
