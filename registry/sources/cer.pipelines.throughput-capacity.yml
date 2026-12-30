@@ -1,0 +1,227 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cer.pipelines.throughput-capacity
+name: Canada Energy Regulator pipeline throughput and capacity - daily natural gas flows at key points on 9 systems (2006 to present) and monthly oil and liquids flows by product on 10 systems, keyless CSV, OGL-Canada
+status: candidate
+source_type: other
+categories:
+- energy
+geography:
+- level: country
+  code: CA
+authority: Canada Energy Regulator (CER, formerly the National Energy Board), the federal regulator of interprovincial and international pipelines; dataset "Pipeline Throughput and Capacity Data" on the Open Government Portal
+license_url: https://open.canada.ca/en/open-government-licence-canada
+attribution: "Contains information licensed under the Open Government Licence – Canada. Source: Canada Energy Regulator, Pipeline Throughput and Capacity Data (https://open.canada.ca/data/en/dataset/dc343c43-a592-4a27-8ee7-c77df56afb34)."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: gas_pipeline_throughput
+  ref: odd.cer.latest.gas_pipeline_throughput
+  rows_estimate: 285651
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Natural gas throughput and capacity at key points on 9 CER-regulated pipeline systems, from 2006. One row is one pipeline key point, flow direction and trade type on one day (one month for the Brunswick pipeline)."
+  columns_hint:
+    date: "Gas day (DATE). For the Brunswick pipeline it is the first day of the month."
+    company: "Legal entity that operates the pipeline today; the current name is used for all years."
+    pipeline: "Pipeline system, for example 'NGTL System', 'TransCanada (TC) Canadian Mainline pipeline', 'Westcoast or BC Pipeline system', 'Alliance pipeline', 'Foothills system'. The stray line break in the source is removed."
+    key_point: "Measuring point named by the operator, for example 'East Gate', 'Huntingdon Export', 'Emerson II'. 'system' for Brunswick."
+    latitude: "Key point latitude (DOUBLE); NULL for Brunswick."
+    longitude: "Key point longitude (DOUBLE), always negative (west). The source omits the minus sign for the Suffield pipeline; ODD adds it."
+    direction: "Direction of flow, for example 'east' or 'east & southeast'."
+    trade_type: "'intracanada', 'export' or 'import'."
+    capacity_1000m3d: "Capacity in thousand cubic metres per day (DOUBLE); NULL when not reported."
+    throughput_1000m3d: "Gas flow in thousand cubic metres per day (DOUBLE)."
+    throughput_gjd: "Energy content of the flow in gigajoules per day (DOUBLE)."
+  key_columns:
+  - date
+  - pipeline
+  - key_point
+  - direction
+  - trade_type
+  ask_for:
+  - pipeline and key point
+  - date range
+  - trade type (export, import or intracanada)
+  warnings:
+  - "Do not sum throughput over the key points of one pipeline. The same gas passes several points. For trade totals, filter trade_type to 'export' or 'import' first."
+  - "Values are daily rates. Average them over a period, or sum the days for a volume. Brunswick has one row per month, so multiply by the days in the month."
+  - "Each query reads all 9 CSV files (about 51 MB), even with a pipeline filter. Save the result to a local table for repeated work."
+  - "Some key points start later or end early: St Clair ends in October 2017, and 'Saint Lazare' becomes 'Saint Lazare + Sabrevois' in 2018."
+  - "A few throughput values are negative (TC Mainline and Westcoast) and some NGTL capacity and throughput values are NULL. ODD keeps them as published."
+  - "CER replaces the files each quarter with no version, so recent data can be three months old or more. Cite the access date."
+  - "Smoke sample on 2026-12-30: NGTL East Gate on 2026-09-30 has capacity 143236 and throughput 145634 thousand m3/d."
+  validations:
+  - id: odd.cer.latest.gas_pipeline_throughput
+    description: Compare NGTL East Gate and West Gate flows for 29 and 30 September 2026 through a direct read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT "Date" AS date, "Key Point" AS key_point, "Direction Of Flow" AS direction, "Trade Type" AS trade_type,
+             "Capacity (1000 m3/d)" AS capacity_1000m3d, round("Throughput (1000 m3/d)", 2) AS throughput_1000m3d
+      FROM read_csv('https://www.cer-rec.gc.ca/open/energy/throughput-capacity/ngtl-throughput-and-capacity.csv')
+      WHERE "Key Point" IN ('East Gate', 'West Gate')
+        AND "Date" BETWEEN DATE '2026-09-29' AND DATE '2026-09-30'
+      ORDER BY date, key_point
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT date, key_point, direction, trade_type, capacity_1000m3d, round(throughput_1000m3d, 2) AS throughput_1000m3d
+      FROM odd.cer.latest.gas_pipeline_throughput
+      WHERE pipeline = 'NGTL System'
+        AND key_point IN ('East Gate', 'West Gate')
+        AND date BETWEEN DATE '2026-09-29' AND DATE '2026-09-30'
+      ORDER BY date, key_point
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - date
+    - key_point
+    limit: 10
+- id: oil_pipeline_throughput
+  ref: odd.cer.latest.oil_pipeline_throughput
+  rows_estimate: 16724
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Crude oil, refined product and NGL throughput and capacity on 10 CER-regulated pipeline systems, from 2006. One row is one pipeline key point, flow direction, trade type and product in one month (one day for the Westspur pipeline)."
+  columns_hint:
+    date: "First day of the month (DATE); the actual day for Westspur."
+    company: "Legal entity that operates the pipeline today; the current name is used for all years."
+    pipeline: "Pipeline system, for example 'Trans Mountain pipeline', 'Enbridge Canadian Mainline system', 'Keystone pipeline'. The stray line break in the source is removed."
+    key_point: "Measuring point named by the operator, for example 'Westridge', 'Sumas', 'ex-Gretna', or 'system' for the whole pipeline."
+    latitude: "Key point latitude (DOUBLE); NULL for 'system' rows and for Trans-Northern."
+    longitude: "Key point longitude (DOUBLE), negative (west)."
+    direction: "Direction of flow; 'not available' for Trans-Northern, NULL on capacity-only rows."
+    trade_type: "'intracanada', 'export', 'import' or 'intracanada / export'; NULL on capacity-only rows."
+    product: "Product as named by the operator, for example 'domestic heavy', 'domestic light', 'refined petroleum products'. 'total' or NULL marks a capacity-only row."
+    throughput_1000m3d: "Flow in thousand cubic metres per day (DOUBLE); NULL on capacity-only rows."
+    nameplate_capacity_1000m3d: "Physical design capacity in thousand cubic metres per day (DOUBLE); only Enbridge Mainline and Norman Wells report it."
+    available_capacity_1000m3d: "Capacity that was really available in thousand cubic metres per day (DOUBLE)."
+    committed_volumes_1000m3d: "Volume shipped under contract in thousand cubic metres per day (DOUBLE); only on 'total' rows of Keystone and Trans Mountain."
+    uncommitted_volumes_1000m3d: "Volume shipped without a contract in thousand cubic metres per day (DOUBLE); only on 'total' rows of Keystone and Trans Mountain."
+    reason_for_variance: "Operator's reason why available capacity differs from nameplate capacity; free text or operator letter codes such as 'A'."
+  key_columns:
+  - date
+  - pipeline
+  - key_point
+  - direction
+  - trade_type
+  - product
+  ask_for:
+  - pipeline and key point
+  - date range
+  - product and trade type
+  warnings:
+  - "Capacity belongs to the key point or system, not to the product. It repeats on each product row, so use max(), never sum(). For utilisation, sum throughput over products first, then divide by the capacity."
+  - "Trans Mountain capacity is only on key_point = 'system' rows, which have no throughput. Join them to the Burnaby, Sumas and Westridge rows by date."
+  - "Do not sum throughput over the key points of Enbridge Mainline or Trans-Northern. The same oil passes several points."
+  - "Westspur has daily rows and all other pipelines have monthly rows. Values are daily rates in both cases, so average them and do not sum them."
+  - "ODD drops 488 Enbridge Mainline rows that have no throughput and no capacity in the source."
+  - "On 2026-12-30, Line 9 and Southern Lights end in December 2025. CER replaces the files each quarter with no version, so cite the access date."
+  - "The older archived Trans Mountain file and the separate apportionment file (nominations) are not included."
+  - "Smoke sample on 2026-12-30: Trans Mountain Westridge in August 2026 has 60.48 thousand m3/d of domestic heavy crude."
+  validations:
+  - id: odd.cer.latest.oil_pipeline_throughput
+    description: Compare Trans Mountain flows by key point and product for August 2026 through a direct read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT "Date" AS date, "Key Point" AS key_point, "Product" AS product, "Trade Type" AS trade_type,
+             round("Throughput (1000 m3/d)", 2) AS throughput_1000m3d,
+             "Available Capacity (1000 m3/d)" AS available_capacity_1000m3d
+      FROM read_csv('https://www.cer-rec.gc.ca/open/energy/throughput-capacity/trans-mountain-throughput-and-capacity.csv')
+      WHERE "Date" = DATE '2026-08-01'
+      ORDER BY key_point, product
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT date, key_point, product, trade_type,
+             round(throughput_1000m3d, 2) AS throughput_1000m3d,
+             available_capacity_1000m3d
+      FROM odd.cer.latest.oil_pipeline_throughput
+      WHERE pipeline = 'Trans Mountain pipeline' AND date = DATE '2026-08-01'
+      ORDER BY key_point, product
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - key_point
+    - product
+    limit: 10
+release:
+  latest:
+    method: static-quarterly-replaced-csv
+    url: https://open.canada.ca/data/en/dataset/dc343c43-a592-4a27-8ee7-c77df56afb34
+discovery:
+  namespace: odd.cer.latest
+  # One CSV per pipeline. Several files end Pipeline with a line break, and the
+  # Suffield file has line breaks and no minus sign in Longitude. Only some oil
+  # files have the committed and uncommitted columns, so read by name.
+  discover_sql: |
+    SELECT 'gas_pipeline_throughput' AS name,
+           'sql' AS reader,
+           'SELECT "Date" AS date,
+                   trim("Company", chr(13) || chr(10) || chr(32)) AS company,
+                   trim("Pipeline", chr(13) || chr(10) || chr(32)) AS pipeline,
+                   "Key Point" AS key_point,
+                   "Latitude" AS latitude,
+                   -abs(TRY_CAST(trim("Longitude", chr(13) || chr(10) || chr(32)) AS DOUBLE)) AS longitude,
+                   "Direction Of Flow" AS direction,
+                   "Trade Type" AS trade_type,
+                   "Capacity (1000 m3/d)" AS capacity_1000m3d,
+                   "Throughput (1000 m3/d)" AS throughput_1000m3d,
+                   "Throughput (GJ/d)" AS throughput_gjd
+            FROM read_csv([
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/alliance-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/brunswick-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/foothills-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/mnp-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/ngtl-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/suffield-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/tcpl-mainline-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/tqm-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/westcoast-throughput-and-capacity.csv''],
+                          header = true, union_by_name = true,
+                          types = {''Date'': ''DATE'', ''Latitude'': ''DOUBLE'', ''Longitude'': ''VARCHAR'',
+                                   ''Capacity (1000 m3/d)'': ''DOUBLE'', ''Throughput (1000 m3/d)'': ''DOUBLE'',
+                                   ''Throughput (GJ/d)'': ''DOUBLE''})' AS path
+    UNION ALL
+    SELECT 'oil_pipeline_throughput',
+           'sql',
+           'SELECT "Date" AS date,
+                   trim("Company", chr(13) || chr(10) || chr(32)) AS company,
+                   trim("Pipeline", chr(13) || chr(10) || chr(32)) AS pipeline,
+                   "Key Point" AS key_point,
+                   "Latitude" AS latitude,
+                   -abs(TRY_CAST(trim("Longitude", chr(13) || chr(10) || chr(32)) AS DOUBLE)) AS longitude,
+                   "Direction Of Flow" AS direction,
+                   "Trade Type" AS trade_type,
+                   "Product" AS product,
+                   "Throughput (1000 m3/d)" AS throughput_1000m3d,
+                   "Nameplate Capacity (1000 m3/d)" AS nameplate_capacity_1000m3d,
+                   "Available Capacity (1000 m3/d)" AS available_capacity_1000m3d,
+                   TRY_CAST("Committed Volumes (1000 m3/d)" AS DOUBLE) AS committed_volumes_1000m3d,
+                   TRY_CAST("Uncommitted Volumes (1000 m3/d)" AS DOUBLE) AS uncommitted_volumes_1000m3d,
+                   "Reason For Variance" AS reason_for_variance
+            FROM read_csv([
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/cochin-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/enbridge-line9-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/enbridge-mainline-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/keystone-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/montreal-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/norman-wells-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/southern-lights-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/trans-mountain-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/trans-northern-throughput-and-capacity.csv'',
+                             ''https://www.cer-rec.gc.ca/open/energy/throughput-capacity/westspur-throughput-and-capacity.csv''],
+                          header = true, union_by_name = true,
+                          types = {''Date'': ''DATE'', ''Latitude'': ''DOUBLE'', ''Longitude'': ''VARCHAR'',
+                                   ''Throughput (1000 m3/d)'': ''DOUBLE'', ''Nameplate Capacity (1000 m3/d)'': ''DOUBLE'',
+                                   ''Available Capacity (1000 m3/d)'': ''DOUBLE'', ''Reason For Variance'': ''VARCHAR''})
+            WHERE coalesce("Throughput (1000 m3/d)", "Nameplate Capacity (1000 m3/d)", "Available Capacity (1000 m3/d)") IS NOT NULL' AS path;
