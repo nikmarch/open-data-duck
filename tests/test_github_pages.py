@@ -94,6 +94,8 @@ def test_pages_builder_publishes_static_site_with_brand_assets(tmp_path: Path) -
     assert "#try-it" not in parser.links
     assert "#workflow" not in parser.links
     assert "https://github.com/nikmarch/open-data-duck" in parser.links
+    assert "https://factdiver.com/" in parser.links
+    assert "https://factdiver.com/c/buildings-anchorage-ak" in parser.links
 
 
 def test_pages_plugin_api_direction_is_static() -> None:
@@ -445,7 +447,7 @@ def test_pages_builder_writes_one_detail_page_per_source(tmp_path: Path) -> None
         detail = LinkAndAssetParser()
         detail.feed(page.read_text(encoding="utf-8"))
         assert "../sources.html" in detail.links
-        assert "../styles.css?v=source-stats" in detail.assets
+        assert "../styles.css?v=built-with" in detail.assets
         for asset in {ref for ref in detail.assets | detail.scripts if not ref.startswith("https://")}:
             assert (page.parent / asset.split("?")[0]).resolve().exists(), asset
 
