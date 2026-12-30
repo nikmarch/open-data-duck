@@ -1,0 +1,60 @@
+# name: test/sql/sources/eurostat_migr_enforcement_network.test
+# description: eurostat.migr.enforcement source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Eurostat revises values, so check documented identities and wide ranges, not exact figures.
+# age and sex fall back to the totals.
+query IIII
+SELECT count(*), bool_and(obs_value BETWEEN 5000 AND 1000000), bool_and(age = 'TOTAL'), bool_and(sex = 'T')
+FROM odd.eurostat_enforcement.latest.ordered_to_leave_annual
+WHERE citizen = 'TOTAL' AND geo IN ('DE', 'FR', 'EU27_2020') AND time_period = 2025;
+----
+3	true	true	true
+
+# Returns to non-EU countries are part of all returns.
+query II
+SELECT count(*), max(obs_value) FILTER (WHERE c_dest = 'THRD') <= max(obs_value) FILTER (WHERE c_dest = 'TOTAL')
+FROM odd.eurostat_enforcement.latest.returned_annual
+WHERE citizen = 'TOTAL' AND c_dest IN ('TOTAL', 'THRD') AND geo = 'EU27_2020' AND time_period = 2025;
+----
+2	true
+
+query II
+SELECT count(*), abs(sum(CASE reason WHEN 'TOTAL' THEN obs_value ELSE -obs_value END)) <= 10
+FROM odd.eurostat_enforcement.latest.found_illegally_present_annual
+WHERE citizen = 'TOTAL' AND reason IN ('TOTAL', 'ENTRY_NLEG', 'OSTAY', 'OTH') AND geo = 'FR' AND time_period = 2025;
+----
+4	true
+
+query II
+SELECT count(*), abs(sum(CASE border WHEN 'TOTAL' THEN obs_value ELSE -obs_value END)) <= 10
+FROM odd.eurostat_enforcement.latest.refused_entry_annual
+WHERE citizen = 'TOTAL' AND border IN ('TOTAL', 'LAND', 'SEA', 'AIR') AND geo = 'PL' AND time_period = 2025;
+----
+4	true
+
+# The license does not cover UK or EU28. Eurostat returns rows for them; the facades must not.
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE geo IN ('UK', 'EU28'))
+FROM odd.eurostat_enforcement.latest.found_illegally_present_annual
+WHERE citizen = 'TOTAL' AND time_period = 2019;
+----
+true	0
+
+query I
+SELECT count(*)
+FROM odd.eurostat_enforcement.latest.ordered_to_leave_annual
+WHERE citizen = 'TOTAL' AND geo = 'UK' AND time_period = 2019;
+----
+0
+
+statement error
+SELECT count(*) FROM odd.eurostat_enforcement.latest.found_illegally_present_annual WHERE citizen = 'SY';
+----
+<REGEX>:.*odd\.eurostat_enforcement\.latest\.found_illegally_present_annual needs.*time_period.*filter.*
