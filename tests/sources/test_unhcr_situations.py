@@ -156,6 +156,6 @@ def test_warnings_cover_pitfalls() -> None:
         "not for each host",
         "country_iso3 IS DISTINCT FROM origin_iso3",
         "not worldwide",
-        "odd.unhcr.latest.population",
+        "odd.hdx_hapi.x2025.refugees",
     ):
         assert part in warnings
