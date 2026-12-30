@@ -1,0 +1,72 @@
+# name: test/sql/sources/bfs_ch_national_council_elections_network.test
+# description: bfs_ch.national-council-elections source-specific network facade smoke (PX files)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+statement ok
+CREATE TEMP TABLE ch_places AS FROM odd.bfs_ch_national_council_elections.latest.party_results_municipality;
+
+statement ok
+CREATE TEMP TABLE ch_cantons AS FROM odd.bfs_ch_national_council_elections.latest.party_results_canton;
+
+statement ok
+CREATE TEMP TABLE ch_turnout AS FROM odd.bfs_ch_national_council_elections.latest.turnout_municipality;
+
+statement ok
+CREATE TEMP TABLE ch_seats AS FROM odd.bfs_ch_national_council_elections.latest.candidates_seats;
+
+# One row per key and every code labelled.
+query TIII
+SELECT 'places', count(*) >= 816550, count(*) - count(DISTINCT (area_code, year, party_code)),
+       count(*) FILTER (WHERE area IS NULL OR party IS NULL OR canton_code IS NULL)
+FROM ch_places
+UNION ALL
+SELECT 'cantons', count(*) >= 9450, count(*) - count(DISTINCT (canton_code, year, party_code)), count(*) FILTER (WHERE canton IS NULL OR party IS NULL)
+FROM ch_cantons
+UNION ALL
+SELECT 'turnout', count(*) >= 33040, count(*) - count(DISTINCT (area_code, year)),
+       count(*) FILTER (WHERE area IS NULL OR (canton_code IS NULL) <> (area_level = 'country'))
+FROM ch_turnout
+UNION ALL
+SELECT 'seats', count(*) >= 29484, count(*) - count(DISTINCT (canton_code, year, party_code, sex)), count(*) FILTER (WHERE sex IS NULL OR party IS NULL)
+FROM ch_seats;
+----
+places	true	0	0
+cantons	true	0	0
+turnout	true	0	0
+seats	true	0	0
+
+# canton_code is derived: from 1999 on, municipalities and districts add up to the canton table.
+query II
+SELECT count(*) > 1000, count(*) FILTER (WHERE c.party_votes IS DISTINCT FROM p.places OR c.party_votes IS DISTINCT FROM p.districts)
+FROM ch_cantons AS c
+JOIN (
+    SELECT canton_code, year, party_code,
+           sum(party_votes) FILTER (WHERE area_level = 'municipality') AS places,
+           sum(party_votes) FILTER (WHERE area_level = 'district') AS districts
+    FROM ch_places
+    GROUP BY ALL
+) AS p USING (canton_code, year, party_code)
+WHERE year >= 1999;
+----
+true	0
+
+# The measures are what their names say.
+query II
+SELECT max(abs(turnout_pct - 100 * ballots_cast / eligible_voters)) < 0.0001,
+       count(*) FILTER (WHERE valid_ballots + blank_ballots + invalid_ballots <> ballots_cast)
+FROM ch_turnout;
+----
+true	0
+
+# National party strength adds up to 100 percent, and 200 seats are won in every election.
+query II
+SELECT (SELECT max(abs(s - 100)) < 0.001 FROM (SELECT sum(party_strength_pct) AS s FROM ch_cantons WHERE canton_code = 'CH' GROUP BY year)),
+       (SELECT bool_and(s = 200) FROM (SELECT sum(elected) AS s FROM ch_seats WHERE canton_code <> 'CH' AND party_code <> 0 AND sex <> 'total' GROUP BY year));
+----
+true	true
