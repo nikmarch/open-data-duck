@@ -1,0 +1,111 @@
+# name: test/sql/sources/ksh_stadat_housing_network.test
+# description: ksh.stadat.housing source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ksh_stadat_housing.latest.%';
+----
+odd.ksh_stadat_housing.latest.homes_built_by_county,odd.ksh_stadat_housing.latest.permits_by_county,odd.ksh_stadat_housing.latest.price_index_quarterly,odd.ksh_stadat_housing.latest.price_per_m2_by_building,odd.ksh_stadat_housing.latest.price_per_m2_by_settlement,odd.ksh_stadat_housing.latest.sales_annual,odd.ksh_stadat_housing.latest.sales_by_region,odd.ksh_stadat_housing.latest.sales_quarterly
+
+query I
+SELECT count(*) >= 20 AND count(*) = count(DISTINCT year) AND min(year) = 2007
+   AND bool_and(second_hand_sales + new_dwelling_sales = total_sales)
+FROM odd.ksh_stadat_housing.latest.sales_annual;
+----
+true
+
+# Year filled down, empty future quarters dropped, quarters add up to the annual table.
+query I
+SELECT count(*) >= 22 AND count(*) = count(DISTINCT (year, quarter))
+   AND min(year) = 2021 AND min(quarter) = 1 AND max(quarter) = 4
+   AND count(total_sales) = count(*)
+FROM odd.ksh_stadat_housing.latest.sales_quarterly;
+----
+true
+
+query I
+SELECT bool_and(q.total = a.total_sales)
+FROM (SELECT year, sum(total_sales) AS total FROM odd.ksh_stadat_housing.latest.sales_quarterly GROUP BY year) q
+JOIN odd.ksh_stadat_housing.latest.sales_annual a USING (year);
+----
+true
+
+# Second-hand and new blocks stay apart; the dash is 0; the country rows match the annual table.
+query I
+SELECT count(*) >= 1254 AND count(sales) = count(*) AND min(sales) = 0
+   AND count(DISTINCT region) = 9 AND count(DISTINCT dwelling_type) = 2
+   AND count(*) = count(DISTINCT (region, settlement_type, dwelling_type, year))
+FROM odd.ksh_stadat_housing.latest.sales_by_region;
+----
+true
+
+query I
+SELECT bool_and(r.sales = CASE r.dwelling_type WHEN 'new' THEN a.new_dwelling_sales ELSE a.second_hand_sales END)
+FROM odd.ksh_stadat_housing.latest.sales_by_region r
+JOIN odd.ksh_stadat_housing.latest.sales_annual a USING (year)
+WHERE r.region = 'Country' AND r.settlement_type = 'total';
+----
+true
+
+query I
+SELECT count(*) >= 1254 AND count(price_thousand_huf_per_m2) < count(*)
+   AND count(*) = count(DISTINCT (region, settlement_type, dwelling_type, year))
+FROM odd.ksh_stadat_housing.latest.price_per_m2_by_settlement;
+----
+true
+
+query I
+SELECT count(*) >= 1368 AND count(price_thousand_huf_per_m2) < count(*)
+   AND count(DISTINCT building_type) = 5
+   AND count(*) = count(DISTINCT (region, building_type, dwelling_type, year))
+FROM odd.ksh_stadat_housing.latest.price_per_m2_by_building;
+----
+true
+
+# Three stacked index bases with the same quarters.
+query I
+SELECT count(*) >= 66 AND count(DISTINCT index_base) = 3
+   AND count(*) = count(DISTINCT (index_base, year, quarter))
+   AND count(*) FILTER (WHERE index_base = 'previous period') * 3 = count(*)
+   AND count(*) FILTER (WHERE index_base = 'corresponding period of the previous year') * 3 = count(*)
+FROM odd.ksh_stadat_housing.latest.price_index_quarterly;
+----
+true
+
+query I
+SELECT count(*) >= 3900 AND count(value) = count(*)
+   AND count(DISTINCT territorial_unit) = 30 AND count(DISTINCT measure) = 5
+   AND count(*) = count(DISTINCT (territorial_unit, level, measure, year))
+FROM odd.ksh_stadat_housing.latest.homes_built_by_county;
+----
+true
+
+query I
+SELECT count(*) >= 5460 AND count(value) = count(*)
+   AND count(DISTINCT territorial_unit) = 30 AND count(DISTINCT measure) = 7
+   AND count(*) = count(DISTINCT (territorial_unit, level, measure, year))
+FROM odd.ksh_stadat_housing.latest.permits_by_county;
+----
+true
+
+# The county set adds up to the country total.
+query I
+SELECT bool_and(counties = country)
+FROM (
+  SELECT year,
+         sum(value) FILTER (WHERE level IN ('county', 'capital, region', 'county, region')) AS counties,
+         sum(value) FILTER (WHERE level = 'country') AS country
+  FROM odd.ksh_stadat_housing.latest.homes_built_by_county
+  WHERE measure = 'built dwellings'
+  GROUP BY year
+);
+----
+true
