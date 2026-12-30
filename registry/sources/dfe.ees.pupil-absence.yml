@@ -1,0 +1,186 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: dfe.ees.pupil-absence
+name: UK DfE Explore Education Statistics — pupil absence in schools in England (persistent and severe absentees, and absence sessions by reason) by local authority and school phase, academic years 2006/07 to 2024/25
+status: candidate
+source_type: other
+categories:
+- education
+geography:
+- level: state
+  code: GB-ENG
+authority: UK Department for Education (DfE), Explore Education Statistics (EES) Public Data API — official statistics for England from the school census (publication "Pupil absence in schools in England", data sets 019d209c-08dc-74b6-9edb-52d521406fcf and 019d209b-b031-7497-8205-af255b581d91)
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: 'Contains public sector information licensed under the Open Government Licence v3.0. Source: Department for Education, Pupil absence in schools in England, Explore Education Statistics (https://explore-education-statistics.service.gov.uk/find-statistics/pupil-absence-in-schools-in-england).'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: persistent_severe_absence
+  ref: odd.dfe.latest.persistent_severe_absence
+  rows_estimate: 34701
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: Persistent and severe absentees in schools in England, from the DfE Explore Education Statistics Public Data API. One row is one academic year x geography (National, Regional or Local authority) x school phase x absence_type, with the number of pupil enrolments and their percentage of all enrolments, 2006/07 to 2024/25 without 2019/20.
+  columns_hint:
+    time_period: BIGINT academic year as a six-digit code, 200607 = 2006/07 and 202425 = 2024/25; 201920 does not exist.
+    time_identifier: VARCHAR, always 'Academic year'.
+    geographic_level: VARCHAR 'National', 'Regional' or 'Local authority'; the three levels share one file, so always filter it.
+    country_code: VARCHAR ONS country code, E92000001 for England.
+    country_name: VARCHAR, 'England'.
+    region_code: VARCHAR ONS English region code (E12...), NULL on National rows.
+    region_name: VARCHAR region name such as 'London' or 'North West' (nine regions), NULL on National rows.
+    old_la_code: VARCHAR three-digit DfE local authority code (for example 352 for Manchester), 'x' for the abolished counties Bedfordshire and Cheshire, NULL above local-authority level.
+    new_la_code: VARCHAR ONS local authority code (E06, E08, E09 or E10...), for example E08000003 for Manchester; NULL on National and Regional rows. Joins to new_la_code of odd.dfe.latest.ks2_attainment_la.
+    la_name: VARCHAR local authority name, NULL above local-authority level.
+    phase_type_grouping: VARCHAR school phase, 'State-funded primary', 'State-funded secondary', 'Special schools' or 'Total' (the three together).
+    absence_type: VARCHAR 'Total pupils' (the denominator), 'Persistent absence' (missed 10% or more of possible sessions) or 'Severe absence' (missed 50% or more).
+    enrolment_count: BIGINT number of pupil enrolments. A pupil who changes school counts once per school.
+    enrolment_percent: VARCHAR percentage of all enrolments, for example '18.14307'; 'z' (not applicable) on every 'Total pupils' row. Use TRY_CAST(... AS DOUBLE).
+  ask_for:
+  - local authority (la_name or ONS new_la_code such as E08000003), region, or England as a whole
+  - academic year or range (time_period 200607 to 202425, no 201920)
+  - school phase (primary, secondary, special schools, or Total)
+  - persistent absence, severe absence, or both
+  warnings:
+  - "The whole 0.5 MB gzip file is downloaded on every query; materialize it with CREATE TEMP TABLE for repeated analysis."
+  - "Severely absent pupils are also persistently absent, so never add the two absence_type values. 'Total pupils' is the denominator, not a third group."
+  - "Counts are enrolments, not pupils: about 4% higher than the number of pupils, because a pupil who moves school is counted at each one."
+  - "The 10% definition of persistent absence is applied to every year here. DfE reports from before 2015/16 used higher thresholds (about 15% or 20%), so their figures do not match this table."
+  - "National, Regional and Local authority rows share one file, and phase_type_grouping has a 'Total' row next to the three phases. Filter geographic_level and phase_type_grouping, otherwise pupils are counted several times."
+  - "There is no 2019/20 row: DfE cancelled that release because of COVID-19. Before 2012/13 absence was collected for the first five half terms only, from 2012/13 for all six, so counts jump between 201112 and 201213; compare percentages, and with care."
+  - "Local authority codes change when councils are reorganised: Buckinghamshire, Dorset, Gateshead, North Yorkshire, Northumberland and Somerset each have two new_la_code values over the series. Use la_name for a long time series, but note that Dorset also changed its boundary in 2019."
+  - "England only, state-funded primary, secondary and special schools, pupils aged 5 to 15. State-funded alternative provision is published separately and is not in this file."
+  - "latest resolves to the data set version shared by both tables (1.0, published 2026-03-26, full year 2024/25). If DfE ever publishes the two data sets with different version numbers, latest becomes the API wildcard %2A (an encoded *), which returns the newest version of each. Pin one with SET VARIABLE dfe_pupil_absence_release = '1.0'; to keep results stable."
+  - "The EES Public Data API is labelled Beta; the data set ids are stable but the /csv path or columns could change between major versions."
+  - Open Government Licence v3.0; attribute the Department for Education and Explore Education Statistics as in the attribution field.
+  - 'Smoke sample on 2026-12-30 (version 1.0): 34,701 rows, 14 columns, 18 academic years; England 2024/25, all phases: 7,388,150 enrolments, 18.14307% persistently absent, 2.38708% severely absent.'
+  validations:
+  - id: odd.dfe.latest.persistent_severe_absence
+    description: Compare Manchester 2024/25 persistent and severe absence by school phase from data set version 1.0 through direct httpfs read_csv_auto with force_download and gzip and the ODD facade pinned to the same version.
+    release: latest
+    source_release: '1.0'
+    compare: exact
+    order_by:
+    - phase_type_grouping
+    - absence_type
+    limit: 10
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT time_period, la_name, phase_type_grouping, absence_type, enrolment_count, enrolment_percent
+      FROM read_csv_auto('https://api.education.gov.uk/statistics/v1/data-sets/019d209c-08dc-74b6-9edb-52d521406fcf/csv?dataSetVersion=1.0', compression = 'gzip')
+      WHERE geographic_level = 'Local authority' AND la_name = 'Manchester' AND time_period = 202425
+      ORDER BY phase_type_grouping, absence_type
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE dfe_pupil_absence_release = '1.0';
+      SELECT time_period, la_name, phase_type_grouping, absence_type, enrolment_count, enrolment_percent
+      FROM odd.dfe.latest.persistent_severe_absence
+      WHERE geographic_level = 'Local authority' AND la_name = 'Manchester' AND time_period = 202425
+      ORDER BY phase_type_grouping, absence_type
+      LIMIT 10;
+- id: absence_sessions_by_reason
+  ref: odd.dfe.latest.absence_sessions_by_reason
+  rows_estimate: 266041
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: Absence sessions by reason in schools in England, from the DfE Explore Education Statistics Public Data API. One row is one academic year x geography (National, Regional or Local authority) x school phase x attendance reason (illness, holiday, exclusion and so on, plus subtotals), with the number of half-day sessions and their percentage of all possible sessions, 2006/07 to 2024/25 without 2019/20.
+  columns_hint:
+    time_period: BIGINT academic year as a six-digit code, 200607 = 2006/07 and 202425 = 2024/25; 201920 does not exist.
+    time_identifier: VARCHAR, always 'Academic year'.
+    geographic_level: VARCHAR 'National', 'Regional' or 'Local authority'; the three levels share one file, so always filter it.
+    country_code: VARCHAR ONS country code, E92000001 for England.
+    country_name: VARCHAR, 'England'.
+    region_code: VARCHAR ONS English region code (E12...), NULL on National rows.
+    region_name: VARCHAR region name such as 'London' or 'North West' (nine regions), NULL on National rows.
+    old_la_code: VARCHAR three-digit DfE local authority code (for example 352 for Manchester), 'x' for the abolished counties Bedfordshire and Cheshire, NULL above local-authority level.
+    new_la_code: VARCHAR ONS local authority code (E06, E08, E09 or E10...), for example E08000003 for Manchester; NULL on National and Regional rows. Joins to new_la_code of odd.dfe.latest.ks2_attainment_la.
+    la_name: VARCHAR local authority name, NULL above local-authority level.
+    phase_type_grouping: VARCHAR school phase, 'State-funded primary', 'State-funded secondary', 'Special schools' or 'Total' (the three together).
+    attendance_status: VARCHAR 'Possible sessions' (the denominator) or 'Absence'.
+    attendance_type: VARCHAR 'All possible sessions', 'Overall absence', 'Authorised' or 'Unauthorised'.
+    attendance_reason: VARCHAR reason with its register code, for example 'Illness (i)' or 'Unauthorised holiday (g)', or a subtotal such as 'Overall absence', 'All authorised' or 'All unauthorised'.
+    session_count: VARCHAR number of sessions (one session is half a school day), 'z' where the reason was not in use that year. Use TRY_CAST(... AS BIGINT).
+    session_percent: VARCHAR percentage of all possible sessions, 'z' where not applicable. Use TRY_CAST(... AS DOUBLE).
+  ask_for:
+  - local authority (la_name or ONS new_la_code such as E08000003), region, or England as a whole
+  - academic year or range (time_period 200607 to 202425, no 201920)
+  - school phase (primary, secondary, special schools, or Total)
+  - the overall, authorised or unauthorised absence rate, or one reason such as illness or unauthorised holiday
+  warnings:
+  - "The whole 3.7 MB gzip file (55 MB of CSV) is downloaded on every query; materialize it with CREATE TEMP TABLE for repeated analysis."
+  - "Subtotals and single reasons share one column, so never sum over attendance_reason. For a headline rate use one of 'Overall absence', 'All authorised' or 'All unauthorised'. Single reasons are the values that end with a code in brackets."
+  - "'Total overall reason sessions', 'Total authorised reason sessions' and 'Total unauthorised reason sessions' are sums of the reason rows and differ slightly from the headline rows (2006/07: 6.32% against 6.49% overall)."
+  - "Reason codes changed over time, and unused ones are 'z': interview (j1), regulated performance (c1) and temporary reduced timetable (c2) exist only in 2024/25; legacy family holiday (f) ends in 2012/13; authorised holiday (h) is 'z' in 2024/25. 'Other authorised (c)' is therefore not comparable between 2023/24 and 2024/25."
+  - "National, Regional and Local authority rows share one file, and phase_type_grouping has a 'Total' row next to the three phases. Filter geographic_level and phase_type_grouping, otherwise pupils are counted several times."
+  - "There is no 2019/20 row: DfE cancelled that release because of COVID-19. Before 2012/13 absence was collected for the first five half terms only, from 2012/13 for all six, so counts jump between 201112 and 201213; compare percentages, and with care."
+  - "Local authority codes change when councils are reorganised: Buckinghamshire, Dorset, Gateshead, North Yorkshire, Northumberland and Somerset each have two new_la_code values over the series. Use la_name for a long time series, but note that Dorset also changed its boundary in 2019."
+  - "England only, state-funded primary, secondary and special schools, pupils aged 5 to 15. State-funded alternative provision is published separately and is not in this file."
+  - "latest resolves to the data set version shared by both tables (1.0, published 2026-03-26, full year 2024/25). If DfE ever publishes the two data sets with different version numbers, latest becomes the API wildcard %2A (an encoded *), which returns the newest version of each. Pin one with SET VARIABLE dfe_pupil_absence_release = '1.0'; to keep results stable."
+  - "The EES Public Data API is labelled Beta; the data set ids are stable but the /csv path or columns could change between major versions."
+  - Open Government Licence v3.0; attribute the Department for Education and Explore Education Statistics as in the attribution field.
+  - 'Smoke sample on 2026-12-30 (version 1.0): 266,041 rows, 16 columns, 18 academic years, 23 attendance_reason values; England 2024/25, all phases: 6.78223% overall absence, 3.217986572% illness.'
+  validations:
+  - id: odd.dfe.latest.absence_sessions_by_reason
+    description: Compare England 2024/25 unauthorised absence sessions by reason from data set version 1.0 through direct httpfs read_csv_auto with force_download and gzip and the ODD facade pinned to the same version.
+    release: latest
+    source_release: '1.0'
+    compare: exact
+    order_by:
+    - attendance_reason
+    limit: 10
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT time_period, phase_type_grouping, attendance_reason, session_count, session_percent
+      FROM read_csv_auto('https://api.education.gov.uk/statistics/v1/data-sets/019d209b-b031-7497-8205-af255b581d91/csv?dataSetVersion=1.0', compression = 'gzip')
+      WHERE geographic_level = 'National' AND time_period = 202425 AND phase_type_grouping = 'Total' AND attendance_type = 'Unauthorised'
+      ORDER BY attendance_reason
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE dfe_pupil_absence_release = '1.0';
+      SELECT time_period, phase_type_grouping, attendance_reason, session_count, session_percent
+      FROM odd.dfe.latest.absence_sessions_by_reason
+      WHERE geographic_level = 'National' AND time_period = 202425 AND phase_type_grouping = 'Total' AND attendance_type = 'Unauthorised'
+      ORDER BY attendance_reason
+      LIMIT 10;
+release:
+  latest:
+    method: ees-data-set-latest-version
+    url: https://api.education.gov.uk/statistics/v1/data-sets/019d209c-08dc-74b6-9edb-52d521406fcf
+    # Both data sets are published together and share a version number. If the
+    # numbers ever differ, %2A (an encoded *) asks the API for the newest
+    # version of each data set.
+    resolve_sql: |
+      SELECT CASE WHEN min(latestVersion.version) = max(latestVersion.version)
+                  THEN min(latestVersion.version) ELSE '%2A' END AS release
+      FROM read_json_auto(['https://api.education.gov.uk/statistics/v1/data-sets/019d209c-08dc-74b6-9edb-52d521406fcf',
+                           'https://api.education.gov.uk/statistics/v1/data-sets/019d209b-b031-7497-8205-af255b581d91']);
+  pinned:
+    duckdb_setting: dfe_pupil_absence_release
+    example: '1.0'
+discovery:
+  namespace: odd.dfe.latest
+  # api.education.gov.uk answers GET but returns 404 to HTTP HEAD, and httpfs
+  # does not decode Content-Encoding gzip, so the reader is told the
+  # compression explicitly.
+  force_download: true
+  discover_sql: |
+    SELECT 'persistent_severe_absence' AS name,
+           'read_csv_auto' AS reader,
+           'https://api.education.gov.uk/statistics/v1/data-sets/019d209c-08dc-74b6-9edb-52d521406fcf/csv?dataSetVersion={release}' AS path,
+           NULL AS layer,
+           '{"compression":"gzip"}' AS reader_options
+    UNION ALL
+    SELECT 'absence_sessions_by_reason' AS name,
+           'read_csv_auto' AS reader,
+           'https://api.education.gov.uk/statistics/v1/data-sets/019d209b-b031-7497-8205-af255b581d91/csv?dataSetVersion={release}' AS path,
+           NULL AS layer,
+           '{"compression":"gzip"}' AS reader_options;
