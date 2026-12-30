@@ -1,0 +1,309 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ssb.statbank.rents-dwellings
+name: "Statistics Norway (SSB) rents, housing stock and homebuilding - average rents by price zone 2012-2026, homes by building type and municipality 2006-2026, and monthly permits and completed homes by county from 2000 (PxWebApi v2 tables 09895, 06265, 03723)"
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: 'NO'
+authority: "Statistics Norway (SSB, Statistisk sentralbyrå), the national statistical office. The three tables come from its rental market survey, dwelling statistics and building statistics, published in StatBank through PxWebApi v2"
+license_url: https://www.ssb.no/en/diverse/lisens
+attribution: "Source: Statistics Norway (SSB), StatBank tables 09895 / 06265 / 03723, CC BY 4.0. Changes: ODD renames the columns to English, adds the published labels and adds area level and building group columns."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: rents
+  ref: odd.ssb_statbank.latest.rents
+  rows_estimate: 675
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Average rent of privately rented homes in Norway by price zone and number of rooms, 2012-2026, SSB table 09895. One row is one price zone, number of rooms and year. 9 x 5 x 15 = 675 rows, 585 of them with a monthly rent and 551 with a rent per m2."
+  columns_hint:
+    zone_code: "Price zone (VARCHAR, leading zeros kept): '00' the whole country, '01' Oslo and Bærum, '02' Akershus except Bærum, '03' Bergen, '04' Trondheim, '05' Stavanger, '20' other towns with more than 20,000 people, '21' towns with 2,000-19,999 people, '22' smaller places and rural areas."
+    zone: "Price zone as published (VARCHAR), for example 'Bergen municipality'."
+    rooms_code: "Number of rooms (VARCHAR): '1', '2', '3', '4' or '5+'. Bedrooms and living rooms count; kitchen, bathroom and storage do not."
+    rooms: "Number of rooms as published (VARCHAR), for example '5 rooms or more'."
+    year: "Survey year (INTEGER), 2012 to 2026. The survey is mainly done in October."
+    monthly_rent_nok: "Average rent in NOK per month (BIGINT). NULL when SSB does not publish it."
+    annual_rent_nok_per_m2: "Average rent in NOK per m2 for a whole year (BIGINT). NULL when SSB does not publish it."
+  ask_for:
+  - "price zone or the whole country"
+  - "number of rooms"
+  - "year or period (2012-2026)"
+  - "monthly rent or yearly rent per m2"
+  warnings:
+  - "The two rents have different periods: monthly_rent_nok is per month and annual_rent_nok_per_m2 is per year."
+  - "SSB says the survey measures rent levels, not rent growth. Each year has a new sample, so a change between two years is not a rent index."
+  - "Do not average zones or room numbers. There is no row for all room numbers together, and zone_code '00' is already the weighted average for the country."
+  - "NULL means the estimate is too uncertain to publish, not that there are no such homes: 90 monthly rents and 124 rents per m2 are NULL. SSB publishes a rent only when it is 95 percent sure that the true average is within 10 percent."
+  - "One of the two rents can be NULL when the other is not (Stavanger, 1 room, 2026)."
+  - "Rents are as paid: some include electricity or heating, and SSB does not adjust for it. They cover homes that are already rented, not only homes that are free to rent now."
+  - "Zones '20', '21' and '22' group towns by size and leave out Akershus. They are not municipalities."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names), so copy the table into a local table for repeated queries."
+  - "Overlap: price_per_sqm_quarterly in the same namespace has sale prices per m2 by municipality."
+  - "Smoke sample on 2026-12-30: 2 rooms cost 12,370 NOK per month in the whole country and 16,190 in Oslo and Bærum in 2026; 6,310 and 8,500 in 2012."
+  validations:
+  - id: odd.ssb_statbank.latest.rents
+    description: "Compare rents of 2 and 3 rooms for the whole country, Oslo and Bærum, and Stavanger in 2012 and 2026, with one unpublished rent per m2, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Soner2 AS zone_code, AntRom AS rooms_code, Tid AS year, Husleie AS monthly_rent_nok, Husleiear AS annual_rent_nok_per_m2
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/09895/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BSoner2%5D=00,01,05&valueCodes%5BAntRom%5D=2,3&valueCodes%5BTid%5D=2012,2026&valueCodes%5BContentsCode%5D=%2A&stub=Soner2,AntRom,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Soner2': 'VARCHAR', 'AntRom': 'VARCHAR', 'Tid': 'INTEGER', 'Husleie': 'BIGINT', 'Husleiear': 'BIGINT'}
+      )
+      ORDER BY zone_code, rooms_code, year
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT zone_code, rooms_code, year, monthly_rent_nok, annual_rent_nok_per_m2
+      FROM odd.ssb_statbank.latest.rents
+      WHERE zone_code IN ('00', '01', '05')
+        AND rooms_code IN ('2', '3')
+        AND year IN (2012, 2026)
+      ORDER BY zone_code, rooms_code, year
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - zone_code
+    - rooms_code
+    - year
+    limit: 12
+- id: dwelling_stock
+  ref: odd.ssb_statbank.latest.dwelling_stock
+  rows_estimate: 127008
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Number of homes in Norway by area and type of building, 2006-2026, SSB table 06265. One row is one area, building type and year. 1,008 x 6 x 21 = 127,008 rows, 50,960 of them above 0. 358 municipality codes have homes in 2026."
+  columns_hint:
+    region_code: "SSB area code (VARCHAR, leading zeros kept): '0' the whole country, 2 digits = county ('03' Oslo, '46' Vestland), 4 digits = municipality ('0301' Oslo, '4601' Bergen)."
+    region: "Area name as published (VARCHAR), for example 'Vestland'. Closed areas have their years in the name, for example 'Hordaland (-2019)'."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county' or 'municipality'."
+    building_type_code: "Building type code (VARCHAR): '01', '02', '03', '04', '05' or '999'."
+    building_type: "Building type as published (VARCHAR): 'Detached house', 'House with 2 dwellings', 'Row house, linked house and house with 3 dwellings or more', 'Multi-dwelling building', 'Residence for communities' or 'Other building'."
+    year: "Year (INTEGER), 2006 to 2026."
+    dwellings: "Number of homes, occupied and vacant (BIGINT)."
+  ask_for:
+  - "municipality, county or the whole country"
+  - "building type, or all types added together"
+  - "year or period (2006-2026)"
+  warnings:
+  - "Rows mix the country, counties and municipalities. Filter area_level to one value before you sum, or homes are counted three times."
+  - "There is no row for all building types. Add the six types together for the total."
+  - "The 2006 county rows for 'Residence for communities' are too high in five counties ('15' to '19'), and 'House with 2 dwellings' is too low in '19': all counties together have 2,251,098 homes and the country has 2,214,770. For 2006, add up the municipality rows; they match the country. All later years agree."
+  - "Area codes change with the reforms of 2018, 2020 and 2024, and a code has 0, not NULL, in years when it is not in use. Bergen is '1201' to 2019 and '4601' from 2020, Trondheim is '1601' to 2017 and '5001' from 2018. A long series for one place can need more than one code. Do not read such a 0 as an empty area."
+  - "Empty homes are counted. Holiday homes are counted only when someone is registered as living there."
+  - "'Other building' means homes in garages, industrial and other non-residential buildings."
+  - "SSB changed how it selects homes, which gives a small break at 2012. It corrected the 2012 figures on 2026-09-16."
+  - "Svalbard ('21') starts in 2008."
+  - "A change in the stock is not the same as new building: SSB publishes net changes, and new homes can be registered late. Use homebuilding_monthly for completed homes."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names, about 5 s), so copy the table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30: 2,762,504 homes in Norway in 2026, of them 1,306,558 detached houses and 725,715 in multi-dwelling buildings; 357,673 homes in Oslo."
+  validations:
+  - id: odd.ssb_statbank.latest.dwelling_stock
+    description: "Compare detached houses and homes in multi-dwelling buildings for the whole country, Oslo and both Bergen codes in 2006 and 2026, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region_code, BygnType AS building_type_code, Tid AS year, Boliger AS dwellings
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/06265/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0,0301,1201,4601&valueCodes%5BBygnType%5D=01,04&valueCodes%5BTid%5D=2006,2026&valueCodes%5BContentsCode%5D=%2A&stub=Region,BygnType,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'BygnType': 'VARCHAR', 'Tid': 'INTEGER', 'Boliger': 'BIGINT'}
+      )
+      ORDER BY region_code, building_type_code, year
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, building_type_code, year, dwellings
+      FROM odd.ssb_statbank.latest.dwelling_stock
+      WHERE region_code IN ('0', '0301', '1201', '4601')
+        AND building_type_code IN ('01', '04')
+        AND year IN (2006, 2026)
+      ORDER BY region_code, building_type_code, year
+      LIMIT 16;
+    compare: exact
+    order_by:
+    - region_code
+    - building_type_code
+    - year
+    limit: 16
+- id: homebuilding_monthly
+  ref: odd.ssb_statbank.latest.homebuilding_monthly
+  rows_estimate: 298452
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Homes permitted, under construction and completed in Norway, with their floor area, by county, type of building and month, January 2000 to November 2026, SSB table 03723. One row is one area, building type and month. 42 x 22 x 323 = 298,452 rows."
+  columns_hint:
+    region_code: "SSB area code (VARCHAR, leading zeros kept): '0' the whole country, 2 digits = county ('03' Oslo, '46' Vestland)."
+    region: "Area name as published (VARCHAR), for example 'Vestland'. Closed areas have their years in the name, for example 'Hordaland (-2019)'."
+    area_level: "Added by ODD (VARCHAR): 'country' or 'county'."
+    building_type_code: "Building type code (VARCHAR): '_T' all types, '000' non-residential buildings, or a 3-digit type such as '111' detached house and '143' multi-dwelling building with 5 or more storeys."
+    building_type: "Building type as published (VARCHAR), for example 'Row house'."
+    building_group: "Added by ODD from the first two digits of the code (VARCHAR): 'Total' for '_T', else 'Detached house', 'House with 2 dwellings', 'Row house, linked house and house with 3 dwellings or more', 'Multi-dwelling building', 'Residence for communities' or 'Other building'. The names are the same as building_type in dwelling_stock."
+    month: "First day of the month (DATE), from 2000-01-01."
+    dwellings_permitted: "Homes that got a building permit in the month (BIGINT)."
+    dwellings_under_construction: "Homes under construction (BIGINT). This is a level, not a monthly flow."
+    dwellings_completed: "Homes completed in the month (BIGINT)."
+    floor_area_permitted_m2: "Utility floor space of the permitted homes in m2 (BIGINT)."
+    floor_area_under_construction_m2: "Utility floor space of the homes under construction in m2 (BIGINT). This is a level too."
+    floor_area_completed_m2: "Utility floor space of the completed homes in m2 (BIGINT)."
+  ask_for:
+  - "county or the whole country"
+  - "building type or group, or the total"
+  - "month or period (from January 2000)"
+  - "permits, homes under construction or completed homes"
+  warnings:
+  - "Totals are rows too: region_code '0' and building_group 'Total'. Fix each one or leave it out before you sum, or homes are counted twice."
+  - "Never sum the under_construction columns over months. The same home is counted every month until it is completed."
+  - "Area codes change with the reforms of 2018, 2020 and 2024, and a code has 0, not NULL, in years when it is not in use. Vestland is '46' from 2020 and '12' plus '14' before; Trøndelag is '50' from 2018 and '16' plus '17' before. Do not read such a 0 as an empty area."
+  - "The table has counties only, no municipalities. Homes on Svalbard ('21') start in 2010."
+  - "Figures are not seasonally adjusted. Compare the same month of two years, or use 12-month sums."
+  - "Twelve months do not add up exactly to SSB's yearly figures: 20,343 permits here and 20,184 there for 2025."
+  - "The month is when the municipality registered the event. Since 2000 a building counts as started when the permit is given, so there is no separate column for started homes."
+  - "From January 2023, SSB also counts completed buildings that do not need a permit."
+  - "Extensions to existing buildings are included, so floor area divided by homes is not the size of a new home. One floor_area_permitted_m2 value is negative: -275 in Rogaland, June 2009."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (three requests for the data, because SSB refuses more than 800,000 cells per request, and one for the names, about 6 s), so copy the table into a local table for repeated queries."
+  - "Overlap: eurostat.sts.building-permits has national permits for many countries."
+  - "Smoke sample on 2026-12-30: 1,955 homes permitted, 2,219 completed and 35,595 under construction in Norway in November 2026."
+  validations:
+  - id: odd.ssb_statbank.latest.homebuilding_monthly
+    description: "Compare all types and detached houses for the whole country and Oslo in January 2000, June 2012 and November 2026, one month from each data request, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region_code, Byggeareal AS building_type_code, CAST(strptime(Tid, '%YM%m') AS DATE) AS month, BoligIgang AS dwellings_permitted, BoligIArbeid AS dwellings_under_construction, BoligerFullf AS dwellings_completed, Bruksarealgang AS floor_area_permitted_m2, BrukAreaUndArbeid AS floor_area_under_construction_m2, BruksarealFullf AS floor_area_completed_m2
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/03723/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0,03&valueCodes%5BByggeareal%5D=_T,111&valueCodes%5BTid%5D=2000M01,2012M06,2026M11&valueCodes%5BContentsCode%5D=%2A&stub=Region,Byggeareal,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'Byggeareal': 'VARCHAR', 'Tid': 'VARCHAR', 'BoligIgang': 'BIGINT', 'BoligIArbeid': 'BIGINT', 'BoligerFullf': 'BIGINT', 'Bruksarealgang': 'BIGINT', 'BrukAreaUndArbeid': 'BIGINT', 'BruksarealFullf': 'BIGINT'}
+      )
+      ORDER BY region_code, building_type_code, month
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, building_type_code, month, dwellings_permitted, dwellings_under_construction, dwellings_completed, floor_area_permitted_m2, floor_area_under_construction_m2, floor_area_completed_m2
+      FROM odd.ssb_statbank.latest.homebuilding_monthly
+      WHERE region_code IN ('0', '03')
+        AND building_type_code IN ('_T', '111')
+        AND month IN (DATE '2000-01-01', DATE '2012-06-01', DATE '2026-11-01')
+      ORDER BY region_code, building_type_code, month
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - region_code
+    - building_type_code
+    - month
+    limit: 12
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://data.ssb.no/api/pxwebapi/v2/tables/09895
+discovery:
+  namespace: odd.ssb_statbank.latest
+  # One metadata request with the English labels and one data request with codes per table.
+  # homebuilding_monthly has 5,544 cells per month, so three data requests stay below SSB's
+  # limit of 800,000 cells. The last one has room until December 2031.
+  discover_sql: |
+    SELECT 'rents' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/09895/metadata?lang=en'')
+    ),
+    zones AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Soner2.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    room_numbers AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.AntRom.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.zone_code,
+           zones.label AS zone,
+           d.rooms_code,
+           room_numbers.label AS rooms,
+           d.year,
+           d.monthly_rent_nok,
+           d.annual_rent_nok_per_m2
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/09895/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BSoner2%5D=%2A&valueCodes%5BAntRom%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Soner2,AntRom,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''zone_code'': ''VARCHAR'', ''rooms_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''monthly_rent_nok'': ''BIGINT'', ''annual_rent_nok_per_m2'': ''BIGINT''}) AS d
+    LEFT JOIN zones ON zones.code = d.zone_code
+    LEFT JOIN room_numbers ON room_numbers.code = d.rooms_code' AS path
+    UNION ALL
+    SELECT 'dwelling_stock' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/06265/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    building_types AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.BygnType.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.region_code,
+           regions.label AS region,
+           CASE WHEN d.region_code = ''0'' THEN ''country'' WHEN length(d.region_code) = 2 THEN ''county'' ELSE ''municipality'' END AS area_level,
+           d.building_type_code,
+           building_types.label AS building_type,
+           d.year,
+           d.dwellings
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/06265/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BBygnType%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,BygnType,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''region_code'': ''VARCHAR'', ''building_type_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''dwellings'': ''BIGINT''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code
+    LEFT JOIN building_types ON building_types.code = d.building_type_code' AS path
+    UNION ALL
+    SELECT 'homebuilding_monthly' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/03723/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    building_types AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Byggeareal.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.region_code,
+           regions.label AS region,
+           CASE WHEN d.region_code = ''0'' THEN ''country'' WHEN length(d.region_code) = 2 THEN ''county'' ELSE ''municipality'' END AS area_level,
+           d.building_type_code,
+           building_types.label AS building_type,
+           CASE left(d.building_type_code, 2) WHEN ''_T'' THEN ''Total'' WHEN ''11'' THEN ''Detached house'' WHEN ''12'' THEN ''House with 2 dwellings''
+             WHEN ''13'' THEN ''Row house, linked house and house with 3 dwellings or more'' WHEN ''14'' THEN ''Multi-dwelling building''
+             WHEN ''15'' THEN ''Residence for communities'' WHEN ''00'' THEN ''Other building'' END AS building_group,
+           CAST(strptime(d.month, ''%YM%m'') AS DATE) AS month,
+           d.dwellings_permitted,
+           d.dwellings_under_construction,
+           d.dwellings_completed,
+           d.floor_area_permitted_m2,
+           d.floor_area_under_construction_m2,
+           d.floor_area_completed_m2
+    FROM read_csv(
+      [''https://data.ssb.no/api/pxwebapi/v2/tables/03723/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BByggeareal%5D=%2A&valueCodes%5BTid%5D=200%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Byggeareal,Tid&heading=ContentsCode'',
+       ''https://data.ssb.no/api/pxwebapi/v2/tables/03723/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BByggeareal%5D=%2A&valueCodes%5BTid%5D=201%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Byggeareal,Tid&heading=ContentsCode'',
+       ''https://data.ssb.no/api/pxwebapi/v2/tables/03723/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BByggeareal%5D=%2A&valueCodes%5BTid%5D=from(2020M01)&valueCodes%5BContentsCode%5D=%2A&stub=Region,Byggeareal,Tid&heading=ContentsCode''],
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''region_code'': ''VARCHAR'', ''building_type_code'': ''VARCHAR'', ''month'': ''VARCHAR'', ''dwellings_permitted'': ''BIGINT'', ''dwellings_under_construction'': ''BIGINT'', ''dwellings_completed'': ''BIGINT'', ''floor_area_permitted_m2'': ''BIGINT'', ''floor_area_under_construction_m2'': ''BIGINT'', ''floor_area_completed_m2'': ''BIGINT''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code
+    LEFT JOIN building_types ON building_types.code = d.building_type_code' AS path;

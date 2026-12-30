@@ -1,0 +1,110 @@
+# name: test/sql/sources/ssb_statbank_rents_dwellings_network.test
+# description: ssb.statbank.rents-dwellings source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# SSB allows 30 requests per minute, so read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE rents AS FROM odd.ssb_statbank.latest.rents;
+
+statement ok
+CREATE TEMP TABLE stock AS FROM odd.ssb_statbank.latest.dwelling_stock;
+
+statement ok
+CREATE TEMP TABLE building AS FROM odd.ssb_statbank.latest.homebuilding_monthly;
+
+# Full cubes, one row per key, every code labelled.
+query TIIII
+SELECT 'rents', count(*) >= 675,
+       count(*) = count(DISTINCT (zone_code, rooms_code, year)),
+       count(*) = count(DISTINCT zone_code) * count(DISTINCT rooms_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE zone IS NULL OR rooms IS NULL)
+FROM rents
+UNION ALL
+SELECT 'stock', count(*) >= 127008,
+       count(*) = count(DISTINCT (region_code, building_type_code, year)),
+       count(*) = count(DISTINCT region_code) * count(DISTINCT building_type_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE region IS NULL OR building_type IS NULL OR dwellings IS NULL)
+FROM stock
+UNION ALL
+SELECT 'building', count(*) >= 298452,
+       count(*) = count(DISTINCT (region_code, building_type_code, month)),
+       count(*) = count(DISTINCT region_code) * count(DISTINCT building_type_code) * count(DISTINCT month),
+       count(*) FILTER (WHERE region IS NULL OR building_type IS NULL OR building_group IS NULL OR dwellings_permitted IS NULL)
+FROM building;
+----
+rents	true	true	true	0
+stock	true	true	true	0
+building	true	true	true	0
+
+# The three data requests of homebuilding_monthly leave no gap.
+query I
+SELECT min(month) = DATE '2000-01-01' AND count(DISTINCT month) = date_diff('month', min(month), max(month)) + 1
+FROM building;
+----
+true
+
+# Municipalities add up to the country in every year, counties from 2007.
+query I
+SELECT bool_and(country = municipalities AND (country = counties OR year = 2006))
+FROM (
+  SELECT year,
+         sum(dwellings) FILTER (WHERE area_level = 'country') AS country,
+         sum(dwellings) FILTER (WHERE area_level = 'county') AS counties,
+         sum(dwellings) FILTER (WHERE area_level = 'municipality') AS municipalities
+  FROM stock
+  GROUP BY year
+);
+----
+true
+
+# Counties add up to the country and the building types to the total.
+query II
+SELECT count(DISTINCT total), count(DISTINCT completed)
+FROM (
+  SELECT area_level, building_group = 'Total' AS is_total,
+         sum(dwellings_permitted) AS total, sum(dwellings_completed) AS completed
+  FROM building
+  GROUP BY ALL
+);
+----
+1	1
+
+# Building groups have the same names in both tables.
+query I
+SELECT count(*) FROM (SELECT DISTINCT building_type FROM stock WHERE building_type NOT IN (SELECT building_group FROM building));
+----
+0
+
+query TTIII
+SELECT zone, rooms, year, monthly_rent_nok, annual_rent_nok_per_m2
+FROM rents
+WHERE zone_code IN ('00', '01') AND rooms_code = '2' AND year IN (2012, 2026)
+ORDER BY zone_code, year;
+----
+The whole country	2 rooms	2012	6310	1550
+The whole country	2 rooms	2026	12370	3160
+Oslo and Bærum municipality	2 rooms	2012	8500	2120
+Oslo and Bærum municipality	2 rooms	2026	16190	4220
+
+query TI
+SELECT building_type, dwellings
+FROM stock
+WHERE region_code = '0' AND year = 2026
+ORDER BY dwellings DESC
+LIMIT 2;
+----
+Detached house	1306558
+Multi-dwelling building	725715
+
+query III
+SELECT dwellings_permitted, dwellings_under_construction, dwellings_completed
+FROM building
+WHERE region_code = '0' AND building_group = 'Total' AND month = DATE '2000-01-01';
+----
+2117	19123	1818
