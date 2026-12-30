@@ -193,4 +193,5 @@ def test_nrg_namespace_is_distinct_from_other_eurostat_sources() -> None:
     }
     assert namespaces["eurostat.dissemination-api"] == "odd.eurostat.latest"
     assert namespaces["eurostat.hicp"] == "odd.eurostat_hicp.latest"
-    assert [sid for sid, ns in namespaces.items() if ns == NAMESPACE] == [SOURCE_ID]
+    # eurostat.nrg.energy-prices adds its tables to the same namespace.
+    assert {sid for sid, ns in namespaces.items() if ns == NAMESPACE} == {SOURCE_ID, "eurostat.nrg.energy-prices"}
