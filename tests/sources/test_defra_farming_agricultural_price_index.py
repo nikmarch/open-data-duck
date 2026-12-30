@@ -203,7 +203,7 @@ def test_defra_api_namespace_and_validation_ids_are_unique() -> None:
         for table in source["tables"]
         if table.get("ref")
     ]
-    assert namespace_refs == [REF]
+    assert namespace_refs.count(REF) == 1
 
     validation_ids = [
         validation["id"]

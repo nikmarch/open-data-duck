@@ -1,0 +1,110 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: defra.livestock.slaughter
+name: "Defra UK cattle, sheep and pig slaughter statistics — monthly slaughterings, average dressed carcase weights and beef, lamb and pork production, UK from 1973, with slaughterings for England and Wales, Scotland and Northern Ireland from 2000"
+status: candidate
+source_type: other
+categories:
+- agriculture-food
+geography:
+- level: country
+  code: GB
+authority: "UK Department for Environment, Food & Rural Affairs (Defra), Farming statistics — Latest cattle, sheep and pig slaughter statistics, Accredited Official Statistics published on GOV.UK (https://www.gov.uk/government/statistics/cattle-sheep-and-pig-slaughter)"
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Contains public sector information licensed under the Open Government Licence v3.0. Source: Defra, Monthly UK statistics on cattle, sheep and pig slaughter and meat production – machine readable dataset, https://www.gov.uk/government/statistics/cattle-sheep-and-pig-slaughter, release <yyyymmdd>, accessed <date>. Crown copyright. Changes: ODD parses the Mon-YY month text to a date and the text NA to NULL."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: livestock_slaughter
+  ref: odd.defra.latest.livestock_slaughter
+  rows_estimate: 24232
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "UK livestock slaughter and meat production. One row is one month, animal or meat category, measure (data_type) and country. slaughterings: thousand head, UK from January 1973 and England and Wales, Scotland and Northern Ireland from January 2000. dressed_carcasse_weight: average kg per head, UK only, from January 1987. meat_production: thousand tonnes of beef and veal, mutton and lamb, and pigmeat, UK only, from January 1985. The 10 December 2026 release runs to November 2026."
+  columns_hint:
+    month: "DATE first day of the month, 1973-01-01 onwards (upstream text such as Nov-26)."
+    category: "VARCHAR animal: calves, steers, heifers, young_bulls, prime_cattle, cows, adult_bulls, adult_cattle, sheep_and_lambs, ewes_and_rams, clean_pigs, sows_and_boars; or, for meat_production only: beef_and_veal, mutton_and_lamb, pigmeat."
+    data_type: "VARCHAR measure: slaughterings, dressed_carcasse_weight (upstream spelling) or meat_production."
+    country: "VARCHAR United Kingdom, England and Wales, Scotland or Northern Ireland. Only slaughterings are split below the UK."
+    unit: "VARCHAR unit of value: thousand head (slaughterings), kg/head (dressed_carcasse_weight) or thousand tonnes (meat_production)."
+    value: "DOUBLE value in the row's unit; NULL where upstream publishes NA (195 rows in the December 2026 release)."
+  ask_for:
+  - measure (slaughterings, dressed_carcasse_weight or meat_production)
+  - animal or meat category
+  - UK total or one country (countries have slaughterings only, from 2000)
+  - month range
+  warnings:
+  - "Filter on data_type: the three measures have different units (thousand head, kg/head, thousand tonnes) in the same value column."
+  - "United Kingdom is a total of the other three country values. Filter on country, or a sum counts every animal twice from 2000 onwards."
+  - "Categories overlap: prime_cattle is steers + heifers + young_bulls, and adult_cattle is cows + adult_bulls (not all cattle). Do not sum a total with its parts. In 1985 the three parts add up to more than prime_cattle."
+  - "cows and adult_bulls are published for the UK only; countries have adult_cattle. There is no carcase weight for adult_cattle."
+  - "The country values do not add up exactly to the UK in most months from 2018 to 2023 (the largest gap is 17.4 thousand sheep and lambs, in 2021). Use the published United Kingdom rows for UK totals."
+  - "NULL means not available, not zero: UK young_bulls 1973-1984, UK adult_bulls 1973, sows_and_boars for the UK and England and Wales July 2010 to December 2011, and three UK adult_bulls carcase weights in 2001-2002."
+  - "Recent months are provisional and are revised in later releases. Each monthly release is a new file; `latest` is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE defra_slaughter_release = '6b19405303ce23c9c0f8b24b/livestockslaughter-machine-readable-20261210'."
+  - "Overlap: eurostat.apro.animal-production has no UK data after 2020 and faostat.bulk is annual. Use those to compare countries and this table for monthly UK detail."
+  validations:
+  - id: odd.defra.latest.livestock_slaughter
+    description: Compare UK prime cattle and clean pig slaughterings for October and November 2026, plus one published NA, through a direct read_csv of the newest CSV and the ODD facade.
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - category
+    - month
+    limit: 10
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET VARIABLE defra_slaughter_csv_url = (
+        SELECT 'https://assets.publishing.service.gov.uk/' || arg_max(m, regexp_extract(m, '([0-9]{8})\.csv', 1))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/[0-9a-f]+/livestockslaughter-machine-readable-[0-9]{8}\.csv')) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistics/cattle-sheep-and-pig-slaughter')
+        )
+      );
+      SELECT strptime(month, '%b-%y')::DATE AS month, category, data_type, country, unit, round(value, 3) AS value
+      FROM read_csv(getvariable('defra_slaughter_csv_url'), header = true, nullstr = 'NA', types = {'month': 'VARCHAR', 'value': 'DOUBLE'})
+      WHERE country = 'United Kingdom' AND data_type = 'slaughterings'
+        AND ((category IN ('prime_cattle', 'clean_pigs') AND month IN ('Oct-26', 'Nov-26'))
+          OR (category = 'sows_and_boars' AND month = 'Jul-10'))
+      ORDER BY category, month
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month, category, data_type, country, unit, round(value, 3) AS value
+      FROM odd.defra.latest.livestock_slaughter
+      WHERE country = 'United Kingdom' AND data_type = 'slaughterings'
+        AND ((category IN ('prime_cattle', 'clean_pigs') AND month BETWEEN DATE '2026-10-01' AND DATE '2026-11-01')
+          OR (category = 'sows_and_boars' AND month = DATE '2010-07-01'))
+      ORDER BY category, month
+      LIMIT 10;
+release:
+  latest:
+    method: html-listing
+    url: https://www.gov.uk/api/content/government/statistics/cattle-sheep-and-pig-slaughter
+    # The release is the GOV.UK media path of the CSV without its extension. The
+    # media id is random, so the newest file is the one with the largest
+    # yyyymmdd stamp, not max() of the whole path.
+    resolve_sql: |
+      SELECT arg_max(regexp_extract(m, 'media/(.+)\.csv', 1), regexp_extract(m, '([0-9]{8})\.csv', 1)) AS release
+      FROM (
+        SELECT unnest(regexp_extract_all(content, 'media/[0-9a-f]+/livestockslaughter-machine-readable-[0-9]{8}\.csv')) AS m
+        FROM read_text('https://www.gov.uk/api/content/government/statistics/cattle-sheep-and-pig-slaughter')
+      );
+  pinned:
+    duckdb_setting: defra_slaughter_release
+    example: '6b19405303ce23c9c0f8b24b/livestockslaughter-machine-readable-20261210'
+discovery:
+  namespace: odd.defra.latest
+  # nullstr plus a DOUBLE column, not all_varchar + TRY_CAST: DuckDB 2.0.0 pushes
+  # that cast into the CSV scan, where the text NA becomes a conversion error.
+  discover_sql: |
+    SELECT 'livestock_slaughter' AS name,
+           'sql' AS reader,
+           'SELECT strptime(month, ''%b-%y'')::DATE AS month, category, data_type, country, unit, value
+            FROM read_csv(''https://assets.publishing.service.gov.uk/media/{release}.csv'', header = true, nullstr = ''NA'',
+                          types = {''month'': ''VARCHAR'', ''value'': ''DOUBLE''})' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
