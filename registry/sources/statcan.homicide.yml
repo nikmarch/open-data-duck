@@ -1,0 +1,576 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.homicide
+name: "Canada homicides — victims and rates by province from 1961 and metropolitan area from 1981, by method, firearm type, age, Indigenous identity and racialized group (Statistics Canada)"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: CA
+authority: "Statistics Canada, Canadian Centre for Justice and Community Safety Statistics — the national statistics office, which runs the Homicide Survey (https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3510006801)"
+license_url: https://www.statcan.gc.ca/en/reference/licence
+attribution: "Adapted from Statistics Canada, Homicide Survey, Tables 35-10-0060-01, 35-10-0068-01, 35-10-0069-01, 35-10-0071-01, 35-10-0156-01, 35-10-0170-01 and 35-10-0206-01, <reference date>. This does not constitute an endorsement by Statistics Canada of this product. Changes: ODD renames the columns to snake_case, casts the year and the value to numbers, and leaves out technical columns."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: victims_by_province
+  ref: odd.statcan_homicide.latest.victims_by_province
+  rows_estimate: 3792
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Homicide victims, rate per 100,000 people and changes in the rate, for Canada and each province and territory. One row is one year, geography and measure, from 1961. Table 35-10-0068-01."
+  columns_hint:
+    year: "INTEGER year in which police reported the homicide, 1961 onwards."
+    geography: "VARCHAR 'Canada', a province or a territory, for example 'Ontario'."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2016A000235'. NULL for Northwest Territories including Nunavut."
+    measure: "VARCHAR 'Number of homicide victims', 'Homicide rates per 100,000 population', 'Year-over-year percentage change in homicide rates' or 'Percentage change in homicide rates, 10-year comparison'."
+    unit: "VARCHAR unit of the value: Number, Rate per 100,000 population or Percentage."
+    value: "DOUBLE victims, rate or percentage change, depending on measure."
+    status: "VARCHAR '..' when the value is not available, otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1540422'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "province or territory, or Canada"
+  - "number of victims, rate, or change in the rate"
+  warnings:
+  - "Always filter measure. Counts, rates and percentage changes are separate rows."
+  - "Canada is the sum of the provinces and territories. Do not sum across geography."
+  - "Small provinces and territories have few victims, so their rates move a lot from year to year."
+  - "'Northwest Territories including Nunavut' is a separate series that ends in 1998. 'Northwest Territories' and 'Nunavut' have values only from 1999."
+  - "value is NULL where status is '..' (not available), in 629 of 3,792 rows in the 2025 release. NULL is not zero."
+  - "A homicide is counted in the year police report it, not always the year of the death. British Columbia totals for 2002, 2003, 2004 and 2007 include 15, 7, 5 and 5 deaths from earlier years."
+  - "All tables in this source count the same victims in different ways. Do not add tables together."
+  - "Statistics Canada replaces the file with each yearly release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_homicide.latest.victims_by_province
+    description: "Compare victims and rates for Canada and Ontario in 2024 and 2025, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT year, geography, measure, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "GEO" AS geography, "Homicides" AS measure, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100068-eng.zip/35100068.csv', header = true, all_varchar = true)
+      )
+      WHERE year IN (2024, 2025)
+        AND geography IN ('Canada', 'Ontario')
+        AND measure IN ('Number of homicide victims', 'Homicide rates per 100,000 population')
+      ORDER BY year, geography, measure
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, geography, measure, value
+      FROM odd.statcan_homicide.latest.victims_by_province
+      WHERE year IN (2024, 2025)
+        AND geography IN ('Canada', 'Ontario')
+        AND measure IN ('Number of homicide victims', 'Homicide rates per 100,000 population')
+      ORDER BY year, geography, measure
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - year
+    - geography
+    - measure
+    limit: 10
+- id: victims_by_metro_area
+  ref: odd.statcan_homicide.latest.victims_by_metro_area
+  rows_estimate: 3800
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Homicide victims and rate per 100,000 people for each census metropolitan area. One row is one year, area and measure, from 1981. Table 35-10-0071-01."
+  columns_hint:
+    year: "INTEGER year in which police reported the homicide, 1981 onwards."
+    geography: "VARCHAR metropolitan area with its code, for example 'Toronto, Ontario [35535]'. Also 'Canada' and 'Non-Census metropolitan area' (the rest of the country)."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2021A000011124'. NULL for Non-Census metropolitan area."
+    measure: "VARCHAR 'Number of homicide victims' or 'Homicide rates per 100,000 population'."
+    unit: "VARCHAR unit of the value: Number or Rate per 100,000 population."
+    value: "DOUBLE victims or rate, depending on measure."
+    status: "VARCHAR '..' when the value is not available, otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1489136'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "metropolitan area"
+  - "number of victims or rate"
+  warnings:
+  - "Always filter measure. Counts and rates are separate rows."
+  - "Canada and Non-Census metropolitan area are rows too. Do not sum across geography."
+  - "Names include a code, for example 'Winnipeg, Manitoba [46602]'. Use the full label or LIKE 'Winnipeg%'."
+  - "Ottawa-Gatineau is two rows: the Ontario part and the Quebec part. There is no combined row."
+  - "Areas start in different years: Sherbrooke in 1986, Kingston and Abbotsford-Mission in 2001, six more in 2006, two in 2016 and six in 2021. Earlier values are NULL with status '..', not zero."
+  - "The areas follow police service boundaries, which do not always match the census areas."
+  - "Rates for both parts of Ottawa-Gatineau from 1981 to 1985 use the 1986 population."
+  - "A homicide is counted in the year police report it, not always the year of the death. British Columbia totals for 2002, 2003, 2004 and 2007 include 15, 7, 5 and 5 deaths from earlier years."
+  - "All tables in this source count the same victims in different ways. Do not add tables together."
+  - "Statistics Canada replaces the file with each yearly release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_homicide.latest.victims_by_metro_area
+    description: "Compare victims and rates for Toronto and Winnipeg in 2024 and 2025, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT year, geography, measure, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "GEO" AS geography, "Homicides" AS measure, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100071-eng.zip/35100071.csv', header = true, all_varchar = true)
+      )
+      WHERE year IN (2024, 2025)
+        AND geography IN ('Toronto, Ontario [35535]', 'Winnipeg, Manitoba [46602]')
+      ORDER BY year, geography, measure
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, geography, measure, value
+      FROM odd.statcan_homicide.latest.victims_by_metro_area
+      WHERE year IN (2024, 2025)
+        AND geography IN ('Toronto, Ontario [35535]', 'Winnipeg, Manitoba [46602]')
+      ORDER BY year, geography, measure
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - year
+    - geography
+    - measure
+    limit: 10
+- id: victims_by_method
+  ref: odd.statcan_homicide.latest.victims_by_method
+  rows_estimate: 416
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Homicide victims in Canada by the method that caused the death. One row is one year and method, from 1974. Table 35-10-0069-01."
+  columns_hint:
+    year: "INTEGER year in which police reported the homicide, 1974 onwards."
+    geography: "VARCHAR always 'Canada'."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2016A000011124'."
+    method: "VARCHAR 'Shooting', 'Stabbing', 'Beating', 'Strangulation', 'Fire (burns or suffocation)', 'Other methods used', 'Methods used unknown' or 'Total methods used'."
+    unit: "VARCHAR unit of the value: always Number."
+    value: "DOUBLE number of victims."
+    status: "VARCHAR '..' when the value is not available, otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1489239'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "method"
+  warnings:
+  - "'Total methods used' is a row too. Do not sum across method without removing it."
+  - "Each victim has one method. If there were several, only the main cause of death is counted."
+  - "'Other methods used' includes poisoning or overdose, exposure, abusive head trauma, vehicle impacts and neglect."
+  - "Canada only. This table has no provinces."
+  - "Shooting can differ by one from Total firearms in victims_by_firearm_type, for example 287 and 288 in 2024."
+  - "A homicide is counted in the year police report it, not always the year of the death. British Columbia totals for 2002, 2003, 2004 and 2007 include 15, 7, 5 and 5 deaths from earlier years."
+  - "All tables in this source count the same victims in different ways. Do not add tables together."
+  - "Statistics Canada replaces the file with each yearly release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_homicide.latest.victims_by_method
+    description: "Compare victims by method in 2024 and 2025, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT year, method, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "Methods used to commit homicide" AS method, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100069-eng.zip/35100069.csv', header = true, all_varchar = true)
+      )
+      WHERE year IN (2024, 2025)
+      ORDER BY year, method
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, method, value
+      FROM odd.statcan_homicide.latest.victims_by_method
+      WHERE year IN (2024, 2025)
+      ORDER BY year, method
+      LIMIT 16;
+    compare: exact
+    order_by:
+    - year
+    - method
+    limit: 16
+- id: victims_by_firearm_type
+  ref: odd.statcan_homicide.latest.victims_by_firearm_type
+  rows_estimate: 520
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Victims of firearm homicides in Canada by type of firearm. One row is one year, firearm type and measure, from 1974. Table 35-10-0170-01."
+  columns_hint:
+    year: "INTEGER year in which police reported the homicide, 1974 onwards."
+    geography: "VARCHAR always 'Canada'."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2016A000011124'."
+    firearm_type: "VARCHAR 'Handgun', 'Rifle or shotgun', 'Other firearm-like weapon' (for example nail, pellet and flare guns), 'Firearm - type of firearm is unknown' or 'Total firearms'."
+    measure: "VARCHAR 'Number of homicide victims' or 'Percentage of homicides'."
+    unit: "VARCHAR unit of the value: Number or Percentage."
+    value: "DOUBLE victims or percentage, depending on measure."
+    status: "VARCHAR '..' when the value is not available, otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1211106017'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "type of firearm"
+  - "number of victims or percentage"
+  warnings:
+  - "Always filter measure. Counts and percentages are separate rows."
+  - "'Total firearms' is a row too. Do not sum across firearm_type without removing it."
+  - "The percentages have two different bases. For 'Total firearms' it is the share of all homicide victims with a known cause of death. For each type it is the share of firearm victims with a known firearm type."
+  - "'Other firearm-like weapon' has values only from 1991. The percentage for an unknown firearm type is always NULL."
+  - "Canada only. This table has no provinces."
+  - "A homicide is counted in the year police report it, not always the year of the death. British Columbia totals for 2002, 2003, 2004 and 2007 include 15, 7, 5 and 5 deaths from earlier years."
+  - "All tables in this source count the same victims in different ways. Do not add tables together."
+  - "Statistics Canada replaces the file with each yearly release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_homicide.latest.victims_by_firearm_type
+    description: "Compare victims by type of firearm in 2024 and 2025, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT year, firearm_type, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "Type of firearms" AS firearm_type, "Homicides" AS measure, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100170-eng.zip/35100170.csv', header = true, all_varchar = true)
+      )
+      WHERE year IN (2024, 2025)
+        AND measure = 'Number of homicide victims'
+      ORDER BY year, firearm_type
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, firearm_type, value
+      FROM odd.statcan_homicide.latest.victims_by_firearm_type
+      WHERE year IN (2024, 2025)
+        AND measure = 'Number of homicide victims'
+      ORDER BY year, firearm_type
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - year
+    - firearm_type
+    limit: 10
+- id: victims_and_accused_by_age
+  ref: odd.statcan_homicide.latest.victims_and_accused_by_age
+  rows_estimate: 20400
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Homicide victims and people accused of homicide in Canada, by Indigenous identity, age group and gender. One row is one year and one combination of these, from 1974. Table 35-10-0060-01."
+  columns_hint:
+    year: "INTEGER year in which police reported the homicide, 1974 onwards."
+    geography: "VARCHAR always 'Canada'."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2016A000011124'."
+    measure: "VARCHAR 'Number of homicide victims' or 'Number of persons accused of homicide'."
+    indigenous_identity: "VARCHAR 'Indigenous identity', 'Non-Indigenous identity', 'Unknown Indigenous identity' or 'Total, by Indigenous identity'."
+    age_group: "VARCHAR '0 to 11 years', '12 to 17 years', '18 to 24 years', '25 to 29 years', '30 to 39 years', '40 to 49 years', '50 to 59 years', '60 years and over', 'Age unknown' or 'Total all ages'."
+    gender: "VARCHAR 'Male', 'Female', 'Gender unknown', 'Unidentifiable human remains' or 'All genders'."
+    unit: "VARCHAR unit of the value: always Number."
+    value: "DOUBLE number of people."
+    status: "VARCHAR '..' when the value is not available, otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1064468511'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "victims or accused"
+  - "age group, gender or Indigenous identity"
+  warnings:
+  - "Always filter measure. Victims and accused are separate rows in the same table."
+  - "indigenous_identity, age_group and gender each have a total row. Fix every column you do not group by to its total: 'Total, by Indigenous identity', 'Total all ages' and 'All genders'."
+  - "Indigenous identity has values only from 2014. Before that, only 'Total, by Indigenous identity' has values."
+  - "value is NULL where status is '..' (not available), in 13,280 of 20,400 rows in the 2025 release. NULL is not zero."
+  - "Police report Indigenous identity, from documents, family, community members or other evidence. Keep the 'Unknown Indigenous identity' group when you compare shares."
+  - "Data before 2019 is by sex, and from 2019 by gender. The publisher assigns gender diverse people to Male or Female to protect privacy."
+  - "'Unidentifiable human remains' is an ended gender category. It has values only for 2019 and 2020, and all other years are NULL."
+  - "Accused means police had enough information to lay a charge. It does not mean convicted. Accused counts are revised later, and children under 12 are included although they cannot be charged."
+  - "A homicide is counted in the year police report it, not always the year of the death. British Columbia totals for 2002, 2003, 2004 and 2007 include 15, 7, 5 and 5 deaths from earlier years."
+  - "All tables in this source count the same victims in different ways. Do not add tables together."
+  - "Statistics Canada replaces the file with each yearly release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_homicide.latest.victims_and_accused_by_age
+    description: "Compare victims and accused by age group in 2024, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT year, measure, age_group, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "Victims and accused" AS measure, "Indigenous identity" AS indigenous_identity, "Age group" AS age_group, "Gender" AS gender, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100060-eng.zip/35100060.csv', header = true, all_varchar = true)
+      )
+      WHERE year = 2024
+        AND indigenous_identity = 'Total, by Indigenous identity'
+        AND gender = 'All genders'
+      ORDER BY year, measure, age_group
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, measure, age_group, value
+      FROM odd.statcan_homicide.latest.victims_and_accused_by_age
+      WHERE year = 2024
+        AND indigenous_identity = 'Total, by Indigenous identity'
+        AND gender = 'All genders'
+      ORDER BY year, measure, age_group
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - year
+    - measure
+    - age_group
+    limit: 20
+- id: victims_by_indigenous_identity
+  ref: odd.statcan_homicide.latest.victims_by_indigenous_identity
+  rows_estimate: 9240
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Homicide victims by Indigenous identity and gender, for Canada and each province and territory. One row is one year, geography, gender, identity and measure, from 2014. Table 35-10-0156-01."
+  columns_hint:
+    year: "INTEGER year in which police reported the homicide, 2014 onwards."
+    geography: "VARCHAR 'Canada', a province or a territory, for example 'Manitoba'."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2016A000011124'."
+    gender: "VARCHAR 'Male', 'Female', 'Gender unknown', 'Unidentifiable human remains' or 'All genders'."
+    indigenous_identity: "VARCHAR 'Indigenous identity', 'Non-Indigenous identity', 'Unknown Indigenous identity' or 'Total, homicide victims by Indigenous identity'."
+    measure: "VARCHAR 'Number of homicide victims', 'Percent of homicide victims' or 'Homicide rates per 100,000 population'."
+    unit: "VARCHAR unit of the value: Number, Percent or Rate per 100,000 population."
+    value: "DOUBLE victims, percentage or rate, depending on measure."
+    status: "VARCHAR '..' when the value is not available, otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v101889680'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "province or territory, or Canada"
+  - "Indigenous identity or gender"
+  - "number of victims, percentage or rate"
+  warnings:
+  - "Always filter measure. Counts, percentages and rates are separate rows."
+  - "gender and indigenous_identity each have a total row, and Canada is the sum of the provinces and territories. Do not sum across these columns."
+  - "The percentage is the share within one gender and geography. For example, for 'Female' it is the share of female victims."
+  - "There is no rate for unknown identity or unknown gender: value is NULL with status '..'. NULL is not zero."
+  - "Small provinces and territories have few victims, so their rates move a lot from year to year."
+  - "Police report Indigenous identity, from documents, family, community members or other evidence. Keep the 'Unknown Indigenous identity' group when you compare shares."
+  - "Data before 2019 is by sex, and from 2019 by gender. The publisher assigns gender diverse people to Male or Female to protect privacy."
+  - "'Unidentifiable human remains' is an ended gender category. It has values only for 2019 and 2020, and all other years are NULL."
+  - "A homicide is counted in the year police report it, not always the year of the death."
+  - "All tables in this source count the same victims in different ways. Do not add tables together."
+  - "Statistics Canada replaces the file with each yearly release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_homicide.latest.victims_by_indigenous_identity
+    description: "Compare victims and rates by Indigenous identity for Canada in 2024 and 2025, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT year, indigenous_identity, measure, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "GEO" AS geography, "Gender" AS gender, "Indigenous identity" AS indigenous_identity, "Homicides" AS measure, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100156-eng.zip/35100156.csv', header = true, all_varchar = true)
+      )
+      WHERE year IN (2024, 2025)
+        AND geography = 'Canada'
+        AND gender = 'All genders'
+        AND measure IN ('Number of homicide victims', 'Homicide rates per 100,000 population')
+      ORDER BY year, indigenous_identity, measure
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, indigenous_identity, measure, value
+      FROM odd.statcan_homicide.latest.victims_by_indigenous_identity
+      WHERE year IN (2024, 2025)
+        AND geography = 'Canada'
+        AND gender = 'All genders'
+        AND measure IN ('Number of homicide victims', 'Homicide rates per 100,000 population')
+      ORDER BY year, indigenous_identity, measure
+      LIMIT 16;
+    compare: exact
+    order_by:
+    - year
+    - indigenous_identity
+    - measure
+    limit: 16
+- id: victims_by_racialized_group
+  ref: odd.statcan_homicide.latest.victims_by_racialized_group
+  rows_estimate: 9996
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Homicide victims by racialized identity group and gender, for Canada and six regions. One row is one year, region, gender, group and measure, from 2019. Table 35-10-0206-01."
+  columns_hint:
+    year: "INTEGER year in which police reported the homicide, 2019 onwards."
+    geography: "VARCHAR 'Canada', 'Atlantic Region', 'Quebec', 'Ontario', 'Prairies Region', 'British Columbia' or 'Territories'."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2016A000011124'."
+    gender: "VARCHAR 'Male', 'Female', 'Gender unknown' or 'All genders'."
+    racialized_group: "VARCHAR 'Total, by racialized identity group', 'Racialized identity group' (all racialized victims), 13 groups inside it, for example 'Black', 'South Asian' or 'Chinese', then 'Rest of the population' and 'Unknown racialized identity group'."
+    measure: "VARCHAR 'Number of homicide victims', 'Percentage of homicide victims' or 'Homicide rates per 100,000 population'."
+    unit: "VARCHAR unit of the value: Number, Percent or Rate per 100,000 population."
+    value: "DOUBLE victims, percentage or rate, depending on measure."
+    status: "VARCHAR '..' when the value is not available, otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1411744541'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "region or Canada"
+  - "racialized group or gender"
+  - "number of victims, percentage or rate"
+  warnings:
+  - "Always filter measure. Counts, percentages and rates are separate rows."
+  - "racialized_group has three levels in one column. 'Total, by racialized identity group' contains 'Racialized identity group', which contains the detailed groups. Do not sum across it."
+  - "The percentages have two different bases. For a detailed group such as 'Black' it is the share of racialized victims, not of all victims. For 'Racialized identity group', 'Rest of the population' and 'Unknown racialized identity group' it is the share of all victims."
+  - "gender has a total row, and Canada is the sum of the regions. Do not sum across these columns."
+  - "'Rest of the population' means police confirmed that the victim is not in a racialized group. It includes Indigenous victims."
+  - "Provinces are grouped: Atlantic Region is NL, PE, NS and NB. Prairies Region is MB, SK and AB. Territories is YT, NT and NU."
+  - "Police report the group, from the victim's family, community members or other sources."
+  - "There is no rate for unknown groups or unknown gender: value is NULL with status '..'. NULL is not zero."
+  - "Many groups have few victims, so their rates move a lot from year to year."
+  - "The publisher assigns gender diverse people to Male or Female to protect privacy."
+  - "A homicide is counted in the year police report it, not always the year of the death."
+  - "All tables in this source count the same victims in different ways. Do not add tables together."
+  - "Statistics Canada replaces the file with each yearly release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_homicide.latest.victims_by_racialized_group
+    description: "Compare victims by racialized group for Canada in 2024, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT year, racialized_group, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "GEO" AS geography, "Gender" AS gender, "Racialized identity group" AS racialized_group, "Homicides" AS measure, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100206-eng.zip/35100206.csv', header = true, all_varchar = true)
+      )
+      WHERE year = 2024
+        AND geography = 'Canada'
+        AND gender = 'All genders'
+        AND measure = 'Number of homicide victims'
+      ORDER BY year, racialized_group
+      LIMIT 17;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, racialized_group, value
+      FROM odd.statcan_homicide.latest.victims_by_racialized_group
+      WHERE year = 2024
+        AND geography = 'Canada'
+        AND gender = 'All genders'
+        AND measure = 'Number of homicide victims'
+      ORDER BY year, racialized_group
+      LIMIT 17;
+    compare: exact
+    order_by:
+    - year
+    - racialized_group
+    limit: 17
+release:
+  latest:
+    method: static-zip-member
+    url: https://www150.statcan.gc.ca/n1/tbl/csv/35100068-eng.zip
+discovery:
+  namespace: odd.statcan_homicide.latest
+  # Every column is read as text, then year and value are cast. The casts are strict:
+  # a new text marker in the value must fail, not turn into NULL.
+  discover_sql: |
+    SELECT 'victims_by_province' AS name,
+           'sql' AS reader,
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Homicides" AS measure,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100068-eng.zip/35100068.csv'', header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'victims_by_metro_area',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Homicides" AS measure,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100071-eng.zip/35100071.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'victims_by_method',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Methods used to commit homicide" AS method,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100069-eng.zip/35100069.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'victims_by_firearm_type',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Type of firearms" AS firearm_type,
+                   "Homicides" AS measure,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100170-eng.zip/35100170.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'victims_and_accused_by_age',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Victims and accused" AS measure,
+                   "Indigenous identity" AS indigenous_identity,
+                   "Age group" AS age_group,
+                   "Gender" AS gender,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100060-eng.zip/35100060.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'victims_by_indigenous_identity',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Gender" AS gender,
+                   "Indigenous identity" AS indigenous_identity,
+                   "Homicides" AS measure,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100156-eng.zip/35100156.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'victims_by_racialized_group',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Gender" AS gender,
+                   "Racialized identity group" AS racialized_group,
+                   "Homicides" AS measure,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100206-eng.zip/35100206.csv'', header = true, all_varchar = true)';
