@@ -1,0 +1,264 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: scb.housing
+name: "Statistics Sweden (SCB) rents and housing stock - median and average rent per m2 by municipality 2016-2026, homes by building type and tenure 1990-2025, and completed homes 1991-2025 (PxWebApi v2 tables TAB4590, TAB824, TAB4193)"
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: SE
+authority: "Statistics Sweden (SCB, Statistiska centralbyrån), the national statistical office. The three tables are official statistics, published in the Statistical Database through PxWebApi v2"
+license_url: https://creativecommons.org/publicdomain/zero/1.0/
+attribution: "Source: Statistics Sweden, Statistical Database tables TAB4590, TAB824 and TAB4193 (CC0 1.0; attribution recommended, not required)"
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: rents_by_municipality
+  ref: odd.scb_housing.latest.rents_by_municipality
+  rows_estimate: 6864
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Rent per square metre in Swedish rented dwellings by municipality, the whole SCB table TAB4590. One row is one area x rent type x year, with the median and the average rent and their margins of error. 312 areas (country, 21 counties, 290 municipalities) x 2 rent types x 11 years (2016-2026) = 6,864 rows."
+  columns_hint:
+    region: "SCB area code (VARCHAR, leading zeros kept): '00' = Sweden, 2 digits = county ('01' = Stockholm county), 4 digits = municipality ('0180' = Stockholm, '1280' = Malmö, '1480' = Göteborg)."
+    area: "Area name as SCB publishes it (VARCHAR), for example 'Stockholm county', 'Göteborg'."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county' or 'municipality'."
+    rent_type: "Rent type code (VARCHAR): 'Ah_kvm' = rent for the whole year per m2, 'Mh_kvm' = new monthly rent per m2 after the yearly rent change."
+    year: "Survey year as VARCHAR, '2016' onwards."
+    median_rent_sek_m2: "Median rent in SEK per m2 (BIGINT), per year for 'Ah_kvm' and per month for 'Mh_kvm'. NULL when SCB shows '..'."
+    median_margin: "Margin of error of the median, plus or minus SEK per m2 (BIGINT)."
+    mean_rent_sek_m2: "Average rent in SEK per m2 (BIGINT), same period as the median."
+    mean_margin: "Margin of error of the average, plus or minus SEK per m2 (BIGINT)."
+  ask_for:
+  - "municipality, county or the whole country"
+  - "year or range of years (2016 onwards)"
+  - "yearly rent (Ah_kvm) or new monthly rent (Mh_kvm)"
+  - "median or average"
+  warnings:
+  - "Always filter rent_type: yearly and monthly rents are in the same column."
+  - "SCB's English label for 'Mh_kvm' is 'New rent per square metre', without the period. The Swedish label is 'Ny månadshyra per kvm', new monthly rent. It is the rent after the yearly change, so 12 times 'Mh_kvm' is not exactly 'Ah_kvm'."
+  - "Survey estimates. Show the margin of error for municipalities: in 275 yearly rows the margin is above 10 percent of the median (Vallentuna 2026: 2,597 plus or minus 553). 'Mh_kvm' margins are rounded to whole SEK, so 0 does not mean exact."
+  - "Rent includes heating and water, but not household electricity or parking. Homes for the elderly, student housing, group homes and block leases are not included. New homes enter the year after completion."
+  - "Rents are nominal, not adjusted for inflation. They cover all rented homes, not only homes that are free to rent now."
+  - "Never average the municipality rows to get a county or the country. Use the county and country rows."
+  - "NULL means SCB shows '..', no published figure: 194 of the 6,864 medians on 2026-12-30, most of them in 2016 and 2017."
+  - "SCB corrected the 2022 data on 2023-04-27. A new year is added once a year."
+  - "Each read downloads the full table before filters apply (one request for the data and one for the area names, about 6 s). SCB allows 30 calls per 10 s per IP, so copy the table into a local table for repeated queries."
+  - "Overlap: scb.statbank has prices of sold houses for the same municipalities."
+  - "Smoke sample on 2026-12-30, yearly median rent: Sweden 1,018 SEK per m2 in 2016 and 1,483 in 2026; in 2026 Stockholm 1,772, Malmö 1,740, Göteborg 1,562."
+  validations:
+  - id: odd.scb_housing.latest.rents_by_municipality
+    description: "Compare yearly rents and margins of error for Sweden, Stockholm, Malmö and Göteborg in 2016 and 2026, through a direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region, Tid AS year, "000000J4" AS median_rent_sek_m2, "000000J3" AS median_margin, "000000RZ" AS mean_rent_sek_m2, "000000MQ" AS mean_margin
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB4590/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=00,0180,1280,1480&valueCodes%5BHyresuppg%5D=Ah_kvm&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=2016,2026&stub=Region,Hyresuppg,Tid&heading=ContentsCode',
+        header = true, nullstr = '..', encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'Hyresuppg': 'VARCHAR', 'Tid': 'VARCHAR', '000000J4': 'BIGINT', '000000J3': 'BIGINT', '000000RZ': 'BIGINT', '000000MQ': 'BIGINT'}
+      )
+      ORDER BY region, year
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region, year, median_rent_sek_m2, median_margin, mean_rent_sek_m2, mean_margin
+      FROM odd.scb_housing.latest.rents_by_municipality
+      WHERE region IN ('00', '0180', '1280', '1480') AND rent_type = 'Ah_kvm' AND year IN ('2016', '2026')
+      ORDER BY region, year
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - region
+    - year
+    limit: 10
+- id: dwelling_stock
+  ref: odd.scb_housing.latest.dwelling_stock
+  rows_estimate: 179712
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Number of homes in Sweden by municipality, type of building and tenure, the whole SCB table TAB824. One row is one area x building type x tenure x year, counted on 31 December. 312 areas x 4 building types x 4 tenures x 36 years (1990-2025) = 179,712 rows."
+  columns_hint:
+    region: "SCB area code (VARCHAR, leading zeros kept): '00' = Sweden, 2 digits = county ('01' = Stockholm county), 4 digits = municipality ('0180' = Stockholm, '1280' = Malmö, '1480' = Göteborg)."
+    area: "Area name as SCB publishes it (VARCHAR), for example 'Stockholm county', 'Göteborg'."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county' or 'municipality'."
+    building_type_code: "Building type code (VARCHAR): 'SMÅHUS', 'FLERBOST', 'ÖVRHUS' or 'SPEC'."
+    building_type: "Building type in English (VARCHAR): 'one- or two-dwelling buildings', 'multi-dwelling buildings' (three or more homes), 'other buildings' (not built for housing) or 'special housing' (elderly, disabled, student and other)."
+    tenure_code: "Tenure code (VARCHAR): '1', '2', '3' or 'ÖVRIGT'."
+    tenure: "Tenure in English (VARCHAR): 'rented', 'tenant-owned' (owned by a housing cooperative, bostadsrätt), 'owner-occupied' or 'data missing'."
+    year: "Year as VARCHAR, '1990' onwards. The count is for 31 December."
+    dwellings: "Number of homes (BIGINT)."
+  ask_for:
+  - "municipality, county or the whole country"
+  - "year or range of years (1990 onwards)"
+  - "building type"
+  - "tenure (rented, tenant-owned, owner-occupied)"
+  warnings:
+  - "Rows mix the country, 21 counties and 290 municipalities. Filter area_level to one value before you sum, or homes are counted three times. Each level adds up exactly to the country."
+  - "Break in 2013: 'special housing' and 'other buildings' are 0 before 2013, because most of these homes were counted as multi-dwelling buildings. Multi-dwelling homes fall from 2,609,582 in 2012 to 2,332,253 in 2013 for this reason. Add the building types together for a long series."
+  - "SCB recalculated 1991-2012 to match the dwelling register used from 2013. 1990 comes from the census."
+  - "A change in the stock is not the same as new building: it also includes demolition, conversion and register corrections. Use completed_dwellings for new homes."
+  - "Tenure shows who owns the home, not how the resident holds it. 'owner-occupied' in multi-dwelling buildings means condominiums, which first appear in 2009."
+  - "The code for multi-dwelling buildings is 'FLERBOST' here and 'FLERBO' in completed_dwellings. Join the two tables on building_type, not on the code."
+  - "SCB refuses more than 150,000 cells per request, so the facade reads two parts: years to 2007 and years from 2008."
+  - "Each read downloads the full table before filters apply (two requests for the data and one for the area names, about 15 s). SCB allows 30 calls per 10 s per IP, so copy the table into a local table for repeated queries."
+  - "Overlap: eurostat.cens21.dwellings has census data for EU countries; this table is yearly and goes down to the municipality."
+  - "Smoke sample on 2026-12-30: 5,291,493 homes in Sweden in 2025 (4,044,768 in 1990). In 2025 multi-dwelling buildings had 1,617,184 rented and 1,155,827 tenant-owned homes."
+  validations:
+  - id: odd.scb_housing.latest.dwelling_stock
+    description: "Compare homes in one- or two-dwelling and multi-dwelling buildings by tenure for Sweden and Stockholm in 1990 and 2025, one year from each part of the facade, through a direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region, Hustyp AS building_type_code, Upplatelseform AS tenure_code, Tid AS year, BO0104AH AS dwellings
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB824/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=00,0180&valueCodes%5BHustyp%5D=FLERBOST,SM%C3%85HUS&valueCodes%5BUpplatelseform%5D=1,2,3&valueCodes%5BContentsCode%5D=BO0104AH&valueCodes%5BTid%5D=1990,2025&stub=Region,Hustyp,Upplatelseform,Tid&heading=ContentsCode',
+        header = true, nullstr = '..', encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'Hustyp': 'VARCHAR', 'Upplatelseform': 'VARCHAR', 'Tid': 'VARCHAR', 'BO0104AH': 'BIGINT'}
+      )
+      ORDER BY region, building_type_code, tenure_code, year
+      LIMIT 24;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region, building_type_code, tenure_code, year, dwellings
+      FROM odd.scb_housing.latest.dwelling_stock
+      WHERE region IN ('00', '0180') AND building_type_code IN ('FLERBOST', 'SMÅHUS') AND tenure_code IN ('1', '2', '3') AND year IN ('1990', '2025')
+      ORDER BY region, building_type_code, tenure_code, year
+      LIMIT 24;
+    compare: exact
+    order_by:
+    - region
+    - building_type_code
+    - tenure_code
+    - year
+    limit: 24
+- id: completed_dwellings
+  ref: odd.scb_housing.latest.completed_dwellings
+  rows_estimate: 65520
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Homes completed in new buildings in Sweden by municipality, type of building and tenure, the whole SCB table TAB4193. One row is one area x building type x tenure x year. 312 areas x 2 building types x 3 tenures x 35 years (1991-2025) = 65,520 rows."
+  columns_hint:
+    region: "SCB area code (VARCHAR, leading zeros kept): '00' = Sweden, 2 digits = county ('01' = Stockholm county), 4 digits = municipality ('0180' = Stockholm, '1280' = Malmö, '1480' = Göteborg)."
+    area: "Area name as SCB publishes it (VARCHAR), for example 'Stockholm county', 'Göteborg'."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county' or 'municipality'."
+    building_type_code: "Building type code (VARCHAR): 'SMÅHUS' or 'FLERBO'."
+    building_type: "Building type in English (VARCHAR): 'one- or two-dwelling buildings' or 'multi-dwelling buildings'."
+    tenure_code: "Tenure code (VARCHAR): '1', '2' or '3'."
+    tenure: "Tenure in English (VARCHAR): 'rented', 'tenant-owned' (owned by a housing cooperative, bostadsrätt) or 'owner-occupied'."
+    year: "Year of completion as VARCHAR, '1991' onwards."
+    dwellings: "Number of homes completed in new buildings (BIGINT). 0 means none."
+  ask_for:
+  - "municipality, county or the whole country"
+  - "year or range of years (1991 onwards)"
+  - "building type"
+  - "tenure (rented, tenant-owned, owner-occupied)"
+  warnings:
+  - "Rows mix the country, 21 counties and 290 municipalities. Filter area_level to one value before you sum, or homes are counted three times. Each level adds up exactly to the country."
+  - "New buildings only. Homes made by converting existing buildings are not included."
+  - "Multi-dwelling buildings include special housing (student homes, homes for the elderly or disabled) here. dwelling_stock shows special housing separately from 2013."
+  - "The code for multi-dwelling buildings is 'FLERBO' here and 'FLERBOST' in dwelling_stock. Join the two tables on building_type, not on the code."
+  - "Late reports can put a home in the wrong year. SCB says this affects about 8 percent of the homes for 2025."
+  - "SCB corrected Göteborg for 2024 on 2025-08-25: 389 fewer homes in multi-dwelling buildings."
+  - "Each read downloads the full table before filters apply (one request for the data and one for the area names, about 15 s). SCB allows 30 calls per 10 s per IP, so copy the table into a local table for repeated queries."
+  - "Overlap: eurostat.sts.building-permits has national permits, which are plans; this table has finished homes."
+  - "Smoke sample on 2026-12-30: 31,359 homes completed in Sweden in 2025, of them 18,681 rented; 65,595 in 2023; 12,678 in 1995."
+  validations:
+  - id: odd.scb_housing.latest.completed_dwellings
+    description: "Compare completed homes by building type and tenure for Sweden and Stockholm in 1991 and 2025, through a direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region, Hustyp AS building_type_code, Upplatelseform AS tenure_code, Tid AS year, "0000005O" AS dwellings
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB4193/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=00,0180&valueCodes%5BHustyp%5D=%2A&valueCodes%5BUpplatelseform%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=1991,2025&stub=Region,Hustyp,Upplatelseform,Tid&heading=ContentsCode',
+        header = true, nullstr = '..', encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'Hustyp': 'VARCHAR', 'Upplatelseform': 'VARCHAR', 'Tid': 'VARCHAR', '0000005O': 'BIGINT'}
+      )
+      ORDER BY region, building_type_code, tenure_code, year
+      LIMIT 24;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region, building_type_code, tenure_code, year, dwellings
+      FROM odd.scb_housing.latest.completed_dwellings
+      WHERE region IN ('00', '0180') AND year IN ('1991', '2025')
+      ORDER BY region, building_type_code, tenure_code, year
+      LIMIT 24;
+    compare: exact
+    order_by:
+    - region
+    - building_type_code
+    - tenure_code
+    - year
+    limit: 24
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://statistikdatabasen.scb.se/api/v2/tables/TAB4590/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BHyresuppg%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Hyresuppg,Tid&heading=ContentsCode
+discovery:
+  namespace: odd.scb_housing.latest
+  discover_sql: |
+    SELECT 'rents_by_municipality' AS name,
+           'sql' AS reader,
+           'WITH areas AS (
+      SELECT split_part(label, '' - '', 1) AS region, regexp_replace(label, ''^[0-9]+ - [0-9]+ '', '''') AS area
+      FROM read_csv(
+          ''https://statistikdatabasen.scb.se/api/v2/tables/TAB4590/data?lang=en&outputFormat=csv&outputFormatParams=UseCodesAndTexts&valueCodes%5BRegion%5D=%2A&valueCodes%5BHyresuppg%5D=Ah_kvm&valueCodes%5BContentsCode%5D=000000J4&valueCodes%5BTid%5D=top(1)&stub=Region,Hyresuppg,Tid&heading=ContentsCode'',
+          header = true, nullstr = ''..'', encoding = ''latin-1'',
+          columns = {''label'': ''VARCHAR'', ''rent_type'': ''VARCHAR'', ''year'': ''VARCHAR'', ''cell'': ''VARCHAR''})
+    )
+    SELECT d.region, a.area, CASE WHEN d.region = ''00'' THEN ''country'' WHEN length(d.region) = 2 THEN ''county'' ELSE ''municipality'' END AS area_level,
+           d.rent_type, d.year, d.median_rent_sek_m2, d.median_margin, d.mean_rent_sek_m2, d.mean_margin
+    FROM read_csv(
+          ''https://statistikdatabasen.scb.se/api/v2/tables/TAB4590/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BHyresuppg%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Hyresuppg,Tid&heading=ContentsCode'',
+          header = true, nullstr = ''..'', encoding = ''latin-1'',
+          columns = {''region'': ''VARCHAR'', ''rent_type'': ''VARCHAR'', ''year'': ''VARCHAR'', ''median_rent_sek_m2'': ''BIGINT'', ''median_margin'': ''BIGINT'', ''mean_rent_sek_m2'': ''BIGINT'', ''mean_margin'': ''BIGINT''}) AS d
+    LEFT JOIN areas AS a ON a.region = d.region' AS path
+    UNION ALL
+    SELECT 'dwelling_stock' AS name,
+           'sql' AS reader,
+           'WITH areas AS (
+      SELECT split_part(label, '' - '', 1) AS region, regexp_replace(label, ''^[0-9]+ - [0-9]+ '', '''') AS area
+      FROM read_csv(
+          ''https://statistikdatabasen.scb.se/api/v2/tables/TAB824/data?lang=en&outputFormat=csv&outputFormatParams=UseCodesAndTexts&valueCodes%5BRegion%5D=%2A&valueCodes%5BHustyp%5D=FLERBOST&valueCodes%5BUpplatelseform%5D=1&valueCodes%5BContentsCode%5D=BO0104AH&valueCodes%5BTid%5D=top(1)&stub=Region,Hustyp,Upplatelseform,Tid&heading=ContentsCode'',
+          header = true, nullstr = ''..'', encoding = ''latin-1'',
+          columns = {''label'': ''VARCHAR'', ''building_type_code'': ''VARCHAR'', ''tenure_code'': ''VARCHAR'', ''year'': ''VARCHAR'', ''cell'': ''VARCHAR''})
+    )
+    SELECT d.region, a.area, CASE WHEN d.region = ''00'' THEN ''country'' WHEN length(d.region) = 2 THEN ''county'' ELSE ''municipality'' END AS area_level,
+           d.building_type_code, CASE d.building_type_code WHEN ''SMÅHUS'' THEN ''one- or two-dwelling buildings'' WHEN ''FLERBOST'' THEN ''multi-dwelling buildings'' WHEN ''ÖVRHUS'' THEN ''other buildings'' WHEN ''SPEC'' THEN ''special housing'' END AS building_type,
+           d.tenure_code, CASE d.tenure_code WHEN ''1'' THEN ''rented'' WHEN ''2'' THEN ''tenant-owned'' WHEN ''3'' THEN ''owner-occupied'' WHEN ''ÖVRIGT'' THEN ''data missing'' END AS tenure,
+           d.year, d.dwellings
+    FROM read_csv(
+          [''https://statistikdatabasen.scb.se/api/v2/tables/TAB824/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BHustyp%5D=%2A&valueCodes%5BUpplatelseform%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=to(2007)&stub=Region,Hustyp,Upplatelseform,Tid&heading=ContentsCode'',
+           ''https://statistikdatabasen.scb.se/api/v2/tables/TAB824/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BHustyp%5D=%2A&valueCodes%5BUpplatelseform%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=from(2008)&stub=Region,Hustyp,Upplatelseform,Tid&heading=ContentsCode''],
+          header = true, nullstr = ''..'', encoding = ''latin-1'',
+          columns = {''region'': ''VARCHAR'', ''building_type_code'': ''VARCHAR'', ''tenure_code'': ''VARCHAR'', ''year'': ''VARCHAR'', ''dwellings'': ''BIGINT''}) AS d
+    LEFT JOIN areas AS a ON a.region = d.region' AS path
+    UNION ALL
+    SELECT 'completed_dwellings' AS name,
+           'sql' AS reader,
+           'WITH areas AS (
+      SELECT split_part(label, '' - '', 1) AS region, regexp_replace(label, ''^[0-9]+ - [0-9]+ '', '''') AS area
+      FROM read_csv(
+          ''https://statistikdatabasen.scb.se/api/v2/tables/TAB4193/data?lang=en&outputFormat=csv&outputFormatParams=UseCodesAndTexts&valueCodes%5BRegion%5D=%2A&valueCodes%5BHustyp%5D=FLERBO&valueCodes%5BUpplatelseform%5D=1&valueCodes%5BContentsCode%5D=0000005O&valueCodes%5BTid%5D=top(1)&stub=Region,Hustyp,Upplatelseform,Tid&heading=ContentsCode'',
+          header = true, nullstr = ''..'', encoding = ''latin-1'',
+          columns = {''label'': ''VARCHAR'', ''building_type_code'': ''VARCHAR'', ''tenure_code'': ''VARCHAR'', ''year'': ''VARCHAR'', ''cell'': ''VARCHAR''})
+    )
+    SELECT d.region, a.area, CASE WHEN d.region = ''00'' THEN ''country'' WHEN length(d.region) = 2 THEN ''county'' ELSE ''municipality'' END AS area_level,
+           d.building_type_code, CASE d.building_type_code WHEN ''SMÅHUS'' THEN ''one- or two-dwelling buildings'' WHEN ''FLERBO'' THEN ''multi-dwelling buildings'' END AS building_type,
+           d.tenure_code, CASE d.tenure_code WHEN ''1'' THEN ''rented'' WHEN ''2'' THEN ''tenant-owned'' WHEN ''3'' THEN ''owner-occupied'' END AS tenure,
+           d.year, d.dwellings
+    FROM read_csv(
+          ''https://statistikdatabasen.scb.se/api/v2/tables/TAB4193/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BHustyp%5D=%2A&valueCodes%5BUpplatelseform%5D=%2A&valueCodes%5BContentsCode%5D=%2A&valueCodes%5BTid%5D=%2A&stub=Region,Hustyp,Upplatelseform,Tid&heading=ContentsCode'',
+          header = true, nullstr = ''..'', encoding = ''latin-1'',
+          columns = {''region'': ''VARCHAR'', ''building_type_code'': ''VARCHAR'', ''tenure_code'': ''VARCHAR'', ''year'': ''VARCHAR'', ''dwellings'': ''BIGINT''}) AS d
+    LEFT JOIN areas AS a ON a.region = d.region' AS path;
