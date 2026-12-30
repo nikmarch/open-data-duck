@@ -1,0 +1,469 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: surs.housing
+name: Statistical Office of the Republic of Slovenia (SURS, SiStat) housing - house price index 2007-2026Q3 and home sales 2010-2026Q3 by type of dwelling, dwellings completed 2008-2025 and building permits 2007-2025 by municipality, free reuse with attribution, keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: SI
+authority: Statistical Office of the Republic of Slovenia (SURS, Statistični urad Republike Slovenije), the national statistical office, in its SiStat database (pxweb.stat.si); home sales come from the Real Estate Transactions Database of the Surveying and Mapping Authority (GURS)
+license_url: https://www.stat.si/StatWeb/en/StaticPages/Index/Copyright
+attribution: "Source: SURS (Statistical Office of the Republic of Slovenia), SiStat tables 0419001S, 0419030S, 1906903S and 1970717S, https://pxweb.stat.si/SiStatData/pxweb/en/Data/. Free reuse for any purpose if SURS is acknowledged as the source. Changes: ODD puts the measures in columns and adds the English labels. State any further changes or own calculations."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: house_price_index
+  ref: odd.surs_housing.latest.house_price_index
+  rows_estimate: 869
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "House price indices for Slovenia by type of dwelling and quarter, 2007Q1-2026Q3, SiStat table 0419001S. One row is one type of dwelling in one quarter, with five indices of the same prices. 11 types x 79 quarters = 869 rows."
+  columns_hint:
+    dwelling_code: "Type of dwelling (VARCHAR), nested: '1' all dwellings; '1.1' new, with '1.1.1' flats and '1.1.2' family houses; '1.2' existing, with '1.2.1' flats and '1.2.2' family houses. Existing flats split into '1.2.1.1' Ljubljana and '1.2.1.2' rest of Slovenia; the rest splits into '1.2.1.2.1' Maribor and '1.2.1.2.2' without Maribor."
+    dwelling_type: "Name of the type in English (VARCHAR), e.g. 'Existing flats, Ljubljana municipality'. ODD removes the code that SURS puts in front."
+    quarter: "Quarter as VARCHAR in the form '2026Q3'. Sorts chronologically as text."
+    index_2025: "Price index, average of 2025 = 100 (DOUBLE). Use this one for a time series: 53.82 in 2007Q1 and 108.69 in 2026Q3 for all dwellings."
+    index_2015: "Price index, average of 2015 = 100 (DOUBLE). SURS stopped it after 2025Q4, so it is NULL from 2026Q1."
+    index_previous_quarter: "Previous quarter = 100 (DOUBLE). 99.7 means 0.3% lower than one quarter before."
+    index_same_quarter_last_year: "Same quarter of the previous year = 100 (DOUBLE). 108.2 means 8.2% higher than one year before."
+    index_last_quarter_of_previous_year: "Fourth quarter of the previous year = 100 (DOUBLE)."
+  ask_for:
+  - "type of dwelling: all, new or existing, flats or family houses, Ljubljana or Maribor"
+  - "quarter or range of quarters (2007Q1 onwards)"
+  - "price level over time (index_2025) or change against an earlier quarter"
+  warnings:
+  - "The values are indices, not prices. They do not say what a dwelling costs, and the level of two types cannot be compared: both are 100 in 2025. For euro use house_sales."
+  - "The codes are not the same as in house_sales. '1.2.1.2' includes Maribor here and leaves it out there. Maribor is '1.2.1.2.1' here and '1.2.1.3' there. Join on dwelling_code only for the other codes."
+  - "Series start at different times: Maribor and the rest without Maribor in 2015Q1, new family houses in 2008Q1, all others in 2007Q1. Earlier quarters are NULL. The change columns start up to a year later."
+  - "The index adjusts for size, age and location of the sold dwellings (hedonic method). It uses only market sales of 20,000 euro or more to households. It is not adjusted for inflation or for the season."
+  - "A new dwelling is sold for the first time and is less than 3 years old, or less than 10 years old when VAT is paid on the sale. Prices of new dwellings include VAT. Prices of existing flats leave out taxes."
+  - "All 2026 quarters are provisional for the total and for new dwellings (codes '1', '1.1', '1.1.1', '1.1.2'). SURS publishes the final 2026 data in June 2027."
+  - "SURS revised 2025 on 2026-06-23 after it received a larger number of sales of new dwellings. Older copies of the 2025 data differ."
+  - "Updated every quarter in place. Last change 2026-12-23, next 2027-03-25."
+  - "Each read sends one metadata GET (for the English labels) and one POST for the full SiStat table, about 1-2 s. Filters apply after the download, so copy the table into a local table for repeated queries."
+  - "Free reuse for any purpose, also commercial, if SURS is named as the source. Say so when you changed the data or calculated something from it."
+  - "Smoke sample on 2026-12-30, 2026Q3: prices of all dwellings 8.2% higher than one year before, existing flats in Ljubljana 5.5% higher, new flats 5.6% lower."
+  validations:
+  - id: odd.surs_housing.latest.house_price_index
+    description: "Compare all dwellings and existing flats in Ljubljana in 2007Q1 and 2025Q4, all five indices, through a direct PxWeb v1 POST for those rows and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://pxweb.stat.si/SiStatData/api/v1/en/Data/0419001S.px')
+      ), labels AS (
+        SELECT v.code AS dimension, unnest(v."values") AS code, unnest(v.valueTexts) AS label FROM meta
+      ), f AS (
+        SELECT dwelling_code, quarter,
+               max(amount) FILTER (WHERE index_code = '35') AS index_2025,
+               max(amount) FILTER (WHERE index_code = '4') AS index_2015,
+               max(amount) FILTER (WHERE index_code = '2') AS index_previous_quarter,
+               max(amount) FILTER (WHERE index_code = '3') AS index_same_quarter_last_year,
+               max(amount) FILTER (WHERE index_code = '1') AS index_last_quarter_of_previous_year
+        FROM open_data_pxweb_v1_post(
+          'https://pxweb.stat.si/SiStatData/api/v1/en/Data/0419001S.px',
+          '{"query":[{"code":"STANOVANJSKE NEPREMIČNINE","selection":{"filter":"item","values":["1","1.2.1.1"]}},{"code":"ČETRTLETJE","selection":{"filter":"item","values":["2007Q1","2025Q4"]}},{"code":"INDEKS","selection":{"filter":"all","values":["*"]}}]}'
+        ) AS d(dwelling_code, quarter, index_code, amount)
+        GROUP BY ALL
+      )
+      SELECT f.dwelling_code,
+             regexp_replace(t.label, '^[0-9.]+ ', '') AS dwelling_type,
+             f.quarter,
+             f.index_2025,
+             f.index_2015,
+             f.index_previous_quarter,
+             f.index_same_quarter_last_year,
+             f.index_last_quarter_of_previous_year
+      FROM f
+      LEFT JOIN labels AS t ON t.dimension = 'STANOVANJSKE NEPREMIČNINE' AND t.code = f.dwelling_code
+      ORDER BY dwelling_code, quarter
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT dwelling_code, dwelling_type, quarter, index_2025, index_2015, index_previous_quarter, index_same_quarter_last_year, index_last_quarter_of_previous_year
+      FROM odd.surs_housing.latest.house_price_index
+      WHERE dwelling_code IN ('1', '1.2.1.1') AND quarter IN ('2007Q1', '2025Q4')
+      ORDER BY dwelling_code, quarter
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - dwelling_code
+    - quarter
+    limit: 4
+- id: house_sales
+  ref: odd.surs_housing.latest.house_sales
+  rows_estimate: 670
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Number and value of dwellings sold to households in Slovenia by type of dwelling and quarter, 2010Q1-2026Q3, SiStat table 0419030S. One row is one type of dwelling in one quarter. 10 types x 67 quarters = 670 rows, no NULLs."
+  columns_hint:
+    dwelling_code: "Type of dwelling (VARCHAR), nested: '1' all dwellings; '1.1' new, with '1.1.1' flats and '1.1.2' family houses; '1.2' existing, with '1.2.1' flats and '1.2.2' family houses. Existing flats split into '1.2.1.1' Ljubljana, '1.2.1.3' Maribor and '1.2.1.2' the rest of Slovenia without both."
+    dwelling_type: "Name of the type in English (VARCHAR), e.g. 'Existing flats, Ljubljana municipality'. ODD removes the code that SURS puts in front."
+    quarter: "Quarter as VARCHAR in the form '2026Q3', from the date of the first binding contract. Sorts chronologically as text."
+    transactions: "Number of sales (DOUBLE, whole numbers)."
+    value_eur: "Total value of the sales in euro (DOUBLE), not thousand or million. Divide by transactions for the average value of a sale."
+  ask_for:
+  - "type of dwelling: all, new or existing, flats or family houses, Ljubljana or Maribor"
+  - "quarter or range of quarters (2010Q1 onwards)"
+  - "number or value of sales"
+  warnings:
+  - "Types are nested, so do not add all rows. '1' = '1.1' + '1.2', '1.2' = '1.2.1' + '1.2.2', and '1.2.1' = '1.2.1.1' + '1.2.1.2' + '1.2.1.3'."
+  - "The codes are not the same as in house_price_index. '1.2.1.2' leaves Maribor out here and includes it there. Maribor is '1.2.1.3' here and '1.2.1.2.1' there. Join on dwelling_code only for the other codes."
+  - "value_eur / transactions is an average for the dwellings sold in that quarter. It moves when the mix of sizes or places changes. For price change use house_price_index."
+  - "Only purchases by households count. Inheritance and gifts are left out."
+  - "Values are nominal euro, not adjusted for inflation. The number of sales is not adjusted for the season, so compare with the same quarter of another year."
+  - "A new dwelling is sold for the first time and is less than 3 years old, or less than 10 years old when VAT is paid on the sale. Prices of new dwellings include VAT. Prices of existing flats leave out taxes."
+  - "All 2026 quarters are provisional for the total and for new dwellings (codes '1', '1.1', '1.1.1', '1.1.2'). SURS publishes the final 2026 data in June 2027."
+  - "SURS revised 2025 on 2026-06-23 after it received a larger number of sales of new dwellings. Older copies of the 2025 data differ."
+  - "Updated every quarter in place. Last change 2026-12-23, next 2027-03-25."
+  - "Each read sends one metadata GET (for the English labels) and one POST for the full SiStat table, about 1-2 s. Filters apply after the download, so copy the table into a local table for repeated queries."
+  - "Free reuse for any purpose, also commercial, if SURS is named as the source. Say so when you changed the data or calculated something from it."
+  - "Smoke sample on 2026-12-30: 1,961 sales worth 192.6 million euro in 2010Q1 and 2,325 worth 452.4 million in 2026Q3; existing flats in Ljubljana 380 and 334."
+  validations:
+  - id: odd.surs_housing.latest.house_sales
+    description: "Compare number and value of sales of all dwellings and of existing flats in Ljubljana in 2010Q1 and 2025Q4 through a direct PxWeb v1 POST for those rows and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://pxweb.stat.si/SiStatData/api/v1/en/Data/0419030S.px')
+      ), labels AS (
+        SELECT v.code AS dimension, unnest(v."values") AS code, unnest(v.valueTexts) AS label FROM meta
+      ), f AS (
+        SELECT dwelling_code, quarter,
+               max(amount) FILTER (WHERE measure_code = '1') AS transactions,
+               max(amount) FILTER (WHERE measure_code = '2') AS value_eur
+        FROM open_data_pxweb_v1_post(
+          'https://pxweb.stat.si/SiStatData/api/v1/en/Data/0419030S.px',
+          '{"query":[{"code":"STANOVANJSKE NEPREMIČNINE","selection":{"filter":"item","values":["1","1.2.1.1"]}},{"code":"ČETRTLETJE","selection":{"filter":"item","values":["2010Q1","2025Q4"]}},{"code":"MERITVE","selection":{"filter":"all","values":["*"]}}]}'
+        ) AS d(dwelling_code, quarter, measure_code, amount)
+        GROUP BY ALL
+      )
+      SELECT f.dwelling_code,
+             regexp_replace(t.label, '^[0-9.]+ ', '') AS dwelling_type,
+             f.quarter,
+             f.transactions,
+             f.value_eur
+      FROM f
+      LEFT JOIN labels AS t ON t.dimension = 'STANOVANJSKE NEPREMIČNINE' AND t.code = f.dwelling_code
+      ORDER BY dwelling_code, quarter
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT dwelling_code, dwelling_type, quarter, transactions, value_eur
+      FROM odd.surs_housing.latest.house_sales
+      WHERE dwelling_code IN ('1', '1.2.1.1') AND quarter IN ('2010Q1', '2025Q4')
+      ORDER BY dwelling_code, quarter
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - dwelling_code
+    - quarter
+    limit: 4
+- id: dwellings_completed
+  ref: odd.surs_housing.latest.dwellings_completed
+  rows_estimate: 23004
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Estimated number of dwellings completed in Slovenia and their floor space, by municipality, number of rooms and year, 2008-2025, SiStat table 1906903S. One row is one number of rooms in one municipality in one year, including the totals. 213 areas x 6 room groups x 18 years = 23,004 rows; 22,938 have a value."
+  columns_hint:
+    area_code: "Municipality code (VARCHAR), three characters with leading zeros: '061' Ljubljana, '070' Maribor. '0' is the whole of Slovenia."
+    area: "Name of the municipality (VARCHAR), 'SLOVENIA' for the country. ODD removes the '*' that SURS puts after Mirna."
+    year: "Year (INTEGER), 2008 to 2025."
+    rooms: "Number of rooms (VARCHAR): 'Dwellings - TOTAL', '1 room', '2 rooms', '3 rooms', '4 rooms' or '5 rooms or more'. The kitchen does not count as a room."
+    dwellings: "Number of dwellings completed (DOUBLE, whole numbers). 0 means none."
+    floor_space_m2: "Useful floor space of these dwellings in m2 (DOUBLE, whole numbers). Garages, cellars and shared areas are left out."
+  ask_for:
+  - "municipality, or Slovenia"
+  - "year or range of years (2008-2025)"
+  - "number of rooms, or the total"
+  warnings:
+  - "The numbers are an estimate. SURS calculates them from building permits and does not count finished buildings."
+  - "'Dwellings - TOTAL' is a row in rooms. Do not add it to the other groups."
+  - "area_code '0' is Slovenia, the sum of the 212 municipalities. Leave it out when you add municipalities."
+  - "Published errors: the room groups do not add up to the total in Dravograd ('025') in 2022 (60 against 52 dwellings) and, for floor space, in Slovenska Bistrica ('113') in 2024. The rows of Slovenia have the same difference."
+  - "Two municipalities are new: Mirna ('212') is NULL before 2012 and Ankaran ('213') before 2015. Until then their dwellings are in the municipality they were part of."
+  - "Small municipalities complete few dwellings, and one apartment building can change a year. Use several years for a trend."
+  - "Do not divide this table by building_permits to get a completion rate. Dwellings are finished years after the permit."
+  - "Annual, final data only, updated in place. Last change 2026-06-11."
+  - "Each read sends one metadata GET (for the English labels) and one POST for the full SiStat table, about 5-15 s. Filters apply after the download, so copy the table into a local table for repeated queries."
+  - "Free reuse for any purpose, also commercial, if SURS is named as the source. Say so when you changed the data or calculated something from it."
+  - "Smoke sample on 2026-12-30: 9,968 dwellings in Slovenia in 2008, 2,776 in 2015 and 5,087 in 2025; Ljubljana 1,561, 249 and 781."
+  validations:
+  - id: odd.surs_housing.latest.dwellings_completed
+    description: "Compare completed dwellings and floor space for Slovenia and Ljubljana, total and 2 rooms, in 2008 and 2025 through a direct PxWeb v1 POST for those rows and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://pxweb.stat.si/SiStatData/api/v1/en/Data/1906903S.px')
+      ), labels AS (
+        SELECT v.code AS dimension, unnest(v."values") AS code, unnest(v.valueTexts) AS label FROM meta
+      ), f AS (
+        SELECT area_code, year_code, rooms_code,
+               max(amount) FILTER (WHERE measure_code = '1') AS dwellings,
+               max(amount) FILTER (WHERE measure_code = '2') AS floor_space_m2
+        FROM open_data_pxweb_v1_post(
+          'https://pxweb.stat.si/SiStatData/api/v1/en/Data/1906903S.px',
+          '{"query":[{"code":"OBČINE","selection":{"filter":"item","values":["0","061"]}},{"code":"MERITVE","selection":{"filter":"all","values":["*"]}},{"code":"LETO","selection":{"filter":"item","values":["2008","2025"]}},{"code":"STANOVANJA PO ŠTEVILU SOB","selection":{"filter":"item","values":["1","3"]}}]}'
+        ) AS d(area_code, measure_code, year_code, rooms_code, amount)
+        GROUP BY ALL
+      )
+      SELECT f.area_code,
+             rtrim(a.label, '*') AS area,
+             CAST(f.year_code AS INTEGER) AS year,
+             r.label AS rooms,
+             f.dwellings,
+             f.floor_space_m2
+      FROM f
+      LEFT JOIN labels AS a ON a.dimension = 'OBČINE' AND a.code = f.area_code
+      LEFT JOIN labels AS r ON r.dimension = 'STANOVANJA PO ŠTEVILU SOB' AND r.code = f.rooms_code
+      ORDER BY area_code, year, rooms
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area_code, area, year, rooms, dwellings, floor_space_m2
+      FROM odd.surs_housing.latest.dwellings_completed
+      WHERE area_code IN ('0', '061') AND year IN (2008, 2025) AND rooms IN ('Dwellings - TOTAL', '2 rooms')
+      ORDER BY area_code, year, rooms
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - area_code
+    - year
+    - rooms
+    limit: 8
+- id: building_permits
+  ref: odd.surs_housing.latest.building_permits
+  rows_estimate: 12141
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Buildings with a building permit in Slovenia, their size and the dwellings planned in them, by municipality, type of building and year, 2007-2025, SiStat table 1970717S. One row is one type of building in one municipality in one year, including the totals. 213 areas x 3 types x 19 years = 12,141 rows; 12,102 have a value."
+  columns_hint:
+    area_code: "Municipality code (VARCHAR), three characters with leading zeros: '061' Ljubljana, '070' Maribor. '0' is the whole of Slovenia."
+    area: "Name of the municipality (VARCHAR), 'SLOVENIA' for the country. ODD removes the '*' that SURS puts after Mirna."
+    year: "Year (INTEGER), 2007 to 2025."
+    building_type: "Type of building (VARCHAR): 'Type of building - TOTAL', 'Residential buildings' or 'Non-residential buildings'."
+    buildings: "Number of buildings with a permit (DOUBLE, whole numbers)."
+    building_floor_area_m2: "Floor area of all storeys of these buildings in m2 (DOUBLE)."
+    building_volume_m3: "Volume of these buildings in m3 (DOUBLE). NULL from 2015, when SURS stopped publishing it."
+    dwellings: "Number of dwellings planned in these buildings (DOUBLE, whole numbers)."
+    dwelling_floor_space_m2: "Useful floor space of these dwellings in m2 (DOUBLE)."
+    business_floor_space_m2: "Useful floor space of business premises in residential buildings in m2 (DOUBLE). Always 0 for non-residential buildings."
+  ask_for:
+  - "municipality, or Slovenia"
+  - "year or range of years (2007-2025)"
+  - "residential, non-residential or all buildings"
+  - "number of buildings, number of dwellings, or floor area"
+  warnings:
+  - "buildings and dwellings are different things: one apartment building can have 50 dwellings. For housing use dwellings."
+  - "'Type of building - TOTAL' is a row in building_type and the sum of the other two. Do not add all three."
+  - "area_code '0' is Slovenia, the sum of the 212 municipalities. Leave it out when you add municipalities."
+  - "Break in 2015: from then on small non-residential buildings such as garages and sheds are included. Do not compare the number of non-residential buildings, or of all buildings, across 2015."
+  - "Break in 2016: up to 2015 a permit counts in the year it was issued, from 2016 in the year it became final."
+  - "Permits cover new buildings, extensions and changes of use. Permits issued directly by the Ministry of Natural Resources and Spatial Planning are not included."
+  - "A permit is a plan. It does not show that the building was started or finished; see dwellings_completed for an estimate."
+  - "Two municipalities are new: Mirna ('212') is NULL before 2012 and Ankaran ('213') before 2015. Until then their permits are in the municipality they were part of."
+  - "Annual, final data only, updated in place. Last change 2026-04-20."
+  - "Each read sends one metadata GET (for the English labels) and one POST for the full SiStat table, about 8-20 s. Filters apply after the download, so copy the table into a local table for repeated queries."
+  - "Free reuse for any purpose, also commercial, if SURS is named as the source. Say so when you changed the data or calculated something from it."
+  - "Smoke sample on 2026-12-30, all buildings in Slovenia: 5,858 buildings with 10,198 dwellings in 2007, 5,054 with 2,709 in 2015 and 5,962 with 4,383 in 2025."
+  validations:
+  - id: odd.surs_housing.latest.building_permits
+    description: "Compare all six measures for Slovenia and Ljubljana, all buildings and residential buildings, in 2007 and 2025 through a direct PxWeb v1 POST for those rows and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://pxweb.stat.si/SiStatData/api/v1/en/Data/1970717S.px')
+      ), labels AS (
+        SELECT v.code AS dimension, unnest(v."values") AS code, unnest(v.valueTexts) AS label FROM meta
+      ), f AS (
+        SELECT area_code, building_code, year_code,
+               max(amount) FILTER (WHERE measure_code = '1') AS buildings,
+               max(amount) FILTER (WHERE measure_code = '2') AS building_floor_area_m2,
+               max(amount) FILTER (WHERE measure_code = '3') AS building_volume_m3,
+               max(amount) FILTER (WHERE measure_code = '4') AS dwellings,
+               max(amount) FILTER (WHERE measure_code = '5') AS dwelling_floor_space_m2,
+               max(amount) FILTER (WHERE measure_code = '6') AS business_floor_space_m2
+        FROM open_data_pxweb_v1_post(
+          'https://pxweb.stat.si/SiStatData/api/v1/en/Data/1970717S.px',
+          '{"query":[{"code":"OBČINE","selection":{"filter":"item","values":["0","061"]}},{"code":"TIP STAVBE","selection":{"filter":"item","values":["1","11"]}},{"code":"LETO","selection":{"filter":"item","values":["2007","2025"]}},{"code":"MERITVE","selection":{"filter":"all","values":["*"]}}]}'
+        ) AS d(area_code, building_code, year_code, measure_code, amount)
+        GROUP BY ALL
+      )
+      SELECT f.area_code,
+             rtrim(a.label, '*') AS area,
+             CAST(f.year_code AS INTEGER) AS year,
+             b.label AS building_type,
+             f.buildings,
+             f.building_floor_area_m2,
+             f.building_volume_m3,
+             f.dwellings,
+             f.dwelling_floor_space_m2,
+             f.business_floor_space_m2
+      FROM f
+      LEFT JOIN labels AS a ON a.dimension = 'OBČINE' AND a.code = f.area_code
+      LEFT JOIN labels AS b ON b.dimension = 'TIP STAVBE' AND b.code = f.building_code
+      ORDER BY area_code, year, building_type
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area_code, area, year, building_type, buildings, building_floor_area_m2, building_volume_m3, dwellings, dwelling_floor_space_m2, business_floor_space_m2
+      FROM odd.surs_housing.latest.building_permits
+      WHERE area_code IN ('0', '061') AND year IN (2007, 2025) AND building_type IN ('Type of building - TOTAL', 'Residential buildings')
+      ORDER BY area_code, year, building_type
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - area_code
+    - year
+    - building_type
+    limit: 8
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://pxweb.stat.si/SiStatData/api/v1/en/Data/
+discovery:
+  namespace: odd.surs_housing.latest
+  # PxWeb rows carry codes only, so the labels come from the table metadata (GET on
+  # the same URL). Every dimension is requested in full: PxWeb drops a dimension
+  # that the query leaves out.
+  discover_sql: |
+    SELECT 'house_price_index' AS name,
+           'sql' AS reader,
+           'WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json(''https://pxweb.stat.si/SiStatData/api/v1/en/Data/0419001S.px'')
+      ), labels AS (
+        SELECT v.code AS dimension, unnest(v."values") AS code, unnest(v.valueTexts) AS label FROM meta
+      ), f AS (
+        SELECT dwelling_code, quarter,
+               max(amount) FILTER (WHERE index_code = ''35'') AS index_2025,
+               max(amount) FILTER (WHERE index_code = ''4'') AS index_2015,
+               max(amount) FILTER (WHERE index_code = ''2'') AS index_previous_quarter,
+               max(amount) FILTER (WHERE index_code = ''3'') AS index_same_quarter_last_year,
+               max(amount) FILTER (WHERE index_code = ''1'') AS index_last_quarter_of_previous_year
+        FROM open_data_pxweb_v1_post(
+          ''https://pxweb.stat.si/SiStatData/api/v1/en/Data/0419001S.px'',
+          ''{"query":[{"code":"STANOVANJSKE NEPREMIČNINE","selection":{"filter":"all","values":["*"]}},{"code":"ČETRTLETJE","selection":{"filter":"all","values":["*"]}},{"code":"INDEKS","selection":{"filter":"all","values":["*"]}}]}''
+        ) AS d(dwelling_code, quarter, index_code, amount)
+        GROUP BY ALL
+      )
+      SELECT f.dwelling_code,
+             regexp_replace(t.label, ''^[0-9.]+ '', '''') AS dwelling_type,
+             f.quarter,
+             f.index_2025,
+             f.index_2015,
+             f.index_previous_quarter,
+             f.index_same_quarter_last_year,
+             f.index_last_quarter_of_previous_year
+      FROM f
+      LEFT JOIN labels AS t ON t.dimension = ''STANOVANJSKE NEPREMIČNINE'' AND t.code = f.dwelling_code' AS path
+    UNION ALL
+    SELECT 'house_sales',
+           'sql',
+           'WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json(''https://pxweb.stat.si/SiStatData/api/v1/en/Data/0419030S.px'')
+      ), labels AS (
+        SELECT v.code AS dimension, unnest(v."values") AS code, unnest(v.valueTexts) AS label FROM meta
+      ), f AS (
+        SELECT dwelling_code, quarter,
+               max(amount) FILTER (WHERE measure_code = ''1'') AS transactions,
+               max(amount) FILTER (WHERE measure_code = ''2'') AS value_eur
+        FROM open_data_pxweb_v1_post(
+          ''https://pxweb.stat.si/SiStatData/api/v1/en/Data/0419030S.px'',
+          ''{"query":[{"code":"STANOVANJSKE NEPREMIČNINE","selection":{"filter":"all","values":["*"]}},{"code":"ČETRTLETJE","selection":{"filter":"all","values":["*"]}},{"code":"MERITVE","selection":{"filter":"all","values":["*"]}}]}''
+        ) AS d(dwelling_code, quarter, measure_code, amount)
+        GROUP BY ALL
+      )
+      SELECT f.dwelling_code,
+             regexp_replace(t.label, ''^[0-9.]+ '', '''') AS dwelling_type,
+             f.quarter,
+             f.transactions,
+             f.value_eur
+      FROM f
+      LEFT JOIN labels AS t ON t.dimension = ''STANOVANJSKE NEPREMIČNINE'' AND t.code = f.dwelling_code'
+    UNION ALL
+    SELECT 'dwellings_completed',
+           'sql',
+           'WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json(''https://pxweb.stat.si/SiStatData/api/v1/en/Data/1906903S.px'')
+      ), labels AS (
+        SELECT v.code AS dimension, unnest(v."values") AS code, unnest(v.valueTexts) AS label FROM meta
+      ), f AS (
+        SELECT area_code, year_code, rooms_code,
+               max(amount) FILTER (WHERE measure_code = ''1'') AS dwellings,
+               max(amount) FILTER (WHERE measure_code = ''2'') AS floor_space_m2
+        FROM open_data_pxweb_v1_post(
+          ''https://pxweb.stat.si/SiStatData/api/v1/en/Data/1906903S.px'',
+          ''{"query":[{"code":"OBČINE","selection":{"filter":"all","values":["*"]}},{"code":"MERITVE","selection":{"filter":"all","values":["*"]}},{"code":"LETO","selection":{"filter":"all","values":["*"]}},{"code":"STANOVANJA PO ŠTEVILU SOB","selection":{"filter":"all","values":["*"]}}]}''
+        ) AS d(area_code, measure_code, year_code, rooms_code, amount)
+        GROUP BY ALL
+      )
+      SELECT f.area_code,
+             rtrim(a.label, ''*'') AS area,
+             CAST(f.year_code AS INTEGER) AS year,
+             r.label AS rooms,
+             f.dwellings,
+             f.floor_space_m2
+      FROM f
+      LEFT JOIN labels AS a ON a.dimension = ''OBČINE'' AND a.code = f.area_code
+      LEFT JOIN labels AS r ON r.dimension = ''STANOVANJA PO ŠTEVILU SOB'' AND r.code = f.rooms_code'
+    UNION ALL
+    SELECT 'building_permits',
+           'sql',
+           'WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json(''https://pxweb.stat.si/SiStatData/api/v1/en/Data/1970717S.px'')
+      ), labels AS (
+        SELECT v.code AS dimension, unnest(v."values") AS code, unnest(v.valueTexts) AS label FROM meta
+      ), f AS (
+        SELECT area_code, building_code, year_code,
+               max(amount) FILTER (WHERE measure_code = ''1'') AS buildings,
+               max(amount) FILTER (WHERE measure_code = ''2'') AS building_floor_area_m2,
+               max(amount) FILTER (WHERE measure_code = ''3'') AS building_volume_m3,
+               max(amount) FILTER (WHERE measure_code = ''4'') AS dwellings,
+               max(amount) FILTER (WHERE measure_code = ''5'') AS dwelling_floor_space_m2,
+               max(amount) FILTER (WHERE measure_code = ''6'') AS business_floor_space_m2
+        FROM open_data_pxweb_v1_post(
+          ''https://pxweb.stat.si/SiStatData/api/v1/en/Data/1970717S.px'',
+          ''{"query":[{"code":"OBČINE","selection":{"filter":"all","values":["*"]}},{"code":"TIP STAVBE","selection":{"filter":"all","values":["*"]}},{"code":"LETO","selection":{"filter":"all","values":["*"]}},{"code":"MERITVE","selection":{"filter":"all","values":["*"]}}]}''
+        ) AS d(area_code, building_code, year_code, measure_code, amount)
+        GROUP BY ALL
+      )
+      SELECT f.area_code,
+             rtrim(a.label, ''*'') AS area,
+             CAST(f.year_code AS INTEGER) AS year,
+             b.label AS building_type,
+             f.buildings,
+             f.building_floor_area_m2,
+             f.building_volume_m3,
+             f.dwellings,
+             f.dwelling_floor_space_m2,
+             f.business_floor_space_m2
+      FROM f
+      LEFT JOIN labels AS a ON a.dimension = ''OBČINE'' AND a.code = f.area_code
+      LEFT JOIN labels AS b ON b.dimension = ''TIP STAVBE'' AND b.code = f.building_code';

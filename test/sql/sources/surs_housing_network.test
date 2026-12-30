@@ -1,0 +1,76 @@
+# name: test/sql/sources/surs_housing_network.test
+# description: surs.housing source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Each read downloads the full table, so scan each facade once into a temp table.
+statement ok
+CREATE TEMP TABLE si_index AS SELECT * FROM odd.surs_housing.latest.house_price_index;
+
+statement ok
+CREATE TEMP TABLE si_sales AS SELECT * FROM odd.surs_housing.latest.house_sales;
+
+statement ok
+CREATE TEMP TABLE si_completed AS SELECT * FROM odd.surs_housing.latest.dwellings_completed;
+
+statement ok
+CREATE TEMP TABLE si_permits AS SELECT * FROM odd.surs_housing.latest.building_permits;
+
+# Full tables, every code labelled, no leading codes or footnote stars left.
+query TIII
+SELECT 'index', count(*) = 11 * count(DISTINCT quarter),
+       count(*) FILTER (WHERE dwelling_type IS NULL OR dwelling_type LIKE '1%'), min(quarter) = '2007Q1' AND max(quarter) >= '2026Q3'
+FROM si_index
+UNION ALL
+SELECT 'sales', count(*) = 10 * count(DISTINCT quarter),
+       count(*) FILTER (WHERE dwelling_type IS NULL OR dwelling_type LIKE '1%'), min(quarter) = '2010Q1' AND max(quarter) >= '2026Q3'
+FROM si_sales
+UNION ALL
+SELECT 'completed', count(*) = count(DISTINCT area_code) * 6 * count(DISTINCT year),
+       count(*) FILTER (WHERE area IS NULL OR rooms IS NULL OR area LIKE '%*'), min(year) = 2008 AND max(year) >= 2025
+FROM si_completed
+UNION ALL
+SELECT 'permits', count(*) = count(DISTINCT area_code) * 3 * count(DISTINCT year),
+       count(*) FILTER (WHERE area IS NULL OR building_type IS NULL OR area LIKE '%*'), min(year) = 2007 AND max(year) >= 2025
+FROM si_permits;
+----
+index	true	0	true
+sales	true	0	true
+completed	true	0	true
+permits	true	0	true
+
+# The same code means a different area in the two tables; the labels show it.
+query TT
+SELECT DISTINCT i.dwelling_type, s.dwelling_type
+FROM si_index AS i JOIN si_sales AS s USING (dwelling_code)
+WHERE i.dwelling_type <> s.dwelling_type;
+----
+Existing flats, rest of Slovenia (without the municipality of Ljubljana)	Existing flats, rest of Slovenia (without the municipality of Ljubljana and Maribor)
+
+# The three areas of existing flats add up.
+query I
+SELECT count(*) FROM (
+  SELECT quarter
+  FROM si_sales
+  GROUP BY quarter
+  HAVING sum(transactions) FILTER (WHERE dwelling_code IN ('1.2.1.1', '1.2.1.2', '1.2.1.3'))
+         <> sum(transactions) FILTER (WHERE dwelling_code = '1.2.1')
+);
+----
+0
+
+# Municipalities add up to Slovenia.
+query II
+SELECT (SELECT sum(dwellings) FILTER (WHERE area_code <> '0') = sum(dwellings) FILTER (WHERE area_code = '0')
+        FROM si_completed WHERE rooms = 'Dwellings - TOTAL' AND year = 2020),
+       (SELECT sum(dwellings) FILTER (WHERE area_code <> '0') = sum(dwellings) FILTER (WHERE area_code = '0')
+        FROM si_permits WHERE building_type = 'Residential buildings' AND year = 2020);
+----
+true	true
