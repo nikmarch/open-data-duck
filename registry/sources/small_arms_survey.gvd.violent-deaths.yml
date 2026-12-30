@@ -1,0 +1,102 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: small_arms_survey.gvd.violent-deaths
+name: "Small Arms Survey Global Violent Deaths (GVD) database, 2023 update v1.0 — homicide, legal-intervention and conflict deaths by country, year, victim sex and firearm use, 222 countries and territories, 2004-2021"
+status: candidate
+source_type: other
+categories:
+- conflict-humanitarian
+- crime-justice
+geography:
+- level: global
+authority: "Small Arms Survey, an associated programme of the Geneva Graduate Institute, which compiles the GVD database and publishes it on Zenodo (https://doi.org/10.5281/zenodo.8215006)"
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Small Arms Survey. 2023. Global Violent Deaths (GVD) Database 2004-21, 2023 Update, Version 1.0. Geneva: Small Arms Survey. https://doi.org/10.5281/zenodo.8215006, CC BY 4.0. Changes: ODD renames the column population to victim_sex."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: violent_deaths
+  ref: odd.small_arms_survey.x2023.violent_deaths
+  rows_estimate: 100248
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Violent deaths worldwide, counts and rates per 100,000 people. One row is one country or territory, year, victim sex, indicator and mechanism. The indicators are intentional homicide, unintentional homicide, killing during legal intervention, conflict death, and their sum, violent death; each is given for all mechanisms and for firearms only. 222 countries and territories, 2004-2021. Conflict death has rows for 41 countries only. The file is the frozen 2023 update, version 1.0. For example, 2021 has 580,097 violent deaths, of which 259,908 by firearm."
+  columns_hint:
+    year: "BIGINT year, 2004-2021."
+    country_code: "VARCHAR three-letter ISO 3166-1 code, for example USA. Not ISO: ENG (England and Wales), SCO (Scotland), NIR (Northern Ireland) and XKX (Kosovo). There is no GBR row."
+    country_name: "VARCHAR country or territory name."
+    country_region: "VARCHAR UN region: Africa, Americas, Asia, Europe or Oceania."
+    country_subregion: "VARCHAR UN subregion, for example Caribbean."
+    victim_sex: "VARCHAR sex of the victims: Total, Male or Female (upstream column population)."
+    indicator: "VARCHAR Violent death (the sum of the others), Homicide intentional, Homicide unintentional, Killing during legal intervention or Conflict death."
+    mechanism: "VARCHAR All or Firearm. Firearm is a subset of All."
+    count: "BIGINT number of deaths."
+    rate: "DOUBLE deaths per 100,000 people of the row's victim_sex, rounded to 2 decimals."
+    count_population: "BIGINT number of people of the row's victim_sex, the denominator of rate."
+    source_name: "VARCHAR organization or kind of source behind a collected value; NULL on 84,222 rows, mostly estimates and sums."
+    source_url: "VARCHAR link to that source; NULL when not given."
+    entry_comment: "VARCHAR how the value was made and in which update: 'Data collected and/or validated ...', 'Data interpolated ...' or 'Data estimated ...'."
+  ask_for:
+  - country (country_code) or region
+  - year or year range, 2004-2021
+  - indicator (all violent deaths, intentional homicide, conflict deaths, ...)
+  - all mechanisms or firearms only
+  - all victims, or male and female separately
+  - count or rate per 100,000
+  warnings:
+  - "Always filter victim_sex, indicator and mechanism. Total includes Male and Female, Violent death includes the other four indicators, and All includes Firearm, so an open sum counts the same deaths several times."
+  - "Only 16 percent of the rows are collected values; the rest are interpolated, estimated or sums. Check entry_comment before you quote a number: LIKE 'Data collected%' keeps the collected values. Violent death rows are never marked as collected, because they are sums."
+  - "Firearm and male/female values of Conflict death, and almost all Homicide unintentional values, are estimates. Do not use them as evidence of a trend in firearm use."
+  - "Male plus Female is not always equal to Total. The gap is up to 965 deaths for firearm rows. Use the Total rows for totals."
+  - "A country and year without a Conflict death row has no conflict deaths in the database; Violent death is then the sum of the other three indicators."
+  - "To get a rate for a region or the world, use 100000.0 * sum(count) / sum(count_population). Do not average rate. Conflict death has rows for few countries, so take the population from another indicator."
+  - "Data ends in 2021. The publisher says that different updates of the database are not fully comparable, so a later update needs its own release."
+  - "Each new connection downloads the whole 18 MB CSV."
+  - "Overlap: use ucdp.ged or ucdp.organized-violence-cy for conflict events and newer years, and national crime sources for official homicide counts. Use this table to compare all violent deaths, or the firearm share, between countries."
+  validations:
+  - id: odd.small_arms_survey.x2023.violent_deaths
+    description: Compare the ten countries with the most conflict deaths in 2021 through a direct read_csv of the Zenodo file and the ODD facade.
+    release: x2023
+    source_release: "2023 v1.0"
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT country_code, year, indicator, mechanism, count, rate
+      FROM read_csv('https://zenodo.org/records/8215006/files/2023_gvdDatabase_1_0_country.csv')
+      WHERE year = 2021 AND population = 'Total' AND indicator = 'Conflict death' AND mechanism = 'All'
+      ORDER BY count DESC, country_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT country_code, year, indicator, mechanism, count, rate
+      FROM odd.small_arms_survey.x2023.violent_deaths
+      WHERE year = 2021 AND victim_sex = 'Total' AND indicator = 'Conflict death' AND mechanism = 'All'
+      ORDER BY count DESC, country_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - count DESC
+    - country_code
+    limit: 10
+release:
+  latest:
+    method: static-url
+    url: https://zenodo.org/records/8215006/files/2023_gvdDatabase_1_0_country.csv
+    source_release: "2023 v1.0"
+discovery:
+  namespace: odd.small_arms_survey.x2023
+  # The types are fixed here because count is 0 and source_name is empty on many
+  # rows. population holds the victim's sex, so it is renamed.
+  discover_sql: |
+    SELECT 'violent_deaths' AS name,
+           'sql' AS reader,
+           'SELECT year, country_code, country_name, country_region, country_subregion, population AS victim_sex, indicator, mechanism, count, rate, count_population, source_name, source_url, entry_comment
+            FROM read_csv(''https://zenodo.org/records/8215006/files/2023_gvdDatabase_1_0_country.csv'', header = true,
+                          columns = {''year'': ''BIGINT'', ''country_code'': ''VARCHAR'', ''country_name'': ''VARCHAR'', ''country_region'': ''VARCHAR'',
+                                     ''country_subregion'': ''VARCHAR'', ''population'': ''VARCHAR'', ''indicator'': ''VARCHAR'', ''mechanism'': ''VARCHAR'',
+                                     ''count'': ''BIGINT'', ''rate'': ''DOUBLE'', ''count_population'': ''BIGINT'', ''source_name'': ''VARCHAR'',
+                                     ''source_url'': ''VARCHAR'', ''entry_comment'': ''VARCHAR''})' AS path,
+           NULL AS layer,
+           NULL AS reader_options;
