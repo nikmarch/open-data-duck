@@ -1,0 +1,111 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.crime-severity
+name: "Canada Crime Severity Index — overall, violent, non-violent and youth indexes and clearance rates by province and metropolitan area, yearly from 1998 (Statistics Canada)"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: CA
+authority: "Statistics Canada, Canadian Centre for Justice and Community Safety Statistics — the national statistics office, which calculates the index from the Uniform Crime Reporting Survey (https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3510002601)"
+license_url: https://www.statcan.gc.ca/en/reference/licence
+attribution: "Adapted from Statistics Canada, Table 35-10-0026-01, Crime severity index and weighted clearance rates, <reference date>. This does not constitute an endorsement by Statistics Canada of this product. Changes: ODD renames the columns to snake_case, casts the year and the value to numbers, and leaves out technical columns."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: crime_severity_index
+  ref: odd.statcan_crime_severity.latest.crime_severity_index
+  rows_estimate: 23916
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Crime Severity Index, weighted clearance rates and their yearly changes for Canada, each province and territory, and census metropolitan areas. One row is one year, geography and measure, from 1998. Table 35-10-0026-01."
+  columns_hint:
+    year: "INTEGER year, 1998 onwards."
+    geography: "VARCHAR 'Canada', or a province, territory or metropolitan area with its code, for example 'Ontario [35]' or 'Toronto, Ontario [35535]'."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2021A000235'."
+    measure: "VARCHAR one of 18 measures. Indexes: 'Crime severity index', 'Violent crime severity index', 'Non-violent crime severity index', 'Youth crime severity index', 'Youth violent crime severity index', 'Youth non-violent crime severity index'. Clearance: 'Weighted clearance rate', 'Violent weighted clearance rate', 'Non-violent weighted clearance rate'. Each also has a yearly change, for example 'Percent change in crime severity index'."
+    unit: "VARCHAR 'Index' for indexes, 'Number' for clearance rates, 'Percent' for yearly changes."
+    value: "DOUBLE index (Canada in 2006 = 100), clearance rate or percentage change, depending on measure."
+    status: "VARCHAR '..' when the value is not available, otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v44312461'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "Canada, province, territory or metropolitan area"
+  - "overall, violent, non-violent or youth"
+  - "index, clearance rate or yearly change"
+  warnings:
+  - "Always filter measure. Indexes, clearance rates and yearly changes are separate rows."
+  - "The index is not a number or a rate of crimes. Serious crimes count for more, with weights based on court sentences. Canada in 2006 is 100."
+  - "Do not sum or average across geography. Canada, provinces and metropolitan areas are all rows, and metropolitan areas are also inside their province. Ottawa-Gatineau is three rows: the whole area and its two parts."
+  - "Youth measures do not exist for metropolitan areas. The file still has 0 for 34 areas between 2005 and 2010, with no status flag: 1,008 rows. These are not real zeros. Use youth measures only for Canada, provinces and territories, for example with geography NOT LIKE '%, %'."
+  - "The youth indexes use the number of young people accused, not the number of incidents. Do not compare their level with the other indexes."
+  - "A weighted clearance rate is not the share of this year's crimes that were solved. It includes crimes reported in earlier years, so it can be above 100: 112.81 for violent crime in Sherbrooke in 2009."
+  - "Sherbrooke had no data for 2010, so the publisher copied it from 2009. Its 2009 clearance rates are unusually high because of a database clean-up."
+  - "value is NULL where status is '..' (not available), in 4,872 of 23,916 rows in the 2025 release. NULL is not zero."
+  - "Some areas start later: Nunavut in 1999, Kingston and Abbotsford-Mission in 2001, six areas in 2006, Lethbridge and Belleville-Quinte West in 2016, and six areas in 2021, for example Kamloops and Red Deer."
+  - "Northwest Territories in 1998 includes Nunavut."
+  - "Names include a code, but 'Canada' does not. Use the full label or LIKE 'Toronto%'."
+  - "Moncton and Saint John changed boundaries in 2013. Do not compare 2013 with other years, or 2014 onwards with the years before."
+  - "The 2025 data has no national security incidents from the RCMP for May to December."
+  - "Small areas move a lot from year to year. The publisher says the index does not measure how safe a place is."
+  - "Statistics Canada replaces the file with each yearly release and revises the previous year. There is no pinned release."
+  - "For the number of incidents by type of crime, use odd.statcan.latest.incident_based_crime."
+  validations:
+  - id: odd.statcan_crime_severity.latest.crime_severity_index
+    description: "Compare the overall, violent and non-violent indexes for Canada in 2024 and 2025, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT year, geography, measure, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "GEO" AS geography, "Statistics" AS measure, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100026-eng.zip/35100026.csv', header = true, all_varchar = true)
+      )
+      WHERE year IN (2024, 2025)
+        AND geography = 'Canada'
+        AND measure IN ('Crime severity index', 'Violent crime severity index', 'Non-violent crime severity index')
+      ORDER BY year, measure
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, geography, measure, value
+      FROM odd.statcan_crime_severity.latest.crime_severity_index
+      WHERE year IN (2024, 2025)
+        AND geography = 'Canada'
+        AND measure IN ('Crime severity index', 'Violent crime severity index', 'Non-violent crime severity index')
+      ORDER BY year, measure
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - year
+    - measure
+    limit: 10
+release:
+  latest:
+    method: static-zip-member
+    url: https://www150.statcan.gc.ca/n1/tbl/csv/35100026-eng.zip
+discovery:
+  namespace: odd.statcan_crime_severity.latest
+  # Every column is read as text, then year and value are cast. The casts are strict:
+  # a new text marker in the value must fail, not turn into NULL.
+  discover_sql: |
+    SELECT 'crime_severity_index' AS name,
+           'sql' AS reader,
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Statistics" AS measure,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100026-eng.zip/35100026.csv'', header = true, all_varchar = true)' AS path;
