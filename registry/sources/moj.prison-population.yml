@@ -1,0 +1,145 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: moj.prison-population
+name: "England and Wales prison population - people held in each prison by age, sentence type, offence and ethnicity, at the end of each quarter since September 2015 (Ministry of Justice Offender Management Statistics, XLSX)"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+- demographics
+geography:
+- level: state
+  code: GB-ENG
+- level: state
+  code: GB-WLS
+authority: Ministry of Justice (UK Government), the department responsible for prisons in England and Wales, which publishes these figures in its Offender Management Statistics Quarterly
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Ministry of Justice, Offender Management Statistics Quarterly (https://www.gov.uk/government/collections/offender-management-statistics-quarterly). Contains public sector information licensed under the Open Government Licence v3.0. Changes: ODD renames the columns, writes the month as the last day of the quarter, shortens the names of the four views, converts counts to integers and adds a flag for hidden counts."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - excel
+tables:
+- id: prison_population
+  ref: odd.moj_prison_population.latest.prison_population
+  rows_estimate: 254058
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People held in each prison in England and Wales at the end of each quarter since September 2015. One row is one date x prison x category of one breakdown (age, custody type, offence or ethnicity), with the number of prisoners."
+  columns_hint:
+    as_of_date: "Last day of the quarter (DATE), for example 2026-09-30."
+    establishment: "Prison name as published, without 'HMP', for example 'Wandsworth', 'Peterborough (Female)', 'Morton Hall (IRC)'. IRC is an immigration removal centre."
+    establishment_sex: "'Male' or 'Female'. It says if the prison is for men or for women, not the sex of each prisoner."
+    breakdown: "Which of the four counts the row belongs to: 'age', 'custody_type', 'offence' or 'ethnicity'. Always filter to one."
+    category: "Group inside the breakdown. Age: '15 to 17' ... '70 and over'. Custody type: 'Untried', 'Convicted unsentenced', sentence lengths such as '2 years to less than 4 years', 'Life sentences', 'Imprisonment for public protection (IPP)', 'Recalls'. Offence: for example 'Sexual offences', 'Drug offences'. Ethnicity: 'White', 'Black or Black British', 'Asian or Asian British', 'Mixed', 'Other ethnic group', 'Not stated', 'Not recorded'."
+    prisoners: "People held on that date (BIGINT). NULL where the Ministry of Justice hides the number. A real zero is 0."
+    suppressed: "true where the number is hidden (BOOLEAN)."
+  ask_for:
+  - date
+  - one prison, or all of England and Wales
+  - age, custody type, offence or ethnicity
+  warnings:
+  - "The four breakdowns count the same prisoners. Always filter breakdown to one of them, or the total is four times too high."
+  - "This is the number of people on one day, not the number who passed through. Do not add dates together."
+  - "About 11% of the rows have a hidden number. Counts of two or fewer are hidden, and so are some larger ones that would reveal them. Do not read NULL as zero. Show count(*) FILTER (suppressed) next to a sum."
+  - "Sums are too low because of the hidden numbers. For all prisons in September 2026 they run from 86,850 (ethnicity) to 87,428 (offence). For one prison the gap can be large: Isis in June 2024 has 432 people by age and 602 by offence."
+  - "Small groups can jump because a number is hidden. Ages 15 to 17 fall from 233 in March 2026 to 140 in June 2026, but two prisons are hidden in June."
+  - "For official national totals, use the prison population tables in the same release. The Ministry of Justice says this tool may not match them."
+  - "Prisons open, close and change name. Feltham is split into 'Feltham A' and 'Feltham B' from March 2020, and Parc into 'Parc A' and 'Parc B' from March 2022. Morton Hall and The Verne have a separate '(IRC)' name for their years as immigration removal centres."
+  - "A few prisons have no rows for a quarter, for example Morton Hall in September 2021 and Cookham Wood in June 2024."
+  - "Every release can revise older quarters. ODD reads the newest release on GOV.UK. To repeat a result, run SET moj_prison_population_release = 'april-to-june-2026'. This works for releases from 'april-to-june-2025'; older workbooks have other columns. The release name is one quarter behind the data: April to June 2026 has prisoners up to 30 September 2026."
+  - "Every query downloads the whole 9 MB workbook. For repeated work, copy it into a local table first."
+  - "This is people in prison. For court results and sentences use odd.moj_cjs.latest.prosecutions_convictions and sentence_outcomes."
+  validations:
+  - id: odd.moj_prison_population.latest.prison_population
+    description: Compare untried, recalled and life-sentence prisoners in September 2025 and September 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/offender-management-statistics-quarterly',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/offender-management-statistics-quarterly-[a-z]+-to-[a-z]+-[0-9]{4}')
+      );
+      SET VARIABLE moj_prison_xlsx = (
+        SELECT a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Prison population data tool')
+      );
+      SELECT last_day(CAST("Date" || '-01' AS DATE)) AS as_of_date,
+             "Age / Custody / Offence / Ethnicity breakdown" AS category,
+             sum(CAST("Population" AS BIGINT)) AS prisoners,
+             count(*) FILTER ("Population" IS NULL) AS hidden_cells
+      FROM read_xlsx(getvariable('moj_prison_xlsx'), sheet = 'PT Data', header = true, all_varchar = true)
+      WHERE "view" LIKE 'b %' AND "Date" IN ('2025-09', '2026-09')
+        AND "Age / Custody / Offence / Ethnicity breakdown" IN ('Untried', 'Recalls', 'Life sentences')
+      GROUP BY ALL
+      ORDER BY as_of_date, category
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT as_of_date, category, sum(prisoners) AS prisoners, count(*) FILTER (suppressed) AS hidden_cells
+      FROM odd.moj_prison_population.latest.prison_population
+      WHERE breakdown = 'custody_type' AND as_of_date IN (DATE '2025-09-30', DATE '2026-09-30')
+        AND category IN ('Untried', 'Recalls', 'Life sentences')
+      GROUP BY ALL
+      ORDER BY as_of_date, category
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - as_of_date
+    - category
+    limit: 6
+release:
+  latest:
+    method: govuk-collection-newest-release
+    url: https://www.gov.uk/api/content/government/collections/offender-management-statistics-quarterly
+    # Every release has its own page. The release id is the end of the page address,
+    # for example april-to-june-2026. The newest one has the latest end month.
+    resolve_sql: |
+      SELECT arg_max(slug, strptime(regexp_extract(slug, '-to-([a-z]+-[0-9]{4})', 1), '%B-%Y')) AS release
+      FROM (
+        SELECT regexp_extract(d.base_path, '/offender-management-statistics-quarterly-([a-z]+-to-[a-z]+-[0-9]{4}.*)$', 1) AS slug
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/offender-management-statistics-quarterly',
+                             columns = {'links': 'STRUCT(documents STRUCT(base_path VARCHAR)[])'}))
+      )
+      WHERE slug <> '';
+  pinned:
+    duckdb_setting: moj_prison_population_release
+    example: april-to-june-2026
+discovery:
+  namespace: odd.moj_prison_population.latest
+  force_download: true
+  # The workbook URL carries a media hash, so discovery finds it by title on the
+  # release page. Hidden counts are empty cells; the September 2025 file wrote some
+  # as 'NA' and the cover sheet names '[c]'. The count uses CAST, so any other text
+  # marker fails the query instead of losing people.
+  discover_sql: |
+    SELECT 'prison_population' AS name,
+           'sql' AS reader,
+           'SELECT last_day(CAST("Date" || ''-01'' AS DATE)) AS as_of_date,
+                   "Establishment" AS establishment,
+                   "Sex" AS establishment_sex,
+                   CASE WHEN contains("view", ''Age band'') THEN ''age''
+                        WHEN contains("view", ''Custody type'') THEN ''custody_type''
+                        WHEN contains("view", ''Offence group'') THEN ''offence''
+                        WHEN contains("view", ''Ethnicity'') THEN ''ethnicity''
+                        ELSE "view" END AS breakdown,
+                   "Age / Custody / Offence / Ethnicity breakdown" AS category,
+                   CAST(nullif(nullif("Population", ''NA''), ''[c]'') AS BIGINT) AS prisoners,
+                   coalesce("Population" IN (''NA'', ''[c]''), true) AS suppressed
+            FROM read_xlsx(''' || a.url || ''', sheet = ''PT Data'', header = true, all_varchar = true)' AS path
+    FROM (SELECT unnest(details.attachments) AS a
+          FROM read_json('https://www.gov.uk/api/content/government/statistics/offender-management-statistics-quarterly-{release}',
+                         columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+    WHERE starts_with(a.title, 'Prison population data tool');
