@@ -1,0 +1,205 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: homeoffice.asylum-support
+name: UK asylum seekers in hotels and other Home Office accommodation - people supported at the end of each quarter since March 2014, by nationality and UK region and by local authority (Home Office Immigration System Statistics, XLSX)
+status: candidate
+source_type: other
+categories:
+- conflict-humanitarian
+- demographics
+geography:
+- level: country
+  code: GB
+authority: Home Office (UK Government), which runs the UK asylum system and publishes these figures as its official Immigration System Statistics
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Home Office, Immigration System Statistics (https://www.gov.uk/government/statistical-data-sets/immigration-system-statistics-data-tables), Crown copyright, licensed under the Open Government Licence v3.0. Changes: ODD renames the columns, converts dates and counts, uses one spelling for 'Subsistence Only', 'East of England', 'Yorkshire and The Humber' and 'Trinidad and Tobago', and returns NULL for local authority codes that say 'N/A'."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - excel
+tables:
+- id: supported_by_nationality
+  ref: odd.homeoffice_asylum_support.latest.supported_by_nationality
+  rows_estimate: 114579
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Asylum seekers who get housing or money from the Home Office, at the end of each quarter since March 2014. One row is one date x nationality x support type x accommodation type x UK region, with the number of people."
+  columns_hint:
+    as_of_date: "Last day of the quarter (DATE), for example 2026-09-30."
+    nationality: "Nationality in English as the Home Office prints it, for example 'Afghanistan', 'Myanmar (Burma)', 'Stateless', 'Other and unknown'. There is no country code. Starts with 'N/A - ' where it was not published."
+    region: "World region of the nationality, for example 'Middle East', 'Africa Sub-Saharan', 'Asia Central' (which includes Afghanistan). It is not the UK region."
+    support_type: "'Section 95' (open claim or appeal), 'Section 98' (temporary help while a Section 95 application is checked) or 'Section 4' (claim refused, but the person cannot leave yet)."
+    accommodation_type: "'Contingency Accommodation - Hotel', 'Contingency Accommodation - Other', 'Dispersal Accommodation' (longer-term housing), 'Initial Accommodation', 'Other Accommodation' (large sites such as Wethersfield, and unknown types), 'Subsistence Only' (money but no housing), or 'N/A - Section 98 (pre-2023)'."
+    uk_region: "English region, 'Scotland', 'Wales' or 'Northern Ireland' where the person lives. 'Unknown' occurs until September 2023. Starts with 'N/A - ' where it was not published."
+    people: "People supported on that date (BIGINT), including dependants."
+  ask_for:
+  - date
+  - hotels only, all housing, or all support
+  - nationality or UK region
+  warnings:
+  - "This is the number of people on one day. Do not add dates together. Filter as_of_date to one date or group by it."
+  - "Do not add this table to supported_by_local_authority. Both count the same people."
+  - "Hotels are accommodation_type = 'Contingency Accommodation - Hotel'. The hotel figures start in December 2022. Earlier dates have no hotel rows, but hotels were already in use."
+  - "Before June 2023, 'Section 98' includes everyone in initial or contingency accommodation, also people with Section 95 support. Do not compare support types across that date."
+  - "'Subsistence Only' people are not housed by the Home Office. Leave them out to count people in accommodation."
+  - "On 31 December 2023 all Section 98 people are recorded as 'Initial Accommodation', because the Home Office could not split them. The hotel count for that date is therefore too low."
+  - "Nationality and UK region are missing for Section 4 before 2018, for Section 98 before December 2022, and for 'Subsistence Only' from December 2023 to December 2024. Those people are in rows that start with 'N/A - ', so keep these rows for national totals."
+  - "A new casework system started in March 2018. The Home Office calls data since then provisional, and more people have an unknown nationality."
+  - "Unaccompanied children supported by local authorities are not included."
+  - "Every release can revise older quarters. ODD reads the newest workbook linked on GOV.UK, so save your result if you need to repeat it later."
+  - "Every query downloads the whole 4 MB workbook. For repeated work, copy it into a local table first."
+  validations:
+  - id: odd.homeoffice_asylum_support.latest.supported_by_nationality
+    description: Compare people by accommodation type in September 2025 and September 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE homeoffice_support_xlsx = (
+        SELECT a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Asylum seekers in receipt of Home Office support detailed datasets')
+      );
+      SELECT CAST(strptime("Date (as at...)", '%d %b %Y') AS DATE) AS as_of_date,
+             "Accommodation Type" AS accommodation_type,
+             sum(CAST("People" AS BIGINT)) AS people
+      FROM read_xlsx(getvariable('homeoffice_support_xlsx'), sheet = 'Data_Asy_D09', range = 'A2:G1048576',
+                     header = true, all_varchar = true, stop_at_empty = true)
+      WHERE "Date (as at...)" IN ('30 Sep 2025', '30 Sep 2026')
+      GROUP BY ALL
+      ORDER BY as_of_date, accommodation_type
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT as_of_date, accommodation_type, sum(people) AS people
+      FROM odd.homeoffice_asylum_support.latest.supported_by_nationality
+      WHERE as_of_date IN (DATE '2025-09-30', DATE '2026-09-30')
+      GROUP BY ALL
+      ORDER BY as_of_date, accommodation_type
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - as_of_date
+    - accommodation_type
+    limit: 12
+- id: supported_by_local_authority
+  ref: odd.homeoffice_asylum_support.latest.supported_by_local_authority
+  rows_estimate: 30739
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Asylum seekers who get housing or money from the Home Office, by local authority, at the end of each quarter since March 2014. One row is one date x local authority x support type x accommodation type, with the number of people."
+  columns_hint:
+    as_of_date: "Last day of the quarter (DATE), for example 2026-09-30."
+    support_type: "'Section 95' (open claim or appeal), 'Section 98' (temporary help while a Section 95 application is checked) or 'Section 4' (claim refused, but the person cannot leave yet)."
+    uk_region: "English region, 'Scotland', 'Wales' or 'Northern Ireland' of the local authority. 'Unknown' occurs until September 2023. Starts with 'N/A - ' where it was not published."
+    local_authority: "Local authority where the person lives, for example 'Manchester', 'Hillingdon', 'Glasgow City'. 'Unknown', or starts with 'N/A - ', where there is no area."
+    lad_code: "ONS local authority district code, for example 'E08000003'. NULL where there is no area."
+    accommodation_type: "'Contingency Accommodation - Hotel', 'Contingency Accommodation - Other', 'Dispersal Accommodation' (longer-term housing), 'Initial Accommodation', 'Other Accommodation' (large sites such as Wethersfield, and unknown types), 'Subsistence Only' (money but no housing), or 'N/A - Section 98 (pre-2023)'."
+    people: "People supported on that date (BIGINT), including dependants."
+  ask_for:
+  - date
+  - local authority or UK region
+  - hotels only, all housing, or all support
+  warnings:
+  - "This is the number of people on one day. Do not add dates together. Filter as_of_date to one date or group by it."
+  - "Do not add this table to supported_by_nationality. Both count the same people."
+  - "A local authority without people has no row for that date. Read a missing row as zero only from December 2022, when all support types have an area, and not for 'Subsistence Only' from December 2023 to December 2024."
+  - "Hotels are accommodation_type = 'Contingency Accommodation - Hotel'. The hotel figures start in December 2022. Earlier dates have no hotel rows, but hotels were already in use."
+  - "Before June 2023, 'Section 98' includes everyone in initial or contingency accommodation, also people with Section 95 support. Do not compare support types across that date."
+  - "'Subsistence Only' people are not housed by the Home Office. Leave them out to count people in accommodation."
+  - "On 31 December 2023 all Section 98 people are recorded as 'Initial Accommodation', because the Home Office could not split them. The hotel count for that date is therefore too low."
+  - "There is no local authority for Section 4 before 2018, for Section 98 before December 2022, and for 'Subsistence Only' from December 2023 to December 2024. Those people are in rows with a NULL lad_code, so keep these rows for national totals."
+  - "Codes change over time. Barnsley and Sheffield have new codes from December 2025, and Glasgow City, Fife and North Lanarkshire from March 2018. Councils that merged, for example into Cumberland or North Yorkshire, stop and a new one starts. Check the codes for your dates before a join."
+  - "The names 'Shepway' and 'Folkestone and Hythe', and 'North Down and Ards' and 'Ards and North Down', are the same areas. Group by lad_code, not by name."
+  - "In March 2023 a few local authorities are in the wrong uk_region in the source, for example South Cambridgeshire in London."
+  - "Unaccompanied children supported by local authorities are not included."
+  - "Every release can revise older quarters. ODD reads the newest workbook linked on GOV.UK, so save your result if you need to repeat it later."
+  - "Every query downloads the whole 1.5 MB workbook. For repeated work, copy it into a local table first."
+  validations:
+  - id: odd.homeoffice_asylum_support.latest.supported_by_local_authority
+    description: Compare the ten local authorities with the most people in hotels in September 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE homeoffice_support_xlsx = (
+        SELECT a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Asylum seekers in receipt of Home Office support by local authority detailed datasets')
+      );
+      SELECT "LAD Code" AS lad_code, "Local Authority" AS local_authority, sum(CAST("People" AS BIGINT)) AS people
+      FROM read_xlsx(getvariable('homeoffice_support_xlsx'), sheet = 'Data_Asy_D11', range = 'A2:G1048576',
+                     header = true, all_varchar = true, stop_at_empty = true)
+      WHERE "Date (as at...)" = '30 Sep 2026' AND "Accommodation Type" = 'Contingency Accommodation - Hotel'
+      GROUP BY ALL
+      ORDER BY people DESC, lad_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT lad_code, local_authority, sum(people) AS people
+      FROM odd.homeoffice_asylum_support.latest.supported_by_local_authority
+      WHERE as_of_date = DATE '2026-09-30' AND accommodation_type = 'Contingency Accommodation - Hotel'
+      GROUP BY ALL
+      ORDER BY people DESC, lad_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - people DESC
+    - lad_code
+    limit: 10
+release:
+  latest:
+    method: static-api-sample
+    url: https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables
+discovery:
+  namespace: odd.homeoffice_asylum_support.latest
+  force_download: true
+  # The workbook URLs carry a media hash and change every quarter, so discovery
+  # finds them by title in the GOV.UK Content API. The page links only the newest
+  # release. Row 1 of each data sheet is a title and row 2 the header. The range
+  # runs to the last possible sheet row, and the filter drops the empty rows. The
+  # counts use CAST, so a new text marker fails the query instead of losing people.
+  discover_sql: |
+    WITH files AS (
+      SELECT a.title AS title, a.url AS url
+      FROM (SELECT unnest(details.attachments) AS a
+            FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables',
+                           columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+    ),
+    sheets(name, title, sheet, select_list) AS (
+      VALUES ('supported_by_nationality', 'Asylum seekers in receipt of Home Office support detailed datasets', 'Data_Asy_D09',
+              'CAST(strptime("Date (as at...)", ''%d %b %Y'') AS DATE) AS as_of_date,
+               replace("Nationality", ''Trinidad And Tobago'', ''Trinidad and Tobago'') AS nationality,
+               "Region" AS region,
+               "Support Type" AS support_type,
+               replace("Accommodation Type", ''Subsistence only'', ''Subsistence Only'') AS accommodation_type,
+               replace(replace("UK Region / Nation", ''East Of England'', ''East of England''), ''Yorkshire And The Humber'', ''Yorkshire and The Humber'') AS uk_region,
+               CAST("People" AS BIGINT) AS people'),
+             ('supported_by_local_authority', 'Asylum seekers in receipt of Home Office support by local authority detailed datasets', 'Data_Asy_D11',
+              'CAST(strptime("Date (as at...)", ''%d %b %Y'') AS DATE) AS as_of_date,
+               "Support Type" AS support_type,
+               replace(replace("UK Region / Nation", ''East Of England'', ''East of England''), ''Yorkshire And The Humber'', ''Yorkshire and The Humber'') AS uk_region,
+               "Local Authority" AS local_authority,
+               CASE WHEN NOT starts_with("LAD Code", ''N/A'') THEN "LAD Code" END AS lad_code,
+               replace("Accommodation Type", ''Subsistence only'', ''Subsistence Only'') AS accommodation_type,
+               CAST("People" AS BIGINT) AS people')
+    )
+    SELECT sheets.name AS name,
+           'sql' AS reader,
+           'SELECT ' || sheets.select_list || ' FROM read_xlsx(''' || files.url || ''', sheet = ''' || sheets.sheet
+           || ''', range = ''A2:G1048576'', header = true, all_varchar = true) WHERE "Date (as at...)" IS NOT NULL' AS path
+    FROM sheets
+    JOIN files ON starts_with(files.title, sheets.title)
+    ORDER BY name;
