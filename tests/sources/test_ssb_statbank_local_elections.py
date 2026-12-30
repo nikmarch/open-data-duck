@@ -88,6 +88,8 @@ def test_ssb_local_elections_is_a_cc_by_source() -> None:
     assert "CC BY 4.0" in source["attribution"]
     assert all(ssb_table in source["attribution"] for ssb_table, _, _ in TABLES.values())
     assert source["discovery"]["namespace"] == NAMESPACE
+    # Range reads of one table would pass the limit of 40 requests per minute.
+    assert source["discovery"]["force_download"] is True
     assert {table["id"]: table["ref"] for table in source["tables"]} == {
         table_id: f"{NAMESPACE}.{table_id}" for table_id in TABLES
     }
