@@ -1,0 +1,469 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: homeoffice.asylum-claims
+name: UK asylum claims, decisions and backlog - claims by nationality, age and sex and initial decisions quarterly since 2001, claims by prior route since 2018, people awaiting a decision since 2010, and outcomes by year of claim since 2007 (Home Office Immigration System Statistics, XLSX)
+status: candidate
+source_type: other
+categories:
+- conflict-humanitarian
+- demographics
+geography:
+- level: country
+  code: GB
+authority: Home Office (UK Government), which runs the UK asylum system and publishes these figures as its official Immigration System Statistics
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Home Office, Immigration System Statistics (https://www.gov.uk/government/statistical-data-sets/immigration-system-statistics-data-tables), Crown copyright, licensed under the Open Government Licence v3.0. Changes: ODD renames the columns, splits the quarter from the year, converts dates and counts, and writes 'Unknown Age' as 'Unknown age'."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - excel
+tables:
+- id: claims
+  ref: odd.homeoffice_asylum_claims.latest.claims
+  rows_estimate: 87449
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People claiming asylum in the UK by quarter since 2001. One row is one quarter x nationality x age group x sex x applicant type x unaccompanied-child status x place of claim, with the number of people."
+  columns_hint:
+    year: "Calendar year as INTEGER."
+    quarter: "Calendar quarter as INTEGER 1-4."
+    nationality: "Nationality in English as the Home Office prints it, for example 'Afghanistan', 'Myanmar (Burma)', 'Congo (Democratic Republic)', 'Stateless', 'Other and unknown'. There is no country code."
+    region: "Home Office region of the nationality, for example 'Middle East', 'Asia South', 'Africa Sub-Saharan', 'EU 14'. It is not the UK region."
+    age: "'17 and under', '18 to 29', '30 to 49', '50 to 69', '70 and over' or 'Unknown age'. All rows before 2009 say 'Total (pre-2009)'."
+    sex: "'Male', 'Female' or 'Unknown Sex'. All rows before 2009 say 'Total (pre-2009)'."
+    applicant_type: "'Main Applicant' or 'Dependant'. Add both to count people."
+    uasc: "'UASC' for an unaccompanied asylum-seeking child, else 'Non-UASC'. All rows before 2006 say 'Total (pre-2006)'."
+    location_of_claim: "'At Port' for a claim made on arrival, or 'In Country'."
+    claims: "People who claimed asylum (BIGINT). Only first claims are counted."
+  ask_for:
+  - nationality
+  - period
+  - whether to count dependants
+  - age group or sex
+  warnings:
+  - "2001 has main applicants only. For a series that starts in 2001, filter applicant_type = 'Main Applicant'."
+  - "Combinations without claims have no row. Six combinations for 'British overseas citizens' have two rows, so always use sum(claims)."
+  - "Claims and decisions in the same quarter are different groups of people. Do not divide one by the other to get a grant rate."
+  - "Some unaccompanied children are in an adult age group, because they were later found to be 18 or over."
+  - "The latest year is incomplete until the fourth quarter is out."
+  - "Every release can revise older quarters. ODD reads the newest workbook linked on GOV.UK, so save your result if you need to repeat it later."
+  - "Every query downloads the whole 13 MB workbook, about 2 seconds. For repeated work, copy it into a local table first."
+  validations:
+  - id: odd.homeoffice_asylum_claims.latest.claims
+    description: Compare claims by Afghan and Pakistani nationals in 2024 and 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE homeoffice_asylum_xlsx = (
+        SELECT a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Asylum claims and initial decisions detailed datasets')
+      );
+      SELECT CAST("Year" AS INTEGER) AS year, "Nationality" AS nationality, "Applicant type" AS applicant_type,
+             sum(CAST("Claims" AS BIGINT)) AS claims
+      FROM read_xlsx(getvariable('homeoffice_asylum_xlsx'), sheet = 'Data_Asy_D01', range = 'A2:J1048576',
+                     header = true, all_varchar = true, stop_at_empty = true)
+      WHERE "Year" IN ('2024', '2025') AND "Nationality" IN ('Afghanistan', 'Pakistan')
+      GROUP BY ALL
+      ORDER BY year, nationality, applicant_type
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, nationality, applicant_type, sum(claims) AS claims
+      FROM odd.homeoffice_asylum_claims.latest.claims
+      WHERE year IN (2024, 2025) AND nationality IN ('Afghanistan', 'Pakistan')
+      GROUP BY ALL
+      ORDER BY year, nationality, applicant_type
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - year
+    - nationality
+    - applicant_type
+    limit: 8
+- id: claims_by_prior_route
+  ref: odd.homeoffice_asylum_claims.latest.claims_by_prior_route
+  rows_estimate: 15911
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People claiming asylum in the UK by how they entered or which visa they held before the claim, by quarter since 2018. One row is one quarter x nationality x route subgroup, with the number of people. Main applicants and dependants are counted together."
+  columns_hint:
+    year: "Calendar year as INTEGER."
+    quarter: "Calendar quarter as INTEGER 1-4."
+    nationality: "Nationality in English as the Home Office prints it, for example 'Afghanistan', 'Myanmar (Burma)', 'Congo (Democratic Republic)', 'Stateless', 'Other and unknown'. There is no country code. 'Total (pre-2020)' in 2018 and 2019."
+    region: "Home Office region of the nationality, for example 'Middle East', 'Asia South', 'Africa Sub-Saharan', 'EU 14'. It is not the UK region. 'Total (pre-2020)' in 2018 and 2019."
+    route_group: "'Illegal Entry Routes', 'Visas and Other Leave' or 'Other'."
+    route: "'Small Boat', 'Clandestine', 'Entered Without Relevant Documentation', 'Work Visa', 'Study Visa', 'Visitor Visa', 'Other Leave' or 'Other'."
+    route_subgroup: "Splits 'Work Visa' into 'Skilled Worker', 'Health and Care Worker', 'Graduate' and others. For other routes it repeats route. In 2018 and 2019 work visas say 'Work Visa Total (pre-2020)'."
+    claims: "People who claimed asylum (BIGINT)."
+  ask_for:
+  - route
+  - nationality (2020 or later)
+  - period
+  warnings:
+  - "There is no nationality before 2020: all rows for 2018 and 2019 say 'Total (pre-2020)'."
+  - "Figures for 2018 and 2019 are rounded to the nearest 100, or to the nearest 10 below 100. Their totals differ slightly from the claims table."
+  - "The Home Office labels these figures official statistics in development, so the method can still change."
+  - "A visa route is the last leave the person held before the claim, not the visa they first came on."
+  - "Small boat claims are counted by date of claim, not by date of arrival. They do not match the Home Office small boat arrival figures."
+  - "Every release can revise older quarters. ODD reads the newest workbook linked on GOV.UK, so save your result if you need to repeat it later."
+  - "Every query downloads the whole 13 MB workbook, about 2 seconds. For repeated work, copy it into a local table first."
+  validations:
+  - id: odd.homeoffice_asylum_claims.latest.claims_by_prior_route
+    description: Compare claims by route in 2018 and 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE homeoffice_asylum_xlsx = (
+        SELECT a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Asylum claims and initial decisions detailed datasets')
+      );
+      SELECT CAST("Year" AS INTEGER) AS year, "Route prior to claim" AS route,
+             sum(CAST("Claims" AS BIGINT)) AS claims
+      FROM read_xlsx(getvariable('homeoffice_asylum_xlsx'), sheet = 'Data_Asy_D01a', range = 'A2:H1048576',
+                     header = true, all_varchar = true, stop_at_empty = true)
+      WHERE "Year" IN ('2018', '2025')
+      GROUP BY ALL
+      ORDER BY year, route
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, route, sum(claims) AS claims
+      FROM odd.homeoffice_asylum_claims.latest.claims_by_prior_route
+      WHERE year IN (2018, 2025)
+      GROUP BY ALL
+      ORDER BY year, route
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - year
+    - route
+    limit: 20
+- id: initial_decisions
+  ref: odd.homeoffice_asylum_claims.latest.initial_decisions
+  rows_estimate: 147550
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Initial decisions on UK asylum claims by quarter of decision since 2001, including withdrawn claims. One row is one quarter x nationality x case outcome x age group x sex x applicant type x unaccompanied-child status, with the number of people."
+  columns_hint:
+    year: "Calendar year as INTEGER of the decision."
+    quarter: "Calendar quarter as INTEGER 1-4 of the decision."
+    nationality: "Nationality in English as the Home Office prints it, for example 'Afghanistan', 'Myanmar (Burma)', 'Congo (Democratic Republic)', 'Stateless', 'Other and unknown'. There is no country code."
+    region: "Home Office region of the nationality, for example 'Middle East', 'Asia South', 'Africa Sub-Saharan', 'EU 14'. It is not the UK region."
+    case_outcome_group: "'Grant of Protection', 'Grant of Other Leave', 'Refused', 'Withdrawn' or 'Administrative Outcome'."
+    case_outcome: "Detailed outcome, for example 'Refugee Permission', 'Humanitarian Protection', 'Certified Refusal', 'Implicit Withdrawal'. Withdrawals before 2010 say 'Total (pre-2010)'."
+    age: "'17 and under', '18 to 29', '30 to 49', '50 to 69', '70 and over' or 'Unknown age'. All rows before 2009 say 'Total (pre-2009)'."
+    sex: "'Male', 'Female' or 'Unknown Sex'. All rows before 2009 say 'Total (pre-2009)'."
+    applicant_type: "'Main Applicant' or 'Dependant'. Add both to count people."
+    uasc: "'UASC' for an unaccompanied asylum-seeking child, else 'Non-UASC'. All rows before 2006 say 'Total (pre-2006)'."
+    decisions: "People who got this outcome (BIGINT)."
+  ask_for:
+  - nationality
+  - period
+  - whether to count dependants
+  - outcome group
+  warnings:
+  - "Not every row is a decision. The Home Office grant rate is grants divided by grants plus refusals, without 'Withdrawn' and 'Administrative Outcome'."
+  - "A decision can be about a claim from an earlier year. To follow the claims of one year, use claim_outcomes."
+  - "These are first decisions only. Appeals can change them later."
+  - "'Administrative Outcome' starts in 2020 and includes some cases that were counted as withdrawn before."
+  - "2001 has main applicants only. For a series that starts in 2001, filter applicant_type = 'Main Applicant'."
+  - "Every release can revise older quarters. ODD reads the newest workbook linked on GOV.UK, so save your result if you need to repeat it later."
+  - "Every query downloads the whole 13 MB workbook, about 2 seconds. For repeated work, copy it into a local table first."
+  validations:
+  - id: odd.homeoffice_asylum_claims.latest.initial_decisions
+    description: Compare decisions by outcome group in 2005 and 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE homeoffice_asylum_xlsx = (
+        SELECT a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Asylum claims and initial decisions detailed datasets')
+      );
+      SELECT CAST("Year" AS INTEGER) AS year, "Case outcome group" AS case_outcome_group,
+             sum(CAST("Decisions" AS BIGINT)) AS decisions
+      FROM read_xlsx(getvariable('homeoffice_asylum_xlsx'), sheet = 'Data_Asy_D02', range = 'A2:K1048576',
+                     header = true, all_varchar = true, stop_at_empty = true)
+      WHERE "Year" IN ('2005', '2025')
+      GROUP BY ALL
+      ORDER BY year, case_outcome_group
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, case_outcome_group, sum(decisions) AS decisions
+      FROM odd.homeoffice_asylum_claims.latest.initial_decisions
+      WHERE year IN (2005, 2025)
+      GROUP BY ALL
+      ORDER BY year, case_outcome_group
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - year
+    - case_outcome_group
+    limit: 10
+- id: awaiting_decision
+  ref: odd.homeoffice_asylum_claims.latest.awaiting_decision
+  rows_estimate: 99136
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People waiting for a decision on their UK asylum claim at the end of each quarter since June 2010. One row is one date x nationality x sex x applicant type x application stage x length of wait, with the number of people."
+  columns_hint:
+    as_of_date: "Last day of the quarter (DATE), for example 2026-09-30."
+    nationality: "Nationality in English as the Home Office prints it, for example 'Afghanistan', 'Myanmar (Burma)', 'Congo (Democratic Republic)', 'Stateless', 'Other and unknown'. There is no country code."
+    region: "Home Office region of the nationality, for example 'Middle East', 'Asia South', 'Africa Sub-Saharan', 'EU 14'. It is not the UK region."
+    sex: "'Male', 'Female' or 'Unknown Sex'. Rows pending further review say 'Total (Pending further review)'."
+    applicant_type: "'Main Applicant' or 'Dependant'. Add both to count people."
+    application_stage: "'Pending initial decision', or 'Pending further review' for people who had a first decision but whose case is still open, for example on appeal."
+    duration: "Time since the claim: 'Less than 3 months', '3 months to less than 6 months', '6 months to less than 12 months', '12 months or more'. Rows pending further review say 'N/A - Further review'."
+    claims: "People waiting on that date (BIGINT)."
+  ask_for:
+  - date
+  - nationality
+  - application stage
+  - length of wait
+  - whether to count dependants
+  warnings:
+  - "This is the number of people waiting on one day. Do not add dates together. Filter as_of_date to one date or group by it."
+  - "'Pending further review' stops after December 2022. For a series over time, filter application_stage = 'Pending initial decision'."
+  - "From March 2023 the figures come from a new casework system and count claims made since 5 March 2007. Before that they count claims made since 1 April 2006."
+  - "Dependants who wait 12 months or more include old records that were never closed, mostly before June 2026. Main applicants are more reliable."
+  - "Every release can revise older quarters. ODD reads the newest workbook linked on GOV.UK, so save your result if you need to repeat it later."
+  - "Every query downloads the whole 4 MB workbook, about 1 second. For repeated work, copy it into a local table first."
+  validations:
+  - id: odd.homeoffice_asylum_claims.latest.awaiting_decision
+    description: Compare people waiting by length of wait at the end of 2022 and in September 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE homeoffice_asylum_xlsx = (
+        SELECT a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Asylum claims awaiting a decision detailed datasets')
+      );
+      SELECT CAST(strptime("Date (as at...)", '%d %b %Y') AS DATE) AS as_of_date, "Duration" AS duration,
+             sum(CAST("Claims" AS BIGINT)) AS claims
+      FROM read_xlsx(getvariable('homeoffice_asylum_xlsx'), sheet = 'Data_Asy_D03', range = 'A2:H1048576',
+                     header = true, all_varchar = true, stop_at_empty = true)
+      WHERE "Date (as at...)" IN ('31 Dec 2022', '30 Sep 2026')
+      GROUP BY ALL
+      ORDER BY as_of_date, duration
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT as_of_date, duration, sum(claims) AS claims
+      FROM odd.homeoffice_asylum_claims.latest.awaiting_decision
+      WHERE as_of_date IN (DATE '2022-12-31', DATE '2026-09-30')
+      GROUP BY ALL
+      ORDER BY as_of_date, duration
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - as_of_date
+    - duration
+    limit: 10
+- id: claim_outcomes
+  ref: odd.homeoffice_asylum_claims.latest.claim_outcomes
+  rows_estimate: 3033
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "What happened to the asylum claims made in each year since 2007: first outcome, latest known outcome and returns. One row is one year of claim x nationality, with one column per outcome. Main applicants only."
+  columns_hint:
+    claim_year: "Year the claim was made, as INTEGER. The decision can be from a later year."
+    nationality: "Nationality in English as the Home Office prints it, for example 'Afghanistan', 'Myanmar (Burma)', 'Congo (Democratic Republic)', 'Stateless', 'Other and unknown'. There is no country code."
+    region: "Home Office region of the nationality, for example 'Middle East', 'Asia South', 'Africa Sub-Saharan', 'EU 14'. It is not the UK region."
+    claims: "Main applicants who claimed asylum in the year (BIGINT)."
+    initial_decisions: "First decisions: grants plus refusals, without withdrawals and administrative outcomes."
+    initial_grants_protection: "First outcome: refugee permission or humanitarian protection."
+    initial_grants_other_leave: "First outcome: another kind of leave to stay."
+    initial_refusals: "First outcome: refused."
+    initial_withdrawals: "First outcome: withdrawn."
+    initial_administrative_outcomes: "First outcome: administrative, for example void."
+    initial_not_yet_known: "No first outcome yet."
+    enforced_returns: "People returned by the Home Office."
+    voluntary_returns: "People who left voluntarily. The sum of the next three columns."
+    assisted_returns: "Voluntary returns with Home Office help."
+    controlled_returns: "Voluntary returns at the person's own expense that the Home Office knew about beforehand."
+    other_verified_returns: "Voluntary returns that the Home Office found out about later."
+    latest_grants_protection: "Latest outcome: refugee permission or humanitarian protection."
+    latest_grants_other_leave: "Latest outcome: another kind of leave to stay."
+    latest_refusals: "Latest outcome: refused."
+    latest_withdrawals: "Latest outcome: withdrawn."
+    latest_administrative_outcomes: "Latest outcome: administrative."
+    latest_not_yet_known: "No outcome yet."
+  ask_for:
+  - year of claim
+  - nationality
+  - first or latest outcome
+  warnings:
+  - "Main applicants only. Do not compare with totals that include dependants."
+  - "The six initial_ outcome columns (without initial_decisions) add up to claims, and so do the six latest_ columns. Use one set, not both."
+  - "Grant rate is grants divided by grants plus refusals. Do not divide by claims."
+  - "Recent years have many claims without an outcome yet, so do not compare them directly with older years."
+  - "In the September 2026 release the latest outcomes have no appeal data, because the Home Office could not extract it."
+  - "Returns are not an extra outcome. A returned person is also counted in one of the outcome columns."
+  - "Nationality can differ from the claims table, because the data was extracted at another time."
+  - "Every release can revise older quarters. ODD reads the newest workbook linked on GOV.UK, so save your result if you need to repeat it later."
+  - "Every query downloads the whole workbook (0.4 MB)."
+  validations:
+  - id: odd.homeoffice_asylum_claims.latest.claim_outcomes
+    description: Compare outcomes of Afghan and Albanian claims from 2007 and 2023.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE homeoffice_asylum_xlsx = (
+        SELECT a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Outcome analysis of asylum claims detailed datasets')
+      );
+      SELECT CAST("Year of Claim" AS INTEGER) AS claim_year, "Nationality" AS nationality,
+             CAST("Claims" AS BIGINT) AS claims,
+             CAST("Initial: Grants of Protection" AS BIGINT) AS initial_grants_protection,
+             CAST("Voluntary Returns" AS BIGINT) AS voluntary_returns,
+             CAST("Latest: Grants of Protection" AS BIGINT) AS latest_grants_protection,
+             CAST("Latest: Not yet known" AS BIGINT) AS latest_not_yet_known
+      FROM read_xlsx(getvariable('homeoffice_asylum_xlsx'), sheet = 'Data_Asy_D04', range = 'A2:V1048576',
+                     header = true, all_varchar = true, stop_at_empty = true)
+      WHERE "Year of Claim" IN ('2007', '2023') AND "Nationality" IN ('Afghanistan', 'Albania')
+      ORDER BY claim_year, nationality
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT claim_year, nationality, claims, initial_grants_protection, voluntary_returns,
+             latest_grants_protection, latest_not_yet_known
+      FROM odd.homeoffice_asylum_claims.latest.claim_outcomes
+      WHERE claim_year IN (2007, 2023) AND nationality IN ('Afghanistan', 'Albania')
+      ORDER BY claim_year, nationality
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - claim_year
+    - nationality
+    limit: 4
+release:
+  latest:
+    method: static-api-sample
+    url: https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables
+discovery:
+  namespace: odd.homeoffice_asylum_claims.latest
+  force_download: true
+  # The workbook URLs carry a media hash and change every quarter, so discovery
+  # finds them by title in the GOV.UK Content API. The page links only the newest
+  # release. Row 1 of each data sheet is a title and row 2 the header. The counts
+  # use CAST, so a new text marker fails the query instead of losing people.
+  discover_sql: |
+    WITH files AS (
+      SELECT a.title AS title, a.url AS url
+      FROM (SELECT unnest(details.attachments) AS a
+            FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables',
+                           columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+    ),
+    sheets(name, title, sheet, cells, select_list) AS (
+      VALUES ('claims', 'Asylum claims and initial decisions detailed datasets', 'Data_Asy_D01', 'A2:J1048576',
+              'CAST("Year" AS INTEGER) AS year,
+               CAST(right("Quarter", 1) AS INTEGER) AS quarter,
+               "Nationality" AS nationality,
+               "Region" AS region,
+               replace("Age", ''Unknown Age'', ''Unknown age'') AS age,
+               "Sex" AS sex,
+               "Applicant type" AS applicant_type,
+               "UASC" AS uasc,
+               "Location of claim" AS location_of_claim,
+               CAST("Claims" AS BIGINT) AS claims'),
+             ('claims_by_prior_route', 'Asylum claims and initial decisions detailed datasets', 'Data_Asy_D01a', 'A2:H1048576',
+              'CAST("Year" AS INTEGER) AS year,
+               CAST(right("Quarter", 1) AS INTEGER) AS quarter,
+               "Nationality" AS nationality,
+               "Region" AS region,
+               "Route prior to claim group" AS route_group,
+               "Route prior to claim" AS route,
+               "Route prior to claim subgroup" AS route_subgroup,
+               CAST("Claims" AS BIGINT) AS claims'),
+             ('initial_decisions', 'Asylum claims and initial decisions detailed datasets', 'Data_Asy_D02', 'A2:K1048576',
+              'CAST("Year" AS INTEGER) AS year,
+               CAST(right("Quarter", 1) AS INTEGER) AS quarter,
+               "Nationality" AS nationality,
+               "Region" AS region,
+               "Case outcome group" AS case_outcome_group,
+               "Case outcome" AS case_outcome,
+               replace("Age", ''Unknown Age'', ''Unknown age'') AS age,
+               "Sex" AS sex,
+               "Applicant type" AS applicant_type,
+               "UASC" AS uasc,
+               CAST("Decisions" AS BIGINT) AS decisions'),
+             ('awaiting_decision', 'Asylum claims awaiting a decision detailed datasets', 'Data_Asy_D03', 'A2:H1048576',
+              'CAST(strptime("Date (as at...)", ''%d %b %Y'') AS DATE) AS as_of_date,
+               "Nationality" AS nationality,
+               "Region" AS region,
+               "Sex" AS sex,
+               "Applicant type" AS applicant_type,
+               "Application stage" AS application_stage,
+               "Duration" AS duration,
+               CAST("Claims" AS BIGINT) AS claims'),
+             ('claim_outcomes', 'Outcome analysis of asylum claims detailed datasets', 'Data_Asy_D04', 'A2:V1048576',
+              'CAST("Year of Claim" AS INTEGER) AS claim_year,
+               "Nationality" AS nationality,
+               "Region" AS region,
+               CAST("Claims" AS BIGINT) AS claims,
+               CAST("Initial Decisions" AS BIGINT) AS initial_decisions,
+               CAST("Initial: Grants of Protection" AS BIGINT) AS initial_grants_protection,
+               CAST("Initial: Grants of Other Leave" AS BIGINT) AS initial_grants_other_leave,
+               CAST("Initial: Refusals" AS BIGINT) AS initial_refusals,
+               CAST("Initial: Withdrawals" AS BIGINT) AS initial_withdrawals,
+               CAST("Initial: Administrative Outcomes" AS BIGINT) AS initial_administrative_outcomes,
+               CAST("Initial: Not yet known" AS BIGINT) AS initial_not_yet_known,
+               CAST("Enforced Returns" AS BIGINT) AS enforced_returns,
+               CAST("Voluntary Returns" AS BIGINT) AS voluntary_returns,
+               CAST("Assisted Returns (Subset of Voluntary Returns)" AS BIGINT) AS assisted_returns,
+               CAST("Controlled Returns (Subset of Voluntary Returns)" AS BIGINT) AS controlled_returns,
+               CAST("Other Verified Returns (Subset of Voluntary Returns)" AS BIGINT) AS other_verified_returns,
+               CAST("Latest: Grants of Protection" AS BIGINT) AS latest_grants_protection,
+               CAST("Latest: Grants of Other Leave" AS BIGINT) AS latest_grants_other_leave,
+               CAST("Latest: Refusals" AS BIGINT) AS latest_refusals,
+               CAST("Latest: Withdrawals" AS BIGINT) AS latest_withdrawals,
+               CAST("Latest: Administrative Outcomes" AS BIGINT) AS latest_administrative_outcomes,
+               CAST("Latest: Not yet known" AS BIGINT) AS latest_not_yet_known')
+    )
+    SELECT sheets.name AS name,
+           'sql' AS reader,
+           'SELECT ' || sheets.select_list || ' FROM read_xlsx(''' || files.url || ''', sheet = ''' || sheets.sheet
+           || ''', range = ''' || sheets.cells || ''', header = true, all_varchar = true, stop_at_empty = true)' AS path
+    FROM sheets
+    JOIN files ON starts_with(files.title, sheets.title)
+    ORDER BY name;

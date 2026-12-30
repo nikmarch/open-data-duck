@@ -1,0 +1,72 @@
+# name: test/sql/sources/homeoffice_asylum_claims_network.test
+# description: homeoffice.asylum-claims source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE claims AS FROM odd.homeoffice_asylum_claims.latest.claims;
+
+statement ok
+CREATE TEMP TABLE routes AS FROM odd.homeoffice_asylum_claims.latest.claims_by_prior_route;
+
+statement ok
+CREATE TEMP TABLE decisions AS FROM odd.homeoffice_asylum_claims.latest.initial_decisions;
+
+statement ok
+CREATE TEMP TABLE awaiting AS FROM odd.homeoffice_asylum_claims.latest.awaiting_decision;
+
+statement ok
+CREATE TEMP TABLE outcomes AS FROM odd.homeoffice_asylum_claims.latest.claim_outcomes;
+
+# Every quarter since the start is there, and no count is missing.
+query TIII
+SELECT 'claims', min(year), count(DISTINCT (year, quarter)) >= 103, count(*) - count(claims) FROM claims
+UNION ALL
+SELECT 'routes', min(year), count(DISTINCT (year, quarter)) >= 35, count(*) - count(claims) FROM routes
+UNION ALL
+SELECT 'decisions', min(year), count(DISTINCT (year, quarter)) >= 103, count(*) - count(decisions) FROM decisions
+UNION ALL
+SELECT 'awaiting', min(year(as_of_date)), count(DISTINCT as_of_date) >= 66, count(*) - count(claims) FROM awaiting
+UNION ALL
+SELECT 'outcomes', min(claim_year), count(DISTINCT claim_year) >= 19, count(*) - count(claims) FROM outcomes;
+----
+claims	2001	true	0
+routes	2018	true	0
+decisions	2001	true	0
+awaiting	2010	true	0
+outcomes	2007	true	0
+
+# From 2020 the claims and the prior routes count the same people.
+query I
+SELECT count(*)
+FROM (SELECT year, quarter, sum(claims) AS total FROM claims WHERE year >= 2020 GROUP BY ALL) AS by_person
+FULL JOIN (SELECT year, quarter, sum(claims) AS total FROM routes WHERE year >= 2020 GROUP BY ALL) AS by_route
+  USING (year, quarter)
+WHERE abs(coalesce(by_person.total, 0) - coalesce(by_route.total, 0)) > 100;
+----
+0
+
+query I
+SELECT count(*) FROM claims WHERE age = 'Unknown Age';
+----
+0
+
+# Both outcome sets add up to the claims.
+query I
+SELECT count(*)
+FROM outcomes
+WHERE claims <> initial_grants_protection + initial_grants_other_leave + initial_refusals + initial_withdrawals
+                + initial_administrative_outcomes + initial_not_yet_known
+   OR claims <> latest_grants_protection + latest_grants_other_leave + latest_refusals + latest_withdrawals
+                + latest_administrative_outcomes + latest_not_yet_known
+   OR voluntary_returns <> assisted_returns + controlled_returns + other_verified_returns;
+----
+0
