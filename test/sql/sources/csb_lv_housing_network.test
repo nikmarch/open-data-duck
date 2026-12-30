@@ -1,0 +1,82 @@
+# name: test/sql/sources/csb_lv_housing_network.test
+# description: csb_lv.housing source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Each read downloads the full table, so scan each facade once into a temp table.
+statement ok
+CREATE TEMP TABLE lv_purchases AS SELECT * FROM odd.csb_lv_housing.latest.property_purchases;
+
+statement ok
+CREATE TEMP TABLE lv_tenure AS SELECT * FROM odd.csb_lv_housing.latest.dwellings_by_tenure;
+
+statement ok
+CREATE TEMP TABLE lv_new AS SELECT * FROM odd.csb_lv_housing.latest.new_dwellings_quarterly;
+
+statement ok
+CREATE TEMP TABLE lv_permits AS SELECT * FROM odd.csb_lv_housing.latest.building_permits_quarterly;
+
+# Full tables, every area named, no indent dots left.
+query TIII
+SELECT 'purchases', count(*) = count(DISTINCT property_code) * count(DISTINCT area_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE area IS NULL OR area LIKE '.%'), min(year) = '2021' AND max(year) >= '2025'
+FROM lv_purchases
+UNION ALL
+SELECT 'tenure', count(*) = count(DISTINCT area_code) * count(DISTINCT tenure) * count(DISTINCT year),
+       count(*) FILTER (WHERE area IS NULL OR area LIKE '.%'), min(year) = '2011' AND max(year) >= '2021'
+FROM lv_tenure
+UNION ALL
+SELECT 'new', count(*) = count(DISTINCT area_code) * count(DISTINCT building_code) * count(DISTINCT quarter),
+       count(*) FILTER (WHERE area IS NULL OR area LIKE '.%'), min(quarter) = '2021Q1' AND max(quarter) >= '2026Q3'
+FROM lv_new
+UNION ALL
+SELECT 'permits', count(*) = count(DISTINCT area_code) * count(DISTINCT building_code) * count(DISTINCT work_type) * count(DISTINCT quarter),
+       count(*) FILTER (WHERE area IS NULL OR area LIKE '.%'), min(quarter) = '2021Q1' AND max(quarter) >= '2026Q3'
+FROM lv_permits;
+----
+purchases	true	0	true
+tenure	true	0	true
+new	true	0	true
+permits	true	0	true
+
+# The average is per contract.
+query I
+SELECT count(*) FROM lv_purchases WHERE abs(total_eur / contracts - average_eur) > 1;
+----
+0
+
+# Jēkabpils, Ogre and Valmiera are outside the regions in the purchases table:
+# five regions plus these three cities give Latvia.
+query I
+SELECT sum(contracts) FILTER (WHERE area_code IN ('LV00A', 'LV00B', 'LV00C', 'LV005', 'LV009', 'LV0031010', 'LV0040010', 'LV0054010'))
+       = sum(contracts) FILTER (WHERE area_code = 'LV')
+FROM lv_purchases
+WHERE property_code = 'RES_PROP' AND year = '2024';
+----
+true
+
+# In the new-dwellings table the five regions alone give Latvia.
+query I
+SELECT sum(dwellings) FILTER (WHERE length(area_code) = 5) = sum(dwellings) FILTER (WHERE area_code = 'LV')
+FROM lv_new
+WHERE building_code = 'TOTAL' AND quarter = '2024Q4';
+----
+true
+
+# The four ownership types and the 119 cities and municipalities both give the total.
+query II
+SELECT sum(dwellings) FILTER (WHERE area_code = 'LV' AND tenure <> 'DW_OC')
+       = sum(dwellings) FILTER (WHERE area_code = 'LV' AND tenure = 'DW_OC'),
+       sum(dwellings) FILTER (WHERE length(area_code) = 9 AND area_code LIKE 'LV0%' AND tenure = 'DW_OC')
+       = sum(dwellings) FILTER (WHERE area_code = 'LV' AND tenure = 'DW_OC')
+FROM lv_tenure
+WHERE year = '2021';
+----
+true	true

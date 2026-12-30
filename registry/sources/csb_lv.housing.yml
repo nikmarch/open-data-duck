@@ -1,0 +1,395 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: csb_lv.housing
+name: Official Statistics of Latvia (Central Statistical Bureau, CSB) housing - property purchase contracts and average value by municipality and parish 2021-2025, dwellings by tenure 2011 and 2021, new dwellings and building permits quarterly from 2021, CC BY 4.0, keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: LV
+authority: Central Statistical Bureau of Latvia (Centrālā statistikas pārvalde, CSB), the national statistical office, on the Official Statistics Portal (data.stat.gov.lv); the purchase contracts come from the Land Register of the Court Administration of Latvia
+license_url: https://stat.gov.lv/en/about-osp
+attribution: "Source: Official Statistics Portal of Latvia, tables MAS040 / BUE021c / BUE011c (Central Statistical Bureau of Latvia) and TSZ030 (Court Administration of Latvia), CC BY 4.0. Indicate any changes."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: property_purchases
+  ref: odd.csb_lv_housing.latest.property_purchases
+  rows_estimate: 22470
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Purchase contracts for immovable property entered in the Land Register, by property type and area, the whole table TSZ030. One row is one property type in one area in one year, with the number of contracts and their total and average value. 7 types x 642 areas x 5 years (2021-2025) = 22,470 rows; 11,744 have a count."
+  columns_hint:
+    property_code: "Property type (VARCHAR): 'RES_PROP' residential property (apartment), 'LAND_BUILD_PROP' land with building (includes houses), 'LAND_PROP' land only, 'INDEP_BUILD' building without the land, 'NON_RES_PROP' non-residential premises (garage, shop, workshop), 'SUPERF_RIGHT' right of superficies, 'PRIVATISED_REG' first registration of an object to be privatised. There is no total."
+    area_code: "Area code (VARCHAR): 'LV' Latvia; 5 characters for a statistical region ('LV00A' Riga region); 9 characters for a state city ('LV0001000' Riga), a municipality ('LV0020000' Aizkraukle municipality), or a town or rural territory in it ('LV0020200' Aizkraukle)."
+    area: "Name of the area in English (VARCHAR), from the table metadata. The facade removes the leading '..' that CSB uses to indent towns and rural territories."
+    year: "Year as VARCHAR ('2021' to '2025')."
+    contracts: "Number of purchase contracts (DOUBLE, whole numbers). NULL where CSB shows '-': no contracts."
+    total_eur: "Total value of the contracts in euro (DOUBLE)."
+    average_eur: "Average value of one contract in euro (DOUBLE): total_eur / contracts, rounded. Not a price per m2."
+  ask_for:
+  - "property type ('RES_PROP' for apartments)"
+  - "area: Latvia, a region, a city, a municipality, or a town or rural territory"
+  - "year or range of years (2021-2025)"
+  warnings:
+  - "average_eur is per contract, not per m2. It does not adjust for size or quality, so it moves when the mix of sold property changes."
+  - "area_code mixes five levels. Filter to one level before you sum: 'LV' for the country, length(area_code) = 5 for regions, area_code LIKE '%000' OR area_code LIKE '%010' OR area_code = 'LV0038001' for cities and municipalities."
+  - "The state cities Jēkabpils ('LV0031010'), Ogre ('LV0040010') and Valmiera ('LV0054010') are not in the rows of their municipality or region here, although the CSB table note says they are. Contracts of the five current regions plus these three cities add up to 'LV' (one contract short for 'LAND_PROP' in 2025). For apartments in 2025 that is 22,300 + 671 = 22,971."
+  - "Two sets of regions are present for every year: the current ones ('LV00A', 'LV00B', 'LV00C') and the ones before 2024-01-01 ('LV003', 'LV006', 'LV007', 'LV008'). 'LV005' and 'LV009' belong to both. Use one set."
+  - "Madona municipality: use 'LV0038001' (from 2025-07-01, all years filled). 'LV0038000' and 'LV0055000' Varakļāni municipality are always NULL. The older regions leave Madona out."
+  - "Small areas have few contracts: 1,092 of the 2,503 apartment rows for towns and rural territories count fewer than 5. One sale can move the average, so check contracts first."
+  - "Values are nominal euro, not adjusted for inflation. The source is the Land Register, run by the Court Administration of Latvia."
+  - "Do not join to dwellings_by_tenure on area_code: Riga is 'LV0001000' here and 'LV0010000' there."
+  - "Annual, updated in place. Last change 2026-04-30."
+  - "Each read sends one metadata GET (for the area names) and one POST for the full table, about 1-4 s. Filters apply after the download. The portal allows 100,000 cells per POST and 200 calls per 10 s."
+  - "CC BY 4.0: name the responsible authority and the Official Statistics Portal of Latvia, and indicate any changes."
+  - "Smoke sample on 2026-12-30, apartments: Latvia 22,366 contracts at 44,619 euro in 2021 and 22,971 at 54,628 in 2025; Riga 10,300 at 65,949 and 11,281 at 76,251."
+  validations:
+  - id: odd.csb_lv_housing.latest.property_purchases
+    description: "Compare apartment purchase contracts in Latvia and Riga in 2021 and 2025 through a direct PxWeb v1 POST for those rows and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/NOZ/BU/TSZ/TSZ030')
+      ), areas AS (
+        SELECT unnest(v."values") AS code, ltrim(unnest(v.valueTexts), '.') AS label FROM meta WHERE v.code = 'AREA'
+      )
+      SELECT d."PROP_LAND_REG" AS property_code,
+             d."AREA" AS area_code,
+             areas.label AS area,
+             d."TIME" AS year,
+             d."TSZ030" AS contracts,
+             d."TSZ0301" AS total_eur,
+             d."TSZ0302" AS average_eur
+      FROM open_data_pxweb_v1_post(
+        'https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/NOZ/BU/TSZ/TSZ030',
+        '{"query":[{"code":"PROP_LAND_REG","selection":{"filter":"item","values":["RES_PROP"]}},{"code":"AREA","selection":{"filter":"item","values":["LV","LV0001000"]}},{"code":"ContentsCode","selection":{"filter":"all","values":["*"]}},{"code":"TIME","selection":{"filter":"item","values":["2021","2025"]}}]}'
+      ) AS d
+      LEFT JOIN areas ON areas.code = d."AREA"
+      ORDER BY property_code, area_code, year
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT property_code, area_code, area, year, contracts, total_eur, average_eur
+      FROM odd.csb_lv_housing.latest.property_purchases
+      WHERE property_code = 'RES_PROP' AND area_code IN ('LV', 'LV0001000') AND year IN ('2021', '2025')
+      ORDER BY property_code, area_code, year
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - property_code
+    - area_code
+    - year
+    limit: 4
+- id: dwellings_by_tenure
+  ref: odd.csb_lv_housing.latest.dwellings_by_tenure
+  rows_estimate: 2110
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Inhabited conventional dwellings by type of ownership from the 2011 and 2021 censuses, the whole table MAS040. One row is one ownership type in one area in one census year. 211 areas x 5 types x 2 years = 2,110 rows; 2,094 have a value."
+  columns_hint:
+    area_code: "Area code (VARCHAR), with municipalities as before the 2021 reform: 'LV' Latvia; 'LV003' to 'LV009' regions; 'LV006_LV007' Riga and Pierīga together; 9 characters starting 'LV0' for the 119 cities and municipalities ('LV0010000' Riga); 'LVRIG..' and 'LVVLM..' neighbourhoods of Riga and Valmiera; 'UNK_RIGA' and 'UNK_VLM' unknown neighbourhood."
+    area: "Name of the area in English (VARCHAR), from the table metadata. The facade removes the leading '..' that CSB uses to indent neighbourhoods."
+    tenure: "Type of ownership (VARCHAR): 'DW_OC' total, 'DW_OWN' owner-occupied, 'DW_RENT' rented, 'DW_OTH' other types of ownership, 'UNK' not stated."
+    year: "Census year as VARCHAR: '2011' or '2021'."
+    dwellings: "Number of inhabited conventional dwellings (DOUBLE, whole numbers)."
+  ask_for:
+  - "area: Latvia, a region, a city or municipality, or a neighbourhood of Riga or Valmiera"
+  - "type of ownership ('DW_OC' for the total)"
+  - "census year (2011 or 2021)"
+  warnings:
+  - "Always filter tenure. 'DW_OC' is the total of the other four types; adding all five counts every dwelling twice."
+  - "area_code mixes levels. Filter to one before you sum: length(area_code) = 9 AND area_code LIKE 'LV0%' gives the 119 cities and municipalities, which add up to 'LV'. 'LV006_LV007' repeats 'LV006' and 'LV007'."
+  - "Municipalities are the ones before the 2021 reform and have other codes than the other tables in this source. Do not join on area_code: Riga is 'LV0010000' here and 'LV0001000' there."
+  - "Inhabited dwellings only. Empty dwellings are not in the count, so this is not the full housing stock."
+  - "The split is NULL for two Valmiera neighbourhoods with 2 and 4 dwellings ('LVVLM13' Eksports, 'LVVLM04' Misas). Their totals are present."
+  - "The share of not stated fell from 8,064 dwellings in 2011 to 2,648 in 2021. Keep 'UNK' in the denominator when you compare shares."
+  - "Census table, no regular updates. Last change 2023-05-12."
+  - "Each read sends one metadata GET (for the area names) and one POST for the full table, about 1-4 s. Filters apply after the download. The portal allows 100,000 cells per POST and 200 calls per 10 s."
+  - "CC BY 4.0: name the responsible authority and the Official Statistics Portal of Latvia, and indicate any changes."
+  - "Smoke sample on 2026-12-30, Latvia: 807,811 dwellings in 2011 and 810,992 in 2021; owner-occupied 554,759 and 516,009; rented 106,979 and 138,577."
+  validations:
+  - id: odd.csb_lv_housing.latest.dwellings_by_tenure
+    description: "Compare total, owner-occupied and rented dwellings in Latvia and Riga in 2011 and 2021 through a direct PxWeb v1 POST for those rows and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/POP/MA/MAS/MAS040')
+      ), areas AS (
+        SELECT unnest(v."values") AS code, ltrim(unnest(v.valueTexts), '.') AS label FROM meta WHERE v.code = 'AREA'
+      )
+      SELECT d."AREA" AS area_code,
+             areas.label AS area,
+             d."OWS" AS tenure,
+             d."TIME" AS year,
+             d."Inhabited conventional dwellings by type of ownership in regions, cities, municipalities and neighbourhoods" AS dwellings
+      FROM open_data_pxweb_v1_post(
+        'https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/POP/MA/MAS/MAS040',
+        '{"query":[{"code":"AREA","selection":{"filter":"item","values":["LV","LV0010000"]}},{"code":"OWS","selection":{"filter":"item","values":["DW_OC","DW_OWN","DW_RENT"]}},{"code":"ContentsCode","selection":{"filter":"all","values":["*"]}},{"code":"TIME","selection":{"filter":"all","values":["*"]}}]}'
+      ) AS d
+      LEFT JOIN areas ON areas.code = d."AREA"
+      ORDER BY area_code, tenure, year
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area_code, area, tenure, year, dwellings
+      FROM odd.csb_lv_housing.latest.dwellings_by_tenure
+      WHERE area_code IN ('LV', 'LV0010000') AND tenure IN ('DW_OC', 'DW_OWN', 'DW_RENT')
+      ORDER BY area_code, tenure, year
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - area_code
+    - tenure
+    - year
+    limit: 12
+- id: new_dwellings_quarterly
+  ref: odd.csb_lv_housing.latest.new_dwellings_quarterly
+  rows_estimate: 3657
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "New dwellings commissioned (completed and accepted for use) and their floor space, by area and quarter, the whole table BUE021c. One row is one building group in one area in one quarter. 53 areas x 3 groups x 23 quarters (2021Q1-2026Q3) = 3,657 rows; 2,440 have a count."
+  columns_hint:
+    area_code: "Area code (VARCHAR): 'LV' Latvia; 5 characters for a statistical region ('LV00A' Riga region); 9 characters for a state city ('LV0001000' Riga) or a municipality ('LV0020000' Aizkraukle municipality)."
+    area: "Name of the area in English (VARCHAR), from the table metadata."
+    building_code: "Building group (VARCHAR): 'TOTAL', 'F_CC111' one-dwelling buildings, 'F_CC112' buildings with two or more dwellings."
+    quarter: "Quarter as VARCHAR in the form '2026Q3'. Sorts chronologically as text."
+    dwellings: "Number of new dwellings (DOUBLE, whole numbers). A building with 40 apartments counts as 40."
+    area_thousand_m2: "Floor space of the new dwellings in thousand m2 (DOUBLE, 1 decimal): 176.0 means 176,000 m2."
+  ask_for:
+  - "area: Latvia, a region, a city or a municipality"
+  - "building group ('TOTAL' for all)"
+  - "quarter or range of quarters (2021Q1 onwards)"
+  warnings:
+  - "Floor space is in thousand m2."
+  - "Always filter building_code. 'TOTAL' is the sum of the other two."
+  - "area_code mixes levels. Filter to one before you sum. Jēkabpils ('LV0031010'), Ogre ('LV0040010') and Valmiera ('LV0054010') are also in the rows of their municipality, so leave them out when you add municipalities. property_purchases does the opposite."
+  - "Municipality rows can miss a few dwellings: they add up to 9 fewer than 'LV' in 2022Q3 and 3 fewer in 2023Q3. The five regions always add up to 'LV'."
+  - "Madona municipality: use 'LV0038001', filled for all quarters. 'LV0038000' (before 2025-07-01) stops after 2025Q2, and 'LV0055000' Varakļāni municipality is already inside 'LV0038001'. Never add the three."
+  - "NULL mostly means no new dwellings (CSB shows '-'). For 'LV0038000' and 'LV0055000' from 2025Q3 it means not available."
+  - "Regions follow the borders in force since 2024-01-01, also for the earlier quarters."
+  - "Quarterly numbers jump when one large building is finished. Use four-quarter sums for trends."
+  - "CSB keeps 2010-2021 in table BUE020c with the areas from before the 2021 reform. Do not join it to this table by municipality."
+  - "Updated every quarter in place. Last change 2026-11-10."
+  - "Each read sends one metadata GET (for the area names) and one POST for the full table, about 1-4 s. Filters apply after the download. The portal allows 100,000 cells per POST and 200 calls per 10 s."
+  - "CC BY 4.0: name the responsible authority and the Official Statistics Portal of Latvia, and indicate any changes."
+  - "Smoke sample on 2026-12-30: Latvia 663 new dwellings with 78.4 thousand m2 in 2021Q1 and 1,461 with 176.0 in 2026Q3; Riga 304 and 664."
+  validations:
+  - id: odd.csb_lv_housing.latest.new_dwellings_quarterly
+    description: "Compare all new dwellings and those in multi-dwelling buildings for Latvia and Riga in 2025Q3 and 2026Q3 through a direct PxWeb v1 POST for those rows and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/NOZ/BU/BUE/BUE021c')
+      ), areas AS (
+        SELECT unnest(v."values") AS code, ltrim(unnest(v.valueTexts), '.') AS label FROM meta WHERE v.code = 'AREA'
+      )
+      SELECT d."AREA" AS area_code,
+             areas.label AS area,
+             d."BUILDING" AS building_code,
+             d."TIME" AS quarter,
+             d."BUE021c" AS dwellings,
+             d."BUE021c1" AS area_thousand_m2
+      FROM open_data_pxweb_v1_post(
+        'https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/NOZ/BU/BUE/BUE021c',
+        '{"query":[{"code":"AREA","selection":{"filter":"item","values":["LV","LV0001000"]}},{"code":"BUILDING","selection":{"filter":"item","values":["TOTAL","F_CC112"]}},{"code":"ContentsCode","selection":{"filter":"all","values":["*"]}},{"code":"TIME","selection":{"filter":"item","values":["2025Q3","2026Q3"]}}]}'
+      ) AS d
+      LEFT JOIN areas ON areas.code = d."AREA"
+      ORDER BY area_code, building_code, quarter
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area_code, area, building_code, quarter, dwellings, area_thousand_m2
+      FROM odd.csb_lv_housing.latest.new_dwellings_quarterly
+      WHERE area_code IN ('LV', 'LV0001000') AND building_code IN ('TOTAL', 'F_CC112') AND quarter IN ('2025Q3', '2026Q3')
+      ORDER BY area_code, building_code, quarter
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - area_code
+    - building_code
+    - quarter
+    limit: 8
+- id: building_permits_quarterly
+  ref: odd.csb_lv_housing.latest.building_permits_quarterly
+  rows_estimate: 8832
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Building permits granted and the expected floor space, by area, building group and quarter, the whole table BUE011c. One row is one building group and work type in one area in one quarter. 16 areas x 12 groups x 2 work types x 23 quarters (2021Q1-2026Q3) = 8,832 rows, no NULLs."
+  columns_hint:
+    area_code: "Area code (VARCHAR): 'LV' Latvia; 5 characters for a statistical region ('LV00A' Riga region); 9 characters for one of the ten state cities ('LV0001000' Riga). No municipalities."
+    area: "Name of the area in English (VARCHAR), from the table metadata."
+    building_code: "Building group (VARCHAR). Housing: 'F_CC111' one-dwelling buildings, 'F_CC114' summer and weekend houses, 'F_CC111_CC114' both together, 'F_CC112' two or more dwellings, 'F_CC113' residences for communities. Other: 'F_CC121' hotels, 'F_CC122' offices, 'F_CC123' trade, 'F_CC124' industry and warehouses, 'F_CC127' other non-residential, 'F_CC128' traffic and communication, 'F_CC129' public entertainment, education, hospital or care. There is no total."
+    work_type: "'TOTAL' all permits, or 'TOTAL_NEW' new construction only (VARCHAR)."
+    quarter: "Quarter as VARCHAR in the form '2026Q3'. Sorts chronologically as text."
+    permits: "Number of building permits (DOUBLE, whole numbers). A permit is not a dwelling."
+    area_thousand_m2: "Expected floor space in thousand m2 (DOUBLE, 1 decimal): 101.4 means 101,400 m2."
+  ask_for:
+  - "area: Latvia, a region or a state city"
+  - "building group ('F_CC112' for apartment buildings)"
+  - "all permits or new construction only"
+  - "quarter or range of quarters (2021Q1 onwards)"
+  warnings:
+  - "Permits are not dwellings: one permit can cover a whole apartment building. Do not divide new_dwellings_quarterly by this column."
+  - "Always filter work_type. Despite its name, 'TOTAL_NEW' is new construction only and is already inside 'TOTAL'."
+  - "'F_CC111_CC114' is the sum of 'F_CC111' and 'F_CC114'. Leave it out when you add building groups."
+  - "State cities are inside their region and regions are inside 'LV'. Filter to one level before you sum."
+  - "Published error in 2023Q2: 'TOTAL_NEW' by region does not add up to 'LV' for most building groups (one-dwelling buildings: 314 against 593). Use 'LV', or leave that quarter out, for regional new construction. 'TOTAL' adds up in every quarter."
+  - "Floor space is in thousand m2 and is the expected size at the time of the permit, not what was built."
+  - "Regions follow the borders in force since 2024-01-01, also for the earlier quarters."
+  - "CSB keeps 2010-2021 in table BUE010c with the areas from before the 2021 reform."
+  - "Updated every quarter in place. Last change 2026-11-10."
+  - "Each read sends one metadata GET (for the area names) and one POST for the full table, about 1-4 s. Filters apply after the download. The portal allows 100,000 cells per POST and 200 calls per 10 s."
+  - "CC BY 4.0: name the responsible authority and the Official Statistics Portal of Latvia, and indicate any changes."
+  - "Smoke sample on 2026-12-30, Latvia in 2026Q3: 476 permits with 104.0 thousand m2 for one-dwelling buildings and 92 with 101.4 for buildings with two or more dwellings."
+  validations:
+  - id: odd.csb_lv_housing.latest.building_permits_quarterly
+    description: "Compare permits for one-dwelling and multi-dwelling buildings in Latvia and Riga in 2025Q3 and 2026Q3 through a direct PxWeb v1 POST for those rows and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/NOZ/BU/BUE/BUE011c')
+      ), areas AS (
+        SELECT unnest(v."values") AS code, ltrim(unnest(v.valueTexts), '.') AS label FROM meta WHERE v.code = 'AREA'
+      )
+      SELECT d."AREA" AS area_code,
+             areas.label AS area,
+             d."BUILDING" AS building_code,
+             d."TOTAL_NEW" AS work_type,
+             d."TIME" AS quarter,
+             d."BUE011c" AS permits,
+             d."BUE011c1" AS area_thousand_m2
+      FROM open_data_pxweb_v1_post(
+        'https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/NOZ/BU/BUE/BUE011c',
+        '{"query":[{"code":"AREA","selection":{"filter":"item","values":["LV","LV0001000"]}},{"code":"BUILDING","selection":{"filter":"item","values":["F_CC111","F_CC112"]}},{"code":"TOTAL_NEW","selection":{"filter":"item","values":["TOTAL"]}},{"code":"ContentsCode","selection":{"filter":"all","values":["*"]}},{"code":"TIME","selection":{"filter":"item","values":["2025Q3","2026Q3"]}}]}'
+      ) AS d
+      LEFT JOIN areas ON areas.code = d."AREA"
+      ORDER BY area_code, building_code, work_type, quarter
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area_code, area, building_code, work_type, quarter, permits, area_thousand_m2
+      FROM odd.csb_lv_housing.latest.building_permits_quarterly
+      WHERE area_code IN ('LV', 'LV0001000') AND building_code IN ('F_CC111', 'F_CC112') AND work_type = 'TOTAL' AND quarter IN ('2025Q3', '2026Q3')
+      ORDER BY area_code, building_code, work_type, quarter
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - area_code
+    - building_code
+    - work_type
+    - quarter
+    limit: 8
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/
+discovery:
+  namespace: odd.csb_lv_housing.latest
+  # PxWeb rows carry codes only. The area names come from the table metadata (GET on
+  # the same URL) because the area codes differ between tables. Every dimension is
+  # requested in full: PxWeb drops a dimension that the query leaves out.
+  discover_sql: |
+    SELECT 'property_purchases' AS name,
+           'sql' AS reader,
+           'WITH meta AS (
+             SELECT unnest(variables) AS v
+             FROM read_json(''https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/NOZ/BU/TSZ/TSZ030'')
+           ), areas AS (
+             SELECT unnest(v."values") AS code, ltrim(unnest(v.valueTexts), ''.'') AS label FROM meta WHERE v.code = ''AREA''
+           )
+           SELECT d."PROP_LAND_REG" AS property_code,
+                  d."AREA" AS area_code,
+                  areas.label AS area,
+                  d."TIME" AS year,
+                  d."TSZ030" AS contracts,
+                  d."TSZ0301" AS total_eur,
+                  d."TSZ0302" AS average_eur
+           FROM open_data_pxweb_v1_post(
+             ''https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/NOZ/BU/TSZ/TSZ030'',
+             ''{"query":[{"code":"PROP_LAND_REG","selection":{"filter":"all","values":["*"]}},{"code":"AREA","selection":{"filter":"all","values":["*"]}},{"code":"ContentsCode","selection":{"filter":"all","values":["*"]}},{"code":"TIME","selection":{"filter":"all","values":["*"]}}]}''
+           ) AS d
+           LEFT JOIN areas ON areas.code = d."AREA"' AS path
+    UNION ALL
+    SELECT 'dwellings_by_tenure',
+           'sql',
+           'WITH meta AS (
+             SELECT unnest(variables) AS v
+             FROM read_json(''https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/POP/MA/MAS/MAS040'')
+           ), areas AS (
+             SELECT unnest(v."values") AS code, ltrim(unnest(v.valueTexts), ''.'') AS label FROM meta WHERE v.code = ''AREA''
+           )
+           SELECT d."AREA" AS area_code,
+                  areas.label AS area,
+                  d."OWS" AS tenure,
+                  d."TIME" AS year,
+                  d."Inhabited conventional dwellings by type of ownership in regions, cities, municipalities and neighbourhoods" AS dwellings
+           FROM open_data_pxweb_v1_post(
+             ''https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/POP/MA/MAS/MAS040'',
+             ''{"query":[{"code":"AREA","selection":{"filter":"all","values":["*"]}},{"code":"OWS","selection":{"filter":"all","values":["*"]}},{"code":"ContentsCode","selection":{"filter":"all","values":["*"]}},{"code":"TIME","selection":{"filter":"all","values":["*"]}}]}''
+           ) AS d
+           LEFT JOIN areas ON areas.code = d."AREA"'
+    UNION ALL
+    SELECT 'new_dwellings_quarterly',
+           'sql',
+           'WITH meta AS (
+             SELECT unnest(variables) AS v
+             FROM read_json(''https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/NOZ/BU/BUE/BUE021c'')
+           ), areas AS (
+             SELECT unnest(v."values") AS code, ltrim(unnest(v.valueTexts), ''.'') AS label FROM meta WHERE v.code = ''AREA''
+           )
+           SELECT d."AREA" AS area_code,
+                  areas.label AS area,
+                  d."BUILDING" AS building_code,
+                  d."TIME" AS quarter,
+                  d."BUE021c" AS dwellings,
+                  d."BUE021c1" AS area_thousand_m2
+           FROM open_data_pxweb_v1_post(
+             ''https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/NOZ/BU/BUE/BUE021c'',
+             ''{"query":[{"code":"AREA","selection":{"filter":"all","values":["*"]}},{"code":"BUILDING","selection":{"filter":"all","values":["*"]}},{"code":"ContentsCode","selection":{"filter":"all","values":["*"]}},{"code":"TIME","selection":{"filter":"all","values":["*"]}}]}''
+           ) AS d
+           LEFT JOIN areas ON areas.code = d."AREA"'
+    UNION ALL
+    SELECT 'building_permits_quarterly',
+           'sql',
+           'WITH meta AS (
+             SELECT unnest(variables) AS v
+             FROM read_json(''https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/NOZ/BU/BUE/BUE011c'')
+           ), areas AS (
+             SELECT unnest(v."values") AS code, ltrim(unnest(v.valueTexts), ''.'') AS label FROM meta WHERE v.code = ''AREA''
+           )
+           SELECT d."AREA" AS area_code,
+                  areas.label AS area,
+                  d."BUILDING" AS building_code,
+                  d."TOTAL_NEW" AS work_type,
+                  d."TIME" AS quarter,
+                  d."BUE011c" AS permits,
+                  d."BUE011c1" AS area_thousand_m2
+           FROM open_data_pxweb_v1_post(
+             ''https://data.stat.gov.lv/api/v1/en/OSP_PUB/START/NOZ/BU/BUE/BUE011c'',
+             ''{"query":[{"code":"AREA","selection":{"filter":"all","values":["*"]}},{"code":"BUILDING","selection":{"filter":"all","values":["*"]}},{"code":"TOTAL_NEW","selection":{"filter":"all","values":["*"]}},{"code":"ContentsCode","selection":{"filter":"all","values":["*"]}},{"code":"TIME","selection":{"filter":"all","values":["*"]}}]}''
+           ) AS d
+           LEFT JOIN areas ON areas.code = d."AREA"';
