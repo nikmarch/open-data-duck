@@ -1,0 +1,194 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: marine_ie.erddap.buoys-tide-gauges
+name: "Marine Institute Ireland ERDDAP — Irish Weather Buoy Network hourly weather and wave observations (M1–M6, 2001–present) and Irish National Tide Gauge Network water levels every 5 minutes (23 gauges, 2000–present), keyless CSV, CC BY 4.0"
+status: candidate
+source_type: other
+categories:
+- oceans-marine
+- weather-climate-hazards
+geography:
+- level: country
+  code: IE
+authority: "Marine Institute (Foras na Mara), Ireland's national marine research agency. It runs the weather buoys with Met Éireann and publishes both networks on its own ERDDAP server (datasets IWBNetwork and IrishNationalTideGaugeNetwork)."
+license_url: https://creativecommons.org/licenses/by/4.0/legalcode
+attribution: "Marine Institute, Irish Weather Buoy Network / Irish National Tide Gauge Network, https://erddap.marine.ie, accessed <date>, CC BY 4.0. Changes: ODD renames the columns and reads NaN as NULL."
+requirements:
+  duckdb_extensions:
+  - httpfs
+release:
+  latest:
+    method: rolling-date-window
+    url: https://erddap.marine.ie/erddap/info/index.html
+    # A release is a window of UTC days, 'first/last', both included. The default
+    # is today and the seven days before it, and needs no network call.
+    # make_timestamp(epoch_us(now())) is the UTC time without the icu extension.
+    resolve_sql: |
+      SELECT strftime(d - 7, '%Y-%m-%d') || '/' || strftime(d, '%Y-%m-%d') AS release
+      FROM (SELECT make_timestamp(epoch_us(now()))::DATE AS d);
+  pinned:
+    duckdb_setting: marine_ie_dates
+    example: '2026-11-01/2026-11-30'
+discovery:
+  namespace: odd.marine_ie.latest
+  # The dates are cast to DATE and printed again, so only a valid date reaches the
+  # URL. One date alone means that day. ERDDAP sends the columns in the order the
+  # URL asks for, so read_csv can name them by position.
+  discover_sql: |
+    WITH dates AS (
+      SELECT CAST(split_part('{release}', '/', 1) AS DATE) AS first_day,
+             CAST(split_part('{release}', '/', -1) AS DATE) AS last_day
+    ), bounds AS (
+      SELECT '&time%3E=' || strftime(first_day, '%Y-%m-%d') || 'T00:00:00Z&time%3C' || strftime(last_day + 1, '%Y-%m-%d') || 'T00:00:00Z' AS time_filter
+      FROM dates
+    )
+    SELECT 'weather_buoy_observations' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_csv(''https://erddap.marine.ie/erddap/tabledap/IWBNetwork.csvp?station_id,CallSign,time,longitude,latitude,AtmosphericPressure,WindDirection,WindSpeed,Gust,WaveHeight,WavePeriod,MeanWaveDirection,Hmax,AirTemperature,DewPoint,SeaTemperature,salinity,RelativeHumidity,SprTp,ThTp,Tp,QC_Flag' || time_filter || ''',
+              header = true, delim = '','', quote = ''"'', nullstr = ''NaN'',
+              columns = {''station_id'': ''VARCHAR'', ''call_sign'': ''VARCHAR'', ''time'': ''TIMESTAMPTZ'',
+                         ''longitude'': ''DOUBLE'', ''latitude'': ''DOUBLE'', ''atmospheric_pressure_mbar'': ''DOUBLE'',
+                         ''wind_direction_deg'': ''DOUBLE'', ''wind_speed_kn'': ''DOUBLE'', ''gust_kn'': ''DOUBLE'',
+                         ''wave_height_m'': ''DOUBLE'', ''wave_period_s'': ''DOUBLE'', ''mean_wave_direction_deg'': ''DOUBLE'',
+                         ''max_wave_height_m'': ''DOUBLE'', ''air_temperature_c'': ''DOUBLE'', ''dew_point_c'': ''DOUBLE'',
+                         ''sea_temperature_c'': ''DOUBLE'', ''salinity'': ''DOUBLE'', ''relative_humidity_pct'': ''DOUBLE'',
+                         ''peak_wave_spread_deg'': ''DOUBLE'', ''peak_wave_direction_deg'': ''DOUBLE'',
+                         ''peak_wave_period_s'': ''DOUBLE'', ''qc_flag'': ''INTEGER''})' AS path
+    FROM bounds
+    UNION ALL
+    SELECT 'tide_gauge_water_levels' AS name,
+           'sql' AS reader,
+           'SELECT * FROM read_csv(''https://erddap.marine.ie/erddap/tabledap/IrishNationalTideGaugeNetwork.csvp?station_id,time,longitude,latitude,Water_Level_LAT,Water_Level_OD_Malin,QC_Flag' || time_filter || ''',
+              header = true, delim = '','', quote = ''"'', nullstr = ''NaN'',
+              columns = {''station_id'': ''VARCHAR'', ''time'': ''TIMESTAMPTZ'', ''longitude'': ''DOUBLE'', ''latitude'': ''DOUBLE'',
+                         ''water_level_lat_m'': ''DOUBLE'', ''water_level_od_malin_m'': ''DOUBLE'', ''qc_flag'': ''INTEGER''})' AS path
+    FROM bounds;
+tables:
+- id: weather_buoy_observations
+  ref: odd.marine_ie.latest.weather_buoy_observations
+  rows_estimate: 692
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  key_columns: [station_id, time, wave_height_m, sea_temperature_c]
+  description: "Hourly weather and wave observations from the Irish Weather Buoy Network. One row is one buoy at one hour. By default the table holds today and the seven days before it (UTC); choose other dates with SET VARIABLE marine_ie_dates."
+  columns_hint:
+    station_id: "VARCHAR buoy name: M2, M3, M4, M5, M6. Historical only: M1 (2001-2007), FS1 (2003-2008), M4-Archive (2003-2007, the old M4 position), Belmullet-AMETS (April to August 2011)."
+    call_sign: "VARCHAR call sign, a WMO number such as 62091 for M2, or 'Belmullet'."
+    time: "TIMESTAMPTZ observation time, on the hour."
+    longitude: "DOUBLE longitude in decimal degrees, east positive (Irish values are negative)."
+    latitude: "DOUBLE latitude in decimal degrees."
+    atmospheric_pressure_mbar: "DOUBLE air pressure in millibars (equal to hPa)."
+    wind_direction_deg: "DOUBLE direction the wind comes from, degrees from true north, 10-minute average."
+    wind_speed_kn: "DOUBLE 10-minute average wind speed in knots (1 knot = 0.514 m/s)."
+    gust_kn: "DOUBLE highest 3-second wind speed in knots."
+    wave_height_m: "DOUBLE significant wave height in meters, from a 17.5-minute record."
+    wave_period_s: "DOUBLE wave period in seconds, counted from upward crossings of mean water level."
+    mean_wave_direction_deg: "DOUBLE mean direction the waves come from, degrees from true north."
+    max_wave_height_m: "DOUBLE highest single wave in meters (publisher name Hmax)."
+    air_temperature_c: "DOUBLE air temperature in degrees Celsius."
+    dew_point_c: "DOUBLE dew point in degrees Celsius. NULL on every row since at least 2022."
+    sea_temperature_c: "DOUBLE sea surface temperature in degrees Celsius."
+    salinity: "DOUBLE practical salinity, no unit. NULL on most older rows."
+    relative_humidity_pct: "DOUBLE relative humidity in percent."
+    peak_wave_spread_deg: "DOUBLE directional spread at the peak wave period, in degrees (publisher name SprTp)."
+    peak_wave_direction_deg: "DOUBLE direction the waves come from at the peak period, degrees from true north (publisher name ThTp)."
+    peak_wave_period_s: "DOUBLE period of the most energetic waves in seconds (publisher name Tp)."
+    qc_flag: "INTEGER quality flag for the whole row: 0 not checked, 1 good, 9 missing value."
+  ask_for:
+  - "date range"
+  - "buoy, or part of the Irish coast"
+  - "variable: waves, wind, pressure, air or sea temperature"
+  warnings:
+  - "Dates: SET VARIABLE marine_ie_dates = '2026-11-01/2026-11-30' reads those UTC days, both included; one date alone reads one day. The same variable drives tide_gauge_water_levels. A WHERE filter on time does not load other dates, so without the variable an older date returns no rows."
+  - "Dates with no data at all fail with HTTP 404, because ERDDAP answers an empty result that way. The first observation is from 2001-02-06."
+  - "Cost: one month takes about 2 s, one year (6 MB) about 5 s and the full history (133 MB, 965,000 rows) about 20 s. Copy the rows into a table before running several queries."
+  - "qc_flag = 1 returns nothing for recent years. All rows since 2019 and part of 2018 carry 0 (not checked). Unchecked values can be wrong: the history holds gusts of 200 knots and air temperatures of 47.6 °C. Check outliers before reporting a record."
+  - "Buoys drop out for weeks or months when they are damaged or serviced. M4 has sent nothing since 2026-03-29 (checked 2026-12-30). Count rows per buoy before comparing buoys or years."
+  - "M4 and M4-Archive are two positions about 70 km apart. Do not join them into one series without saying so."
+  - "M6 has 47 repeated hours in 2022 with different values."
+  - "time is shown and grouped in the DuckDB session time zone. SET TimeZone = 'UTC' before grouping by day."
+  - "Overlap: noaa.ndbc.latest-observations carries the last 45 days of partner buoys worldwide. Use this table for Irish waters and for history."
+  validations:
+  - id: odd.marine_ie.latest.weather_buoy_observations
+    description: Compare waves, sea temperature and wind at every buoy at noon UTC on 1 December 2026 through a direct read of the ERDDAP CSV and the ODD facade pinned to that day.
+    release: latest
+    source_release: '2026-12-01'
+    compare: exact
+    order_by:
+    - station_id
+    limit: 10
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT station_id, epoch("time (UTC)")::BIGINT AS unix_time, "WaveHeight (meters)" AS wave_height_m,
+             "SeaTemperature (degrees_C)" AS sea_temperature_c, "WindSpeed (knots)" AS wind_speed_kn
+      FROM read_csv('https://erddap.marine.ie/erddap/tabledap/IWBNetwork.csvp?station_id,time,WaveHeight,SeaTemperature,WindSpeed&time%3E=2026-12-01T00:00:00Z&time%3C2026-12-02T00:00:00Z', nullstr = 'NaN')
+      WHERE "time (UTC)" = TIMESTAMPTZ '2026-12-01 12:00:00+00'
+      ORDER BY station_id
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE marine_ie_dates = '2026-12-01';
+      SELECT station_id, epoch(time)::BIGINT AS unix_time, wave_height_m, sea_temperature_c, wind_speed_kn
+      FROM odd.marine_ie.latest.weather_buoy_observations
+      WHERE time = TIMESTAMPTZ '2026-12-01 12:00:00+00'
+      ORDER BY station_id
+      LIMIT 10;
+- id: tide_gauge_water_levels
+  ref: odd.marine_ie.latest.tide_gauge_water_levels
+  rows_estimate: 43435
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  key_columns: [station_id, time, water_level_lat_m, water_level_od_malin_m]
+  description: "Sea level at the harbours of the Irish National Tide Gauge Network, against two vertical datums. One row is one gauge at one time, every 5 minutes in recent data. By default the table holds today and the seven days before it (UTC); choose other dates with SET VARIABLE marine_ie_dates."
+  columns_hint:
+    station_id: "VARCHAR gauge name as free text, such as 'Dublin Port', 'Galway Port' or 'Ballycotton Harbour'. There is no code."
+    time: "TIMESTAMPTZ time of the reading."
+    longitude: "DOUBLE longitude in decimal degrees, east positive (Irish values are negative)."
+    latitude: "DOUBLE latitude in decimal degrees."
+    water_level_lat_m: "DOUBLE sea level in meters above Lowest Astronomical Tide at that gauge. NULL for 'Howth Water Level 2', 'Union Hall Harbor 2' and 'Kinvara - Unreferenced'."
+    water_level_od_malin_m: "DOUBLE sea level in meters above Ordnance Datum Malin, the Irish land-survey datum. Often negative at low tide."
+    qc_flag: "INTEGER quality flag: 0 not checked, 1 good, 9 missing value."
+  ask_for:
+  - "date range, up to about one month at a time"
+  - "gauge name"
+  - "datum: Lowest Astronomical Tide for depth and tides, Ordnance Datum Malin to compare gauges or land heights"
+  warnings:
+  - "Dates: SET VARIABLE marine_ie_dates = '2026-11-01/2026-11-30' reads those UTC days, both included; one date alone reads one day. The same variable drives weather_buoy_observations. A WHERE filter on time does not load other dates, so without the variable an older date returns no rows."
+  - "Keep the range to about one month. One day takes about 2 s, the default week 4 s and one month (12 MB) 13 s. One year for all gauges fails with HTTP 504 after 60 s. For a long series of one gauge, read the ERDDAP URL directly with &station_id=%22Dublin%20Port%22 added: one year took 2.5 s."
+  - "Dates with no data at all fail with HTTP 404, because ERDDAP answers an empty result that way. The first reading in the network is from 2000-07-26."
+  - "Sensor faults are published as real numbers, mostly about -32.75 m, with qc_flag 0. In November 2026 they hit Dublin Port, Inishmore, Rosslare, Buncranna and Howth. Always add water_level_od_malin_m BETWEEN -5 AND 5 before any minimum, maximum or average."
+  - "Leave out 'Kinvara - Unreferenced': it is not tied to a datum, and it showed values up to 24 m."
+  - "Do not mix the two datums. Lowest Astronomical Tide is a different height at every gauge, so compare gauges with water_level_od_malin_m."
+  - "Recent rows all carry qc_flag 0 (not checked), so qc_flag = 1 returns nothing for them."
+  - "The interval is not constant: older readings come every 5, 6 or 15 minutes depending on the gauge. Average by hour before comparing years."
+  - "Howth and Union Hall each have two sensors at one position, listed as two gauges. Do not count them twice."
+  - "time is shown and grouped in the DuckDB session time zone. SET TimeZone = 'UTC' before grouping by day."
+  validations:
+  - id: odd.marine_ie.latest.tide_gauge_water_levels
+    description: Compare the first five gauges at midnight UTC on 1 December 2026 through a direct read of the ERDDAP CSV and the ODD facade pinned to that day.
+    release: latest
+    source_release: '2026-12-01'
+    compare: exact
+    order_by:
+    - station_id
+    limit: 5
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT station_id, epoch("time (UTC)")::BIGINT AS unix_time, "Water_Level_LAT (metres)" AS water_level_lat_m,
+             "Water_Level_OD_Malin (metres)" AS water_level_od_malin_m, QC_Flag AS qc_flag
+      FROM read_csv('https://erddap.marine.ie/erddap/tabledap/IrishNationalTideGaugeNetwork.csvp?station_id,time,Water_Level_LAT,Water_Level_OD_Malin,QC_Flag&time%3E=2026-12-01T00:00:00Z&time%3C2026-12-01T01:00:00Z', nullstr = 'NaN')
+      WHERE "time (UTC)" = TIMESTAMPTZ '2026-12-01 00:00:00+00'
+      ORDER BY station_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SET VARIABLE marine_ie_dates = '2026-12-01';
+      SELECT station_id, epoch(time)::BIGINT AS unix_time, water_level_lat_m, water_level_od_malin_m, qc_flag
+      FROM odd.marine_ie.latest.tide_gauge_water_levels
+      WHERE time = TIMESTAMPTZ '2026-12-01 00:00:00+00'
+      ORDER BY station_id
+      LIMIT 5;
