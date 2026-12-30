@@ -43,6 +43,8 @@ FIXTURE_ROWS = {
     ],
     "absence_sessions_by_reason": [
         NATIONAL + '"Possible sessions","All possible sessions","All possible sessions","2604665903","z"',
+        # 'z' (reason not in use that year) is what makes session_count VARCHAR.
+        NATIONAL + '"Absence","Authorised","Authorised holiday (h)","z","z"',
         NATIONAL + '"Absence","Unauthorised","Unauthorised holiday (g)","12594922","0.483552305"',
         NATIONAL + '"Absence","Unauthorised","All unauthorised","59947631","2.30155"',
     ],
