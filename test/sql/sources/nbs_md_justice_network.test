@@ -1,0 +1,91 @@
+# name: test/sql/sources/nbs_md_justice_network.test
+# description: nbs_md.justice source-specific network facade smoke (PxWeb API v1 POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The host answers bursts with HTTP 429, so read each cube once and check the local copy.
+statement ok
+CREATE TEMP TABLE md_crimes AS FROM odd.nbs_md.latest.recorded_crimes_by_district;
+
+statement ok
+CREATE TEMP TABLE md_convicted AS FROM odd.nbs_md.latest.convicted_persons_annual;
+
+statement ok
+CREATE TEMP TABLE md_victims AS FROM odd.nbs_md.latest.domestic_violence_victims_annual;
+
+# Full cubes, every code labelled.
+query IIII
+SELECT count(*) = 40 * 8 * count(DISTINCT year),
+       count(*) = count(DISTINCT (region, crime, year)),
+       min(year) = '2000' AND max(year) >= '2025',
+       count(*) FILTER (WHERE region IS NULL OR crime IS NULL)
+FROM md_crimes;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) = 2 * 10 * 3 * count(DISTINCT year),
+       count(*) = count(DISTINCT (indicator, crime, year, sex)),
+       min(year) = '2014' AND max(year) >= '2025',
+       count(*) FILTER (WHERE indicator IS NULL OR crime IS NULL OR sex IS NULL)
+FROM md_convicted;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) = 6 * 3 * count(DISTINCT year),
+       count(*) = count(DISTINCT (age_group, year, sex)),
+       min(year) = '2015' AND max(year) >= '2025',
+       count(*) FILTER (WHERE age_group IS NULL OR sex IS NULL OR victims IS NULL)
+FROM md_victims;
+----
+true	true	true	0
+
+# The country has a value everywhere; districts of the three regions add up to them
+# within 1 percent for all crimes, so area_level puts every area on the right level.
+query II
+SELECT count(*) FILTER (WHERE area_level = 'country' AND recorded_crimes IS NULL),
+       bool_and(abs(districts - regions) <= 0.01 * regions)
+FROM md_crimes, (
+    SELECT sum(recorded_crimes) FILTER (WHERE area_level = 'district') AS districts,
+           sum(recorded_crimes) FILTER (WHERE region IN ('North', 'Centre', 'South')) AS regions
+    FROM md_crimes WHERE crime_code = '0' GROUP BY year
+);
+----
+0	true
+
+# Women + men and the crime types add up to all convicted persons. 2025 is off in the source.
+query I
+SELECT count(*)
+FROM (
+    SELECT year
+    FROM md_convicted
+    WHERE indicator_code = '0' AND year < '2025'
+    GROUP BY year
+    HAVING sum(convicted_persons) FILTER (WHERE crime = 'Total' AND sex <> 'Both sexes')
+            <> max(convicted_persons) FILTER (WHERE crime = 'Total' AND sex = 'Both sexes')
+        OR sum(convicted_persons) FILTER (WHERE crime <> 'Total' AND sex = 'Both sexes')
+            <> max(convicted_persons) FILTER (WHERE crime = 'Total' AND sex = 'Both sexes')
+);
+----
+0
+
+# Age groups by sex add up to all victims, and most victims are women.
+query I
+SELECT count(*)
+FROM (
+    SELECT year
+    FROM md_victims
+    GROUP BY year
+    HAVING sum(victims) FILTER (WHERE age_group <> 'Total' AND sex <> 'Both sexes')
+            <> max(victims) FILTER (WHERE age_group = 'Total' AND sex = 'Both sexes')
+        OR max(victims) FILTER (WHERE age_group = 'Total' AND sex = 'Women')
+            <= max(victims) FILTER (WHERE age_group = 'Total' AND sex = 'Men')
+);
+----
+0
