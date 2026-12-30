@@ -1,0 +1,148 @@
+# name: test/sql/sources/ssb_statbank_sanctions_network.test
+# description: ssb.statbank.sanctions source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# SSB allows 40 requests per minute, so read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE sanctions AS FROM odd.ssb_statbank.latest.penal_sanctions;
+
+statement ok
+CREATE TEMP TABLE prison AS FROM odd.ssb_statbank.latest.prison_population;
+
+statement ok
+CREATE TEMP TABLE citizenship AS FROM odd.ssb_statbank.latest.prison_population_citizenship;
+
+statement ok
+CREATE TEMP TABLE reoffending AS FROM odd.ssb_statbank.latest.reoffending;
+
+# Full cubes, one row per key, every code labelled.
+query TIIII
+SELECT 'sanctions', count(*) >= 242440,
+       count(*) = count(DISTINCT (sanction_code, offence_code, year)),
+       count(*) = count(DISTINCT sanction_code) * count(DISTINCT offence_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE sanction IS NULL OR offence IS NULL OR offence_depth IS NULL)
+FROM sanctions
+UNION ALL
+SELECT 'prison', count(*) >= 6048,
+       count(*) = count(DISTINCT (imprisonment_code, age_code, sex_code, year)),
+       count(*) = count(DISTINCT imprisonment_code) * count(DISTINCT age_code) * count(DISTINCT sex_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE imprisonment IS NULL OR age IS NULL OR sex IS NULL)
+FROM prison
+UNION ALL
+SELECT 'citizenship', count(*) >= 79772,
+       count(*) = count(DISTINCT (imprisonment_code, offence_code, citizenship_code, year)),
+       count(*) = count(DISTINCT imprisonment_code) * count(DISTINCT offence_code) * count(DISTINCT citizenship_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE imprisonment IS NULL OR offence IS NULL OR citizenship IS NULL)
+FROM citizenship
+UNION ALL
+SELECT 'reoffending', count(*) >= 9880,
+       count(*) = count(DISTINCT (recharge_code, sex_code, age_code, base_year)),
+       count(*) = count(DISTINCT recharge_code) * count(DISTINCT sex_code) * count(DISTINCT age_code) * count(DISTINCT base_year),
+       count(*) FILTER (WHERE recharge IS NULL OR sex IS NULL OR age IS NULL)
+FROM reoffending;
+----
+sanctions	true	true	true	0
+prison	true	true	true	0
+citizenship	true	true	true	0
+reoffending	true	true	true	0
+
+# In every offence list, depths 0, 1 and 2 each add up to all sanctions, and so do the sanction types.
+query I
+WITH sums AS (
+    SELECT year, offence_list, offence_depth, sanction_level, sum(sanctions) AS total
+    FROM sanctions
+    WHERE offence_depth <= 2 AND sanction_level IN ('total', 'type') AND sanctions IS NOT NULL
+      AND year >= 2002
+    GROUP BY ALL
+)
+SELECT count(*) FROM (SELECT year FROM sums GROUP BY year HAVING min(total) <> max(total));
+----
+0
+
+query TII
+SELECT offence_list, min(year), max(year) >= 2014
+FROM sanctions
+WHERE offence_depth = 0 AND sanction_level = 'total' AND sanctions IS NOT NULL
+GROUP BY offence_list
+ORDER BY offence_list;
+----
+current group	2002	true
+current type	2002	true
+legacy group	1997	true
+legacy type	1997	true
+
+# The levels put each imprisonment type, offence group and citizenship in one place only.
+query I
+WITH sums AS (
+    SELECT year, offence_list, imprisonment_level, offence_level,
+           citizenship_level IN ('continent', 'other') AS split, sum(prisoners) AS total
+    FROM citizenship
+    WHERE imprisonment_level IN ('total', 'type') AND offence_level IN ('total', 'group')
+      AND citizenship_level IN ('total', 'continent', 'other') AND prisoners IS NOT NULL
+    GROUP BY ALL
+)
+SELECT count(*) FROM (SELECT year FROM sums GROUP BY year HAVING min(total) <> max(total));
+----
+0
+
+# Both prison tables agree on the total.
+query I
+SELECT count(*)
+FROM prison AS p
+JOIN citizenship AS c USING (imprisonment_code, year)
+WHERE p.age_code = '0-991' AND p.sex_code = '1-2'
+  AND c.offence_level = 'total' AND c.offence_list = 'current' AND c.citizenship_level = 'total'
+  AND p.prisoners IS DISTINCT FROM c.prisoners;
+----
+0
+
+# The number of years with a new charge splits both totals.
+query I
+WITH years AS (
+    SELECT base_year,
+           sum(persons_charged) FILTER (WHERE years_with_new_charge >= 0) AS everyone,
+           sum(persons_charged) FILTER (WHERE years_with_new_charge > 0) AS again,
+           max(persons_charged) FILTER (WHERE recharge_code = '00-05') AS everyone_total,
+           max(persons_charged) FILTER (WHERE recharge_code = '01-05') AS again_total
+    FROM reoffending WHERE sex_code = '1-9' AND age_code = '0-991' GROUP BY base_year
+)
+SELECT bool_and(everyone = everyone_total AND again = again_total) FROM years;
+----
+true
+
+query TTII
+SELECT sanction, offence, year, sanctions
+FROM sanctions
+WHERE sanction_code IN ('AA-YZ', 'RA-RZ') AND offence_code = '1AAAAA-9ZZZZz' AND year IN (2002, 2025)
+ORDER BY sanction, year;
+----
+All types of sanctions	All groups of offences	2002	205988
+All types of sanctions	All groups of offences	2025	261266
+Unconditional imprisonment	All groups of offences	2002	9041
+Unconditional imprisonment	All groups of offences	2025	7198
+
+query TI
+SELECT citizenship, prisoners
+FROM citizenship
+WHERE imprisonment_level = 'total' AND offence_code = '1AAAAA-ZZZZZz' AND year = 2025
+  AND citizenship_code IN ('000-998', '000', '136')
+ORDER BY prisoners DESC;
+----
+Total	3403
+Norway	2448
+Lithuania	155
+
+query TI
+SELECT recharge, persons_charged
+FROM reoffending
+WHERE recharge_code IN ('00-05', '01-05') AND sex_code = '1-9' AND age_code = '0-991' AND base_year = 2020
+ORDER BY recharge_code;
+----
+All years (0-5)	64742
+All years with recidivism	24048

@@ -1,0 +1,415 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ssb.statbank.sanctions
+name: "Statistics Norway (SSB) penal sanctions, prison population and reoffending - sanctions by type and offence 1997-2025, prisoners by age, sex, offence and citizenship to 2025, and people charged again within five years, base years 2002-2020 (PxWebApi v2 tables 10622, 10530, 10533, 09424)"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: 'NO'
+authority: "Statistics Norway (SSB, Statistisk sentralbyrå), the national statistical office. The four tables are official statistics on sanctions, imprisonments and recidivism, published in StatBank through PxWebApi v2"
+license_url: https://www.ssb.no/en/diverse/lisens
+attribution: "Source: Statistics Norway (SSB), StatBank tables 10622 / 10530 / 10533 / 09424, CC BY 4.0. Changes: ODD renames the columns to English, adds the published labels and adds level columns."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: penal_sanctions
+  ref: odd.ssb_statbank.latest.penal_sanctions
+  rows_estimate: 242440
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Penal sanctions in Norway by type of sanction and type of principal offence, 1997-2025, SSB table 10622. One row is one sanction type, offence code and year. 20 x 418 x 29 = 242,440 rows, 177,720 of them with a value."
+  columns_hint:
+    sanction_code: "Type of sanction (VARCHAR): 'AA-YZ' all types, 'FA-FZ' on-the-spot fine, 'GA-GZ' ticket fine, 'HA-HZ' fine, 'CA-CZ' conditional waiver of prosecution, 'KA-KZ' community sentence, 'NA-NZ' conditional imprisonment, 'RA-RZ' unconditional imprisonment, 'TA-TZ' special or other sanction. Codes without a hyphen are parts, for example 'TA' preventive detention."
+    sanction: "Type of sanction as published, without the indent marks (VARCHAR), for example 'Unconditional imprisonment'."
+    sanction_level: "'total', 'type' or 'part' (VARCHAR). The eight rows with 'type' add up to the total; 'part' splits some of the types."
+    offence_code: "Principal offence (VARCHAR, case-sensitive): '1AAAAA-9ZZZZz' all offences, '4AAAAA-4ZZZZz' violence, '4ACZZZ' murder. Codes from the old list are '01', '10' to '19', and codes that start with A or B."
+    offence: "Offence as published, without the indent marks (VARCHAR), for example 'Violence and maltreatment'."
+    offence_list: "Which of the four offence lists the code belongs to (VARCHAR): 'current group' (10 codes) and 'current type' cover 2002-2025, 'legacy group' (11 codes) and 'legacy type' cover 1997-2014."
+    offence_depth: "Depth in its offence list (INTEGER): 0 all offences, 1 main groups, 2 to 5 finer types."
+    year: "Year of the sanction (INTEGER), 1997 to 2025."
+    sanctions: "Number of sanctions (BIGINT). NULL when the offence list does not cover the year."
+  ask_for:
+  - "type of sanction, or all types"
+  - "offence group or detailed offence"
+  - "year or period (from 2002 in the current offence list, from 1997 in the old one)"
+  warnings:
+  - "Fix one offence_list, one offence_depth and one sanction_level before you sum. The four lists each count the same sanctions again. Only offence_depth 0, 1 and 2 add up to all sanctions; deeper rows exist for some types only."
+  - "The current offence lists start in 2002 and the old ones cover 1997-2014. For a total from 1997, use offence_code '01' to 2001 and '1AAAAA-9ZZZZz' from 2002; both give the same total in 2002-2014. Offence groups with similar names are not equal in the two lists."
+  - "Do not read the total as court sentences. 212,544 of the 261,266 sanctions in 2025 are on-the-spot fines, and 191,042 are for speeding."
+  - "Sanctions are counted, not people. Companies are included, mainly in fines and conditional waivers of prosecution."
+  - "Each sanction is counted once, under its most serious offence (principal offence). Other offences in the same case are not visible."
+  - "Offence types marked '(from 1.10.2015)' are 0, not NULL, in earlier years. Do not read the start of such a type as an increase."
+  - "Breaks: community sentences replaced community service, and preventive detention and compulsory care replaced security detention, in 2002. On-the-spot fines at sea are included from 2019, under other transport legislation."
+  - "SSB allows 40 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names), so copy the table into a local table for repeated queries."
+  - "Overlap: offences_by_type in the same namespace counts offences reported to the police. The two count different things, so their ratio is not a clearance or conviction rate."
+  - "Smoke sample on 2026-12-30: 205,988 sanctions in 2002 and 261,266 in 2025; unconditional imprisonment 9,041 and 7,198; 24 sanctions for murder in 2025."
+  validations:
+  - id: odd.ssb_statbank.latest.penal_sanctions
+    description: "Compare all offences, violence and the old all-offences code by four sanction types in 1997, 2002 and 2025, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT ReaksjonsType AS sanction_code, HovedlovbruddKrim AS offence_code, Tid AS year, Straffereaksjoner AS sanctions
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/10622/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BReaksjonsType%5D=AA-YZ,FA-FZ,KA-KZ,RA-RZ&valueCodes%5BHovedlovbruddKrim%5D=1AAAAA-9ZZZZz,4AAAAA-4ZZZZz,01&valueCodes%5BTid%5D=1997,2002,2025&valueCodes%5BContentsCode%5D=%2A&stub=ReaksjonsType,HovedlovbruddKrim,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'ReaksjonsType': 'VARCHAR', 'HovedlovbruddKrim': 'VARCHAR', 'Tid': 'INTEGER', 'Straffereaksjoner': 'BIGINT'}
+      )
+      ORDER BY sanction_code, offence_code, year
+      LIMIT 36;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT sanction_code, offence_code, year, sanctions
+      FROM odd.ssb_statbank.latest.penal_sanctions
+      WHERE sanction_code IN ('AA-YZ', 'FA-FZ', 'KA-KZ', 'RA-RZ')
+        AND offence_code IN ('1AAAAA-9ZZZZz', '4AAAAA-4ZZZZz', '01')
+        AND year IN (1997, 2002, 2025)
+      ORDER BY sanction_code, offence_code, year
+      LIMIT 36;
+    compare: exact
+    order_by:
+    - sanction_code
+    - offence_code
+    - year
+    limit: 36
+- id: prison_population
+  ref: odd.ssb_statbank.latest.prison_population
+  rows_estimate: 6048
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People in prison in Norway on 1 January by type of imprisonment, age and sex, 2002-2025, SSB table 10530. One row is one type of imprisonment, age group, sex and year, including the totals. 7 x 12 x 3 x 24 = 6,048 rows."
+  columns_hint:
+    imprisonment_code: "'0-8' all types, '1' custody (remand), '2-3' prison sentence, '2' of it in an institution, '3' of it with electronic monitoring, '4' preventive detention, '6' serving a sentence for an unpaid fine (VARCHAR)."
+    imprisonment: "Type of imprisonment as published, without the indent marks (VARCHAR), for example 'Custody'."
+    imprisonment_level: "'total', 'type' or 'part' (VARCHAR). The four rows with 'type' add up to the total; 'part' splits the prison sentences."
+    age_code: "Age group (VARCHAR): '0-991' total, '15-151' all with a known age, '15-17', '18-20', '21-24', '25-29', '30-39', '40-49', '50-59', '60-69', '70-151', '160-991' unknown."
+    age: "Age group as published (VARCHAR), for example '18-20 years'."
+    sex_code: "'1-2' both sexes, '1' males, '2' females (VARCHAR)."
+    sex: "'Both sexes', 'Males' or 'Females' (VARCHAR)."
+    year: "Year (INTEGER), 2002 to 2025. The count is for 1 January."
+    prisoners: "People in prison on 1 January (BIGINT)."
+  ask_for:
+  - "type of imprisonment, or all types"
+  - "age group or sex, or the total"
+  - "year or period (2002-2025)"
+  warnings:
+  - "This counts people in prison on 1 January. It is not the number of people sent to prison during a year."
+  - "Filter imprisonment_level to one value, or prison sentences are counted twice or three times."
+  - "All types of imprisonment include electronic monitoring at home from 2009 (292 people in 2025). For people inside an institution, subtract code '3' from code '0-8'."
+  - "Totals are rows too: age_code '0-991' and '15-151', and sex_code '1-2'. Fix each one or leave them out before you sum."
+  - "Unknown age is not random: it is exactly the people who serve a sentence for an unpaid fine (68 in 2012, 3 in 2025)."
+  - "Groups can be very small. On 1 January 2025 there were 11 prisoners aged 15-17."
+  - "SSB allows 40 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names), so copy the table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30: 2,714 prisoners in 2002, 4,192 in 2016 and 3,403 in 2025, of them 185 women and 830 in custody."
+  validations:
+  - id: odd.ssb_statbank.latest.prison_population
+    description: "Compare all prisoners, custody and prison sentences by two age groups and the total, both sexes and women, in 2002 and 2025, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT FengslingType AS imprisonment_code, Alder AS age_code, Kjonn AS sex_code, Tid AS year, Innsatte AS prisoners
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/10530/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BFengslingType%5D=0-8,1,2-3&valueCodes%5BAlder%5D=0-991,18-20,60-69&valueCodes%5BKjonn%5D=1-2,2&valueCodes%5BTid%5D=2002,2025&valueCodes%5BContentsCode%5D=%2A&stub=FengslingType,Alder,Kjonn,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'FengslingType': 'VARCHAR', 'Alder': 'VARCHAR', 'Kjonn': 'VARCHAR', 'Tid': 'INTEGER', 'Innsatte': 'BIGINT'}
+      )
+      ORDER BY imprisonment_code, age_code, sex_code, year
+      LIMIT 36;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT imprisonment_code, age_code, sex_code, year, prisoners
+      FROM odd.ssb_statbank.latest.prison_population
+      WHERE imprisonment_code IN ('0-8', '1', '2-3')
+        AND age_code IN ('0-991', '18-20', '60-69')
+        AND sex_code IN ('1-2', '2')
+        AND year IN (2002, 2025)
+      ORDER BY imprisonment_code, age_code, sex_code, year
+      LIMIT 36;
+    compare: exact
+    order_by:
+    - imprisonment_code
+    - age_code
+    - sex_code
+    - year
+    limit: 36
+- id: prison_population_citizenship
+  ref: odd.ssb_statbank.latest.prison_population_citizenship
+  rows_estimate: 79772
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People in prison in Norway on 1 January by type of imprisonment, group of principal offence and citizenship, 2012-2025, SSB table 10533. One row is one type of imprisonment, offence group, citizenship and year, including the totals. 7 x 22 x 37 x 14 = 79,772 rows, 36,750 of them with a value."
+  columns_hint:
+    imprisonment_code: "'0-8' all types, '1' custody (remand), '2-3' prison sentence, '2' of it in an institution, '3' of it with electronic monitoring, '4' preventive detention, '6' serving a sentence for an unpaid fine (VARCHAR)."
+    imprisonment: "Type of imprisonment as published, without the indent marks (VARCHAR), for example 'Custody'."
+    imprisonment_level: "'total', 'type' or 'part' (VARCHAR). The four rows with 'type' add up to the total; 'part' splits the prison sentences."
+    offence_code: "Group of principal offence (VARCHAR): '1AAAAA-ZZZZZz' total, '1AAAAA-9ZZZZz' all known groups, '4AAAAA-4ZZZZz' violence, '5AAAAA-5ZZZZz' sexual offences, '6AAAAA-6ZZZZz' drugs and alcohol, 'ZZZZZZ-ZZZZZz' unknown. Two-digit codes such as '12' are the old list."
+    offence: "Offence group as published, without the indent marks (VARCHAR)."
+    offence_list: "'current' (2012-2025) or 'legacy' (2012-2014) (VARCHAR)."
+    offence_level: "'total', 'subtotal' (all known groups) or 'group' (VARCHAR). The rows with 'group' add up to the total and include the unknown group."
+    citizenship_code: "SSB country code or range (VARCHAR, leading zeros kept): '000-998' total, '000' Norway, '000-199' Europe with Norway, '131' Poland, '136' Lithuania."
+    citizenship: "Citizenship as published (VARCHAR), for example 'Lithuania'."
+    citizenship_level: "'total', 'subtotal', 'continent', 'other' (without or unknown citizenship), 'country', or 'duplicate' (a second code for the same people) (VARCHAR). 'continent' and 'other' together add up to the total."
+    year: "Year (INTEGER), 2012 to 2025. The count is for 1 January."
+    prisoners: "People in prison on 1 January (BIGINT). NULL when a country is not listed that year or the offence list does not cover it."
+  ask_for:
+  - "citizenship: a country, a continent or the total"
+  - "offence group, or the total"
+  - "type of imprisonment, or all types"
+  - "year or period (2012-2025)"
+  warnings:
+  - "This counts people in prison on 1 January. It is not the number of people sent to prison during a year."
+  - "Filter imprisonment_level to one value, or prison sentences are counted twice or three times."
+  - "All types of imprisonment include electronic monitoring at home from 2009 (292 people in 2025). For people inside an institution, subtract code '3' from code '0-8'."
+  - "Fix citizenship_level, offence_list and offence_level before you sum. Totals, continents and countries are all rows of the same column."
+  - "A country is listed only in years when it has 20 or more prisoners. In other years it is NULL, which means fewer than 20, not zero. Countries therefore do not add up to their continent. The one exception is Serbia and Montenegro, published as 0 in 2025."
+  - "Europe ('000-199') includes Norway and Turkey. For foreign citizens, subtract '000' (Norway) from the total: 955 of 3,403 in 2025. That number includes people without or with unknown citizenship."
+  - "These are counts, not rates. Foreign citizens in prison include people who do not live in Norway, so do not divide by the resident population of that citizenship."
+  - "Citizens of Serbia, Kosovo and Montenegro are registered inconsistently after 2006, says SSB."
+  - "SSB allows 40 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names), so copy the table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30: 3,403 prisoners in 2025, of them 2,448 Norwegian, 155 Lithuanian and 105 Polish citizens; 900 for drug and alcohol offences."
+  validations:
+  - id: odd.ssb_statbank.latest.prison_population_citizenship
+    description: "Compare all offences and drug and alcohol offences for all prisoners, Norwegian and Polish citizens, all types and custody, in 2012 and 2025, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT FengslingType AS imprisonment_code, HovedlovbruddKrim AS offence_code, Statsbrgskap1 AS citizenship_code, Tid AS year, Innsatte AS prisoners
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/10533/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BFengslingType%5D=0-8,1&valueCodes%5BHovedlovbruddKrim%5D=1AAAAA-ZZZZZz,6AAAAA-6ZZZZz&valueCodes%5BStatsbrgskap1%5D=000-998,000,131&valueCodes%5BTid%5D=2012,2025&valueCodes%5BContentsCode%5D=%2A&stub=FengslingType,HovedlovbruddKrim,Statsbrgskap1,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'FengslingType': 'VARCHAR', 'HovedlovbruddKrim': 'VARCHAR', 'Statsbrgskap1': 'VARCHAR', 'Tid': 'INTEGER', 'Innsatte': 'BIGINT'}
+      )
+      ORDER BY imprisonment_code, offence_code, citizenship_code, year
+      LIMIT 24;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT imprisonment_code, offence_code, citizenship_code, year, prisoners
+      FROM odd.ssb_statbank.latest.prison_population_citizenship
+      WHERE imprisonment_code IN ('0-8', '1')
+        AND offence_code IN ('1AAAAA-ZZZZZz', '6AAAAA-6ZZZZz')
+        AND citizenship_code IN ('000-998', '000', '131')
+        AND year IN (2012, 2025)
+      ORDER BY imprisonment_code, offence_code, citizenship_code, year
+      LIMIT 24;
+    compare: exact
+    order_by:
+    - imprisonment_code
+    - offence_code
+    - citizenship_code
+    - year
+    limit: 24
+- id: reoffending
+  ref: odd.ssb_statbank.latest.reoffending
+  rows_estimate: 9880
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People charged with an offence in Norway in a base year, by the number of the next five years in which they were charged again, sex and age, base years 2002-2020, SSB table 09424. One row is one number of years, sex, age group and base year, including the totals. 8 x 5 x 13 x 19 = 9,880 rows."
+  columns_hint:
+    recharge_code: "'00-05' everyone charged in the base year, '01-05' charged again in at least one year, '00' never charged again, '01' to '05' charged again in that many years (VARCHAR)."
+    recharge: "The same as published (VARCHAR), for example '2 years with recidivism'."
+    years_with_new_charge: "Number of the five following years with a new charge, 0 to 5 (INTEGER). NULL for the two totals '00-05' and '01-05'."
+    sex_code: "'1-9' total, '1-2' both sexes, '1' males, '2' females, '9' unknown (VARCHAR)."
+    sex: "Sex as published (VARCHAR), for example 'Females'."
+    age_code: "Age in the base year (VARCHAR): '0-991' total, '5-151' all 5 or older, '15-151' all 15 or older, '5-14', '15-17', '18-20', '21-24', '25-29', '30-39', '40-49', '50-59', '60-150', '160-991' unknown."
+    age: "Age group as published (VARCHAR), for example '18-20 years'."
+    base_year: "Year of the first charge (INTEGER), 2002 to 2020. The five years after it are followed."
+    persons_charged: "People charged in the base year (BIGINT)."
+  ask_for:
+  - "base year or period (2002-2020)"
+  - "sex or age group, or the total"
+  - "share charged again, or the number of years with a new charge"
+  warnings:
+  - "The share charged again is persons_charged for '01-05' divided by persons_charged for '00-05', with the same sex, age and base year: 37.1 percent for 2020 and 49.6 for 2002."
+  - "years_with_new_charge counts years, not charges. Someone charged ten times in one year has 1."
+  - "A charge is not a conviction, and the base group is everyone charged, not people released from prison. Do not compare the share with reconviction or return-to-prison rates of other countries."
+  - "The base year is not the year of the new charge. Base year 2020 describes new charges in 2021-2025, and the newest base year is always five years old."
+  - "Totals are rows too: recharge_code '00-05' and '01-05', sex_code '1-9' and '1-2', age_code '0-991', '5-151' and '15-151'. Fix each one before you sum."
+  - "SSB says ages 5-14 cannot be compared with other ages, because almost all reported children end up as charged. Use age_code '15-151' for a total without them."
+  - "Only people with a Norwegian personal identification number are included, so people without one, for example many foreign visitors, are missing."
+  - "SSB allows 40 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names), so copy the table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30: base year 2020 has 64,742 people charged, 24,048 of them charged again and 596 in all five years."
+  validations:
+  - id: odd.ssb_statbank.latest.reoffending
+    description: "Compare everyone charged, those charged again and those charged in all five years, for ages 15 or older and 18-20, total and women, base years 2002 and 2020, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT AntAarTilbakefall AS recharge_code, Kjonn AS sex_code, Alder AS age_code, Tid AS base_year, Siktede AS persons_charged
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/09424/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BAntAarTilbakefall%5D=00-05,01-05,05&valueCodes%5BKjonn%5D=1-9,2&valueCodes%5BAlder%5D=15-151,18-20&valueCodes%5BTid%5D=2002,2020&valueCodes%5BContentsCode%5D=%2A&stub=AntAarTilbakefall,Kjonn,Alder,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'AntAarTilbakefall': 'VARCHAR', 'Kjonn': 'VARCHAR', 'Alder': 'VARCHAR', 'Tid': 'INTEGER', 'Siktede': 'BIGINT'}
+      )
+      ORDER BY recharge_code, sex_code, age_code, base_year
+      LIMIT 24;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT recharge_code, sex_code, age_code, base_year, persons_charged
+      FROM odd.ssb_statbank.latest.reoffending
+      WHERE recharge_code IN ('00-05', '01-05', '05')
+        AND sex_code IN ('1-9', '2')
+        AND age_code IN ('15-151', '18-20')
+        AND base_year IN (2002, 2020)
+      ORDER BY recharge_code, sex_code, age_code, base_year
+      LIMIT 24;
+    compare: exact
+    order_by:
+    - recharge_code
+    - sex_code
+    - age_code
+    - base_year
+    limit: 24
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://data.ssb.no/api/pxwebapi/v2/tables/10622
+discovery:
+  namespace: odd.ssb_statbank.latest
+  # One data request with codes and one metadata request with the English labels per table.
+  # SSB marks the hierarchy with leading '¬' signs in the labels; the facade turns them into level columns.
+  discover_sql: |
+    SELECT 'penal_sanctions' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/10622/metadata?lang=en'')
+    ),
+    sanctions AS (
+      SELECT e."key" AS code, replace(regexp_replace(e."value", ''^¬+ *'', ''''), ''¬'', ''-'') AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.ReaksjonsType.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    offences AS (
+      SELECT e."key" AS code, replace(regexp_replace(e."value", ''^¬+ *'', ''''), ''¬'', ''-'') AS label, length(regexp_extract(e."value", ''^¬*'')) AS depth
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.HovedlovbruddKrim.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.sanction_code,
+           sanctions.label AS sanction,
+           CASE WHEN d.sanction_code = ''AA-YZ'' THEN ''total'' WHEN contains(d.sanction_code, ''-'') THEN ''type'' ELSE ''part'' END AS sanction_level,
+           d.offence_code,
+           offences.label AS offence,
+           CASE WHEN d.offence_code IN (''01'', ''10'', ''11'', ''12'', ''13'', ''14'', ''15'', ''16'', ''17'', ''18'', ''19'') THEN ''legacy group'' WHEN regexp_matches(d.offence_code, ''^[AB]'') THEN ''legacy type'' WHEN d.offence_code LIKE ''%z'' THEN ''current group'' ELSE ''current type'' END AS offence_list,
+           CASE WHEN regexp_matches(d.offence_code, ''^1[0-9]$'') THEN 1 ELSE offences.depth END AS offence_depth,
+           d.year,
+           d.sanctions
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/10622/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BReaksjonsType%5D=%2A&valueCodes%5BHovedlovbruddKrim%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=ReaksjonsType,HovedlovbruddKrim,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''sanction_code'': ''VARCHAR'', ''offence_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''sanctions'': ''BIGINT''}) AS d
+    LEFT JOIN sanctions ON sanctions.code = d.sanction_code
+    LEFT JOIN offences ON offences.code = d.offence_code' AS path
+    UNION ALL
+    SELECT 'prison_population' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/10530/metadata?lang=en'')
+    ),
+    imprisonments AS (
+      SELECT e."key" AS code, replace(regexp_replace(e."value", ''^¬+ *'', ''''), ''¬'', ''-'') AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.FengslingType.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    ages AS (
+      SELECT e."key" AS code, replace(regexp_replace(e."value", ''^¬+ *'', ''''), ''¬'', ''-'') AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Alder.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    sexs AS (
+      SELECT e."key" AS code, replace(regexp_replace(e."value", ''^¬+ *'', ''''), ''¬'', ''-'') AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Kjonn.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.imprisonment_code,
+           imprisonments.label AS imprisonment,
+           CASE WHEN d.imprisonment_code = ''0-8'' THEN ''total'' WHEN d.imprisonment_code IN (''2'', ''3'') THEN ''part'' ELSE ''type'' END AS imprisonment_level,
+           d.age_code,
+           ages.label AS age,
+           d.sex_code,
+           sexs.label AS sex,
+           d.year,
+           d.prisoners
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/10530/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BFengslingType%5D=%2A&valueCodes%5BAlder%5D=%2A&valueCodes%5BKjonn%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=FengslingType,Alder,Kjonn,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''imprisonment_code'': ''VARCHAR'', ''age_code'': ''VARCHAR'', ''sex_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''prisoners'': ''BIGINT''}) AS d
+    LEFT JOIN imprisonments ON imprisonments.code = d.imprisonment_code
+    LEFT JOIN ages ON ages.code = d.age_code
+    LEFT JOIN sexs ON sexs.code = d.sex_code' AS path
+    UNION ALL
+    SELECT 'prison_population_citizenship' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/10533/metadata?lang=en'')
+    ),
+    imprisonments AS (
+      SELECT e."key" AS code, replace(regexp_replace(e."value", ''^¬+ *'', ''''), ''¬'', ''-'') AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.FengslingType.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    offences AS (
+      SELECT e."key" AS code, replace(regexp_replace(e."value", ''^¬+ *'', ''''), ''¬'', ''-'') AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.HovedlovbruddKrim.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    citizenships AS (
+      SELECT e."key" AS code, replace(regexp_replace(e."value", ''^¬+ *'', ''''), ''¬'', ''-'') AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Statsbrgskap1.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.imprisonment_code,
+           imprisonments.label AS imprisonment,
+           CASE WHEN d.imprisonment_code = ''0-8'' THEN ''total'' WHEN d.imprisonment_code IN (''2'', ''3'') THEN ''part'' ELSE ''type'' END AS imprisonment_level,
+           d.offence_code,
+           offences.label AS offence,
+           CASE WHEN length(d.offence_code) = 2 THEN ''legacy'' ELSE ''current'' END AS offence_list,
+           CASE WHEN d.offence_code IN (''1AAAAA-ZZZZZz'', ''00'') THEN ''total'' WHEN d.offence_code IN (''1AAAAA-9ZZZZz'', ''01'') THEN ''subtotal'' ELSE ''group'' END AS offence_level,
+           d.citizenship_code,
+           citizenships.label AS citizenship,
+           CASE WHEN d.citizenship_code = ''000-998'' THEN ''total'' WHEN d.citizenship_code IN (''000-999'', ''990'') THEN ''duplicate'' WHEN d.citizenship_code IN (''000-980'', ''000-899'') THEN ''subtotal'' WHEN d.citizenship_code IN (''980-981'', ''990-991'') THEN ''other'' WHEN contains(d.citizenship_code, ''-'') THEN ''continent'' ELSE ''country'' END AS citizenship_level,
+           d.year,
+           d.prisoners
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/10533/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BFengslingType%5D=%2A&valueCodes%5BHovedlovbruddKrim%5D=%2A&valueCodes%5BStatsbrgskap1%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=FengslingType,HovedlovbruddKrim,Statsbrgskap1,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''imprisonment_code'': ''VARCHAR'', ''offence_code'': ''VARCHAR'', ''citizenship_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''prisoners'': ''BIGINT''}) AS d
+    LEFT JOIN imprisonments ON imprisonments.code = d.imprisonment_code
+    LEFT JOIN offences ON offences.code = d.offence_code
+    LEFT JOIN citizenships ON citizenships.code = d.citizenship_code' AS path
+    UNION ALL
+    SELECT 'reoffending' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/09424/metadata?lang=en'')
+    ),
+    recharges AS (
+      SELECT e."key" AS code, replace(regexp_replace(e."value", ''^¬+ *'', ''''), ''¬'', ''-'') AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.AntAarTilbakefall.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    sexs AS (
+      SELECT e."key" AS code, replace(regexp_replace(e."value", ''^¬+ *'', ''''), ''¬'', ''-'') AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Kjonn.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    ages AS (
+      SELECT e."key" AS code, replace(regexp_replace(e."value", ''^¬+ *'', ''''), ''¬'', ''-'') AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Alder.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.recharge_code,
+           recharges.label AS recharge,
+           CASE WHEN contains(d.recharge_code, ''-'') THEN NULL ELSE CAST(d.recharge_code AS INTEGER) END AS years_with_new_charge,
+           d.sex_code,
+           sexs.label AS sex,
+           d.age_code,
+           ages.label AS age,
+           d.base_year,
+           d.persons_charged
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/09424/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BAntAarTilbakefall%5D=%2A&valueCodes%5BKjonn%5D=%2A&valueCodes%5BAlder%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=AntAarTilbakefall,Kjonn,Alder,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''recharge_code'': ''VARCHAR'', ''sex_code'': ''VARCHAR'', ''age_code'': ''VARCHAR'', ''base_year'': ''INTEGER'', ''persons_charged'': ''BIGINT''}) AS d
+    LEFT JOIN recharges ON recharges.code = d.recharge_code
+    LEFT JOIN sexs ON sexs.code = d.sex_code
+    LEFT JOIN ages ON ages.code = d.age_code' AS path;
