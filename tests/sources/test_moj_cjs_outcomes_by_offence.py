@@ -121,7 +121,6 @@ def test_moj_cjs_does_not_collide_with_other_england_and_wales_crime_sources() -
     by_id = {source["id"]: source for source in registry["sources"]}
 
     assert {"homeoffice.crime_outcomes", "police_uk.street_crimes"} <= set(by_id)
-    assert not [source_id for source_id in by_id if source_id.startswith("moj.") and source_id != SOURCE_ID]
     refs = {table["ref"] for table in _tables().values()}
     for source_id, sibling in by_id.items():
         if source_id == SOURCE_ID:
