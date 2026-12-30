@@ -1,0 +1,232 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: hmrc_uktradeinfo.rts
+name: UK regional trade in goods - exports and imports by UK region, partner country and product group, quarterly since 2013 (HMRC Regional Trade Statistics)
+status: candidate
+source_type: other
+categories:
+- trade
+geography:
+- level: country
+  code: GB
+authority: HM Revenue & Customs (HMRC), UK Regional Trade Statistics - official compiler of UK trade in goods statistics
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: Contains HMRC data © Crown copyright, licensed under the Open Government Licence v3.0 (https://www.uktradeinfo.com/).
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: regional_trade
+  ref: odd.hmrc_uktradeinfo_rts.latest.regional_trade
+  rows_estimate: 5508644
+  rows_as_of: '2026-12-30'
+  rows_basis: upstream-reported
+  description: "What each UK region buys from and sells to every country, by quarter since 2013. One row is one quarter x flow (imports or exports) x UK region x partner country x two-digit SITC product group, with value and weight."
+  columns_hint:
+    quarter_start: "First month of the quarter as a YYYYMM integer: 202607 is 2026 Q3. Only months 01, 04, 07 and 10 have rows. Filter on it: each quarter is downloaded separately."
+    flow_type_id: "3 is imports, 4 is exports, for all partner countries including the EU."
+    region_id: "UK region, 1 to 14; names are in region. 1-9 are English regions, 10 Wales, 11 Scotland, 12 Northern Ireland, 13 and 14 trade not allocated to a region. Filter on it: each region is downloaded separately."
+    country_id: "HMRC partner country id; names are in odd.hmrc_uktradeinfo.latest.country (400 is the United States). It is not an ISO code."
+    sitc2_id: "Two-digit SITC product group as an integer, so SITC 00 is 0. Join to sitc.sitc_id for the name (54 is medicinal and pharmaceutical products)."
+    value_gbp: "Trade value in pounds sterling, DOUBLE."
+    net_mass_kg: "Net mass in kilograms, DOUBLE. It can be 0 when the value is not."
+  ask_for:
+  - "quarter or range of quarters"
+  - "UK region"
+  - "imports or exports"
+  - "partner country or product group"
+  warnings:
+  - "Always filter quarter_start or region_id with constants. Each quarter and region is one request, and only these two columns limit the download. One quarter is 14 requests, and one region for all quarters is about 56."
+  - "The API allows 60 requests per minute. A larger read, such as all regions for three years, fails with HTTP 403. Read at most four quarters of all regions at a time, and wait a minute between large queries."
+  - "HMRC labels flow types 3 and 4 'Non-EU', but here they include EU partners such as France and Germany. Do not use the label to separate EU trade; use the partner country."
+  - "Regions 13 and 14 hold trade that is not allocated to a region: 34 of 260 billion GBP in 2026 Q3. Leave them out of region rankings, but keep them in UK totals."
+  - "Some partners are groups, not countries: 1001 to 1007 are the other countries of a world area, and 962 is low value trade with the EU. A small country without rows can be in one of these groups."
+  - "Values are GBP at current prices, not adjusted for inflation. HMRC can revise past quarters."
+  - "For monthly UK trade by detailed product and port use odd.hmrc_uktradeinfo.latest.ots; it has no regions."
+  validations:
+  - id: odd.hmrc_uktradeinfo_rts.latest.regional_trade
+    description: "Compare the five largest product groups exported from the North East to the United States in 2025 Q3 through the direct OData read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT v.MonthId AS quarter_start,
+             v.GovRegionId AS region_id,
+             v.CommoditySitc2Id AS sitc2_id,
+             v.Value AS value_gbp,
+             v.NetMass AS net_mass_kg
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://api.uktradeinfo.com/RTS?$filter=MonthId%20eq%20202507%20and%20GovRegionId%20eq%201%20and%20FlowTypeId%20eq%204%20and%20CountryId%20eq%20400')
+      )
+      ORDER BY value_gbp DESC, sitc2_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT quarter_start, region_id, sitc2_id, value_gbp, net_mass_kg
+      FROM odd.hmrc_uktradeinfo_rts.latest.regional_trade
+      WHERE quarter_start = 202507
+        AND region_id = 1
+        AND flow_type_id = 4
+        AND country_id = 400
+      ORDER BY value_gbp DESC, sitc2_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - value_gbp
+    - sitc2_id
+    limit: 5
+- id: region
+  ref: odd.hmrc_uktradeinfo_rts.latest.region
+  rows_estimate: 14
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Names of the UK regions in regional_trade: 9 English regions, Wales, Scotland, Northern Ireland and two unallocated groups. One row is one region id."
+  columns_hint:
+    region_id: "Region id used in regional_trade."
+    region_code: "Two-letter HMRC region code, for example NE. It is not an ONS or ITL code."
+    region_name: "Region name, for example North East."
+    region_group_code: "EN, WA, SC, NI, or ZZ for unallocated."
+    region_group_name: "England, Wales, Scotland, Northern Ireland or Unallocated."
+  ask_for:
+  - "region name"
+  warnings:
+  - "HMRC calls the East of England 'East'."
+  validations:
+  - id: odd.hmrc_uktradeinfo_rts.latest.region
+    description: "Compare all 14 regions through the direct OData read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT v.RegionId AS region_id,
+             v.RegionCodeNumeric AS region_code,
+             v.RegionName AS region_name,
+             v.RegionGroupName AS region_group_name
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://api.uktradeinfo.com/Region')
+      )
+      ORDER BY region_id
+      LIMIT 14;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_id, region_code, region_name, region_group_name
+      FROM odd.hmrc_uktradeinfo_rts.latest.region
+      ORDER BY region_id
+      LIMIT 14;
+    compare: exact
+    order_by:
+    - region_id
+    limit: 14
+- id: sitc
+  ref: odd.hmrc_uktradeinfo_rts.latest.sitc
+  rows_estimate: 3592
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Names of the SITC product codes that HMRC uses: 69 two-digit groups, as in regional_trade, and about 3,500 five-digit products. One row is one code."
+  columns_hint:
+    sitc_id: "Code as an integer without leading zeros. Join to regional_trade.sitc2_id."
+    sitc_code: "Code as text with leading zeros: '00' is a two-digit group, '00111' a five-digit product."
+    sitc1_code: "One-digit section, for example '5'."
+    sitc2_code: "Two-digit group, for example '54'."
+    sitc1_description: "Section name, for example 'Chemicals & related products, nes'."
+    sitc2_description: "Two-digit group name, for example 'Medicinal & pharmaceutical products'."
+    description: "Name of the code itself."
+  ask_for:
+  - "product group name or SITC code"
+  warnings:
+  - "For the product groups in regional_trade add length(sitc_code) = 2. Do not join regional_trade on sitc2_code: it repeats for every five-digit product and multiplies the trade values."
+  validations:
+  - id: odd.hmrc_uktradeinfo_rts.latest.sitc
+    description: "Compare the first ten two-digit product groups through the direct OData read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT v.CommoditySitcId AS sitc_id,
+             v.SitcCode AS sitc_code,
+             v.SitcDesc AS description
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://api.uktradeinfo.com/SITC')
+      )
+      WHERE length(v.SitcCode) = 2
+      ORDER BY sitc_id
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT sitc_id, sitc_code, description
+      FROM odd.hmrc_uktradeinfo_rts.latest.sitc
+      WHERE length(sitc_code) = 2
+      ORDER BY sitc_id
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - sitc_id
+    limit: 10
+release:
+  latest:
+    method: static-api-sample
+    url: https://api.uktradeinfo.com/
+discovery:
+  namespace: odd.hmrc_uktradeinfo_rts.latest
+  force_download: true
+  # GET-only OData API. One response holds at most 30,000 rows and the rest is only
+  # behind @odata.nextLink, so regional_trade is read as one request per quarter x
+  # region (at most 8,612 rows in the two largest regions, 2013 to 2026 Q3).
+  # quarter_start and region_id come from the filename, so a filter on them prunes
+  # the requests. open_data_api_query does not fit: it needs $orderby, which this
+  # API rejects with HTTP 403. The CSV options and columns are all declared, so
+  # nothing is sniffed at bind time. A quarter without data yet is an empty file.
+  # A new region id needs a new slice; the network test compares them with region.
+  discover_sql: |
+    SELECT 'regional_trade' AS name,
+           'sql' AS reader,
+           'SELECT CAST(regexp_extract(filename, ''MonthId%20eq%20([0-9]+)'', 1) AS BIGINT) AS quarter_start,
+                   FlowTypeId AS flow_type_id,
+                   CAST(regexp_extract(filename, ''GovRegionId%20eq%20([0-9]+)'', 1) AS BIGINT) AS region_id,
+                   CountryId AS country_id,
+                   CommoditySitc2Id AS sitc2_id,
+                   Value AS value_gbp,
+                   NetMass AS net_mass_kg
+            FROM read_csv([' ||
+           string_agg('''https://api.uktradeinfo.com/RTS?$filter=MonthId%20eq%20' || strftime(q, '%Y%m') || '%20and%20GovRegionId%20eq%20' || r || '&$format=csv''', ', ' ORDER BY q, r) ||
+           '], filename = true, auto_detect = false, header = true, delim = '','', quote = ''"'', columns = {''MonthId'': ''BIGINT'', ''FlowTypeId'': ''BIGINT'', ''GovRegionId'': ''BIGINT'', ''CountryId'': ''BIGINT'', ''CommoditySitc2Id'': ''BIGINT'', ''Value'': ''DOUBLE'', ''NetMass'': ''DOUBLE''})' AS path
+    FROM range(DATE '2013-01-01', current_date + 1, INTERVAL 3 MONTH) AS quarters(q)
+    CROSS JOIN range(1, 15) AS regions(r)
+    UNION ALL
+    SELECT 'region' AS name,
+           'sql' AS reader,
+           'SELECT v.RegionId AS region_id,
+                   v.RegionCodeNumeric AS region_code,
+                   v.RegionName AS region_name,
+                   v.RegionGroupCodeAlpha AS region_group_code,
+                   v.RegionGroupName AS region_group_name
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://api.uktradeinfo.com/Region'')
+            )' AS path
+    UNION ALL
+    SELECT 'sitc' AS name,
+           'sql' AS reader,
+           'SELECT v.CommoditySitcId AS sitc_id,
+                   v.SitcCode AS sitc_code,
+                   v.Sitc1Code AS sitc1_code,
+                   v.Sitc2Code AS sitc2_code,
+                   v.Sitc1Desc AS sitc1_description,
+                   v.Sitc2Desc AS sitc2_description,
+                   v.SitcDesc AS description
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://api.uktradeinfo.com/SITC'')
+            )' AS path;
