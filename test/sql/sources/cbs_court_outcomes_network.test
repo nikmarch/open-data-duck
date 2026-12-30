@@ -1,0 +1,82 @@
+# name: test/sql/sources/cbs_court_outcomes_network.test
+# description: cbs.court-outcomes source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE outcomes AS FROM odd.cbs_court_outcomes.latest.case_outcomes;
+
+statement ok
+CREATE TEMP TABLE codes AS FROM odd.cbs_court_outcomes.latest.case_outcomes_codes;
+
+# 24 full slices: 7 offences x 7 ages x 6 suspect types per year, no duplicate key.
+query IIII
+SELECT min(year) = 2001,
+       max(year) >= 2023,
+       count(*) = count(DISTINCT year) * 24 * 7 * 7 * 6,
+       count(*) - count(DISTINCT (year, offence_code, age_code, suspect_type_code, education_code, origin_code, income_code))
+FROM outcomes;
+----
+true	true	true	0
+
+# The facts and the CBS code lists have the same codes, so no slice is missing.
+query I
+WITH used AS (
+  SELECT 'offence' AS dimension, offence_code AS code FROM outcomes
+  UNION SELECT 'age', age_code FROM outcomes
+  UNION SELECT 'suspect_type', suspect_type_code FROM outcomes
+  UNION SELECT 'education', education_code FROM outcomes
+  UNION SELECT 'origin', origin_code FROM outcomes
+  UNION SELECT 'income', income_code FROM outcomes
+)
+SELECT count(*)
+FROM used
+FULL JOIN codes USING (dimension, code)
+WHERE used.code IS NULL OR codes.title IS NULL;
+----
+0
+
+# Each breakdown adds up to all cases, except for rounding (income is
+# rounded to hundreds, the rest to tens). Origin holds two lists; this is the first.
+query TI
+SELECT breakdown, bool_and(abs(parts - total) <= 160)
+FROM (
+  SELECT year, breakdown, sum(cases_registered) AS parts
+  FROM outcomes
+  WHERE offence_code = 'T001312' AND age_code = '10000' AND suspect_type_code = 'T001310'
+    AND breakdown <> 'none' AND origin_code NOT IN ('A051760', 'A051742', 'A051736', 'A052139')
+  GROUP BY ALL
+)
+JOIN (
+  SELECT year, cases_registered AS total
+  FROM outcomes
+  WHERE offence_code = 'T001312' AND age_code = '10000' AND suspect_type_code = 'T001310' AND breakdown = 'none'
+) USING (year)
+WHERE parts IS NOT NULL
+GROUP BY breakdown
+ORDER BY breakdown;
+----
+education	true
+income	true
+origin	true
+
+# Years with figures, as the warnings say.
+query TII
+SELECT breakdown, min(year), max(year) >= 2022
+FROM outcomes
+WHERE cases_registered IS NOT NULL
+GROUP BY breakdown
+ORDER BY breakdown;
+----
+education	2013	true
+income	2005	true
+none	2001	true
+origin	2001	true
