@@ -1,0 +1,54 @@
+# name: test/sql/sources/homeoffice_asylum_support_network.test
+# description: homeoffice.asylum-support source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE by_nationality AS FROM odd.homeoffice_asylum_support.latest.supported_by_nationality;
+
+statement ok
+CREATE TEMP TABLE by_authority AS FROM odd.homeoffice_asylum_support.latest.supported_by_local_authority;
+
+# Every quarter since the start is there, and no count is missing.
+query TTII
+SELECT 'nationality', min(as_of_date), count(DISTINCT as_of_date) >= 51, count(*) - count(people) FROM by_nationality
+UNION ALL
+SELECT 'authority', min(as_of_date), count(DISTINCT as_of_date) >= 51, count(*) - count(people) FROM by_authority;
+----
+nationality	2014-03-31	true	0
+authority	2014-03-31	true	0
+
+# Both tables count the same people.
+query I
+SELECT count(*)
+FROM (SELECT as_of_date, support_type, accommodation_type, sum(people) AS total FROM by_nationality GROUP BY ALL) AS n
+FULL JOIN (SELECT as_of_date, support_type, accommodation_type, sum(people) AS total FROM by_authority GROUP BY ALL) AS a
+  USING (as_of_date, support_type, accommodation_type)
+WHERE n.total IS DISTINCT FROM a.total;
+----
+0
+
+# One spelling per label, and a code for every named local authority.
+query I
+SELECT count(*)
+FROM (SELECT accommodation_type AS label FROM by_authority UNION SELECT uk_region FROM by_authority
+      UNION SELECT accommodation_type FROM by_nationality UNION SELECT uk_region FROM by_nationality) AS labels
+WHERE label IN ('Subsistence only', 'East Of England', 'Yorkshire And The Humber');
+----
+0
+
+query I
+SELECT count(*)
+FROM by_authority
+WHERE (lad_code IS NULL) <> (local_authority = 'Unknown' OR starts_with(local_authority, 'N/A'))
+   OR NOT regexp_full_match(lad_code, '[ENSW][0-9]{8}');
+----
+0
