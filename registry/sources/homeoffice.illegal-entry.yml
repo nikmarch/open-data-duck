@@ -1,0 +1,442 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: homeoffice.illegal-entry
+name: "Home Office illegal entry routes to the UK — small boat arrivals and other detected entries by nationality, age and sex, quarterly from 2018, with asylum outcomes and trafficking referrals for small boat arrivals"
+status: candidate
+source_type: other
+categories:
+- conflict-humanitarian
+geography:
+- level: country
+  code: GB
+authority: "Home Office (UK Government), Immigration System Statistics — the department that runs the UK immigration and asylum system; official statistics published on GOV.UK (https://www.gov.uk/government/statistical-data-sets/immigration-system-statistics-data-tables)"
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Home Office, Immigration System Statistics, Illegal entry routes to the UK detailed dataset, year ending <month year>, https://www.gov.uk/government/statistical-data-sets/immigration-system-statistics-data-tables, Crown copyright, licensed under the Open Government Licence v3.0. Changes: ODD renames the headers to snake_case and casts the year and the count to integers."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - excel
+tables:
+- id: detected_arrivals
+  ref: odd.homeoffice_illegal_entry.latest.detected_arrivals
+  rows_estimate: 16217
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People detected entering the UK by an illegal route, on arrival or within 72 hours of it. One row is one quarter, method of entry, nationality, sex and age group. The September 2026 release covers 2018 Q1 to 2026 Q3."
+  columns_hint:
+    year: "INTEGER calendar year of arrival, 2018 onwards."
+    quarter: "VARCHAR calendar quarter of arrival as published, for example '2025 Q3' (July to September)."
+    method_of_entry: "VARCHAR one of 4 routes: Small boat arrivals, Inadequately documented air arrivals, Recorded detections in the UK, Recorded detections at UK ports."
+    nationality: "VARCHAR nationality in Home Office spelling, for example 'Iran', 'Vietnam', 'Myanmar (Burma)', 'Stateless'. 'Not currently recorded' where the breakdown is not yet available."
+    region: "VARCHAR Home Office world region of the nationality, for example 'Middle East', 'Africa Sub-Saharan', 'Europe Other', 'Asia Central' (which includes Afghanistan)."
+    sex: "VARCHAR Male, Female or Unknown. Also 'Not currently recorded'."
+    age_group: "VARCHAR age at arrival: 17 and under, 18 to 24, 25 to 39, 40 and over. Also Unknown and 'Not currently recorded'."
+    detections: "BIGINT number of people detected."
+  ask_for:
+  - method of entry
+  - nationality or region
+  - years or quarters
+  warnings:
+  - "Do not compare methods of entry directly. The Home Office advises against it because each method has different detection coverage."
+  - "These are detections, not all illegal entries. People stopped before they reach the UK are not included."
+  - "The Home Office says the figures for the three methods other than small boats come from management information that was not designed for statistics."
+  - "The last year can be incomplete: 2026 stops at Q3 in the September 2026 release. Check max(quarter) before you compare years."
+  - "Small boat rows with nationality 'Not currently recorded' are real people (877 in 2025). Keep them in totals."
+  - "Every quarterly release is a new file that can revise older quarters. latest is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE homeoffice_illegal_entry_release = '6afd7e47f24e0dfc46aa7f75/illegal-entry-routes-to-the-uk-dataset-sep-2026'."
+  validations:
+  - id: odd.homeoffice_illegal_entry.latest.detected_arrivals
+    description: "Compare detections by method of entry for 2024 and 2025, through a direct read_xlsx of the newest workbook and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - year
+    - method_of_entry
+    limit: 8
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE illegal_entry_release = (
+        SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y'))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/illegal-entry-routes-to-the-uk-dataset-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+        )
+      );
+      SELECT CAST("Year" AS INTEGER) AS year, "Method of entry" AS method_of_entry, sum(CAST("Number of detections" AS BIGINT)) AS detections
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/' || getvariable('illegal_entry_release') || '.xlsx',
+                     sheet = 'Data_IER_D01', range = 'A2:H1048576', header = true, all_varchar = true, stop_at_empty = true)
+      WHERE CAST("Year" AS INTEGER) IN (2024, 2025)
+      GROUP BY ALL
+      ORDER BY year, method_of_entry
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, method_of_entry, sum(detections) AS detections
+      FROM odd.homeoffice_illegal_entry.latest.detected_arrivals
+      WHERE year IN (2024, 2025)
+      GROUP BY ALL
+      ORDER BY year, method_of_entry
+      LIMIT 8;
+- id: small_boat_asylum_claims
+  ref: odd.homeoffice_illegal_entry.latest.small_boat_asylum_claims
+  rows_estimate: 7548
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Small boat arrivals by whether they claimed asylum. One row is one arrival quarter, claim status, nationality, applicant type, unaccompanied child status, sex and age group. The September 2026 release covers arrivals from 2018 to 2025 Q4."
+  columns_hint:
+    year: "INTEGER calendar year of arrival, 2018 onwards."
+    quarter: "VARCHAR calendar quarter of arrival as published, for example '2025 Q3' (July to September)."
+    asylum_claim: "VARCHAR 'Asylum claim raised' or 'No asylum claim raised'."
+    nationality: "VARCHAR nationality in Home Office spelling, for example 'Iran', 'Vietnam', 'Myanmar (Burma)', 'Stateless'."
+    region: "VARCHAR Home Office world region of the nationality, for example 'Middle East', 'Africa Sub-Saharan', 'Europe Other', 'Asia Central' (which includes Afghanistan)."
+    applicant_type: "VARCHAR Main applicant or Dependant. 'N/A - No asylum claim' where no claim was raised."
+    uasc: "VARCHAR UASC (unaccompanied asylum-seeking child) or Non-UASC."
+    sex: "VARCHAR Male, Female or Unknown."
+    age_group: "VARCHAR age at arrival: 17 and under, 18 to 24, 25 to 39, 40 and over."
+    arrivals: "BIGINT number of people who arrived."
+  ask_for:
+  - nationality or region
+  - arrival years or quarters
+  - all people or main applicants only
+  warnings:
+  - "The table includes people who did not claim asylum. Filter on asylum_claim = 'Asylum claim raised' to count claimants."
+  - "Figures count people, including dependants, not claims. Only claims made within 14 days of arrival are included."
+  - "year and quarter are the arrival date, not the claim date, so totals differ from the Home Office asylum claims tables."
+  - "The total differs from small boat arrivals in detected_arrivals (188,718 against 192,633 people for 2018 to 2025 in the September 2026 release). The data was extracted on different dates, and some arrivals could not be matched to case records."
+  - "Every quarterly release is a new file that can revise older quarters. latest is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE homeoffice_illegal_entry_release = '6afd7e47f24e0dfc46aa7f75/illegal-entry-routes-to-the-uk-dataset-sep-2026'."
+  validations:
+  - id: odd.homeoffice_illegal_entry.latest.small_boat_asylum_claims
+    description: "Compare small boat arrivals with and without an asylum claim, 2022 to 2025, through a direct read_xlsx of the newest workbook and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - year
+    - asylum_claim
+    limit: 8
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE illegal_entry_release = (
+        SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y'))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/illegal-entry-routes-to-the-uk-dataset-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+        )
+      );
+      SELECT CAST("Year" AS INTEGER) AS year, "Asylum claim" AS asylum_claim, sum(CAST("Arrivals" AS BIGINT)) AS arrivals
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/' || getvariable('illegal_entry_release') || '.xlsx',
+                     sheet = 'Data_IER_D02', range = 'A2:J1048576', header = true, all_varchar = true, stop_at_empty = true)
+      WHERE CAST("Year" AS INTEGER) BETWEEN 2022 AND 2025
+      GROUP BY ALL
+      ORDER BY year, asylum_claim
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, asylum_claim, sum(arrivals) AS arrivals
+      FROM odd.homeoffice_illegal_entry.latest.small_boat_asylum_claims
+      WHERE year BETWEEN 2022 AND 2025
+      GROUP BY ALL
+      ORDER BY year, asylum_claim
+      LIMIT 8;
+- id: small_boat_asylum_decisions
+  ref: odd.homeoffice_illegal_entry.latest.small_boat_asylum_decisions
+  rows_estimate: 16259
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Initial asylum decisions for small boat arrivals who claimed asylum. One row is one arrival quarter, nationality, case outcome, applicant type, unaccompanied child status, sex and age group. The September 2026 release covers arrivals from 2018 to 2025 Q4."
+  columns_hint:
+    year: "INTEGER calendar year of arrival, 2018 onwards."
+    quarter: "VARCHAR calendar quarter of arrival as published, for example '2025 Q3' (July to September)."
+    nationality: "VARCHAR nationality in Home Office spelling, for example 'Iran', 'Vietnam', 'Myanmar (Burma)', 'Stateless'."
+    region: "VARCHAR Home Office world region of the nationality, for example 'Middle East', 'Africa Sub-Saharan', 'Europe Other', 'Asia Central' (which includes Afghanistan)."
+    asylum_outcome: "VARCHAR detailed outcome, 17 values, for example 'Refugee Permission', 'Other Refusals', 'Implicit Withdrawal', 'Awaiting initial decision'."
+    asylum_outcome_group: "VARCHAR Grant of Protection, Grant of Other Leave, Refused, Withdrawn, Administrative Outcome or Awaiting initial decision."
+    applicant_type: "VARCHAR Main applicant or Dependant."
+    uasc: "VARCHAR Non-UASC, or UASC (arrivals to 2022) or 'UASC Application' (arrivals from 2023) for unaccompanied asylum-seeking children."
+    sex: "VARCHAR Male, Female or Unknown."
+    age_group: "VARCHAR age at arrival: 17 and under, 18 to 24, 25 to 39, 40 and over."
+    outcomes: "BIGINT number of people with this outcome."
+  ask_for:
+  - nationality or region
+  - arrival years or quarters
+  - which outcomes belong in a grant rate
+  - all people or main applicants only
+  warnings:
+  - "Not every row is a decision. For a grant rate, divide the two grant groups by grants plus Refused, and leave out Withdrawn, Administrative Outcome and Awaiting initial decision."
+  - "The label for unaccompanied children changes with the arrival year: 'UASC' to 2022, 'UASC Application' from 2023. Use uasc <> 'Non-UASC' to select them in all years."
+  - "year and quarter are the arrival date, not the date of the decision. Recent arrivals have had less time to get one."
+  - "The September 2026 release includes decisions up to 15 July 2026 for people who arrived in 2023 to 2025."
+  - "Initial decisions only. An appeal or reconsideration can change the outcome later."
+  - "Figures count people, including dependants, not claims."
+  - "Every quarterly release is a new file that can revise older quarters. latest is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE homeoffice_illegal_entry_release = '6afd7e47f24e0dfc46aa7f75/illegal-entry-routes-to-the-uk-dataset-sep-2026'."
+  validations:
+  - id: odd.homeoffice_illegal_entry.latest.small_boat_asylum_decisions
+    description: "Compare initial decision outcome groups for people who arrived in 2024, through a direct read_xlsx of the newest workbook and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - asylum_outcome_group
+    limit: 10
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE illegal_entry_release = (
+        SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y'))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/illegal-entry-routes-to-the-uk-dataset-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+        )
+      );
+      SELECT "Asylum Case Outcome Group" AS asylum_outcome_group, sum(CAST("Outcomes" AS BIGINT)) AS outcomes
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/' || getvariable('illegal_entry_release') || '.xlsx',
+                     sheet = 'Data_IER_D03', range = 'A2:K1048576', header = true, all_varchar = true, stop_at_empty = true)
+      WHERE CAST("Year" AS INTEGER) = 2024
+      GROUP BY ALL
+      ORDER BY asylum_outcome_group
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT asylum_outcome_group, sum(outcomes) AS outcomes
+      FROM odd.homeoffice_illegal_entry.latest.small_boat_asylum_decisions
+      WHERE year = 2024
+      GROUP BY ALL
+      ORDER BY asylum_outcome_group
+      LIMIT 10;
+- id: small_boat_nrm_referrals
+  ref: odd.homeoffice_illegal_entry.latest.small_boat_nrm_referrals
+  rows_estimate: 6732
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Small boat arrivals by whether they were referred to the National Referral Mechanism (NRM), the UK system for identifying possible victims of modern slavery and trafficking. One row is one arrival quarter, referral status, nationality, sex and age group. The September 2026 release covers arrivals from 2018 to 2025 Q4."
+  columns_hint:
+    year: "INTEGER calendar year of arrival, 2018 onwards."
+    quarter: "VARCHAR calendar quarter of arrival as published, for example '2025 Q3' (July to September)."
+    nrm_referral: "VARCHAR 'NRM referral raised' or 'No NRM referral raised'."
+    nationality: "VARCHAR nationality in Home Office spelling, for example 'Iran', 'Vietnam', 'Myanmar (Burma)', 'Stateless'."
+    region: "VARCHAR Home Office world region of the nationality, for example 'Middle East', 'Africa Sub-Saharan', 'Europe Other', 'Asia Central' (which includes Afghanistan)."
+    sex: "VARCHAR Male, Female or Unknown."
+    age_group: "VARCHAR age at arrival: 17 and under, 18 to 24, 25 to 39, 40 and over."
+    arrivals: "BIGINT number of people who arrived."
+  ask_for:
+  - nationality or region
+  - arrival years or quarters
+  warnings:
+  - "The table includes people who were not referred. Filter on nrm_referral = 'NRM referral raised' to count referrals."
+  - "A referral means a possible victim, not a confirmed one. See small_boat_nrm_outcomes for decisions."
+  - "year and quarter are the arrival date, not the date of the referral. Recent arrivals have had less time to get one."
+  - "The September 2026 release includes referrals up to 15 July 2026 for people who arrived in 2023 to 2025."
+  - "The total differs from small boat arrivals in detected_arrivals (188,717 against 192,633 people for 2018 to 2025 in the September 2026 release). The data was extracted on different dates, and some arrivals could not be matched to case records."
+  - "Every quarterly release is a new file that can revise older quarters. latest is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE homeoffice_illegal_entry_release = '6afd7e47f24e0dfc46aa7f75/illegal-entry-routes-to-the-uk-dataset-sep-2026'."
+  validations:
+  - id: odd.homeoffice_illegal_entry.latest.small_boat_nrm_referrals
+    description: "Compare small boat arrivals with and without an NRM referral, 2022 to 2025, through a direct read_xlsx of the newest workbook and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - year
+    - nrm_referral
+    limit: 8
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE illegal_entry_release = (
+        SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y'))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/illegal-entry-routes-to-the-uk-dataset-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+        )
+      );
+      SELECT CAST("Year" AS INTEGER) AS year, "NRM referral" AS nrm_referral, sum(CAST("Arrivals" AS BIGINT)) AS arrivals
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/' || getvariable('illegal_entry_release') || '.xlsx',
+                     sheet = 'Data_IER_D04', range = 'A2:H1048576', header = true, all_varchar = true, stop_at_empty = true)
+      WHERE CAST("Year" AS INTEGER) BETWEEN 2022 AND 2025
+      GROUP BY ALL
+      ORDER BY year, nrm_referral
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, nrm_referral, sum(arrivals) AS arrivals
+      FROM odd.homeoffice_illegal_entry.latest.small_boat_nrm_referrals
+      WHERE year BETWEEN 2022 AND 2025
+      GROUP BY ALL
+      ORDER BY year, nrm_referral
+      LIMIT 8;
+- id: small_boat_nrm_outcomes
+  ref: odd.homeoffice_illegal_entry.latest.small_boat_nrm_outcomes
+  rows_estimate: 7123
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Outcomes of National Referral Mechanism (NRM) referrals for small boat arrivals. One row is one arrival quarter, nationality, sex, age group and case outcome. The September 2026 release covers arrivals from 2018 to 2025 Q4."
+  columns_hint:
+    year: "INTEGER calendar year of arrival, 2018 onwards."
+    quarter: "VARCHAR calendar quarter of arrival as published, for example '2025 Q3' (July to September)."
+    nationality: "VARCHAR nationality in Home Office spelling, for example 'Iran', 'Vietnam', 'Myanmar (Burma)', 'Stateless'."
+    region: "VARCHAR Home Office world region of the nationality, for example 'Middle East', 'Africa Sub-Saharan', 'Europe Other', 'Asia Central' (which includes Afghanistan)."
+    sex: "VARCHAR Male, Female or Unknown."
+    age_group: "VARCHAR age at arrival: 17 and under, 18 to 24, 25 to 39, 40 and over."
+    nrm_outcome: "VARCHAR Positive, Negative, 'Awaiting a reasonable grounds decision', 'Awaiting a conclusive grounds decision', 'Awaiting reconsideration', Withdrawn/Closed or Disqualified."
+    nrm_outcome_group: "VARCHAR Reasonable grounds decision (first stage), Conclusive grounds decision (final stage), Awaiting a decision or Withdrawn/Closed."
+    outcomes: "BIGINT number of people with this outcome."
+  ask_for:
+  - decision stage (reasonable grounds or conclusive grounds)
+  - nationality or region
+  - arrival years or quarters
+  warnings:
+  - "Do not add the outcome groups together. One person can be in several groups, for example a positive reasonable grounds decision and then a conclusive grounds decision."
+  - "Positive and Negative occur at both stages. Always filter or group by nrm_outcome_group as well as nrm_outcome."
+  - "Do not use this table to count referrals. Use small_boat_nrm_referrals."
+  - "year and quarter are the arrival date, not the date of the decision. Recent arrivals have had less time to get one."
+  - "The September 2026 release includes decisions up to 15 July 2026 for people who arrived in 2023 to 2025."
+  - "Every quarterly release is a new file that can revise older quarters. latest is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE homeoffice_illegal_entry_release = '6afd7e47f24e0dfc46aa7f75/illegal-entry-routes-to-the-uk-dataset-sep-2026'."
+  validations:
+  - id: odd.homeoffice_illegal_entry.latest.small_boat_nrm_outcomes
+    description: "Compare reasonable and conclusive grounds decisions for people who arrived in 2024, through a direct read_xlsx of the newest workbook and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - nrm_outcome_group
+    - nrm_outcome
+    limit: 8
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE illegal_entry_release = (
+        SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y'))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/illegal-entry-routes-to-the-uk-dataset-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+        )
+      );
+      SELECT "NRM Case Outcome Group" AS nrm_outcome_group, "NRM Case Outcome" AS nrm_outcome, sum(CAST("Outcomes" AS BIGINT)) AS outcomes
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/' || getvariable('illegal_entry_release') || '.xlsx',
+                     sheet = 'Data_IER_D05', range = 'A2:I1048576', header = true, all_varchar = true, stop_at_empty = true)
+      WHERE CAST("Year" AS INTEGER) = 2024 AND "NRM Case Outcome Group" <> 'Awaiting a decision'
+      GROUP BY ALL
+      ORDER BY nrm_outcome_group, nrm_outcome
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT nrm_outcome_group, nrm_outcome, sum(outcomes) AS outcomes
+      FROM odd.homeoffice_illegal_entry.latest.small_boat_nrm_outcomes
+      WHERE year = 2024 AND nrm_outcome_group <> 'Awaiting a decision'
+      GROUP BY ALL
+      ORDER BY nrm_outcome_group, nrm_outcome
+      LIMIT 8;
+release:
+  latest:
+    method: html-listing
+    url: https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables
+    # The release is the GOV.UK media path of the quarterly workbook without its
+    # extension. The media id is random, so the newest file is the one with the
+    # latest month and year in its name, not max() of the path.
+    resolve_sql: |
+      SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y')) AS release
+      FROM (
+        SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/illegal-entry-routes-to-the-uk-dataset-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+        FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+      );
+  pinned:
+    duckdb_setting: homeoffice_illegal_entry_release
+    example: '6afd7e47f24e0dfc46aa7f75/illegal-entry-routes-to-the-uk-dataset-sep-2026'
+discovery:
+  namespace: odd.homeoffice_illegal_entry.latest
+  force_download: true
+  # Row 1 of each data sheet is a title, so the header is in row 2. The casts are
+  # strict: a new text marker in a count must fail, not turn into NULL. The range
+  # runs to the last possible sheet row, and the filter drops the empty rows.
+  discover_sql: |
+    SELECT 'detected_arrivals' AS name,
+           'sql' AS reader,
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "Quarter" AS quarter,
+                   "Method of entry" AS method_of_entry,
+                   "Nationality" AS nationality,
+                   "Region" AS region,
+                   "Sex" AS sex,
+                   "Age Group" AS age_group,
+                   CAST("Number of detections" AS BIGINT) AS detections
+            FROM read_xlsx(''https://assets.publishing.service.gov.uk/media/{release}.xlsx'', sheet = ''Data_IER_D01'', range = ''A2:H1048576'', header = true, all_varchar = true)
+            WHERE "Year" IS NOT NULL' AS path
+    UNION ALL
+    SELECT 'small_boat_asylum_claims',
+           'sql',
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "Quarter" AS quarter,
+                   "Asylum claim" AS asylum_claim,
+                   "Nationality" AS nationality,
+                   "Region" AS region,
+                   "Applicant type" AS applicant_type,
+                   "UASC" AS uasc,
+                   "Sex" AS sex,
+                   "Age Group" AS age_group,
+                   CAST("Arrivals" AS BIGINT) AS arrivals
+            FROM read_xlsx(''https://assets.publishing.service.gov.uk/media/{release}.xlsx'', sheet = ''Data_IER_D02'', range = ''A2:J1048576'', header = true, all_varchar = true)
+            WHERE "Year" IS NOT NULL'
+    UNION ALL
+    SELECT 'small_boat_asylum_decisions',
+           'sql',
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "Quarter" AS quarter,
+                   "Nationality" AS nationality,
+                   "Region" AS region,
+                   "Asylum Case Outcome" AS asylum_outcome,
+                   "Asylum Case Outcome Group" AS asylum_outcome_group,
+                   "Applicant type" AS applicant_type,
+                   "UASC" AS uasc,
+                   "Sex" AS sex,
+                   "Age Group" AS age_group,
+                   CAST("Outcomes" AS BIGINT) AS outcomes
+            FROM read_xlsx(''https://assets.publishing.service.gov.uk/media/{release}.xlsx'', sheet = ''Data_IER_D03'', range = ''A2:K1048576'', header = true, all_varchar = true)
+            WHERE "Year" IS NOT NULL'
+    UNION ALL
+    SELECT 'small_boat_nrm_referrals',
+           'sql',
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "Quarter" AS quarter,
+                   "NRM referral" AS nrm_referral,
+                   "Nationality" AS nationality,
+                   "Region" AS region,
+                   "Sex" AS sex,
+                   "Age Group" AS age_group,
+                   CAST("Arrivals" AS BIGINT) AS arrivals
+            FROM read_xlsx(''https://assets.publishing.service.gov.uk/media/{release}.xlsx'', sheet = ''Data_IER_D04'', range = ''A2:H1048576'', header = true, all_varchar = true)
+            WHERE "Year" IS NOT NULL'
+    UNION ALL
+    SELECT 'small_boat_nrm_outcomes',
+           'sql',
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "Quarter" AS quarter,
+                   "Nationality" AS nationality,
+                   "Region" AS region,
+                   "Sex" AS sex,
+                   "Age Group" AS age_group,
+                   "NRM Case Outcome" AS nrm_outcome,
+                   "NRM Case Outcome Group" AS nrm_outcome_group,
+                   CAST("Outcomes" AS BIGINT) AS outcomes
+            FROM read_xlsx(''https://assets.publishing.service.gov.uk/media/{release}.xlsx'', sheet = ''Data_IER_D05'', range = ''A2:I1048576'', header = true, all_varchar = true)
+            WHERE "Year" IS NOT NULL';
