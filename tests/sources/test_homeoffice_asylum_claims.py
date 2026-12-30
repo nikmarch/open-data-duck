@@ -8,6 +8,7 @@ from pathlib import Path
 import duckdb
 
 from odd.registry import load_registry
+from odd.source_sql_policy import check_source_sql
 
 SOURCE_ID = "homeoffice.asylum-claims"
 NAMESPACE = "odd.homeoffice_asylum_claims.latest"
@@ -71,11 +72,13 @@ def _read(table_id: str, tmp_path: Path, upstream: dict[str, str]) -> dict:
     columns = ", ".join(f'"{name}" VARCHAR' for name in upstream)
     connection.execute(f"CREATE TABLE sheet ({columns})")
     connection.execute(f"INSERT INTO sheet VALUES ({', '.join('?' * len(upstream))})", list(upstream.values()))
-    sql, count = re.subn(r"read_xlsx\(.*\)$", "sheet", _paths(tmp_path)[table_id])
+    connection.execute("INSERT INTO sheet DEFAULT VALUES")
+    sql, count = re.subn(r"read_xlsx\(.*?\)", "sheet", _paths(tmp_path)[table_id])
     assert count == 1
     result = connection.execute(sql)
     names = [column[0] for column in result.description]
     assert names == list(_tables()[table_id]["columns_hint"])
+    # The blank row stands for the padding after the last row of a sheet.
     [row] = result.fetchall()
     return dict(zip(names, row))
 
@@ -111,10 +114,12 @@ def test_discovery_finds_each_workbook_by_title(tmp_path: Path) -> None:
     paths = _paths(tmp_path)
     for sql in (discover_sql, *paths.values()):
         assert not set(re.findall(r"[a-z0-9_]+", sql.lower())) & BLOCKED_TOKENS
+        # The extension refuses reader options that are not on its list, for example stop_at_empty.
+        check_source_sql(SOURCE_ID, sql)
     for table_id, (workbook, sheet, cells) in SHEETS.items():
         assert paths[table_id].endswith(
             f"read_xlsx('https://example.test/{workbook}', sheet = '{sheet}', range = '{cells}', "
-            "header = true, all_varchar = true, stop_at_empty = true)"
+            "header = true, all_varchar = true) WHERE \"Nationality\" IS NOT NULL"
         )
 
 
