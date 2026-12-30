@@ -1,0 +1,176 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: nisra.crime
+name: NISRA / PSNI police recorded crime in Northern Ireland — annual recorded crimes by local government district and 20 crime classes, and by ward and 6 broader classes, from 2001/02 (PxStat PRCLGD, PRCWARD)
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: GB
+authority: Northern Ireland Statistics and Research Agency (NISRA) data portal (https://data.nisra.gov.uk/), with statistics produced by the Police Service of Northern Ireland (PSNI) Statistics Branch
+license_url: https://www.nisra.gov.uk/crown-copyright
+attribution: "Source: PSNI police recorded crime statistics via the NISRA data portal, https://data.nisra.gov.uk/. Contains public sector information licensed under the Open Government Licence v3.0. Changes: Open Data Duck renames the PxStat columns to snake_case and drops the constant statistic and unit columns and the duplicate year label."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: recorded_crime_by_district
+  ref: odd.nisra.latest.recorded_crime_by_district
+  rows_estimate: 6300
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: Crimes recorded by the police in Northern Ireland by district (PxStat PRCLGD). One row is one financial year x one area (Northern Ireland or one of 11 local government districts) x one crime class (20 classes plus All), from 2001/02.
+  columns_hint:
+    financial_year: "VARCHAR financial year, April to March, such as '2025/26'; sorts and compares correctly as text."
+    lgd_code: "VARCHAR ONS area code: N92000002 = Northern Ireland, N09000001 to N09000011 = districts (N09000003 = Belfast)."
+    lgd_name: "VARCHAR area name, for example Belfast, Mid Ulster or Northern Ireland."
+    crime_class: "VARCHAR class code: 1 to 20, or All for the total of all crimes."
+    crime_class_name: "VARCHAR class name, for example Sexual offences, Robbery, Criminal damage or Possession of drugs."
+    crimes: "BIGINT number of recorded crimes; NULL where a burglary class does not apply to that year."
+  ask_for:
+  - area (Northern Ireland or a local government district)
+  - crime class, or All for the total
+  - financial year range
+  warnings:
+  - "crime_class All is the total of the other classes and Northern Ireland (N92000002) is the total of the 11 districts; filter both before you sum."
+  - "Burglary changed in 2017/18: classes 8 and 9 (domestic, non-domestic) have values up to 2016/17, and classes 6 and 7 (residential, business and community) from 2017/18. The other pair is NULL. The two definitions differ, so do not join them into one trend."
+  - "Stalking and harassment (class 3) is not comparable over time: the recording rules changed in 2017/18 and again in 2023/24, and new offences were added in 2021/22 and 2022/23."
+  - "These are counts, not rates; the table has no population column."
+  - "PSNI revises earlier years once a year and the cube is replaced in place. No older release can be pinned."
+  - "Overlap: police_uk.street_crimes has monthly street-level points that include Northern Ireland. Use this table for official counts and long annual series. For Scotland use scotgov.recorded_crime."
+  validations:
+  - id: odd.nisra.latest.recorded_crime_by_district
+    description: Compare all recorded crime in Belfast and Northern Ireland for 2023/24 to 2025/26 through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SET force_download = true;
+      SELECT "TLIST(A1)" AS financial_year, LGD2014 AS lgd_code, VALUE AS crimes
+      FROM read_csv('https://ws-data.nisra.gov.uk/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PRCLGD/CSV/1.0/en', header = true)
+      WHERE LGD2014 IN ('N92000002', 'N09000003') AND crmclass = 'All'
+        AND "TLIST(A1)" IN ('2023/24', '2024/25', '2025/26')
+      ORDER BY lgd_code, financial_year
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT financial_year, lgd_code, crimes
+      FROM odd.nisra.latest.recorded_crime_by_district
+      WHERE lgd_code IN ('N92000002', 'N09000003') AND crime_class = 'All'
+        AND financial_year IN ('2023/24', '2024/25', '2025/26')
+      ORDER BY lgd_code, financial_year
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - lgd_code
+    - financial_year
+    limit: 10
+- id: recorded_crime_by_ward
+  ref: odd.nisra.latest.recorded_crime_by_ward
+  rows_estimate: 81025
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: Crimes recorded by the police in Northern Ireland by ward (PxStat PRCWARD). One row is one financial year x one area (Northern Ireland or one of 462 wards, 2014 boundaries) x one crime class (6 broad classes plus All), from 2001/02.
+  columns_hint:
+    financial_year: "VARCHAR financial year, April to March, such as '2025/26'; sorts and compares correctly as text."
+    ward_code: "VARCHAR ONS 2014 ward code such as N08000101, or N92000002 for Northern Ireland. In a ward code, characters 6 and 7 are the district number: N080003xx is in district N09000003 (Belfast)."
+    ward_name: "VARCHAR ward name; where two districts share a ward name it ends with the district, for example Abbey (Antrim and Newtownabbey)."
+    crime_class: "VARCHAR class code: 1 to 6, or All for the total of all crimes. The codes differ from recorded_crime_by_district."
+    crime_class_name: "VARCHAR class name, for example Theft - burglary, Criminal damage or Drug offences."
+    crimes: "BIGINT number of recorded crimes."
+  ask_for:
+  - ward, or the district that contains it
+  - crime class, or All for the total
+  - financial year range
+  warnings:
+  - "crime_class All is the total of the 6 classes and Northern Ireland (N92000002) is a row beside the wards; filter both before you sum."
+  - "Class codes do not match recorded_crime_by_district: here 2 is burglary and 4 is criminal damage. PSNI uses broader classes for wards to protect personal information."
+  - "Many wards have few crimes in a class, so small year-to-year changes mean little."
+  - "In the source, the classes of ward N08000437 (Torr Head and Rathlin) in 2023/24 sum to 84 but All is 83; use All for totals."
+  - "These are counts, not rates; the table has no population column."
+  - "PSNI revises earlier years once a year and the cube is replaced in place. No older release can be pinned."
+  validations:
+  - id: odd.nisra.latest.recorded_crime_by_ward
+    description: Compare the 2025/26 Northern Ireland total for each ward-level crime class through direct httpfs read_json and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SET force_download = true;
+      WITH cube AS (
+        SELECT "value" AS cells, "dimension".crmclassward.category."index" AS classes,
+               list_position("dimension"."TLIST(A1)".category."index", '2025/26') - 1 AS y,
+               list_position("dimension".Ward2014.category."index", 'N92000002') - 1 AS w,
+               len("dimension".Ward2014.category."index") AS wards
+        FROM read_json('https://ws-data.nisra.gov.uk/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PRCWARD/JSON-stat/2.0/en',
+                       columns = {'value': 'BIGINT[]', 'dimension': 'STRUCT("TLIST(A1)" STRUCT(category STRUCT("index" VARCHAR[])), Ward2014 STRUCT(category STRUCT("index" VARCHAR[])), crmclassward STRUCT(category STRUCT("index" VARCHAR[])))'})
+      )
+      SELECT classes[c + 1] AS crime_class, cells[(y * wards + w) * len(classes) + c + 1] AS crimes
+      FROM cube, range(len(classes)) r(c)
+      ORDER BY crime_class
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT crime_class, crimes
+      FROM odd.nisra.latest.recorded_crime_by_ward
+      WHERE ward_code = 'N92000002' AND financial_year = '2025/26'
+      ORDER BY crime_class
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - crime_class
+    limit: 10
+release:
+  latest:
+    method: static-pxstat-restful-csv
+    url: https://ws-data.nisra.gov.uk/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PRCLGD/CSV/1.0/en
+discovery:
+  namespace: odd.nisra.latest
+  # The PxStat API answers HEAD with Content-Length: 0, so skip HEAD and read
+  # each cube with one GET. The server needs 60 to 90 s to build the ward CSV
+  # but only a few seconds for the same cube as JSON-stat, so the ward table
+  # decodes JSON-stat: one flat array in year, ward, class order.
+  force_download: true
+  discover_sql: |
+    SELECT 'recorded_crime_by_district' AS name,
+           'sql' AS reader,
+           'SELECT "TLIST(A1)" AS financial_year,
+                   LGD2014 AS lgd_code,
+                   "Local Government District" AS lgd_name,
+                   CAST(crmclass AS VARCHAR) AS crime_class,
+                   "Crime classification" AS crime_class_name,
+                   CAST(VALUE AS BIGINT) AS crimes
+            FROM read_csv(''https://ws-data.nisra.gov.uk/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PRCLGD/CSV/1.0/en'', header = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'recorded_crime_by_ward',
+           'sql',
+           'WITH cube AS (
+              SELECT CASE WHEN id = [''STATISTIC'', ''TLIST(A1)'', ''Ward2014'', ''crmclassward''] AND size[1] = 1
+                               AND len("value") = size[2] * size[3] * size[4] THEN "value"
+                          ELSE error(''nisra.crime: unexpected PRCWARD cube layout'') END AS cells,
+                     size[3] AS wards,
+                     size[4] AS classes,
+                     "dimension"."TLIST(A1)".category."index" AS year_codes,
+                     "dimension".Ward2014.category."index" AS ward_codes,
+                     list_transform("dimension".Ward2014.category."index", lambda k: "dimension".Ward2014.category.label[k]) AS ward_names,
+                     "dimension".crmclassward.category."index" AS class_codes,
+                     list_transform("dimension".crmclassward.category."index", lambda k: "dimension".crmclassward.category.label[k]) AS class_names
+              FROM read_json(''https://ws-data.nisra.gov.uk/public/api.restful/PxStat.Data.Cube_API.ReadDataset/PRCWARD/JSON-stat/2.0/en'',
+                             columns = {''id'': ''VARCHAR[]'', ''size'': ''BIGINT[]'', ''value'': ''BIGINT[]'',
+                                        ''dimension'': ''STRUCT("TLIST(A1)" STRUCT(category STRUCT("index" VARCHAR[])), Ward2014 STRUCT(category STRUCT("index" VARCHAR[], label MAP(VARCHAR, VARCHAR))), crmclassward STRUCT(category STRUCT("index" VARCHAR[], label MAP(VARCHAR, VARCHAR))))''})
+            )
+            SELECT year_codes[j // (wards * classes) + 1] AS financial_year,
+                   ward_codes[(j // classes) % wards + 1] AS ward_code,
+                   ward_names[(j // classes) % wards + 1] AS ward_name,
+                   class_codes[j % classes + 1] AS crime_class,
+                   class_names[j % classes + 1] AS crime_class_name,
+                   cells[j + 1] AS crimes
+            FROM cube, range(len(cells)) r(j)',
+           NULL,
+           NULL
