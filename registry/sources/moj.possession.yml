@@ -1,0 +1,234 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: moj.possession
+name: "England and Wales evictions and repossessions - landlord and mortgage possession claims, orders, warrants and repossessions, quarterly by local authority since 2003 and by court since 1999 (Ministry of Justice, CSV in ZIP)"
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: state
+  code: GB-ENG
+- level: state
+  code: GB-WLS
+authority: Ministry of Justice (UK Government), which publishes the official statistics on possession cases in the county courts of England and Wales
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Ministry of Justice, Mortgage and Landlord Possession Statistics (https://www.gov.uk/government/collections/mortgage-and-landlord-possession-statistics). Contains public sector information licensed under the Open Government Licence v3.0. Changes: ODD converts years and counts to integers and removes the ending ' UA' from local authority names."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: by_local_authority
+  ref: odd.moj_possession.latest.by_local_authority
+  rows_estimate: 539621
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Court cases to take back homes in England and Wales, by the local authority of the tenant or borrower, since 2003. One row is one quarter x local authority x type of case x stage of the case, with a count."
+  columns_hint:
+    year: "Calendar year (BIGINT), from 2003."
+    quarter: "Calendar quarter: 'Q1' (January to March) to 'Q4'."
+    possession_type: "Who brought the case: 'Mortgage' (a lender), 'Private_Landlord', 'Social_Landlord', or 'Accelerated_Landlord' (a faster procedure that either kind of landlord can use). A few rows say 'Other'."
+    possession_action: "Stage of the case: 'Claims', 'Outright_Orders', 'Suspended_Orders', 'Warrants' or 'Repossessions'. A few rows say 'Other'."
+    la_code: "ONS code of the local authority, for example 'E09000010' for Enfield. '1000' means not identified."
+    local_authority: "Local authority name, for example 'Enfield', or 'Not Identified'. It comes from the address of the tenant or borrower."
+    county_ua: "County, or the authority itself where there is no county above it. Names as published, some with 'UA' at the end."
+    region: "One of nine English regions, 'Wales' or 'Not Identified'. It is where the tenant or borrower lives."
+    value: "Number of claims, orders, warrants or repossessions in the quarter (BIGINT)."
+  ask_for:
+  - local authority, region, or all of England and Wales
+  - mortgage, private landlord, social landlord or accelerated
+  - claims, orders, warrants or repossessions
+  - quarters or years
+  warnings:
+  - "The actions are stages of the same cases. Never add claims, orders, warrants and repossessions together. Always filter possession_action."
+  - "Outright and suspended orders are two kinds of order. Add them to get all orders. One case can have more than one order."
+  - "Accelerated claims do not say if the landlord is private or social. So the private and social counts leave them out. For all landlords, add the three landlord types."
+  - "Accelerated claims rose to 12,156 in 2026 Q3 from 7,238 a year earlier. The Ministry of Justice links this to the Renters' Rights Act, in force since 1 May 2026. These claims had to reach the court by 31 July 2026, so later quarters are not comparable."
+  - "Repossessions are only those carried out by county court bailiffs. The real number of homes taken back is higher."
+  - "There are no zero rows. A missing row means zero for that authority and quarter."
+  - "Keep 'Not Identified' in national totals. It has 1,772 rows, with addresses that could not be placed or are outside England and Wales. Six rows from 2023 have no authority at all (NULL)."
+  - "Councils that were merged keep their old rows. For example, Harrogate ends in 2023 Q1 and North Yorkshire starts in 2023 Q2. Add the old districts for a longer series."
+  - "Some names and codes change. Barnsley and Sheffield have a new la_code from 2025 Q4, so group them by name. Folkestone and Hythe is 'Shepway' before 2020, so group it by la_code."
+  - "Counts for small authorities are low and can jump. Take care with City of London and Isles of Scilly."
+  - "Courts stopped most possession cases for part of 2020, so 2020 and 2021 are very low. Do not use them as a normal base year."
+  - "The newest quarter is provisional and can be revised. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_possession_release = 'july-to-september-2026'."
+  validations:
+  - id: odd.moj_possession.latest.by_local_authority
+    description: Compare claims by type in the third quarter of 2025 and 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/mortgage-and-landlord-possession-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/mortgage-and-landlord-possession-statistics-[a-z]+-to-[a-z]+-[0-9]{4}')
+      );
+      SET VARIABLE moj_zip = (
+        SELECT 'zip://' || a.url || '/**'
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE ends_with(a.url, '.zip')
+      );
+      SELECT CAST("year" AS BIGINT) AS year, quarter, possession_type, sum(CAST("value" AS BIGINT)) AS claims
+      FROM read_csv(getvariable('moj_zip'), header = true, all_varchar = true, union_by_name = true, filename = true)
+      WHERE regexp_matches(filename, '/LA[ _]CSV[.]csv$')
+        AND quarter = 'Q3' AND "year" IN ('2025', '2026') AND possession_action = 'Claims'
+      GROUP BY ALL
+      ORDER BY year, possession_type
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, quarter, possession_type, sum(value) AS claims
+      FROM odd.moj_possession.latest.by_local_authority
+      WHERE quarter = 'Q3' AND year IN (2025, 2026) AND possession_action = 'Claims'
+      GROUP BY ALL
+      ORDER BY year, possession_type
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - year
+    - possession_type
+    limit: 8
+- id: by_court
+  ref: odd.moj_possession.latest.by_court
+  rows_estimate: 337991
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Court cases to take back homes in England and Wales, by the county court that handled them, since 1999. One row is one quarter x court x type of case x stage of the case, with a count."
+  columns_hint:
+    year: "Calendar year (BIGINT), from 1999."
+    quarter: "Calendar quarter: 'Q1' (January to March) to 'Q4'."
+    possession_type: "Who brought the case: 'Mortgage' (a lender), 'Private_Landlord', 'Social_Landlord', or 'Accelerated_Landlord' (a faster procedure that either kind of landlord can use). A few rows say 'Other'."
+    possession_action: "Stage of the case: 'Claims', 'Outright_Orders', 'Suspended_Orders', 'Warrants' or 'Repossessions'. A few rows say 'Other'."
+    court: "Court name, for example 'Clerkenwell and Shoreditch County Court', or 'Not Identified'."
+    region: "Region of the court: 'London', 'Midlands', 'North East', 'North West', 'South East', 'South West', 'Wales' or 'Not Identified'. These are not the regions of by_local_authority."
+    value: "Number of claims, orders, warrants or repossessions in the quarter (BIGINT)."
+  ask_for:
+  - court, court region, or all of England and Wales
+  - mortgage, private landlord, social landlord or accelerated
+  - claims, orders, warrants or repossessions
+  - quarters or years
+  warnings:
+  - "The actions are stages of the same cases. Never add claims, orders, warrants and repossessions together. Always filter possession_action."
+  - "The region is where the court is, not where the home is. For evictions in a place, use by_local_authority."
+  - "Do not add this table to by_local_authority. Both count the same cases."
+  - "Claims and orders start in 1999. Warrants and repossessions start in 2000."
+  - "Accelerated claims do not say if the landlord is private or social. So the private and social counts leave them out. For all landlords, add the three landlord types."
+  - "Repossessions are only those carried out by county court bailiffs. The real number of homes taken back is higher."
+  - "Many courts closed: 215 have rows in 1999 and 141 in 2026. Their work moved to other courts, so a rise at one court can come from a closure nearby."
+  - "There are no zero rows. A missing row means zero for that court and quarter."
+  - "'Not Identified' can have two rows for the same quarter, type and action. Use sum(value)."
+  - "Courts stopped most possession cases for part of 2020, so 2020 and 2021 are very low. Do not use them as a normal base year."
+  - "The newest quarter is provisional and can be revised. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_possession_release = 'july-to-september-2026'."
+  validations:
+  - id: odd.moj_possession.latest.by_court
+    description: Compare repossessions by type in 2000 and 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/mortgage-and-landlord-possession-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/mortgage-and-landlord-possession-statistics-[a-z]+-to-[a-z]+-[0-9]{4}')
+      );
+      SET VARIABLE moj_zip = (
+        SELECT 'zip://' || a.url || '/**'
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE ends_with(a.url, '.zip')
+      );
+      SELECT CAST("year" AS BIGINT) AS year, possession_type, sum(CAST("value" AS BIGINT)) AS repossessions
+      FROM read_csv(getvariable('moj_zip'), header = true, all_varchar = true, union_by_name = true, filename = true)
+      WHERE regexp_matches(filename, '/[Cc]ourt[ _]CSV[.]csv$')
+        AND "year" IN ('2000', '2025') AND possession_action = 'Repossessions'
+      GROUP BY ALL
+      ORDER BY year, possession_type
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, possession_type, sum(value) AS repossessions
+      FROM odd.moj_possession.latest.by_court
+      WHERE year IN (2000, 2025) AND possession_action = 'Repossessions'
+      GROUP BY ALL
+      ORDER BY year, possession_type
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - year
+    - possession_type
+    limit: 8
+release:
+  latest:
+    method: govuk-collection-newest-release
+    url: https://www.gov.uk/api/content/government/collections/mortgage-and-landlord-possession-statistics
+    # Every release has its own page. The release id is the end of the page address,
+    # for example july-to-september-2026. The newest one has the latest end month.
+    resolve_sql: |
+      SELECT arg_max(slug, strptime(regexp_extract(slug, '-to-([a-z]+-[0-9]{4})', 1), '%B-%Y')) AS release
+      FROM (
+        SELECT regexp_extract(d.base_path, '/mortgage-and-landlord-possession-statistics-([a-z]+-to-[a-z]+-[0-9]{4}.*)$', 1) AS slug
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/mortgage-and-landlord-possession-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(base_path VARCHAR)[])'}))
+      )
+      WHERE slug <> '';
+  pinned:
+    duckdb_setting: moj_possession_release
+    example: july-to-september-2026
+discovery:
+  namespace: odd.moj_possession.latest
+  # The ZIP address, its folder and the CSV names change between releases
+  # ('LA CSV.csv', 'LA_CSV.csv', 'CSVs/LA CSV.csv'). So the reader opens every CSV
+  # in the ZIP by name and keeps one with the filename filter, which DuckDB uses to
+  # skip the other files.
+  discover_sql: |
+    WITH archive AS (
+      SELECT 'read_csv(''zip://' || a.url || '/**'', header = true, all_varchar = true, union_by_name = true, filename = true)' AS source
+      FROM (SELECT unnest(details.attachments) AS a
+            FROM read_json('https://www.gov.uk/api/content/government/statistics/mortgage-and-landlord-possession-statistics-{release}',
+                           columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+      WHERE ends_with(a.url, '.zip')
+    )
+    SELECT 'by_local_authority' AS name,
+           'sql' AS reader,
+           'SELECT CAST("year" AS BIGINT) AS year,
+                   "quarter" AS quarter,
+                   possession_type,
+                   possession_action,
+                   la_code,
+                   regexp_replace(local_authority, '' UA$'', '''') AS local_authority,
+                   county_ua,
+                   region,
+                   CAST("value" AS BIGINT) AS value
+            FROM ' || source || '
+            WHERE regexp_matches(filename, ''/la[ _]csv[.]csv$'', ''i'')' AS path
+    FROM archive
+    UNION ALL
+    SELECT 'by_court' AS name,
+           'sql' AS reader,
+           'SELECT CAST("year" AS BIGINT) AS year,
+                   "quarter" AS quarter,
+                   possession_type,
+                   possession_action,
+                   court,
+                   region,
+                   CAST("value" AS BIGINT) AS value
+            FROM ' || source || '
+            WHERE regexp_matches(filename, ''/court[ _]csv[.]csv$'', ''i'')' AS path
+    FROM archive;
