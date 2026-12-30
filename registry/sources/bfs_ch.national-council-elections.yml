@@ -1,0 +1,405 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: bfs_ch.national-council-elections
+name: "Swiss Federal Statistical Office (BFS/OFS) National Council elections 1971-2023 - party votes and party strength by municipality, district and canton, turnout and ballots, candidates and seats by party and sex, keyless STAT-TAB PX files"
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: CH
+authority: "Swiss Federal Statistical Office (Bundesamt für Statistik BFS / Office fédéral de la statistique OFS), section Politics, Culture, Media - the national statistical office, which compiles the official statistics of federal elections and publishes them in its STAT-TAB database at www.pxweb.bfs.admin.ch"
+license_url: https://opendata.swiss/en/terms-of-use#terms_by
+attribution: "Source: Swiss Federal Statistical Office (BFS), Statistik der Wahlen und Abstimmungen, STAT-TAB tables px-x-1702020000_101, px-x-1702020000_103, px-x-1702020000_104 and px-x-1702020000_105, https://www.pxweb.bfs.admin.ch/ - open use, must provide the source (author, title and link to the dataset)"
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: party_results_municipality
+  ref: odd.bfs_ch_national_council_elections.latest.party_results_municipality
+  rows_estimate: 816550
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Party votes and party strength in all 14 Swiss National Council elections 1971-2023 by district and municipality, BFS table px-x-1702020000_105. One row is one area, one election and one party. 2,333 areas (170 districts, 2,163 municipalities) x 14 years x 25 parties = 816,550 rows; 293,337 have a value."
+  columns_hint:
+    area_code: "BFS code (VARCHAR, keep the zeros): 4 digits for a municipality ('0261' Zürich), 6 for a district ('000112')"
+    area: "Name (VARCHAR) without the source's '>>' and '......' marks."
+    area_level: "Level of the row (VARCHAR): 'district' or 'municipality'. Filter to one."
+    canton_code: "Canton (VARCHAR), two letters such as 'ZH'. Derived by ODD from the BFS district code."
+    year: "Election year (INTEGER): 1971, 1975 and so on every four years to 2023."
+    party_code: "BFS party code (INTEGER): 1 FDP, 3 SP, 4 SVP, 13 Grüne, 31 GLP, 34 Mitte, 2 CVP, 35 Übrige (others)."
+    party: "Short German party name (VARCHAR), for example 'SVP' or 'Mitte'."
+    party_votes: "Party votes, Parteistimmen (BIGINT). NULL when the party had no list or there is no number."
+    party_strength_pct: "Party strength, Parteistärke (DOUBLE): share of all party votes of the area in percent."
+  ask_for:
+  - "municipality, district or canton"
+  - "election year or range"
+  - "party (code or name)"
+  warnings:
+  - "Filter one area_level. Districts are sums of municipalities, so a total over both counts every vote twice."
+  - "Party votes are not voters: each voter has as many votes as the canton has seats. Do not compare or add party_votes across cantons. Use party_strength_pct, or party_results_canton.notional_voters."
+  - "NULL is the source's '...': no candidacy, silent election, joint ballot box, or not collected. It is not zero."
+  - "Municipalities are harmonised to the borders of 1 July 2023. Before 1999 the votes of areas that changed canton (Laufen from BE to BL, Vellerat from BE to JU) are not comparable, and BE, BL and JU do not add up to the canton."
+  - "Courrendlin (6708) and the district of Delémont (002601) are NULL for 1979-1995: BFS removed them because Vellerat changed canton."
+  - "Codes from '9' (municipality) and '009' (district) are not places: they hold voters abroad (Ausland-CH) and votes without a municipality (Anderes, Korrespondenzweg)."
+  - "Parties merge and split. Mitte (34) exists only in 2023; before that add CVP (2) and BDP (32). LPS (5) joined FDP (1) in 2009, so add both for a long series."
+  - "In 1971 the shares of a few areas add up to 100.01-100.2 percent. The source has this."
+  - "District names are cut at 30 characters by BFS. turnout_municipality has the full names under the same area_code."
+  - "For the 2023 election with party lists use bfs_ch.nrw2023. All 19,918 party votes agree, but some codes differ there: SD is 14 (here 15; 14 is Rep.), PdA and Sol. are one party 9 (here 9 and 27), and voters abroad are 19xxx (here 9xxx)."
+  - "Each query downloads the whole file (12 MB, about 5 s); BFS ignores range requests. For several queries, first run CREATE TEMP TABLE ... AS SELECT."
+  - "Smoke sample on 2026-12-30: Zürich (0261) SP 1,352,440 votes and 26.15 percent in 1971, 1,417,883 and 33.03 percent in 2023."
+  validations:
+  - id: odd.bfs_ch_national_council_elections.latest.party_results_municipality
+    description: "Compare votes and strength of FDP and SP in Zürich and Geneva in 1971 and 2023 with the raw lines of the BFS file."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      WITH raw AS (
+        SELECT row_number() OVER () AS rn, line
+        FROM read_csv('https://www.pxweb.bfs.admin.ch/DownloadFile.aspx?file=px-x-1702020000_105',
+                      columns = {'line': 'VARCHAR'}, delim = chr(1), quote = '', escape = '',
+                      header = false, auto_detect = false, encoding = 'latin-1')
+      ), picks AS (
+        SELECT * FROM (VALUES (60176, '0261', 1971, 1), (60178, '0261', 1971, 3), (59851, '0261', 2023, 1), (59853, '0261', 2023, 3), (787826, '6621', 1971, 1), (787828, '6621', 1971, 3), (787501, '6621', 2023, 1), (787503, '6621', 2023, 3)) AS v(line_no, area_code, year, party_code)
+      )
+      SELECT area_code, year, party_code, TRY_CAST(split_part(line, ' ', 1) AS BIGINT) AS party_votes, TRY_CAST(split_part(line, ' ', 2) AS DOUBLE) AS party_strength_pct
+      FROM picks JOIN raw ON raw.rn = picks.line_no + (SELECT min(rn) FROM raw WHERE line = 'DATA=')
+      ORDER BY area_code, year, party_code
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area_code, year, party_code, party_votes, party_strength_pct
+      FROM odd.bfs_ch_national_council_elections.latest.party_results_municipality
+      WHERE area_code IN ('0261', '6621') AND year IN (1971, 2023) AND party_code IN (1, 3)
+      ORDER BY area_code, year, party_code
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - area_code
+    - year
+    - party_code
+    limit: 8
+- id: party_results_canton
+  ref: odd.bfs_ch_national_council_elections.latest.party_results_canton
+  rows_estimate: 9450
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Party votes, notional voters and party strength in the National Council elections 1971-2023 for Switzerland and the 26 cantons, BFS table px-x-1702020000_104. One row is one area, one election and one party. 27 x 14 x 25 = 9,450 rows; 2,760 have a party strength."
+  columns_hint:
+    canton_code: "Canton (VARCHAR), two letters such as 'ZH'. 'CH' is Switzerland."
+    canton: "Name (VARCHAR), for example 'Zürich'; 'Schweiz' for the country."
+    year: "Election year (INTEGER): 1971, 1975 and so on every four years to 2023."
+    party_code: "BFS party code (INTEGER): 1 FDP, 3 SP, 4 SVP, 13 Grüne, 31 GLP, 34 Mitte, 2 CVP, 35 Übrige (others)."
+    party: "Short German party name (VARCHAR), for example 'SVP' or 'Mitte'."
+    party_votes: "Party votes, Parteistimmen (BIGINT). Always NULL for 'CH'."
+    notional_voters: "Notional voters, Fiktive Wählende (BIGINT): party votes weighted by the ballots of the canton. Can be added across cantons."
+    party_strength_pct: "Party strength, Parteistärke (DOUBLE), in percent. For 'CH' this is the official national result."
+  ask_for:
+  - "canton, or 'CH' for Switzerland"
+  - "election year or range"
+  - "party (code or name)"
+  warnings:
+  - "The table holds the country and the cantons. Filter canton_code = 'CH' or canton_code <> 'CH', never both in one total."
+  - "Party votes are not voters: each voter has as many votes as the canton has seats. Do not compare or add party_votes across cantons. Use notional_voters or party_strength_pct."
+  - "NULL is the source's '...': no candidacy or no number. Seven canton-years have no results at all: ZG 1971, JU 1971 and 1975 (the canton did not exist), AR 1979 and 1987, OW 1999, NW 2007."
+  - "Parties merge and split. Mitte (34) exists only in 2023; before that add CVP (2) and BDP (32). LPS (5) joined FDP (1) in 2009, so add both for a long series."
+  - "Each query downloads the whole file (0.2 MB, about 1 s); BFS ignores range requests. For several queries, first run CREATE TEMP TABLE ... AS SELECT."
+  - "Smoke sample on 2026-12-30: Switzerland 2023 SVP 27.93, SP 18.27, FDP 14.25, Mitte 14.06, Grüne 9.78 percent."
+  validations:
+  - id: odd.bfs_ch_national_council_elections.latest.party_results_canton
+    description: "Compare FDP and SP in Switzerland and Geneva in 1971 and 2023 with the raw lines of the BFS file."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      WITH raw AS (
+        SELECT row_number() OVER () AS rn, line
+        FROM read_csv('https://www.pxweb.bfs.admin.ch/DownloadFile.aspx?file=px-x-1702020000_104',
+                      columns = {'line': 'VARCHAR'}, delim = chr(1), quote = '', escape = '',
+                      header = false, auto_detect = false, encoding = 'latin-1')
+      ), picks AS (
+        SELECT * FROM (VALUES (326, 'CH', 1971, 1), (328, 'CH', 1971, 3), (1, 'CH', 2023, 1), (3, 'CH', 2023, 3), (9076, 'GE', 1971, 1), (9078, 'GE', 1971, 3), (8751, 'GE', 2023, 1), (8753, 'GE', 2023, 3)) AS v(line_no, canton_code, year, party_code)
+      )
+      SELECT canton_code, year, party_code, TRY_CAST(split_part(line, ' ', 1) AS BIGINT) AS party_votes, TRY_CAST(split_part(line, ' ', 2) AS BIGINT) AS notional_voters, TRY_CAST(split_part(line, ' ', 3) AS DOUBLE) AS party_strength_pct
+      FROM picks JOIN raw ON raw.rn = picks.line_no + (SELECT min(rn) FROM raw WHERE line = 'DATA=')
+      ORDER BY canton_code, year, party_code
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT canton_code, year, party_code, party_votes, notional_voters, party_strength_pct
+      FROM odd.bfs_ch_national_council_elections.latest.party_results_canton
+      WHERE canton_code IN ('CH', 'GE') AND year IN (1971, 2023) AND party_code IN (1, 3)
+      ORDER BY canton_code, year, party_code
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - canton_code
+    - year
+    - party_code
+    limit: 8
+- id: turnout_municipality
+  ref: odd.bfs_ch_national_council_elections.latest.turnout_municipality
+  rows_estimate: 33040
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Eligible voters, turnout, ballots and votes by type in the National Council elections 1971-2023 for Switzerland, cantons, districts and municipalities, BFS table px-x-1702020000_101. One row is one area and one election, with 18 measures in columns. 2,360 areas x 14 years = 33,040 rows."
+  columns_hint:
+    area_code: "BFS code (VARCHAR, keep the zeros): 'CH', two letters for a canton, 6 digits for a district, 4 for a municipality ('0261' Zürich)."
+    area: "Name (VARCHAR) without the source's '>>' and '......' marks."
+    area_level: "Level of the row (VARCHAR): 'country', 'canton', 'district' or 'municipality'. Filter to one."
+    canton_code: "Canton (VARCHAR), two letters such as 'ZH'. Derived by ODD from the BFS district code. NULL for the country."
+    year: "Election year (INTEGER): 1971, 1975 and so on every four years to 2023."
+    eligible_voters: "Eligible voters, Wahlberechtigte (BIGINT)."
+    ballots_cast: "Ballots cast, Wählende / Eingelegte Wahlzettel (BIGINT)."
+    turnout_pct: "Turnout in percent: ballots_cast / eligible_voters x 100, Wahlbeteiligung (DOUBLE)."
+    blank_ballots: "Blank ballots, Leere WZ (BIGINT)."
+    invalid_ballots: "Invalid ballots, Ungültige WZ (BIGINT)."
+    valid_ballots: "Valid ballots, Gültige WZ (BIGINT)."
+    unchanged_ballots: "Valid ballots handed in unchanged, Unveränderte WZ (BIGINT)."
+    changed_ballots: "Valid ballots changed by the voter, Veränderte WZ (BIGINT)."
+    ballots_without_list: "Valid ballots without a list name, WZ ohne Listenbezeichnung (BIGINT)."
+    candidate_votes_unchanged_ballots: "Candidate votes on unchanged ballots, Kandidatenstimmen aus unveränderten WZ (BIGINT)."
+    candidate_votes_changed_ballots: "Candidate votes on changed ballots, Kandidatenstimmen aus veränderten WZ (BIGINT)."
+    candidate_votes: "All candidate votes, Total Kandidatenstimmen (BIGINT)."
+    extra_votes_unchanged_ballots: "Extra votes (empty lines that count for the list) on unchanged ballots, Zusatzstimmen aus unveränderten WZ (BIGINT)."
+    extra_votes_changed_ballots: "Extra votes on changed ballots, Zusatzstimmen aus veränderten WZ (BIGINT)."
+    extra_votes: "All extra votes, Total Zusatzstimmen (BIGINT)."
+    list_votes_unchanged_ballots: "List votes on unchanged ballots, Listenstimmen aus unveränderten WZ (BIGINT)."
+    list_votes_changed_ballots: "List votes on changed ballots, Listenstimmen aus veränderten WZ (BIGINT)."
+    list_votes: "All list votes: candidate votes plus extra votes, Total Listenstimmen (BIGINT)."
+  ask_for:
+  - "municipality, district, canton or Switzerland"
+  - "election year or range"
+  - "turnout, ballots or votes by type"
+  warnings:
+  - "Filter one area_level. The four levels overlap, so a total over all of them counts every ballot four times."
+  - "Do not average turnout_pct. Add ballots_cast and eligible_voters, then divide."
+  - "Candidate, extra and list votes depend on the number of seats in the canton. Do not compare or add them across cantons."
+  - "NULL means no number: not collected, silent election, or a joint ballot box. Five Bernese municipalities are counted in a neighbour; their name shows it, for example 'Hellsau (Gemeinsame Urne, Standort: Höchstetten)'."
+  - "Municipalities are harmonised to the borders of 1 July 2023. Before 1999 the votes of areas that changed canton (Laufen from BE to BL, Vellerat from BE to JU) are not comparable, and BE, BL and JU do not add up to the canton."
+  - "Codes from '9' (municipality) and '009' (district) are not places: they hold voters abroad (Ausland-CH) and votes without a municipality (Anderes, Korrespondenzweg)."
+  - "For Switzerland in 1971 list_votes is not candidate_votes plus extra_votes (34,856,747 against 34,816,664). The source has this."
+  - "Each query downloads the whole file (2.9 MB, about 3 s); BFS ignores range requests. For several queries, first run CREATE TEMP TABLE ... AS SELECT."
+  - "Smoke sample on 2026-12-30: Switzerland 2023 has 5,583,221 eligible voters, 2,604,984 ballots, 46.66 percent turnout, equal to bfs_ch.nrw2023; 56.86 percent in 1971."
+  validations:
+  - id: odd.bfs_ch_national_council_elections.latest.turnout_municipality
+    description: "Compare voters, ballots, turnout and list votes for Switzerland, the canton of Zürich, and the cities of Zürich and Geneva in 1971 and 2023 with the raw lines of the BFS file."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      WITH raw AS (
+        SELECT row_number() OVER () AS rn, line
+        FROM read_csv('https://www.pxweb.bfs.admin.ch/DownloadFile.aspx?file=px-x-1702020000_101',
+                      columns = {'line': 'VARCHAR'}, delim = chr(1), quote = '', escape = '',
+                      header = false, auto_detect = false, encoding = 'utf-8')
+      ), picks AS (
+        SELECT * FROM (VALUES (14, 'CH', 1971), (1, 'CH', 2023), (28, 'ZH', 1971), (15, 'ZH', 2023), (2436, '0261', 1971), (2423, '0261', 2023), (31878, '6621', 1971), (31865, '6621', 2023)) AS v(line_no, area_code, year)
+      )
+      SELECT area_code, year, TRY_CAST(split_part(line, ' ', 1) AS BIGINT) AS eligible_voters, TRY_CAST(split_part(line, ' ', 2) AS BIGINT) AS ballots_cast, TRY_CAST(split_part(line, ' ', 3) AS DOUBLE) AS turnout_pct, TRY_CAST(split_part(line, ' ', 6) AS BIGINT) AS valid_ballots, TRY_CAST(split_part(line, ' ', 18) AS BIGINT) AS list_votes
+      FROM picks JOIN raw ON raw.rn = picks.line_no + (SELECT min(rn) FROM raw WHERE line = 'DATA=')
+      ORDER BY area_code, year
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area_code, year, eligible_voters, ballots_cast, turnout_pct, valid_ballots, list_votes
+      FROM odd.bfs_ch_national_council_elections.latest.turnout_municipality
+      WHERE area_code IN ('CH', 'ZH', '0261', '6621') AND year IN (1971, 2023)
+      ORDER BY area_code, year
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - area_code
+    - year
+    limit: 8
+- id: candidates_seats
+  ref: odd.bfs_ch_national_council_elections.latest.candidates_seats
+  rows_estimate: 29484
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Candidates, seats won and candidates not elected in the National Council elections 1971-2023 by canton, party and sex, BFS table px-x-1702020000_103. One row is one area, one election, one party and one sex. 27 x 14 x 26 x 3 = 29,484 rows; 9,435 have a value."
+  columns_hint:
+    canton_code: "Canton (VARCHAR), two letters such as 'ZH'. 'CH' is Switzerland."
+    canton: "Name (VARCHAR), for example 'Zürich'; 'Schweiz' for the country."
+    year: "Election year (INTEGER): 1971, 1975 and so on every four years to 2023."
+    party_code: "BFS party code (INTEGER), as in the party tables. 0 is all parties."
+    party: "Short German party name (VARCHAR); 'Parteien - Total' for all parties."
+    sex: "Sex (VARCHAR): 'total', 'men' or 'women'."
+    candidates: "Candidates, Kandidaturen (INTEGER). 0 in cantons with a majority election."
+    elected: "Seats won, Gewählte (INTEGER). 200 for Switzerland in every election."
+    not_elected: "Candidates not elected, Nicht Gewählte (INTEGER): candidates minus elected. Can be -1."
+  ask_for:
+  - "canton, or 'CH' for Switzerland"
+  - "election year or range"
+  - "party (code or name)"
+  - "women, men or total"
+  warnings:
+  - "Three dimensions hold totals: canton_code 'CH', party_code 0 and sex 'total'. Fix or exclude each of them before you add."
+  - "Cantons with a majority election have no official candidates (UR, OW, NW, GL and AI; AR in 1979, 1987 and since 2003; ZG in 1971). They show candidates 0 and not_elected -1 for a won seat. Leave them out of success rates."
+  - "NULL is the source's '...': the party did not stand. It is not zero."
+  - "Parties merge and split. Mitte (34) exists only in 2023; before that add CVP (2) and BDP (32). LPS (5) joined FDP (1) in 2009, so add both for a long series."
+  - "Each query downloads the whole file (0.5 MB, about 1 s); BFS ignores range requests. For several queries, first run CREATE TEMP TABLE ... AS SELECT."
+  - "Smoke sample on 2026-12-30: 2023 has 5,909 candidates, 2,409 of them women, and 77 women among the 200 elected; in 1971 it was 10 women."
+  validations:
+  - id: odd.bfs_ch_national_council_elections.latest.candidates_seats
+    description: "Compare candidates and seats by sex in Switzerland and in Uri, a majority canton, in 1971 and 2023 with the raw lines of the BFS file."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      WITH raw AS (
+        SELECT row_number() OVER () AS rn, line
+        FROM read_csv('https://www.pxweb.bfs.admin.ch/DownloadFile.aspx?file=px-x-1702020000_103',
+                      columns = {'line': 'VARCHAR'}, delim = chr(1), quote = '', escape = '',
+                      header = false, auto_detect = false, encoding = 'latin-1')
+      ), picks AS (
+        SELECT * FROM (VALUES (1015, 'CH', 1971, 0, 'total'), (1016, 'CH', 1971, 0, 'men'), (1017, 'CH', 1971, 0, 'women'), (1, 'CH', 2023, 0, 'total'), (2, 'CH', 2023, 0, 'men'), (3, 'CH', 2023, 0, 'women'), (5383, 'UR', 1971, 0, 'total'), (5384, 'UR', 1971, 0, 'men'), (5385, 'UR', 1971, 0, 'women'), (4369, 'UR', 2023, 0, 'total'), (4370, 'UR', 2023, 0, 'men'), (4371, 'UR', 2023, 0, 'women')) AS v(line_no, canton_code, year, party_code, sex)
+      )
+      SELECT canton_code, year, party_code, sex, TRY_CAST(split_part(line, ' ', 1) AS INTEGER) AS candidates, TRY_CAST(split_part(line, ' ', 2) AS INTEGER) AS elected, TRY_CAST(split_part(line, ' ', 3) AS INTEGER) AS not_elected
+      FROM picks JOIN raw ON raw.rn = picks.line_no + (SELECT min(rn) FROM raw WHERE line = 'DATA=')
+      ORDER BY canton_code, year, sex
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT canton_code, year, party_code, sex, candidates, elected, not_elected
+      FROM odd.bfs_ch_national_council_elections.latest.candidates_seats
+      WHERE canton_code IN ('CH', 'UR') AND year IN (1971, 2023) AND party_code = 0
+      ORDER BY canton_code, year, sex
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - canton_code
+    - year
+    - sex
+    limit: 12
+release:
+  latest:
+    method: static-px-file
+    url: https://www.pxweb.bfs.admin.ch/pxweb/de/px-x-1702020000_105/
+discovery:
+  namespace: odd.bfs_ch_national_council_elections.latest
+  # The host ignores range requests and always sends the whole file.
+  force_download: true
+  # Reads the PX files, not the PxWeb API: the API answers HTTP 429 after a few POSTs, even
+  # small ones, and caps a request at 100,000 cells, so a full read needs 17 or more of them.
+  # A PX file is a text header (VALUES and CODES per dimension), then DATA= and one line per
+  # combination of the row dimensions, last dimension fastest. The line number gives the keys.
+  # The files do not name their encoding correctly: _101 is UTF-8, the others are Latin-1.
+  # chr(59) is the semicolon after the last value; the SQL guard rejects a literal one.
+  discover_sql: |
+    WITH px AS (
+      SELECT 'WITH raw AS MATERIALIZED (
+        SELECT row_number() OVER () AS rn, line
+        FROM read_csv(''https://www.pxweb.bfs.admin.ch/DownloadFile.aspx?file=@file@'',
+                      columns = {''line'': ''VARCHAR''}, delim = chr(1), quote = '''', escape = '''',
+                      header = false, auto_detect = false, encoding = ''@encoding@'')
+      ), mark AS (
+        SELECT min(rn) AS data_rn FROM raw WHERE line = ''DATA=''
+      ), head AS (
+        SELECT string_agg(line, '''' ORDER BY rn) AS h FROM raw, mark WHERE rn < data_rn
+      ), labels AS (
+        SELECT dim, unnest(codes) AS code, unnest(names) AS label, unnest(range(len(codes))) AS pos
+        FROM (
+          SELECT dim,
+                 regexp_extract_all(regexp_extract(h, ''CODES\("'' || pattern || ''"\)=((?:"[^"]*",?)+)'', 1), ''"([^"]*)"'', 1) AS codes,
+                 regexp_extract_all(regexp_extract(h, ''VALUES\("'' || pattern || ''"\)=((?:"[^"]*",?)+)'', 1), ''"([^"]*)"'', 1) AS names
+          FROM head, (VALUES (''area'', ''@area@''), (''year'', ''Jahr''), (''party'', ''Partei''), (''sex'', ''Geschlecht'')) AS d(dim, pattern)
+        )
+      ), n AS (
+        SELECT count(*) FILTER (WHERE dim = ''year'') AS years,
+               count(*) FILTER (WHERE dim = ''party'') AS parties,
+               count(*) FILTER (WHERE dim = ''sex'') AS sexes
+        FROM labels
+      ), areas AS (
+        SELECT pos, code,
+               regexp_replace(regexp_replace(label, ''^(>> |[.]{6})'', ''''), '' +[)]$'', '')'') AS label,
+               CASE WHEN code = ''CH'' THEN ''country'' WHEN len(code) = 2 THEN ''canton'' WHEN len(code) = 6 THEN ''district'' ELSE ''municipality'' END AS area_level,
+               last_value(CASE WHEN code = ''CH'' THEN NULL
+                               WHEN len(code) = 2 THEN code
+                               WHEN len(code) = 6 AND left(code, 3) = ''009'' THEN substr(label, 4, 2)
+                               WHEN len(code) = 6 THEN [''ZH'', ''BE'', ''LU'', ''UR'', ''SZ'', ''OW'', ''NW'', ''GL'', ''ZG'', ''FR'', ''SO'', ''BS'', ''BL'', ''SH'', ''AR'', ''AI'', ''SG'', ''GR'', ''AG'', ''TG'', ''TI'', ''VD'', ''VS'', ''NE'', ''GE'', ''JU''][left(code, 4)::INTEGER]
+                          END IGNORE NULLS) OVER (ORDER BY pos) AS canton_code
+        FROM labels WHERE dim = ''area''
+      ), cells AS (
+        SELECT rn - data_rn - 1 AS i,
+               list_transform(string_split(trim(replace(line, chr(59), '''')), '' ''), lambda x: CASE WHEN x NOT LIKE ''"%'' THEN x END) AS v
+        FROM raw, mark
+        WHERE rn > data_rn AND line <> ''''
+      )
+      ' AS parse
+    )
+    SELECT 'party_results_municipality' AS name,
+           'sql' AS reader,
+           replace(replace(replace(parse, '@file@', 'px-x-1702020000_105'), '@encoding@', 'latin-1'), '@area@', 'Bezirk[^"]*') || 'SELECT a.code AS area_code, a.label AS area, a.area_level, a.canton_code,
+                  y.code::INTEGER AS year, p.code::INTEGER AS party_code, p.label AS party,
+                  v[1]::BIGINT AS party_votes, v[2]::DOUBLE AS party_strength_pct
+           FROM cells CROSS JOIN n
+           JOIN areas AS a ON a.pos = i // (years * parties)
+           JOIN labels AS y ON y.dim = ''year'' AND y.pos = i // parties % years
+           JOIN labels AS p ON p.dim = ''party'' AND p.pos = i % parties' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM px
+    UNION ALL
+    SELECT 'party_results_canton',
+           'sql',
+           replace(replace(replace(parse, '@file@', 'px-x-1702020000_104'), '@encoding@', 'latin-1'), '@area@', 'Kanton') || 'SELECT a.code AS canton_code, a.label AS canton,
+                  y.code::INTEGER AS year, p.code::INTEGER AS party_code, p.label AS party,
+                  v[1]::BIGINT AS party_votes, v[2]::BIGINT AS notional_voters, v[3]::DOUBLE AS party_strength_pct
+           FROM cells CROSS JOIN n
+           JOIN areas AS a ON a.pos = i // (years * parties)
+           JOIN labels AS y ON y.dim = ''year'' AND y.pos = i // parties % years
+           JOIN labels AS p ON p.dim = ''party'' AND p.pos = i % parties',
+           NULL,
+           NULL
+    FROM px
+    UNION ALL
+    SELECT 'turnout_municipality',
+           'sql',
+           replace(replace(replace(parse, '@file@', 'px-x-1702020000_101'), '@encoding@', 'utf-8'), '@area@', 'Kanton[^"]*') || 'SELECT a.code AS area_code, a.label AS area, a.area_level, a.canton_code,
+                  y.code::INTEGER AS year,
+                  v[1]::BIGINT AS eligible_voters,
+                  v[2]::BIGINT AS ballots_cast,
+                  v[3]::DOUBLE AS turnout_pct,
+                  v[4]::BIGINT AS blank_ballots,
+                  v[5]::BIGINT AS invalid_ballots,
+                  v[6]::BIGINT AS valid_ballots,
+                  v[7]::BIGINT AS unchanged_ballots,
+                  v[8]::BIGINT AS changed_ballots,
+                  v[9]::BIGINT AS ballots_without_list,
+                  v[10]::BIGINT AS candidate_votes_unchanged_ballots,
+                  v[11]::BIGINT AS candidate_votes_changed_ballots,
+                  v[12]::BIGINT AS candidate_votes,
+                  v[13]::BIGINT AS extra_votes_unchanged_ballots,
+                  v[14]::BIGINT AS extra_votes_changed_ballots,
+                  v[15]::BIGINT AS extra_votes,
+                  v[16]::BIGINT AS list_votes_unchanged_ballots,
+                  v[17]::BIGINT AS list_votes_changed_ballots,
+                  v[18]::BIGINT AS list_votes
+           FROM cells CROSS JOIN n
+           JOIN areas AS a ON a.pos = i // years
+           JOIN labels AS y ON y.dim = ''year'' AND y.pos = i % years',
+           NULL,
+           NULL
+    FROM px
+    UNION ALL
+    SELECT 'candidates_seats',
+           'sql',
+           replace(replace(replace(parse, '@file@', 'px-x-1702020000_103'), '@encoding@', 'latin-1'), '@area@', 'Kanton') || 'SELECT a.code AS canton_code, a.label AS canton,
+                  y.code::INTEGER AS year, p.code::INTEGER AS party_code, p.label AS party,
+                  CASE s.code WHEN ''Z'' THEN ''total'' WHEN ''M'' THEN ''men'' WHEN ''F'' THEN ''women'' END AS sex,
+                  v[1]::INTEGER AS candidates, v[2]::INTEGER AS elected, v[3]::INTEGER AS not_elected
+           FROM cells CROSS JOIN n
+           JOIN areas AS a ON a.pos = i // (years * parties * sexes)
+           JOIN labels AS y ON y.dim = ''year'' AND y.pos = i // (parties * sexes) % years
+           JOIN labels AS p ON p.dim = ''party'' AND p.pos = i // sexes % parties
+           JOIN labels AS s ON s.dim = ''sex'' AND s.pos = i % sexes',
+           NULL,
+           NULL
+    FROM px;
