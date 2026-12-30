@@ -1,0 +1,102 @@
+# name: test/sql/sources/geostat_justice_network.test
+# description: geostat.justice source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+statement ok
+CREATE TEMP TABLE crimes AS SELECT * FROM odd.geostat_justice.latest.recorded_crimes;
+
+statement ok
+CREATE TEMP TABLE convicts AS SELECT * FROM odd.geostat_justice.latest.convicts_by_crime;
+
+statement ok
+CREATE TEMP TABLE penalties AS SELECT * FROM odd.geostat_justice.latest.convicts_by_penalty;
+
+statement ok
+CREATE TEMP TABLE prison AS SELECT * FROM odd.geostat_justice.latest.prison_population;
+
+statement ok
+CREATE TEMP TABLE violence AS SELECT * FROM odd.geostat_justice.latest.domestic_violence;
+
+# Full cubes, every code labelled.
+query IIII
+SELECT count(*) >= 132, count(*) = 12 * count(DISTINCT year), min(year) = 2015 AND max(year) >= 2025, count(*) FILTER (WHERE crime IS NULL OR year IS NULL)
+FROM crimes;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 300, count(*) = 12 * count(DISTINCT year), min(year) = 2001 AND max(year) >= 2025, count(*) FILTER (WHERE crime IS NULL OR year IS NULL)
+FROM convicts;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 200, count(*) = 8 * count(DISTINCT year), min(year) = 2001 AND max(year) >= 2025, count(*) FILTER (WHERE penalty IS NULL OR year IS NULL)
+FROM penalties;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 150, count(*) = 3 * 2 * count(DISTINCT year), min(year) = 2001 AND max(year) >= 2025, count(*) FILTER (WHERE age_group IS NULL OR year IS NULL OR sex IS NULL)
+FROM prison;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 3120, count(*) = 13 * 8 * 2 * 3 * count(DISTINCT year), min(year) = 2021 AND max(year) >= 2025, count(*) FILTER (WHERE region IS NULL OR age_group IS NULL OR year IS NULL OR role IS NULL OR sex IS NULL)
+FROM violence;
+----
+true	true	true	0
+
+# Types of crime and penalties add up to the published total, which both convict tables share.
+query I
+SELECT count(*)
+FROM (
+    SELECT year FROM crimes GROUP BY year
+    HAVING sum(crimes) FILTER (WHERE crime <> 'Total crimes recorded') IS DISTINCT FROM max(crimes) FILTER (WHERE crime = 'Total crimes recorded')
+);
+----
+0
+
+query I
+SELECT count(*)
+FROM (
+    SELECT year FROM (FROM convicts SELECT year, crime AS item, convicts, 'crime' AS split UNION ALL FROM penalties SELECT year, penalty, convicts, 'penalty') GROUP BY year
+    HAVING count(DISTINCT convicts) FILTER (WHERE item = 'Total number of convicts') <> 1
+        OR sum(convicts) FILTER (WHERE item <> 'Total number of convicts' AND split = 'crime') IS DISTINCT FROM max(convicts) FILTER (WHERE item = 'Total number of convicts')
+        OR sum(convicts) FILTER (WHERE item <> 'Total number of convicts' AND split = 'penalty') IS DISTINCT FROM max(convicts) FILTER (WHERE item = 'Total number of convicts')
+);
+----
+0
+
+# Adults plus juveniles are all prisoners, also where the juvenile figure is NULL.
+query I
+SELECT count(*)
+FROM (
+    SELECT year, sex FROM prison GROUP BY year, sex
+    HAVING sum(prisoners) FILTER (WHERE age_group IN ('Adults', 'Juveniles')) IS DISTINCT FROM max(prisoners) FILTER (WHERE age_group = 'Prison Population, total')
+);
+----
+0
+
+# Labels sit on the right codes: sex '0' is women in one table and both sexes in the other.
+query TT
+SELECT (SELECT DISTINCT sex FROM prison WHERE sex_code = '0'), (SELECT DISTINCT sex FROM violence WHERE sex_code = '0');
+----
+Women	Total
+
+# Most victims are women and most perpetrators are men.
+query I
+SELECT count(*)
+FROM (
+    SELECT year, role FROM violence WHERE region = 'Georgia, total' AND age_group = 'Total' GROUP BY year, role
+    HAVING (max(persons) FILTER (WHERE sex = 'Women') > max(persons) FILTER (WHERE sex = 'Men')) <> (role = 'Victim')
+);
+----
+0
