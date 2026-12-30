@@ -1,0 +1,96 @@
+# name: test/sql/sources/psa_housing_census_network.test
+# description: psa.housing-census source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+statement ok
+CREATE TEMP TABLE ph_tenure AS FROM odd.psa_housing_census.latest.households_by_tenure;
+
+statement ok
+CREATE TEMP TABLE ph_types AS FROM odd.psa_housing_census.latest.units_by_building_type;
+
+statement ok
+CREATE TEMP TABLE ph_floors AS FROM odd.psa_housing_census.latest.units_by_floors;
+
+statement ok
+CREATE TEMP TABLE ph_floor_area AS FROM odd.psa_housing_census.latest.units_by_floor_area;
+
+# Full cubes, one row per key, every code labelled. Only the country has no region.
+query TIIII
+SELECT 'tenure', count(*), count(DISTINCT (tenure_code, geo_code, building_code)),
+       count(*) FILTER (WHERE tenure IS NULL OR area IS NULL OR building_type IS NULL OR households IS NULL),
+       count(*) FILTER (WHERE (region IS NULL) <> (area_level = 'country'))
+FROM ph_tenure
+UNION ALL
+SELECT 'types', count(*), count(DISTINCT (building_code, geo_code, measure_code)),
+       count(*) FILTER (WHERE building_type IS NULL OR area IS NULL OR measure IS NULL OR value IS NULL),
+       count(*) FILTER (WHERE (region IS NULL) <> (area_level = 'country'))
+FROM ph_types
+UNION ALL
+SELECT 'floors', count(*), count(DISTINCT (building_code, geo_code, floors_code)),
+       count(*) FILTER (WHERE building_type IS NULL OR area IS NULL OR floors IS NULL OR occupied_units IS NULL),
+       count(*) FILTER (WHERE (region IS NULL) <> (area_level = 'country'))
+FROM ph_floors
+UNION ALL
+SELECT 'floor area', count(*), count(DISTINCT (occupants_code, geo_code, floor_area_code)),
+       count(*) FILTER (WHERE occupants IS NULL OR area IS NULL OR floor_area IS NULL OR occupied_units IS NULL),
+       count(*) FILTER (WHERE (region IS NULL) <> (area_level = 'country'))
+FROM ph_floor_area;
+----
+tenure	13500	13500	0	0
+types	4050	4050	0	0
+floors	12150	12150	0	0
+floor area	20790	20790	0	0
+
+# The four tables use the same areas.
+query I
+SELECT count(*)
+FROM (SELECT DISTINCT geo_code, area, area_level FROM ph_tenure)
+JOIN (SELECT DISTINCT geo_code, area, area_level FROM ph_types) USING (geo_code, area, area_level)
+JOIN (SELECT DISTINCT geo_code, area, area_level FROM ph_floors) USING (geo_code, area, area_level)
+JOIN (SELECT DISTINCT geo_code, area, area_level FROM ph_floor_area) USING (geo_code, area, area_level);
+----
+135
+
+# Provinces and cities add up to their region, and regions to the country.
+query II
+SELECT (SELECT count(*) FROM (
+           SELECT region FROM ph_tenure WHERE region IS NOT NULL GROUP BY region, tenure_code, building_code
+           HAVING sum(households) FILTER (WHERE area_level = 'region') <> sum(households) FILTER (WHERE area_level = 'province or city'))),
+       (SELECT count(*) FROM (
+           SELECT tenure_code FROM ph_tenure GROUP BY tenure_code, building_code
+           HAVING sum(households) FILTER (WHERE area_level = 'country') <> sum(households) FILTER (WHERE area_level = 'region')));
+----
+0	0
+
+# Totals agree across the tables: households with tenure, units with floors and floor area.
+query III
+SELECT count(*) FILTER (WHERE t.households <> h.value),
+       count(*) FILTER (WHERE f.occupied_units <> u.value),
+       count(*) FILTER (WHERE a.occupied_units <> u.value)
+FROM ph_types AS u
+JOIN ph_types AS h ON h.geo_code = u.geo_code AND h.building_code = '0' AND h.measure_code = '1'
+JOIN ph_tenure AS t ON t.geo_code = u.geo_code AND t.building_code = '0' AND t.tenure_code = '0'
+JOIN ph_floors AS f ON f.geo_code = u.geo_code AND f.building_code = '0' AND f.floors_code = '0'
+JOIN ph_floor_area AS a ON a.geo_code = u.geo_code AND a.occupants_code = '0' AND a.floor_area_code = '0'
+WHERE u.building_code = '0' AND u.measure_code = '0';
+----
+0	0	0
+
+query TTR
+SELECT area, tenure, households
+FROM ph_tenure
+WHERE geo_code IN ('0', '2') AND tenure_code IN ('0', '1', '5') AND building_code = '0'
+ORDER BY geo_code, tenure_code;
+----
+PHILIPPINES	Total	26376522.0
+PHILIPPINES	Own or owner-like possession of the house and lot	15104248.0
+PHILIPPINES	Rent house/room including lot	2859106.0
+City of Manila	Total	483508.0
+City of Manila	Own or owner-like possession of the house and lot	171345.0
+City of Manila	Rent house/room including lot	188103.0

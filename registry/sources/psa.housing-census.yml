@@ -1,0 +1,432 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: psa.housing-census
+name: "PSA Philippines 2020 census housing (OpenSTAT) - households by tenure, and occupied housing units by type of building, number of floors and floor area, for the country, 17 regions and 117 provinces and cities, CC BY 4.0, keyless PxWeb API v1 POST"
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: PH
+authority: "Philippine Statistics Authority (PSA), the national statistical office of the Philippines, which runs the Census of Population and Housing and publishes its results in the OpenSTAT PxWeb database (database 1A, folder PO_2020)"
+license_url: https://openstat.psa.gov.ph/Terms
+attribution: "Source: Philippine Statistics Authority (PSA), OpenSTAT, 2020 Census of Population and Housing, tables 0041A6DTOB0, 0051A6DBNF0, 0061A6DFAO0 and 0071A6DTSH0, CC BY 4.0, https://openstat.psa.gov.ph/Terms. Changes: ODD renames the columns, adds the published labels without footnote marks, and adds the area_level and region columns."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: households_by_tenure
+  ref: odd.psa_housing_census.latest.households_by_tenure
+  rows_estimate: 13500
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Households in the Philippines by tenure of the house and lot, area and type of building, 2020 census, OpenSTAT table 0071A6DTSH0. One row is one tenure status, area and type of building, including the totals. 10 x 135 x 10 = 13,500 rows, all with a value, 7,983 of them above 0."
+  columns_hint:
+    tenure_code: "'0' total, '1' own or owner-like possession of the house and lot, '2' own house, rent lot, '3' own house, rent-free lot with consent, '4' own house, rent-free lot without consent, '5' rent house or room including lot, '6' rent-free house and lot with consent, '7' rent-free house and lot without consent, '8' not reported, '9' not applicable (VARCHAR)."
+    tenure: "Tenure status as published (VARCHAR), e.g. 'Rent house/room including lot'."
+    geo_code: "Position of the area in the PSA list, '0' to '134' (VARCHAR), the same in all four tables. Not a PSGC code."
+    area: "Area name (VARCHAR), e.g. 'PHILIPPINES', 'REGION VII (CENTRAL VISAYAS)', 'City of Manila', 'Cebu'. ODD removes the leading dots and the footnote marks, so the names are the same in all four tables."
+    area_level: "Added by ODD from the indentation (VARCHAR): 'country', 'region' or 'province or city'."
+    region: "Region of the area, added by ODD from the order of the list (VARCHAR). NULL for the country."
+    building_code: "'0' all, '1' single house, '2' duplex, '3' apartment, accessoria or rowhouse, '4' condominium or condotel, '5' other multi-unit residential, '6' commercial, industrial or agricultural, '7' institutional living quarter, '8' other, '9' not reported (VARCHAR)."
+    building_type: "Type of building as published (VARCHAR), e.g. 'Duplex'. The spelling differs a little between the tables, so join on building_code."
+    households: "Number of households (DOUBLE, whole numbers)."
+  ask_for:
+  - "area: country, region, or province or city"
+  - "tenure: owned, rented or rent-free"
+  - "type of building, or the total"
+  warnings:
+  - "Every dimension has a total at code '0'. Fix tenure_code and building_code, or leave '0' out, before you sum."
+  - "Codes '2' to '4' own the house but not the lot. Only '1' owns both, so say which definition of ownership you use."
+  - "Tenure is not reported for 87,046 of the 173,806 households in condominiums (building_code '4'), about half. Tenure shares for condominiums are not reliable."
+  - "This table counts households. The floors and floor area tables count housing units. The country has 26,376,522 households in 25,191,610 occupied units."
+  - "Excludes households in relocation areas and households enumerated as homeless."
+  - "area_level mixes the country, 17 regions and 117 provinces or cities. Filter to one level before you sum. Each level adds up to the country exactly."
+  - "Province rows exclude their highly urbanized cities, which have their own rows: 'Cebu' does not include 'City of Cebu', 'City of Lapu-Lapu (Opon)' or 'City of Mandaue'. Add them for the whole province."
+  - "'City of Isabela' is in the province of Basilan but counts in Region IX. 'Eight (8) Area Clusters' are the areas of Cotabato province that belong to BARMM. The regions are those of 2021, so Negros Occidental and Negros Oriental are in different regions."
+  - "One census date, 1 May 2020. Only occupied housing units count, so there is no vacancy rate and no total housing stock."
+  - "Each read sends one metadata request and 1 POST for all 13,500 cells, about 2 to 5 s. Filters apply after the download, so copy the table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30: 15,104,248 of 26,376,522 households own house and lot and 2,859,106 rent; in the City of Manila 171,345 own and 188,103 rent, of 483,508."
+  validations:
+  - id: odd.psa_housing_census.latest.households_by_tenure
+    description: "Compare all, owner and renter households for the Philippines and the City of Manila, through a small direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT tenure_code, geo_code, building_code, households
+      FROM open_data_pxweb_v1_post(
+        'https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/1A/PO_2020/0071A6DTSH0.px',
+        '{"query":[{"code":"Tenure Status of the Housing Unit/Lot","selection":{"filter":"item","values":["0","1","5"]}},{"code":"Geographic Location","selection":{"filter":"item","values":["0","2"]}},{"code":"Type of Building","selection":{"filter":"item","values":["0"]}}]}'
+      ) AS d(tenure_code, geo_code, building_code, households)
+      ORDER BY geo_code, tenure_code, building_code
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT tenure_code, geo_code, building_code, households
+      FROM odd.psa_housing_census.latest.households_by_tenure
+      WHERE tenure_code IN ('0', '1', '5') AND geo_code IN ('0', '2') AND building_code IN ('0')
+      ORDER BY geo_code, tenure_code, building_code
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - geo_code
+    - tenure_code
+    - building_code
+    limit: 6
+- id: units_by_building_type
+  ref: odd.psa_housing_census.latest.units_by_building_type
+  rows_estimate: 4050
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Occupied housing units, households and household population in the Philippines by type of building and area, 2020 census, OpenSTAT table 0041A6DTOB0. One row is one type of building, area and measure, including the totals. 10 x 135 x 3 = 4,050 rows, all with a value, 3,471 of them above 0."
+  columns_hint:
+    building_code: "'0' all, '1' single house, '2' duplex, '3' apartment, accessoria or rowhouse, '4' condominium or condotel, '5' other multi-unit residential, '6' commercial, industrial or agricultural, '7' institutional living quarter, '8' other, '9' not reported (VARCHAR)."
+    building_type: "Type of building as published (VARCHAR), e.g. 'Duplex'. The spelling differs a little between the tables, so join on building_code."
+    geo_code: "Position of the area in the PSA list, '0' to '134' (VARCHAR), the same in all four tables. Not a PSGC code."
+    area: "Area name (VARCHAR), e.g. 'PHILIPPINES', 'REGION VII (CENTRAL VISAYAS)', 'City of Manila', 'Cebu'. ODD removes the leading dots and the footnote marks, so the names are the same in all four tables."
+    area_level: "Added by ODD from the indentation (VARCHAR): 'country', 'region' or 'province or city'."
+    region: "Region of the area, added by ODD from the order of the list (VARCHAR). NULL for the country."
+    measure_code: "'0' occupied housing units, '1' households, '2' household population (VARCHAR)."
+    measure: "Measure as published, without the footnote mark (VARCHAR): 'Occupied Housing Units', 'Number of Households' or 'Household Population'."
+    value: "Housing units, households or people, depending on measure_code (DOUBLE, whole numbers)."
+  ask_for:
+  - "area: country, region, or province or city"
+  - "type of building, or the total"
+  - "housing units, households or people"
+  warnings:
+  - "Always filter one measure_code. The three measures count different things and must not be added."
+  - "building_code '0' is the total of '1' to '9'. Do not add it to its parts."
+  - "Household population excludes people in institutions. Households and population also exclude relocation areas and people enumerated as homeless, so this is not the total population."
+  - "area_level mixes the country, 17 regions and 117 provinces or cities. Filter to one level before you sum. Each level adds up to the country exactly."
+  - "Province rows exclude their highly urbanized cities, which have their own rows: 'Cebu' does not include 'City of Cebu', 'City of Lapu-Lapu (Opon)' or 'City of Mandaue'. Add them for the whole province."
+  - "'City of Isabela' is in the province of Basilan but counts in Region IX. 'Eight (8) Area Clusters' are the areas of Cotabato province that belong to BARMM. The regions are those of 2021, so Negros Occidental and Negros Oriental are in different regions."
+  - "One census date, 1 May 2020. Only occupied housing units count, so there is no vacancy rate and no total housing stock."
+  - "Each read sends one metadata request and 1 POST for all 4,050 cells, about 2 to 5 s. Filters apply after the download, so copy the table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30: 25,191,610 occupied units, 26,376,522 households and 108,597,147 people; 22,059,348 units are single houses and 169,327 are in condominiums."
+  validations:
+  - id: odd.psa_housing_census.latest.units_by_building_type
+    description: "Compare the three measures for all buildings, single houses and condominiums, for the Philippines and the City of Manila, through a small direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT building_code, geo_code, measure_code, value
+      FROM open_data_pxweb_v1_post(
+        'https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/1A/PO_2020/0041A6DTOB0.px',
+        '{"query":[{"code":"Type of Building","selection":{"filter":"item","values":["0","1","4"]}},{"code":"Geographic Location","selection":{"filter":"item","values":["0","2"]}},{"code":"Parameter","selection":{"filter":"item","values":["0","1","2"]}}]}'
+      ) AS d(building_code, geo_code, measure_code, value)
+      ORDER BY geo_code, building_code, measure_code
+      LIMIT 18;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT building_code, geo_code, measure_code, value
+      FROM odd.psa_housing_census.latest.units_by_building_type
+      WHERE building_code IN ('0', '1', '4') AND geo_code IN ('0', '2') AND measure_code IN ('0', '1', '2')
+      ORDER BY geo_code, building_code, measure_code
+      LIMIT 18;
+    compare: exact
+    order_by:
+    - geo_code
+    - building_code
+    - measure_code
+    limit: 18
+- id: units_by_floors
+  ref: odd.psa_housing_census.latest.units_by_floors
+  rows_estimate: 12150
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Occupied housing units in the Philippines by type of building, area and number of floors of the building, 2020 census, OpenSTAT table 0051A6DBNF0. One row is one type of building, area and number of floors, including the totals. 10 x 135 x 9 = 12,150 rows, all with a value, 6,015 of them above 0."
+  columns_hint:
+    building_code: "'0' all, '1' single house, '2' duplex, '3' apartment, accessoria or rowhouse, '4' condominium or condotel, '5' other multi-unit residential, '6' commercial, industrial or agricultural, '7' institutional living quarter, '8' other, '9' not reported (VARCHAR)."
+    building_type: "Type of building as published (VARCHAR), e.g. 'Duplex'. The spelling differs a little between the tables, so join on building_code."
+    geo_code: "Position of the area in the PSA list, '0' to '134' (VARCHAR), the same in all four tables. Not a PSGC code."
+    area: "Area name (VARCHAR), e.g. 'PHILIPPINES', 'REGION VII (CENTRAL VISAYAS)', 'City of Manila', 'Cebu'. ODD removes the leading dots and the footnote marks, so the names are the same in all four tables."
+    area_level: "Added by ODD from the indentation (VARCHAR): 'country', 'region' or 'province or city'."
+    region: "Region of the area, added by ODD from the order of the list (VARCHAR). NULL for the country."
+    floors_code: "'0' total, '1' one, '2' two, '3' three, '4' four, '5' five to 10, '6' 11 or more, '7' not reported, '8' not applicable (VARCHAR). A code, not the number of floors."
+    floors: "Number of floors as published (VARCHAR), e.g. 'Five to 10 Floors'."
+    occupied_units: "Number of occupied housing units (DOUBLE, whole numbers)."
+  ask_for:
+  - "area: country, region, or province or city"
+  - "number of floors"
+  - "type of building, or the total"
+  warnings:
+  - "Every dimension has a total at code '0'. Fix building_code and floors_code, or leave '0' out, before you sum."
+  - "The rows count housing units, not buildings: a tower with 200 occupied homes counts 200 times."
+  - "floors_code '5' and '6' are groups (5 to 10, 11 or more), so an average number of floors cannot be computed."
+  - "'8' (not applicable) is used only for building_code '8', other types of building."
+  - "area_level mixes the country, 17 regions and 117 provinces or cities. Filter to one level before you sum. Each level adds up to the country exactly."
+  - "Province rows exclude their highly urbanized cities, which have their own rows: 'Cebu' does not include 'City of Cebu', 'City of Lapu-Lapu (Opon)' or 'City of Mandaue'. Add them for the whole province."
+  - "'City of Isabela' is in the province of Basilan but counts in Region IX. 'Eight (8) Area Clusters' are the areas of Cotabato province that belong to BARMM. The regions are those of 2021, so Negros Occidental and Negros Oriental are in different regions."
+  - "One census date, 1 May 2020. Only occupied housing units count, so there is no vacancy rate and no total housing stock."
+  - "Each read sends one metadata request and 1 POST for all 12,150 cells, about 2 to 5 s. Filters apply after the download, so copy the table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30: 19,990,317 of 25,191,610 occupied units are in one-floor buildings and 142,133 in buildings with 11 floors or more."
+  validations:
+  - id: odd.psa_housing_census.latest.units_by_floors
+    description: "Compare units in buildings of any height, one floor and 11 floors or more, for all buildings and condominiums, for the Philippines and the City of Manila, through a small direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT building_code, geo_code, floors_code, occupied_units
+      FROM open_data_pxweb_v1_post(
+        'https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/1A/PO_2020/0051A6DBNF0.px',
+        '{"query":[{"code":"Type of Building","selection":{"filter":"item","values":["0","4"]}},{"code":"Geographic Location","selection":{"filter":"item","values":["0","2"]}},{"code":"Number of Floors","selection":{"filter":"item","values":["0","1","6"]}}]}'
+      ) AS d(building_code, geo_code, floors_code, occupied_units)
+      ORDER BY geo_code, building_code, floors_code
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT building_code, geo_code, floors_code, occupied_units
+      FROM odd.psa_housing_census.latest.units_by_floors
+      WHERE building_code IN ('0', '4') AND geo_code IN ('0', '2') AND floors_code IN ('0', '1', '6')
+      ORDER BY geo_code, building_code, floors_code
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - geo_code
+    - building_code
+    - floors_code
+    limit: 12
+- id: units_by_floor_area
+  ref: odd.psa_housing_census.latest.units_by_floor_area
+  rows_estimate: 20790
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Occupied housing units in the Philippines by number of occupants, area and floor area of the unit, 2020 census, OpenSTAT table 0061A6DFAO0. One row is one number of occupants, area and floor area class, including the totals. 11 x 135 x 14 = 20,790 rows, all with a value, 19,709 of them above 0."
+  columns_hint:
+    occupants_code: "'0' total, '1' to '9' that number of occupants, '10' ten or more (VARCHAR)."
+    occupants: "Number of occupants as published (VARCHAR), e.g. 'Four Occupants'."
+    geo_code: "Position of the area in the PSA list, '0' to '134' (VARCHAR), the same in all four tables. Not a PSGC code."
+    area: "Area name (VARCHAR), e.g. 'PHILIPPINES', 'REGION VII (CENTRAL VISAYAS)', 'City of Manila', 'Cebu'. ODD removes the leading dots and the footnote marks, so the names are the same in all four tables."
+    area_level: "Added by ODD from the indentation (VARCHAR): 'country', 'region' or 'province or city'."
+    region: "Region of the area, added by ODD from the order of the list (VARCHAR). NULL for the country."
+    floor_area_code: "'0' total, '1' under 5 m2, '2' 5-9, '3' 10-19, '4' 20-29, '5' 30-49, '6' 50-69, '7' 70-89, '8' 90-119, '9' 120-149, '10' 150-199, '11' 200 m2 and over, '12' not reported, '13' not applicable (VARCHAR)."
+    floor_area: "Floor area class as published, in square metres and square feet (VARCHAR), e.g. '10 - 19 sq.m./ 108 - 209 sq.ft.'."
+    occupied_units: "Number of occupied housing units (DOUBLE, whole numbers)."
+  ask_for:
+  - "area: country, region, or province or city"
+  - "floor area class"
+  - "number of occupants, or the total"
+  warnings:
+  - "Every dimension has a total at code '0'. Fix occupants_code and floor_area_code, or leave '0' out, before you sum."
+  - "Codes are text: '10' sorts before '2'. Use CAST(floor_area_code AS INTEGER) to sort by size."
+  - "Floor areas are classes of unequal width and the top classes are open, so an exact average or floor area per person cannot be computed."
+  - "There is no type of building in this table."
+  - "area_level mixes the country, 17 regions and 117 provinces or cities. Filter to one level before you sum. Each level adds up to the country exactly."
+  - "Province rows exclude their highly urbanized cities, which have their own rows: 'Cebu' does not include 'City of Cebu', 'City of Lapu-Lapu (Opon)' or 'City of Mandaue'. Add them for the whole province."
+  - "'City of Isabela' is in the province of Basilan but counts in Region IX. 'Eight (8) Area Clusters' are the areas of Cotabato province that belong to BARMM. The regions are those of 2021, so Negros Occidental and Negros Oriental are in different regions."
+  - "One census date, 1 May 2020. Only occupied housing units count, so there is no vacancy rate and no total housing stock."
+  - "Each read sends one metadata request and 1 POST for all 20,790 cells, about 2 to 5 s. Filters apply after the download, so copy the table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30: 6,856,498 of 25,191,610 occupied units are smaller than 20 m2 (codes '1' to '3')."
+  validations:
+  - id: odd.psa_housing_census.latest.units_by_floor_area
+    description: "Compare all units, units under 5 m2 and units of 200 m2 and over, for all units and units with one and ten or more occupants, for the Philippines and the City of Manila, through a small direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT occupants_code, geo_code, floor_area_code, occupied_units
+      FROM open_data_pxweb_v1_post(
+        'https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/1A/PO_2020/0061A6DFAO0.px',
+        '{"query":[{"code":"Number of Occupants","selection":{"filter":"item","values":["0","1","10"]}},{"code":"Geographic Location","selection":{"filter":"item","values":["0","2"]}},{"code":"Floor Area of the Housing Unit","selection":{"filter":"item","values":["0","1","11"]}}]}'
+      ) AS d(occupants_code, geo_code, floor_area_code, occupied_units)
+      ORDER BY geo_code, occupants_code, floor_area_code
+      LIMIT 18;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT occupants_code, geo_code, floor_area_code, occupied_units
+      FROM odd.psa_housing_census.latest.units_by_floor_area
+      WHERE occupants_code IN ('0', '1', '10') AND geo_code IN ('0', '2') AND floor_area_code IN ('0', '1', '11')
+      ORDER BY geo_code, occupants_code, floor_area_code
+      LIMIT 18;
+    compare: exact
+    order_by:
+    - geo_code
+    - occupants_code
+    - floor_area_code
+    limit: 18
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/1A/PO_2020/
+discovery:
+  namespace: odd.psa_housing_census.latest
+  # The POST returns codes only, so each facade joins the labels from the table
+  # metadata (a GET of the same URL) and names the POST columns by position. An empty
+  # query array returns the whole cube. PSA marks the level of an area with leading
+  # dots (none = country, 2 = region, 4 = province or city) and lists each region
+  # before its areas. Two tables cut the BARMM label off after "MINDANAO (", so the
+  # facade completes it. The API answers HEAD with 404 unless the URL is in the cache,
+  # which stops read_text before the GET. force_download makes the facade skip the HEAD.
+  force_download: true
+  discover_sql: |
+    SELECT 'households_by_tenure' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/1A/PO_2020/0071A6DTSH0.px'')
+            ), area_labels AS (
+              SELECT unnest(v."values") AS code, unnest(v."valueTexts") AS label FROM meta WHERE v.code = ''Geographic Location''
+            ), area_names AS (
+              SELECT code,
+                     regexp_replace(regexp_replace(trim(ltrim(label, ''.'')), ''( /a| [*]+)$'', ''''), ''[(]$'', ''(BARMM)'') AS area,
+                     CASE WHEN label LIKE ''....%'' THEN ''province or city'' WHEN label LIKE ''..%'' THEN ''region'' ELSE ''country'' END AS area_level
+              FROM area_labels
+            ), areas AS (
+              SELECT code, area, area_level,
+                     last_value(CASE WHEN area_level = ''region'' THEN area END IGNORE NULLS) OVER (ORDER BY CAST(code AS INTEGER)) AS region
+              FROM area_names
+            ), tenures AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''Tenure Status of the Housing Unit/Lot''
+            ), building_types AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''Type of Building''
+            ), d(tenure_code, geo_code, building_code, households) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/1A/PO_2020/0071A6DTSH0.px'',
+                ''{"query":[]}''
+              )
+            )
+            SELECT d.tenure_code,
+                   tenures.label AS tenure,
+                   d.geo_code,
+                   areas.area,
+                   areas.area_level,
+                   areas.region,
+                   d.building_code,
+                   building_types.label AS building_type,
+                   d.households
+            FROM d
+            LEFT JOIN tenures ON tenures.code = d.tenure_code
+            LEFT JOIN areas ON areas.code = d.geo_code
+            LEFT JOIN building_types ON building_types.code = d.building_code' AS path
+    UNION ALL
+    SELECT 'units_by_building_type',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/1A/PO_2020/0041A6DTOB0.px'')
+            ), area_labels AS (
+              SELECT unnest(v."values") AS code, unnest(v."valueTexts") AS label FROM meta WHERE v.code = ''Geographic Location''
+            ), area_names AS (
+              SELECT code,
+                     regexp_replace(regexp_replace(trim(ltrim(label, ''.'')), ''( /a| [*]+)$'', ''''), ''[(]$'', ''(BARMM)'') AS area,
+                     CASE WHEN label LIKE ''....%'' THEN ''province or city'' WHEN label LIKE ''..%'' THEN ''region'' ELSE ''country'' END AS area_level
+              FROM area_labels
+            ), areas AS (
+              SELECT code, area, area_level,
+                     last_value(CASE WHEN area_level = ''region'' THEN area END IGNORE NULLS) OVER (ORDER BY CAST(code AS INTEGER)) AS region
+              FROM area_names
+            ), building_types AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''Type of Building''
+            ), measures AS (
+              SELECT unnest(v."values") AS code, regexp_replace(trim(unnest(v."valueTexts")), '' /a$'', '''') AS label FROM meta WHERE v.code = ''Parameter''
+            ), d(building_code, geo_code, measure_code, value) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/1A/PO_2020/0041A6DTOB0.px'',
+                ''{"query":[]}''
+              )
+            )
+            SELECT d.building_code,
+                   building_types.label AS building_type,
+                   d.geo_code,
+                   areas.area,
+                   areas.area_level,
+                   areas.region,
+                   d.measure_code,
+                   measures.label AS measure,
+                   d.value
+            FROM d
+            LEFT JOIN building_types ON building_types.code = d.building_code
+            LEFT JOIN areas ON areas.code = d.geo_code
+            LEFT JOIN measures ON measures.code = d.measure_code'
+    UNION ALL
+    SELECT 'units_by_floors',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/1A/PO_2020/0051A6DBNF0.px'')
+            ), area_labels AS (
+              SELECT unnest(v."values") AS code, unnest(v."valueTexts") AS label FROM meta WHERE v.code = ''Geographic Location''
+            ), area_names AS (
+              SELECT code,
+                     regexp_replace(regexp_replace(trim(ltrim(label, ''.'')), ''( /a| [*]+)$'', ''''), ''[(]$'', ''(BARMM)'') AS area,
+                     CASE WHEN label LIKE ''....%'' THEN ''province or city'' WHEN label LIKE ''..%'' THEN ''region'' ELSE ''country'' END AS area_level
+              FROM area_labels
+            ), areas AS (
+              SELECT code, area, area_level,
+                     last_value(CASE WHEN area_level = ''region'' THEN area END IGNORE NULLS) OVER (ORDER BY CAST(code AS INTEGER)) AS region
+              FROM area_names
+            ), building_types AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''Type of Building''
+            ), floor_numbers AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''Number of Floors''
+            ), d(building_code, geo_code, floors_code, occupied_units) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/1A/PO_2020/0051A6DBNF0.px'',
+                ''{"query":[]}''
+              )
+            )
+            SELECT d.building_code,
+                   building_types.label AS building_type,
+                   d.geo_code,
+                   areas.area,
+                   areas.area_level,
+                   areas.region,
+                   d.floors_code,
+                   floor_numbers.label AS floors,
+                   d.occupied_units
+            FROM d
+            LEFT JOIN building_types ON building_types.code = d.building_code
+            LEFT JOIN areas ON areas.code = d.geo_code
+            LEFT JOIN floor_numbers ON floor_numbers.code = d.floors_code'
+    UNION ALL
+    SELECT 'units_by_floor_area',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/1A/PO_2020/0061A6DFAO0.px'')
+            ), area_labels AS (
+              SELECT unnest(v."values") AS code, unnest(v."valueTexts") AS label FROM meta WHERE v.code = ''Geographic Location''
+            ), area_names AS (
+              SELECT code,
+                     regexp_replace(regexp_replace(trim(ltrim(label, ''.'')), ''( /a| [*]+)$'', ''''), ''[(]$'', ''(BARMM)'') AS area,
+                     CASE WHEN label LIKE ''....%'' THEN ''province or city'' WHEN label LIKE ''..%'' THEN ''region'' ELSE ''country'' END AS area_level
+              FROM area_labels
+            ), areas AS (
+              SELECT code, area, area_level,
+                     last_value(CASE WHEN area_level = ''region'' THEN area END IGNORE NULLS) OVER (ORDER BY CAST(code AS INTEGER)) AS region
+              FROM area_names
+            ), occupant_numbers AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''Number of Occupants''
+            ), floor_areas AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''Floor Area of the Housing Unit''
+            ), d(occupants_code, geo_code, floor_area_code, occupied_units) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/1A/PO_2020/0061A6DFAO0.px'',
+                ''{"query":[]}''
+              )
+            )
+            SELECT d.occupants_code,
+                   occupant_numbers.label AS occupants,
+                   d.geo_code,
+                   areas.area,
+                   areas.area_level,
+                   areas.region,
+                   d.floor_area_code,
+                   floor_areas.label AS floor_area,
+                   d.occupied_units
+            FROM d
+            LEFT JOIN occupant_numbers ON occupant_numbers.code = d.occupants_code
+            LEFT JOIN areas ON areas.code = d.geo_code
+            LEFT JOIN floor_areas ON floor_areas.code = d.floor_area_code';
