@@ -1,0 +1,74 @@
+# name: test/sql/sources/dzs_housing_network.test
+# description: dzs.housing source-specific network facade smoke (PxWeb API v1 POST + metadata labels)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The host throttles, so read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE hr_price AS FROM odd.dzs_housing.latest.house_price_index;
+
+statement ok
+CREATE TEMP TABLE hr_permits AS FROM odd.dzs_housing.latest.building_permits;
+
+statement ok
+CREATE TEMP TABLE hr_homes AS FROM odd.dzs_housing.latest.completed_dwellings;
+
+statement ok
+CREATE TEMP TABLE hr_stock AS FROM odd.dzs_housing.latest.dwelling_stock;
+
+# One row per key and every code labelled.
+query TIII
+SELECT 'price', count(*) >= 588, count(*) - count(DISTINCT (category, quarter)), count(*) FILTER (WHERE category IS NULL)
+FROM hr_price
+UNION ALL
+SELECT 'permits', count(*) >= 20808, count(*) - count(DISTINCT (area_code, year, building_type)),
+       count(*) FILTER (WHERE area IS NULL OR area_level IS NULL OR year IS NULL OR building_type IS NULL)
+FROM hr_permits
+UNION ALL
+SELECT 'homes', count(*) >= 67626, count(*) - count(DISTINCT (area_code, year, rooms)),
+       count(*) FILTER (WHERE area IS NULL OR area_level IS NULL OR year IS NULL OR rooms IS NULL)
+FROM hr_homes
+UNION ALL
+SELECT 'stock', count(*) >= 44, count(*) - count(DISTINCT (area_code, year)), count(*) FILTER (WHERE area IS NULL OR year IS NULL)
+FROM hr_stock;
+----
+price	true	0	0
+permits	true	0	0
+homes	true	0	0
+stock	true	0	0
+
+# The empty year code of PX14 is 2025, and the years have no gap.
+query II
+SELECT max(year) >= 2025, max(year) - min(year) + 1 - count(DISTINCT year)
+FROM hr_permits;
+----
+true	0
+
+# The area levels are right: counties, and towns with municipalities, add up to the country.
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE counties <> country OR places <> country)
+FROM (
+    SELECT sum(dwellings) FILTER (WHERE area_level = 'county') AS counties,
+           sum(dwellings) FILTER (WHERE area_level IN ('town', 'municipality')) AS places,
+           max(dwellings) FILTER (WHERE area_level = 'country') AS country
+    FROM hr_homes
+    GROUP BY year, rooms
+);
+----
+true	0
+
+# Annual change recomputed from the index, so the indicator codes mean what the docs say.
+query II
+SELECT count(*) > 500, max(abs(p.annual_change_pct - 100 * (p.index_2025 / e.index_2025 - 1))) < 0.1
+FROM hr_price AS p
+JOIN hr_price AS e
+  ON e.category = p.category
+ AND e.quarter = (left(p.quarter, 4)::INTEGER - 1)::VARCHAR || right(p.quarter, 2)
+WHERE p.annual_change_pct IS NOT NULL;
+----
+true	true
