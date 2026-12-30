@@ -62,10 +62,9 @@ def _run_offline(table_id: str, rows: list[tuple], labels: list[dict]) -> list[t
     con = duckdb.connect()
     con.execute("CREATE TABLE cube (a VARCHAR, b VARCHAR, c VARCHAR, persons DOUBLE)")
     con.executemany("INSERT INTO cube VALUES (?, ?, ?, ?)", rows)
-    con.execute('CREATE TABLE metadata (variables STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[])')
-    con.execute("INSERT INTO metadata VALUES (?)", [labels])
+    con.execute("CREATE TABLE metadata AS SELECT ? AS content", [json.dumps({"title": "t", "variables": labels})])
     sql, posts = re.subn(r"open_data_pxweb_v1_post\(.*?\}'\s*\)", "cube", sql, flags=re.S)
-    sql, gets = re.subn(r"read_json\(.*?\}\)", "metadata", sql, flags=re.S)
+    sql, gets = re.subn(r"read_text\('[^']+'\)", "metadata", sql)
     assert (posts, gets) == (1, 1)
     result = con.execute(f"SELECT * FROM ({sql}) ORDER BY ALL")
     assert [column[0] for column in result.description] == list(_tables()[table_id]["columns_hint"])
@@ -102,6 +101,14 @@ def test_sso_mk_justice_facades_request_the_whole_cube() -> None:
         assert all(selection == {"filter": "all", "values": ["*"]} for selection in selections.values())
         for joined in re.findall(r"\.variable = '([^']+)'", sql):
             assert joined in variables
+
+
+def test_sso_mk_justice_reads_labels_in_one_request() -> None:
+    """MakStat answers HTTP 429 after 10 calls in 10 s; read_json would send four requests for the labels."""
+    assert _source()["discovery"]["force_download"] is True
+    for sql in _facades().values():
+        assert sql.count("read_text(") == 1
+        assert "read_json" not in sql
 
 
 def test_sso_mk_justice_sentence_facade_cleans_labels_and_marks_levels() -> None:
