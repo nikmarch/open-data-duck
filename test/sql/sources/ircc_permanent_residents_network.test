@@ -1,0 +1,86 @@
+# name: test/sql/sources/ircc_permanent_residents_network.test
+# description: ircc.permanent-residents source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE by_citizenship AS FROM odd.ircc_permanent_residents.latest.by_citizenship;
+
+statement ok
+CREATE TEMP TABLE by_citizenship_category AS FROM odd.ircc_permanent_residents.latest.by_citizenship_category;
+
+statement ok
+CREATE TEMP TABLE by_province_category AS FROM odd.ircc_permanent_residents.latest.by_province_category;
+
+statement ok
+CREATE TEMP TABLE by_metro_area AS FROM odd.ircc_permanent_residents.latest.by_metro_area;
+
+statement ok
+CREATE TEMP TABLE by_census_subdivision AS FROM odd.ircc_permanent_residents.latest.by_census_subdivision;
+
+statement ok
+CREATE TEMP TABLE by_occupation AS FROM odd.ircc_permanent_residents.latest.by_occupation;
+
+statement ok
+CREATE TEMP TABLE by_age AS FROM odd.ircc_permanent_residents.latest.by_age;
+
+statement ok
+CREATE TEMP TABLE by_gender AS FROM odd.ircc_permanent_residents.latest.by_gender;
+
+# Every month since January 2015 is there, and a count is NULL only when suppressed.
+query TTTTT
+SELECT name, min(month_start), count(DISTINCT month_start) >= 142,
+       count(DISTINCT month_start) = date_diff('month', min(month_start), max(month_start)) + 1,
+       bool_and((permanent_residents IS NULL) = suppressed)
+FROM (SELECT 'by_citizenship' AS name, month_start, permanent_residents, suppressed FROM by_citizenship
+      UNION ALL SELECT 'by_citizenship_category' AS name, month_start, permanent_residents, suppressed FROM by_citizenship_category
+      UNION ALL SELECT 'by_province_category' AS name, month_start, permanent_residents, suppressed FROM by_province_category
+      UNION ALL SELECT 'by_metro_area' AS name, month_start, permanent_residents, suppressed FROM by_metro_area
+      UNION ALL SELECT 'by_census_subdivision' AS name, month_start, permanent_residents, suppressed FROM by_census_subdivision
+      UNION ALL SELECT 'by_occupation' AS name, month_start, permanent_residents, suppressed FROM by_occupation
+      UNION ALL SELECT 'by_age' AS name, month_start, permanent_residents, suppressed FROM by_age
+      UNION ALL SELECT 'by_gender' AS name, month_start, permanent_residents, suppressed FROM by_gender)
+GROUP BY name
+ORDER BY name;
+----
+by_age	2015-01-01	true	true	true
+by_census_subdivision	2015-01-01	true	true	true
+by_citizenship	2015-01-01	true	true	true
+by_citizenship_category	2015-01-01	true	true	true
+by_gender	2015-01-01	true	true	true
+by_metro_area	2015-01-01	true	true	true
+by_occupation	2015-01-01	true	true	true
+by_province_category	2015-01-01	true	true	true
+
+# Every category is translated. These two are less detailed than in by_province_category.
+query T
+SELECT DISTINCT category
+FROM by_citizenship_category
+WHERE category NOT IN (SELECT category FROM by_province_category)
+ORDER BY category;
+----
+All Other Immigration
+Protected Person in Canada
+
+# Only the two groups without an occupation have no code.
+query T
+SELECT DISTINCT occupation FROM by_occupation WHERE noc_code IS NULL ORDER BY occupation;
+----
+Occupation not stated
+Other occupations
+
+# These tables count the same people, so yearly sums are close to each other.
+query I
+SELECT count(*)
+FROM (SELECT year, sum(permanent_residents) AS total FROM by_gender GROUP BY year) AS g
+JOIN (SELECT year, sum(permanent_residents) AS total FROM by_province_category GROUP BY year) AS c USING (year)
+JOIN (SELECT year, sum(permanent_residents) AS total FROM by_citizenship GROUP BY year) AS z USING (year)
+WHERE abs(g.total - c.total) > 0.05 * g.total OR abs(g.total - z.total) > 0.05 * g.total;
+----
+0
