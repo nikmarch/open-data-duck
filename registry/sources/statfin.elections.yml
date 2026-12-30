@@ -1,0 +1,528 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statfin.elections
+name: "Statistics Finland (StatFin) elections - party votes by municipality in municipal elections 1976-2025, parliamentary elections 1983-2023 and European Parliament elections 1996-2024, municipal turnout, and 2024 presidential votes by polling district (tables 14z7 / 14z6 / 13sw / 14gv / 14d5), CC BY 4.0, keyless PxWeb API v1 POST"
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: FI
+authority: "Statistics Finland (Tilastokeskus), the national statistical institute, which publishes the official election statistics of Finland in its StatFin PxWeb database (pxdata.stat.fi)"
+license_url: https://stat.fi/org/lainsaadanto/copyright_en.html
+attribution: "Source: Statistics Finland, StatFin tables 14z7, 14z6, 13sw, 14gv and 14d5, CC BY 4.0. Changes: ODD renames the columns to English, adds the published labels and an area_level column."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: municipal_party_votes
+  ref: odd.statfin_elections.latest.municipal_party_votes
+  rows_estimate: 232128
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Votes, vote share and elected councillors by party and area in the Finnish municipal elections 1976-2025, StatFin table 14z7. One row is one party in one area in one election, including the totals. 13 elections x 496 areas x 36 parties = 232,128 rows, 39,253 of them with votes."
+  columns_hint:
+    year: "Election year (INTEGER): 1976, 1980, 1984, 1988, 1992, 1996, 2000, 2004, 2008, 2012, 2017, 2021, 2025."
+    area_code: "StatFin area code (VARCHAR): 'SSS' the whole area, 6 digits otherwise. Codes ending in 0000 are constituencies, the last three digits of the others are the municipality number, e.g. '011091' Helsinki, '021049' Espoo."
+    area: "Area name as published (VARCHAR), e.g. 'Mainland Finland', '091 Helsinki'. Constituencies 01 to 13 have Swedish names here ('01 Helsingfors valkrets')."
+    area_level: "Added by ODD from the area code (VARCHAR): 'country', 'constituency' or 'municipality'."
+    party_code: "Party code of this table (VARCHAR): 'SSS' Total, '01' KOK, '02' PS, '03' SDP, '04' KESK, '05' VIHR, '06' VAS, '07' RKP, '08' KD, '99' Others (constituency associations), and 26 smaller parties."
+    party: "Party abbreviation as published (VARCHAR), e.g. 'KOK', 'SDP', 'KESK (**LKP-84)', 'Total'."
+    votes: "Valid votes for the party (DOUBLE, whole numbers). NULL when the party has no result there."
+    vote_share_pct: "Share of the valid votes in the area, percent with one decimal (DOUBLE)."
+    councillors: "Councillors elected (DOUBLE, whole numbers)."
+  ask_for:
+  - "election year"
+  - "municipality, constituency or the whole country"
+  - "party, or 'Total' for all parties"
+  - "votes, vote share or councillors"
+  warnings:
+  - "Rows mix the country, constituencies and municipalities. Filter area_level to one value before you sum. Do the same with party_code 'SSS', which is the total of all parties."
+  - "192,875 of the 232,128 rows have NULL votes: the party has no result there, or the municipality did not exist in that year. NULL is not zero votes."
+  - "The country row is called 'Mainland Finland', but from 1976 to 1988 it includes Åland (9,335 votes in 1976), from municipal elections held there in the preceding years. Åland rows are NULL from 1992."
+  - "Error in the source, kept as published: PS (then SMP) has 42,474 votes in the country row of 1984. Its constituencies and its municipalities both add up to 142,474, which also fits the published share of 5.3 percent."
+  - "Councillors in 1976 and 1980: the municipalities add up to 13 fewer than the country row."
+  - "Old municipalities sit under today's constituency, so before 2021 the municipalities of some constituencies do not add up to the constituency row. Constituencies 81 Kymi, 82 South Savo, 91 North Savo and 92 North Karelia have values up to 2012, 08 Southeast Finland and 09 Savo-Karelia from 2017."
+  - "Municipalities are those of each election year. A merged one stays as its own row with its last year in the name ('427 Lohja -97') and is NULL in later elections, so a long series for one municipality can jump when it absorbs a neighbour."
+  - "Party codes differ between the tables of this source: '01' is KOK in the municipal and European tables but SDP in the parliamentary table, where KOK is '03'. Never join two tables on party_code."
+  - "Area codes differ between the tables too. The last three digits are the municipality number in all of them (Helsinki is 011091, 010091, 01091 and 091), so join municipalities on right(area_code, 3) where area_level = 'municipality'."
+  - "party is the abbreviation as published. Small and predecessor parties share a code over time, for example code '02' (PS) is the Finnish Rural Party SMP before 1996, and '06' (VAS) is SKDL before 1992. The StatFin table notes list them all."
+  - "Statistics Finland corrected this table on 2026-12-21 after court decisions about votes in Kaarina, Oulu and Pyhäjärvi. Older copies of the 2025 result can differ."
+  - "Each read sends two metadata requests and 7 POSTs (two elections each), about 15 to 30 s. Filters apply after the download, so copy the table into a local table for repeated queries. The API allows 120,000 cells per POST (more returns HTTP 403) and 30 calls per 60 s."
+  - "The election years are listed in the facade. A new election appears here only after the source definition is updated."
+  - "Smoke sample on 2026-12-30: 2,419,338 votes and 8,586 councillors in 2025; SDP 557,770, KOK 529,542; in Helsinki KOK 81,879 and SDP 79,505."
+  validations:
+  - id: odd.statfin_elections.latest.municipal_party_votes
+    description: "Compare votes, shares and councillors of KOK, SDP and all parties in 2021 and 2025 for the country and Helsinki, through a bounded direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT CAST(d."timeperiod_y" AS INTEGER) AS year,
+             d."kunta_128_20250101" AS area_code,
+             d."puolue_6_20250103" AS party_code,
+             d."kvaa-aanet_yht" AS votes,
+             d."kvaa-osuus_aanista" AS vote_share_pct,
+             d."kvaa-lkm_val" AS councillors
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/kvaa/14z7.px',
+        '{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2021","2025"]}},{"code":"kunta_128_20250101","selection":{"filter":"item","values":["SSS","011091"]}},{"code":"puolue_6_20250103","selection":{"filter":"item","values":["SSS","03","01"]}},{"code":"contentscode","selection":{"filter":"item","values":["kvaa-aanet_yht","kvaa-osuus_aanista","kvaa-lkm_val"]}}]}'
+      ) AS d
+      ORDER BY year, area_code, party_code
+      LIMIT 22;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, area_code, party_code, votes, vote_share_pct, councillors
+      FROM odd.statfin_elections.latest.municipal_party_votes
+      WHERE year IN (2021, 2025) AND area_code IN ('SSS', '011091') AND party_code IN ('SSS', '03', '01')
+      ORDER BY year, area_code, party_code
+      LIMIT 22;
+    compare: exact
+    order_by:
+    - year
+    - area_code
+    - party_code
+    limit: 22
+- id: municipal_turnout
+  ref: odd.statfin_elections.latest.municipal_turnout
+  rows_estimate: 6448
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Persons entitled to vote, persons who voted and turnout by area in the Finnish municipal elections 1976-2025, StatFin table 14z6. One row is one area in one election, including the totals. 13 elections x 496 areas = 6,448 rows."
+  columns_hint:
+    year: "Election year (INTEGER), the same 13 elections as in municipal_party_votes."
+    area_code: "StatFin area code (VARCHAR), the same codes as in municipal_party_votes."
+    area: "Area name as published (VARCHAR), e.g. 'Mainland Finland', '091 Helsinki'."
+    area_level: "Added by ODD from the area code (VARCHAR): 'country', 'constituency' or 'municipality'."
+    eligible_voters: "Persons entitled to vote (DOUBLE, whole numbers). 0 when the area did not exist or did not vote in that year."
+    persons_voted: "Persons who voted (DOUBLE, whole numbers), including those with an invalid ballot."
+    turnout_pct: "Turnout, percent with one decimal (DOUBLE)."
+  ask_for:
+  - "election year"
+  - "municipality, constituency or the whole country"
+  warnings:
+  - "Rows mix the country, constituencies and municipalities. Filter area_level to one value before you sum. Never sum or average turnout_pct; divide persons_voted by eligible_voters."
+  - "Areas without an election in a year are mostly 0 here, not NULL (1,072 rows with turnout 0, 100 with NULL). Filter eligible_voters > 0 before you average or look for the lowest turnout."
+  - "persons_voted is higher than the votes of all parties in municipal_party_votes, because it includes invalid ballots: 2,458,537 against 2,419,338 in 2025."
+  - "Likely source error, kept as published: Velkua has 132 eligible voters in 1976 and 108 in 1980, but 0 who voted."
+  - "The country row is called 'Mainland Finland', but from 1976 to 1988 it includes Åland, from municipal elections held there in the preceding years."
+  - "Old municipalities sit under today's constituency, so before 2021 the municipalities of some constituencies do not add up to the constituency row. Constituencies 81 Kymi, 82 South Savo, 91 North Savo and 92 North Karelia have values up to 2012, 08 Southeast Finland and 09 Savo-Karelia from 2017."
+  - "Municipalities are those of each election year. A merged one stays as its own row with its last year in the name ('427 Lohja -97') and is 0 in later elections, so a long series for one municipality can jump when it absorbs a neighbour."
+  - "Each read sends two metadata requests and one POST, about 2 to 5 s. Filters apply after the download, so copy the table into a local table for repeated queries. The API allows 120,000 cells per POST (more returns HTTP 403) and 30 calls per 60 s."
+  - "The election years are listed in the facade. A new election appears here only after the source definition is updated."
+  - "Smoke sample on 2026-12-30: turnout 54.3 percent in 2025 (2,458,537 of 4,530,989), 78.5 percent in 1976; Helsinki 61.1 percent in 2025."
+  validations:
+  - id: odd.statfin_elections.latest.municipal_turnout
+    description: "Compare eligible voters, voters and turnout in 1976, 2021 and 2025 for the country, the Helsinki constituency and Helsinki, through a bounded direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT CAST(d."timeperiod_y" AS INTEGER) AS year,
+             d."kunta_128_20250101" AS area_code,
+             d."kvaa-lkm_ao" AS eligible_voters,
+             d."kvaa-lkm_aanest" AS persons_voted,
+             d."kvaa-aan_pros" AS turnout_pct
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/kvaa/14z6.px',
+        '{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["1976","2021","2025"]}},{"code":"kunta_128_20250101","selection":{"filter":"item","values":["SSS","010000","011091"]}},{"code":"contentscode","selection":{"filter":"item","values":["kvaa-lkm_ao","kvaa-lkm_aanest","kvaa-aan_pros"]}}]}'
+      ) AS d
+      ORDER BY year, area_code
+      LIMIT 19;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, area_code, eligible_voters, persons_voted, turnout_pct
+      FROM odd.statfin_elections.latest.municipal_turnout
+      WHERE year IN (1976, 2021, 2025) AND area_code IN ('SSS', '010000', '011091')
+      ORDER BY year, area_code
+      LIMIT 19;
+    compare: exact
+    order_by:
+    - year
+    - area_code
+    limit: 19
+- id: parliamentary_party_votes
+  ref: odd.statfin_elections.latest.parliamentary_party_votes
+  rows_estimate: 226842
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Votes by party and area in the Finnish parliamentary elections 1983-2023, StatFin table 13sw, candidates of both sexes together. One row is one party in one area in one election, including the totals. 11 elections x 491 areas x 42 parties = 226,842 rows, 64,005 of them with a value."
+  columns_hint:
+    year: "Election year (INTEGER): every four years from 1983 to 2023."
+    area_code: "StatFin area code (VARCHAR): 'SSS' the whole country, 6 digits otherwise. Codes ending in 0000 are constituencies, the last three digits of the others are the municipality number, e.g. '010091' Helsinki."
+    area: "Area name as published (VARCHAR), e.g. 'Whole country', 'VP01 Helsinki constituency', 'KU091 Helsinki'."
+    area_level: "Added by ODD from the area code (VARCHAR): 'country', 'constituency' or 'municipality'."
+    party_code: "Party code of this table (VARCHAR): 'SSS' all parties, '01' SDP, '02' PS, '03' KOK, '04' KESK, '05' VIHR, '06' VAS, '07' RKP, '08' KD, '99' Others, and 32 smaller parties."
+    party: "Party abbreviation as published (VARCHAR), e.g. 'KOK', 'SDP', 'STL (2019)' (last election in brackets). The total is 'Number of votes cast per party, total'."
+    votes: "Valid votes for the party (DOUBLE, whole numbers). NULL when the party has no result there."
+  ask_for:
+  - "election year"
+  - "municipality, constituency or the whole country"
+  - "party, or party_code 'SSS' for all parties"
+  warnings:
+  - "Rows mix the country, constituencies and municipalities. Filter area_level to one value before you sum. Do the same with party_code 'SSS', which is the total of all parties."
+  - "Party codes differ between the tables of this source: '01' is KOK in the municipal and European tables but SDP in the parliamentary table, where KOK is '03'. Never join two tables on party_code."
+  - "162,837 of the 226,842 rows have NULL votes: the party has no result there, or the municipality did not exist in that year. Only 2023 also uses 0 (1,682 rows), for example for the mainland parties in Åland. Treat 0 in 2023 and NULL in earlier years alike."
+  - "From 1983 to 1995 the municipalities add up to 12,000 to 19,000 votes less than the country (18,734 less in 1983). The constituencies add up exactly. Use them for totals."
+  - "Old municipalities sit under today's constituency, so before 2023 the municipalities of some constituencies do not add up to the constituency row. Constituencies 81 Kymi, 82 South Savo, 91 North Savo and 92 North Karelia have values up to 2011, 08 Southeast Finland and 09 Savo-Karelia from 2015."
+  - "Municipalities are those of each election year. A merged one stays as its own row with its last year in the name ('427 Lohja -97') and is NULL in later elections, so a long series for one municipality can jump when it absorbs a neighbour."
+  - "Area codes differ between the tables too. The last three digits are the municipality number in all of them (Helsinki is 011091, 010091, 01091 and 091), so join municipalities on right(area_code, 3) where area_level = 'municipality'."
+  - "party is the abbreviation as published. Small and predecessor parties share a code over time, for example code '02' (PS) is the Finnish Rural Party SMP before 1999, and '06' (VAS) is SKDL before 1991. The StatFin table notes list them all."
+  - "The table has no seats. For 2023, om_fi.ekv2023 has seats, candidates and polling districts from the Ministry of Justice."
+  - "The source also splits votes by the sex of the candidate (sukupuoli_9_20180101) and has shares and changes. Those need a direct open_data_pxweb_v1_post call."
+  - "Each read sends two metadata requests and 3 POSTs (up to five elections each), about 10 to 25 s. Filters apply after the download, so copy the table into a local table for repeated queries. The API allows 120,000 cells per POST (more returns HTTP 403) and 30 calls per 60 s."
+  - "The election years are listed in the facade. A new election appears here only after the source definition is updated."
+  - "Smoke sample on 2026-12-30: 3,095,604 votes in 2023; KOK 644,555, PS 620,981, SDP 617,552; Helsinki 388,501."
+  validations:
+  - id: odd.statfin_elections.latest.parliamentary_party_votes
+    description: "Compare votes of KOK, SDP and all parties in 2019 and 2023 for the country and Helsinki, through a bounded direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT CAST(d."timeperiod_y" AS INTEGER) AS year,
+             d."puolue_19_20230101" AS party_code,
+             d."kunta_109_20230101" AS area_code,
+             d."evaa_aanet" AS votes
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/evaa/13sw.px',
+        '{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2019","2023"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"item","values":["SSS"]}},{"code":"puolue_19_20230101","selection":{"filter":"item","values":["SSS","03","01"]}},{"code":"kunta_109_20230101","selection":{"filter":"item","values":["SSS","010091"]}},{"code":"contentscode","selection":{"filter":"item","values":["evaa_aanet"]}}]}'
+      ) AS d
+      ORDER BY year, party_code, area_code
+      LIMIT 22;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, party_code, area_code, votes
+      FROM odd.statfin_elections.latest.parliamentary_party_votes
+      WHERE year IN (2019, 2023) AND party_code IN ('SSS', '03', '01') AND area_code IN ('SSS', '010091')
+      ORDER BY year, party_code, area_code
+      LIMIT 22;
+    compare: exact
+    order_by:
+    - year
+    - party_code
+    - area_code
+    limit: 22
+- id: european_party_votes
+  ref: odd.statfin_elections.latest.european_party_votes
+  rows_estimate: 114240
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Votes by party and area in the European Parliament elections in Finland 1996-2024, StatFin table 14gv, candidates of both sexes together. One row is one party in one area in one election, including the totals. 7 elections x 480 areas x 34 parties = 114,240 rows, 38,598 of them with votes."
+  columns_hint:
+    year: "Election year (INTEGER): 1996, 1999, 2004, 2009, 2014, 2019, 2024."
+    area_code: "StatFin area code (VARCHAR), 5 digits: '00000' the whole country, codes ending in 000 are constituencies, the last three digits of the others are the municipality number, e.g. '01091' Helsinki."
+    area: "Area name as published (VARCHAR), e.g. 'Whole country', '01 Helsinki constituency', '091 Helsinki'."
+    area_level: "Added by ODD from the area code (VARCHAR): 'country', 'constituency' or 'municipality'."
+    party_code: "Party code of this table (VARCHAR): '00' All parties, '01' KOK, '02' PS, '03' SDP, '04' KESK, '05' VIHR, '06' VAS, '07' RKP, '08' KD, '99' Others, and 24 smaller parties."
+    party: "Party abbreviation as published (VARCHAR), e.g. 'KOK', 'VAS', 'All parties'."
+    votes: "Valid votes for the party (DOUBLE, whole numbers). NULL when the party has no result there."
+  ask_for:
+  - "election year"
+  - "municipality, constituency or the whole country"
+  - "party, or 'All parties'"
+  warnings:
+  - "Rows mix the country, constituencies and municipalities. Filter area_level to one value before you sum. Do the same with party_code '00', which is the total of all parties."
+  - "The totals have other codes than in the municipal and parliamentary tables: '00000' for the country and '00' for all parties, not 'SSS'."
+  - "75,642 of the 114,240 rows have NULL votes: the party has no result there, or the municipality did not exist in that year. NULL is not zero votes."
+  - "Party codes differ between the tables of this source: '01' is KOK in the municipal and European tables but SDP in the parliamentary table, where KOK is '03'. Never join two tables on party_code."
+  - "Area codes differ between the tables too. The last three digits are the municipality number in all of them (Helsinki is 011091, 010091, 01091 and 091), so join municipalities on right(area_code, 3) where area_level = 'municipality'."
+  - "Old municipalities sit under today's constituency, so before 2024 the municipalities of some constituencies do not add up to the constituency row. Constituencies 81 Kymi, 82 South Savo, 91 North Savo and 92 North Karelia have values up to 2014, 08 Southeast Finland and 09 Savo-Karelia from 2019."
+  - "Municipalities are those of each election year. A merged one stays as its own row with its last year in the name ('427 Lohja -97') and is NULL in later elections, so a long series for one municipality can jump when it absorbs a neighbour."
+  - "party is the abbreviation as published. A code can cover predecessor parties, see the StatFin table notes."
+  - "The source also splits votes by the sex of the candidate (sukupuoli_25_20190101) and has shares. Those need a direct open_data_pxweb_v1_post call."
+  - "Each read sends two metadata requests and one POST of 114,240 cells, about 5 to 15 s. Filters apply after the download, so copy the table into a local table for repeated queries. The API allows 120,000 cells per POST (more returns HTTP 403) and 30 calls per 60 s."
+  - "The election years are listed in the facade. A new election appears here only after the source definition is updated."
+  - "Smoke sample on 2026-12-30: 1,829,249 votes in 2024; KOK 453,636, VAS 316,859 (126,063 in 2019); Helsinki 282,410."
+  validations:
+  - id: odd.statfin_elections.latest.european_party_votes
+    description: "Compare votes of KOK, VAS and all parties in 2019 and 2024 for the country and Helsinki, through a bounded direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT CAST(d."timeperiod_y" AS INTEGER) AS year,
+             d."kunta_117_20240101" AS area_code,
+             d."puolue_22_20240101" AS party_code,
+             d."euvaa_aanet" AS votes
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/euvaa/14gv.px',
+        '{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2019","2024"]}},{"code":"sukupuoli_25_20190101","selection":{"filter":"item","values":["SSS"]}},{"code":"kunta_117_20240101","selection":{"filter":"item","values":["00000","01091"]}},{"code":"puolue_22_20240101","selection":{"filter":"item","values":["00","01","06"]}},{"code":"contentscode","selection":{"filter":"item","values":["euvaa_aanet"]}}]}'
+      ) AS d
+      ORDER BY year, area_code, party_code
+      LIMIT 22;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, area_code, party_code, votes
+      FROM odd.statfin_elections.latest.european_party_votes
+      WHERE year IN (2019, 2024) AND area_code IN ('00000', '01091') AND party_code IN ('00', '01', '06')
+      ORDER BY year, area_code, party_code
+      LIMIT 22;
+    compare: exact
+    order_by:
+    - year
+    - area_code
+    - party_code
+    limit: 22
+- id: presidential_2024_votes
+  ref: odd.statfin_elections.latest.presidential_2024_votes
+  rows_estimate: 45738
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Votes and vote share by candidate, area and round in the 2024 presidential election in Finland, down to the polling district, StatFin table 14d5. One row is one candidate in one area and round, including the totals. 2,079 areas x 11 candidate codes x 2 rounds = 45,738 rows, 31,185 of them with votes."
+  columns_hint:
+    year: "Always 2024 (INTEGER)."
+    round: "1 first round (28 January 2024), 2 second round (11 February 2024) (INTEGER)."
+    area_code: "StatFin area code (VARCHAR): 'SSS' the whole country, 'VP01' to 'VP13' constituencies, 3 digits a municipality ('091' Helsinki), 8 or 9 characters a polling district ('01091001A': constituency 01, municipality 091, district 001A)."
+    area: "Area name as published (VARCHAR), e.g. 'Whole country', '091 Helsinki', '091 001A Kruununhaka A'."
+    area_level: "Added by ODD from the area code (VARCHAR): 'country', 'constituency', 'municipality' or 'polling district'."
+    candidate_code: "Candidate code (VARCHAR): '02' to '10' are the candidates, '00' Valid ballots, total, '11' Invalid ballots."
+    candidate: "Candidate as published (VARCHAR), e.g. 'Alexander Stubb', 'Pekka Haavisto', 'Valid ballots, total', 'Invalid ballots'."
+    votes: "Votes for the candidate, or ballots in the rows '00' and '11' (DOUBLE, whole numbers). NULL for candidates who were not in round 2."
+    vote_share_pct: "Share of the valid votes in the area, percent with one decimal (DOUBLE). For '11' the share of invalid ballots."
+  ask_for:
+  - "round 1 or 2"
+  - "candidate"
+  - "polling district, municipality, constituency or the whole country"
+  warnings:
+  - "Rows mix the country, 13 constituencies, 309 municipalities and 1,756 polling districts. Filter area_level to one value before you sum. Each level adds up to the country."
+  - "candidate_code '00' is the total of valid ballots and '11' is invalid ballots. Leave both out when you rank candidates."
+  - "Only Alexander Stubb and Pekka Haavisto were in round 2. The other candidates are NULL there (14,553 rows), not zero."
+  - "Always filter round. Adding both rounds counts voters twice."
+  - "The area codes of municipalities have 3 digits here and 5 or 6 in the other tables of this source. Use right(area_code, 3) of the others to join."
+  - "The source also has advance votes and election-day votes with their shares. Those need a direct open_data_pxweb_v1_post call."
+  - "Each read sends two metadata requests and one POST, about 4 to 8 s. Filters apply after the download, so copy the table into a local table for repeated queries. The API allows 120,000 cells per POST (more returns HTTP 403) and 30 calls per 60 s."
+  - "Smoke sample on 2026-12-30: round 2 Stubb 1,575,444 (51.6 percent), Haavisto 1,476,634 (48.4 percent); 3,243,451 valid ballots in round 1."
+  validations:
+  - id: odd.statfin_elections.latest.presidential_2024_votes
+    description: "Compare votes and shares of Stubb, Haavisto and Halla-aho (NULL in round 2) and the valid ballots in both rounds for the country, Helsinki and one polling district, through a bounded direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT CAST(d."timeperiod_y" AS INTEGER) AS year,
+             d."aanestysalue_27_20231214" AS area_code,
+             d."vaaliehdokas_20_20231222" AS candidate_code,
+             CAST(d."vaalitiedot_35_20240101" AS INTEGER) AS round,
+             d."pvaa_aanet" AS votes,
+             d."pvaa_osuus_aanista" AS vote_share_pct
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/pvaa/14d5.px',
+        '{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2024"]}},{"code":"aanestysalue_27_20231214","selection":{"filter":"item","values":["SSS","091","01091001A"]}},{"code":"vaaliehdokas_20_20231222","selection":{"filter":"item","values":["00","08","10","05"]}},{"code":"vaalitiedot_35_20240101","selection":{"filter":"item","values":["1","2"]}},{"code":"contentscode","selection":{"filter":"item","values":["pvaa_aanet","pvaa_osuus_aanista"]}}]}'
+      ) AS d
+      ORDER BY year, area_code, candidate_code, round
+      LIMIT 34;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, area_code, candidate_code, round, votes, vote_share_pct
+      FROM odd.statfin_elections.latest.presidential_2024_votes
+      WHERE year IN (2024) AND area_code IN ('SSS', '091', '01091001A') AND candidate_code IN ('00', '08', '10', '05') AND round IN (1, 2)
+      ORDER BY year, area_code, candidate_code, round
+      LIMIT 34;
+    compare: exact
+    order_by:
+    - year
+    - area_code
+    - candidate_code
+    - round
+    limit: 34
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/
+discovery:
+  namespace: odd.statfin_elections.latest
+  # The POST returns codes only, so each facade joins the labels from the table
+  # metadata (a GET of the same URL) and names the POST columns by position.
+  # The API allows 30 requests per 60 s. read_text needs two for the metadata where
+  # read_json needs three or four, and the control queries leave the labels out.
+  # The API caps a POST at 120,000 cells: 14z7 needs two elections per POST with
+  # three measures, 13sw five elections with one. The years are listed because a
+  # new election in the full 14gv cube would pass the cap (HTTP 403).
+  discover_sql: |
+    SELECT 'municipal_party_votes' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/kvaa/14z7.px'')
+            ), areas AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''kunta_128_20250101''
+            ), parties AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''puolue_6_20250103''
+            ), d(year, area_code, party_code, votes, vote_share_pct, councillors) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/kvaa/14z7.px'',
+                ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["1976","1980"]}},{"code":"kunta_128_20250101","selection":{"filter":"all","values":["*"]}},{"code":"puolue_6_20250103","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["kvaa-aanet_yht","kvaa-osuus_aanista","kvaa-lkm_val"]}}]}''
+              )
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/kvaa/14z7.px'',
+                ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["1984","1988"]}},{"code":"kunta_128_20250101","selection":{"filter":"all","values":["*"]}},{"code":"puolue_6_20250103","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["kvaa-aanet_yht","kvaa-osuus_aanista","kvaa-lkm_val"]}}]}''
+              )
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/kvaa/14z7.px'',
+                ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["1992","1996"]}},{"code":"kunta_128_20250101","selection":{"filter":"all","values":["*"]}},{"code":"puolue_6_20250103","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["kvaa-aanet_yht","kvaa-osuus_aanista","kvaa-lkm_val"]}}]}''
+              )
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/kvaa/14z7.px'',
+                ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2000","2004"]}},{"code":"kunta_128_20250101","selection":{"filter":"all","values":["*"]}},{"code":"puolue_6_20250103","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["kvaa-aanet_yht","kvaa-osuus_aanista","kvaa-lkm_val"]}}]}''
+              )
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/kvaa/14z7.px'',
+                ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2008","2012"]}},{"code":"kunta_128_20250101","selection":{"filter":"all","values":["*"]}},{"code":"puolue_6_20250103","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["kvaa-aanet_yht","kvaa-osuus_aanista","kvaa-lkm_val"]}}]}''
+              )
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/kvaa/14z7.px'',
+                ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2017","2021"]}},{"code":"kunta_128_20250101","selection":{"filter":"all","values":["*"]}},{"code":"puolue_6_20250103","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["kvaa-aanet_yht","kvaa-osuus_aanista","kvaa-lkm_val"]}}]}''
+              )
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/kvaa/14z7.px'',
+                ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2025"]}},{"code":"kunta_128_20250101","selection":{"filter":"all","values":["*"]}},{"code":"puolue_6_20250103","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["kvaa-aanet_yht","kvaa-osuus_aanista","kvaa-lkm_val"]}}]}''
+              )
+            )
+            SELECT CAST(d.year AS INTEGER) AS year,
+                   d.area_code,
+                   areas.label AS area,
+                   CASE WHEN d.area_code = ''SSS'' THEN ''country'' WHEN d.area_code LIKE ''%0000'' THEN ''constituency''
+                        ELSE ''municipality'' END AS area_level,
+                   d.party_code,
+                   parties.label AS party,
+                   d.votes,
+                   d.vote_share_pct,
+                   d.councillors
+            FROM d
+            LEFT JOIN areas ON areas.code = d.area_code
+            LEFT JOIN parties ON parties.code = d.party_code' AS path
+    UNION ALL
+    SELECT 'municipal_turnout',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/kvaa/14z6.px'')
+            ), areas AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''kunta_128_20250101''
+            ), d(year, area_code, eligible_voters, persons_voted, turnout_pct) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/kvaa/14z6.px'',
+                ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["1976","1980","1984","1988","1992","1996","2000","2004","2008","2012","2017","2021","2025"]}},{"code":"kunta_128_20250101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["kvaa-lkm_ao","kvaa-lkm_aanest","kvaa-aan_pros"]}}]}''
+              )
+            )
+            SELECT CAST(d.year AS INTEGER) AS year,
+                   d.area_code,
+                   areas.label AS area,
+                   CASE WHEN d.area_code = ''SSS'' THEN ''country'' WHEN d.area_code LIKE ''%0000'' THEN ''constituency''
+                        ELSE ''municipality'' END AS area_level,
+                   d.eligible_voters,
+                   d.persons_voted,
+                   d.turnout_pct
+            FROM d
+            LEFT JOIN areas ON areas.code = d.area_code'
+    UNION ALL
+    SELECT 'parliamentary_party_votes',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/evaa/13sw.px'')
+            ), areas AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''kunta_109_20230101''
+            ), parties AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''puolue_19_20230101''
+            ), d(year, sex_code, party_code, area_code, votes) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/evaa/13sw.px'',
+                ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["1983","1987","1991","1995","1999"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"item","values":["SSS"]}},{"code":"puolue_19_20230101","selection":{"filter":"all","values":["*"]}},{"code":"kunta_109_20230101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["evaa_aanet"]}}]}''
+              )
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/evaa/13sw.px'',
+                ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2003","2007","2011","2015","2019"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"item","values":["SSS"]}},{"code":"puolue_19_20230101","selection":{"filter":"all","values":["*"]}},{"code":"kunta_109_20230101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["evaa_aanet"]}}]}''
+              )
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/evaa/13sw.px'',
+                ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2023"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"item","values":["SSS"]}},{"code":"puolue_19_20230101","selection":{"filter":"all","values":["*"]}},{"code":"kunta_109_20230101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["evaa_aanet"]}}]}''
+              )
+            )
+            SELECT CAST(d.year AS INTEGER) AS year,
+                   d.area_code,
+                   areas.label AS area,
+                   CASE WHEN d.area_code = ''SSS'' THEN ''country'' WHEN d.area_code LIKE ''%0000'' THEN ''constituency''
+                        ELSE ''municipality'' END AS area_level,
+                   d.party_code,
+                   parties.label AS party,
+                   d.votes
+            FROM d
+            LEFT JOIN areas ON areas.code = d.area_code
+            LEFT JOIN parties ON parties.code = d.party_code'
+    UNION ALL
+    SELECT 'european_party_votes',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/euvaa/14gv.px'')
+            ), areas AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''kunta_117_20240101''
+            ), parties AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''puolue_22_20240101''
+            ), d(year, sex_code, area_code, party_code, votes) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/euvaa/14gv.px'',
+                ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["1996","1999","2004","2009","2014","2019","2024"]}},{"code":"sukupuoli_25_20190101","selection":{"filter":"item","values":["SSS"]}},{"code":"kunta_117_20240101","selection":{"filter":"all","values":["*"]}},{"code":"puolue_22_20240101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["euvaa_aanet"]}}]}''
+              )
+            )
+            SELECT CAST(d.year AS INTEGER) AS year,
+                   d.area_code,
+                   areas.label AS area,
+                   CASE WHEN d.area_code = ''00000'' THEN ''country'' WHEN d.area_code LIKE ''%000'' THEN ''constituency''
+                        ELSE ''municipality'' END AS area_level,
+                   d.party_code,
+                   parties.label AS party,
+                   d.votes
+            FROM d
+            LEFT JOIN areas ON areas.code = d.area_code
+            LEFT JOIN parties ON parties.code = d.party_code'
+    UNION ALL
+    SELECT 'presidential_2024_votes',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/pvaa/14d5.px'')
+            ), areas AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''aanestysalue_27_20231214''
+            ), candidates AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''vaaliehdokas_20_20231222''
+            ), d(year, area_code, candidate_code, round, votes, vote_share_pct) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PXWeb/api/v1/en/StatFin/pvaa/14d5.px'',
+                ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2024"]}},{"code":"aanestysalue_27_20231214","selection":{"filter":"all","values":["*"]}},{"code":"vaaliehdokas_20_20231222","selection":{"filter":"all","values":["*"]}},{"code":"vaalitiedot_35_20240101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["pvaa_aanet","pvaa_osuus_aanista"]}}]}''
+              )
+            )
+            SELECT CAST(d.year AS INTEGER) AS year,
+                   CAST(d.round AS INTEGER) AS round,
+                   d.area_code,
+                   areas.label AS area,
+                   CASE WHEN d.area_code = ''SSS'' THEN ''country'' WHEN d.area_code LIKE ''VP%'' THEN ''constituency''
+                        WHEN length(d.area_code) = 3 THEN ''municipality'' ELSE ''polling district'' END AS area_level,
+                   d.candidate_code,
+                   candidates.label AS candidate,
+                   d.votes,
+                   d.vote_share_pct
+            FROM d
+            LEFT JOIN areas ON areas.code = d.area_code
+            LEFT JOIN candidates ON candidates.code = d.candidate_code';
