@@ -1,0 +1,523 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: psa.crime-justice
+name: "PSA Philippines crime and justice (OpenSTAT) - reported crimes by region 2020-2024 and by type 2018-2024, crimes cleared, trial court caseload 2022-2024 and jail population on 30 June 2025, CC BY 4.0, keyless PxWeb API v1 POST"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: PH
+authority: "Philippine Statistics Authority (PSA), the national statistical office of the Philippines, which publishes figures of the Philippine National Police, the Supreme Court and the Bureau of Jail Management and Penology in chapter 17 of the Philippine Statistical Yearbook and in its OpenSTAT PxWeb database (database 3S, folder C17)"
+license_url: https://openstat.psa.gov.ph/Terms
+attribution: "Source: Philippine Statistics Authority (PSA), OpenSTAT, Philippine Statistical Yearbook tables 17.2, 17.3, 17.4, 17.24 and 17.27 (0021H2BRPI0, 0031H2BCPO0, 0041H2BAMC0, 0231H2BNCI0 and 0263I2BAJP0), with data of the Philippine National Police, the Supreme Court of the Philippines and the Bureau of Jail Management and Penology, CC BY 4.0, https://openstat.psa.gov.ph/Terms. Changes: ODD decodes the labels, puts the measures in columns and leaves out empty rows and filler zeros."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: crime_by_region
+  ref: odd.psa_crime_justice.latest.crime_by_region
+  rows_estimate: 90
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Crime incidents reported to the police in the Philippines, crimes solved, solution efficiency and monthly crime rate, by region and year, 2020-2024, PSA table 17.4 (0041H2BAMC0). One row is one region and year, including the whole country. 18 x 5 = 90 rows, all with values."
+  columns_hint:
+    region_code: "Position of the region in the PSA list (VARCHAR): '0' the whole country, '1' NCR to '17' BARMM, the same in every table of this source. Not a PSGC code."
+    region: "Region name (VARCHAR), e.g. 'Philippines', 'NCR', 'VII - Central Visayas', 'BARMM'. ODD writes 'Philippines' for the total and removes the leading dots."
+    year: "Year (INTEGER), 2020 to 2024."
+    crime_incidents: "Crimes reported to the police (DOUBLE, whole numbers), including traffic cases."
+    crimes_solved: "Crimes solved (DOUBLE, whole numbers)."
+    solution_efficiency_pct: "Crimes solved as a percentage of incidents (DOUBLE, rounded by PSA to whole percent)."
+    monthly_crime_rate: "Average number of crimes per month per 100,000 people (DOUBLE, rounded by PSA to whole numbers)."
+  ask_for:
+  - "region, or the whole country"
+  - "year or years"
+  - "number of crimes, crimes solved or the crime rate"
+  warnings:
+  - "PSA appears to have swapped the populations of CAR and BARMM in monthly_crime_rate for 2021, 2022 and 2023. The published rates (CAR 6, 8, 7 and BARMM 12, 11, 12) imply about 4.2 million people in CAR and 1.9 million in BARMM, the opposite of 2020 and 2024. ODD keeps the published values. Do not use the rate of these two regions for those years; the counts are not affected."
+  - "crime_incidents includes traffic cases (reckless imprudence), 180,174 of 380,801 in 2024. For murder, robbery, theft and similar crimes use index_crimes in clearance_by_region or crime_by_type."
+  - "region_code '0' is the whole country. Leave it out before you sum regions."
+  - "monthly_crime_rate is per month, not per year. Do not sum or average rates or percentages over regions."
+  - "A solved crime is not the same as a cleared crime in clearance_by_region, and neither is a conviction."
+  - "These are crimes reported to the police. Unreported crime is not included, so a change can also be a change in reporting."
+  - "Police figures are snapshots: 2020-2021 as of January 2022, 2022 as of January 2023, 2023 as of 9 January 2024 and 2024 as of 27 January 2025. Later corrections are not included."
+  - "PSA publishes the table once a year with the yearbook and can replace the file, so later years can need a new table URL."
+  - "Each read sends one metadata request and 1 POST for the whole table, about 1 to 3 s."
+  - "Smoke sample on 2026-12-30: 380,801 incidents in 2024, 339,852 of them solved; 106,152 in NCR."
+  validations:
+  - id: odd.psa_crime_justice.latest.crime_by_region
+    description: "Compare incidents, crimes solved, efficiency and rate for the Philippines and NCR in 2020 and 2024, through a small direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT region_code,
+             CASE year_code WHEN '0' THEN 2020 WHEN '4' THEN 2024 END AS year,
+             max(value) FILTER (WHERE measure_code = '0') AS crime_incidents,
+             max(value) FILTER (WHERE measure_code = '1') AS crimes_solved,
+             max(value) FILTER (WHERE measure_code = '2') AS solution_efficiency_pct,
+             max(value) FILTER (WHERE measure_code = '3') AS monthly_crime_rate
+      FROM open_data_pxweb_v1_post(
+        'https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0041H2BAMC0.px',
+        '{"query":[{"code":"Region","selection":{"filter":"item","values":["0","1"]}},{"code":"Total and Average","selection":{"filter":"item","values":["0","1","2","3"]}},{"code":"Year","selection":{"filter":"item","values":["0","4"]}}]}'
+      ) AS d(region_code, measure_code, year_code, value)
+      GROUP BY ALL
+      ORDER BY region_code, year
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, year, crime_incidents, crimes_solved, solution_efficiency_pct, monthly_crime_rate
+      FROM odd.psa_crime_justice.latest.crime_by_region
+      WHERE region_code IN ('0', '1') AND year IN (2020, 2024)
+      ORDER BY region_code, year
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - region_code
+    - year
+    limit: 4
+- id: crime_by_type
+  ref: odd.psa_crime_justice.latest.crime_by_type
+  rows_estimate: 189
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Crime incidents reported to the police in the Philippines by type of crime and year, 2018-2024, the whole country only, PSA table 17.2 (0021H2BRPI0). One row is one type of crime and year, including totals and subtotals. 27 x 7 = 189 rows, 152 with a value."
+  columns_hint:
+    indicator: "Group of the type (VARCHAR): 'Peace and Order Indicator' for index and non-index crimes, 'Public Safety Indicator (PSI)' for traffic and other quasi offenses, 'Total' for the total of both."
+    crime_code: "Position of the type in the PSA list (VARCHAR): '0' all crimes, '1' total peace and order, '2' total index crimes, '3' to '11' the index crimes, '12' total non-index crimes, '13' to '17' the non-index crimes, '18' total public safety, '19' total reckless imprudence, '20' to '22' its parts, '23' total other quasi offenses, '24' to '26' its parts."
+    crime_type: "Type of crime as published (VARCHAR), e.g. 'Index Crimes: Murder', 'Total Index Crimes'."
+    year: "Year (INTEGER), 2018 to 2024."
+    incidents: "Crimes reported to the police (DOUBLE, whole numbers). NULL when PSA has no data or shows '-'."
+  ask_for:
+  - "type of crime, or a total"
+  - "year or years"
+  warnings:
+  - "Rows mix totals and types. The nine index crimes ('3' to '11') add up to '2', the non-index crimes ('13' to '17') to '12', and '2' plus '12' to '1'. Do not sum all rows."
+  - "The total ('0') is not comparable before 2020. For 2018 and 2019 it has only the peace and order crimes, because there are no public safety figures. From 2020 it also includes about 150,000 to 190,000 traffic and other quasi offenses a year."
+  - "Types change in 2023. Motorcycle theft ('10') is inside '9' until 2022, so '9' falls from 2,165 to 247. Add '9' and '10' to compare. Attempted ('15') and frustrated ('16') crimes are one row ('14') until 2022."
+  - "Other non-index crimes ('17') start in 2020. PSA shows '-' (nil or zero) for 2018 and 2019, and ODD returns NULL."
+  - "The PSA cube also has a 0 for every pair of type and indicator that does not belong together. ODD keeps only the indicator of each type."
+  - "Whole country only. For regions use clearance_by_region or crime_by_region."
+  - "These are crimes reported to the police. Unreported crime is not included, so a change can also be a change in reporting."
+  - "Police figures are snapshots: 2020-2021 as of January 2022, 2022 as of January 2023, 2023 as of 9 January 2024 and 2024 as of 27 January 2025. Later corrections are not included."
+  - "PSA publishes the table once a year with the yearbook and can replace the file, so later years can need a new table URL."
+  - "Each read sends one metadata request and 1 POST for the whole table, about 1 to 3 s."
+  - "Smoke sample on 2026-12-30: 4,151 murders in 2024 and 7,088 in 2018; 38,844 index crimes in 2024."
+  validations:
+  - id: odd.psa_crime_justice.latest.crime_by_type
+    description: "Compare all index crimes, murder, robbery and theft in 2018 and 2024, through a small direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT crime_code,
+             CASE year_code WHEN '0' THEN 2018 WHEN '6' THEN 2024 END AS year,
+             value AS incidents
+      FROM open_data_pxweb_v1_post(
+        'https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0021H2BRPI0.px',
+        '{"query":[{"code":"Indicators","selection":{"filter":"item","values":["1"]}},{"code":"Type of Crime","selection":{"filter":"item","values":["2","3","7","8"]}},{"code":"Year","selection":{"filter":"item","values":["0","6"]}}]}'
+      ) AS d(indicator_code, crime_code, year_code, value)
+      ORDER BY crime_code, year
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT crime_code, year, incidents
+      FROM odd.psa_crime_justice.latest.crime_by_type
+      WHERE crime_code IN ('2', '3', '7', '8') AND year IN (2018, 2024)
+      ORDER BY crime_code, year
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - crime_code
+    - year
+    limit: 8
+- id: clearance_by_region
+  ref: odd.psa_crime_justice.latest.clearance_by_region
+  rows_estimate: 41
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Peace and order crimes in the Philippines, index and non-index, with crimes cleared and clearance efficiency, by region and year, PSA table 17.3 (0031H2BCPO0). One row is one region and year. The whole country has 2018-2024, the 17 regions 2023 and 2024 only: 7 + 34 = 41 rows, all with values."
+  columns_hint:
+    region_code: "Position of the region in the PSA list (VARCHAR): '0' the whole country, '1' NCR to '17' BARMM, the same in every table of this source. Not a PSGC code."
+    region: "Region name (VARCHAR), e.g. 'Philippines', 'NCR', 'VII - Central Visayas', 'BARMM'. ODD writes 'Philippines' for the total and removes the leading dots."
+    year: "Year (INTEGER), 2018 to 2024 for the whole country, 2023 and 2024 for regions."
+    peace_and_order_crimes: "Index and non-index crimes together (DOUBLE, whole numbers)."
+    peace_and_order_crimes_cleared: "Cleared crimes among index and non-index crimes together (DOUBLE, whole numbers)."
+    peace_and_order_crimes_clearance_pct: "Clearance efficiency in percent of index and non-index crimes together (DOUBLE, 2 decimals)."
+    index_crimes: "Index crimes: murder, homicide, physical injury, rape, robbery, theft, vehicle theft and special complex crimes (DOUBLE, whole numbers)."
+    index_crimes_cleared: "Cleared crimes among index crimes (DOUBLE, whole numbers)."
+    index_crimes_clearance_pct: "Clearance efficiency in percent of index crimes (DOUBLE, 2 decimals)."
+    non_index_crimes: "Non-index crimes: violations of special laws, attempted and frustrated crimes, and others (DOUBLE, whole numbers)."
+    non_index_crimes_cleared: "Cleared crimes among non-index crimes (DOUBLE, whole numbers)."
+    non_index_crimes_clearance_pct: "Clearance efficiency in percent of non-index crimes (DOUBLE, 2 decimals)."
+  ask_for:
+  - "region, or the whole country"
+  - "year; regions have 2023 and 2024 only"
+  - "index crimes, non-index crimes or both"
+  warnings:
+  - "Regions have rows for 2023 and 2024 only. PSA shows '-' for the earlier years, and ODD leaves those empty rows out."
+  - "region_code '0' is the whole country. Leave it out before you sum regions."
+  - "Traffic cases are not in this table. peace_and_order_crimes is lower than crime_incidents in crime_by_region for this reason: 200,627 against 380,801 in 2024."
+  - "Cleared is a police status, not a conviction. PSA publishes crimes solved separately (crime_by_region), so do not mix the two."
+  - "Do not average the percentages over regions. Divide the summed counts instead."
+  - "There is no population column and no index crime rate. Large regions have more crimes because more people live there."
+  - "These are crimes reported to the police. Unreported crime is not included, so a change can also be a change in reporting."
+  - "Police figures are snapshots: 2020-2021 as of January 2022, 2022 as of January 2023, 2023 as of 9 January 2024 and 2024 as of 27 January 2025. Later corrections are not included."
+  - "PSA publishes the table once a year with the yearbook and can replace the file, so later years can need a new table URL."
+  - "Each read sends one metadata request and 1 POST for the whole table, about 1 to 3 s."
+  - "Smoke sample on 2026-12-30: 38,844 index crimes in 2024, 37,966 cleared (97.74 percent); 6,402 in NCR."
+  validations:
+  - id: odd.psa_crime_justice.latest.clearance_by_region
+    description: "Compare all nine measures for the Philippines and NCR in 2023 and 2024, through a small direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT region_code,
+             CASE year_code WHEN '5' THEN 2023 WHEN '6' THEN 2024 END AS year,
+             max(value) FILTER (WHERE measure_code = '0') AS peace_and_order_crimes,
+             max(value) FILTER (WHERE measure_code = '1') AS peace_and_order_crimes_cleared,
+             max(value) FILTER (WHERE measure_code = '2') AS peace_and_order_crimes_clearance_pct,
+             max(value) FILTER (WHERE measure_code = '3') AS index_crimes,
+             max(value) FILTER (WHERE measure_code = '4') AS index_crimes_cleared,
+             max(value) FILTER (WHERE measure_code = '5') AS index_crimes_clearance_pct,
+             max(value) FILTER (WHERE measure_code = '6') AS non_index_crimes,
+             max(value) FILTER (WHERE measure_code = '7') AS non_index_crimes_cleared,
+             max(value) FILTER (WHERE measure_code = '8') AS non_index_crimes_clearance_pct
+      FROM open_data_pxweb_v1_post(
+        'https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0031H2BCPO0.px',
+        '{"query":[{"code":"Region","selection":{"filter":"item","values":["0","1"]}},{"code":"Peace and Order Indicator","selection":{"filter":"item","values":["0","1","2","3","4","5","6","7","8"]}},{"code":"Year","selection":{"filter":"item","values":["5","6"]}}]}'
+      ) AS d(region_code, measure_code, year_code, value)
+      GROUP BY ALL
+      ORDER BY region_code, year
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, year, peace_and_order_crimes, peace_and_order_crimes_cleared, peace_and_order_crimes_clearance_pct, index_crimes, index_crimes_cleared, index_crimes_clearance_pct, non_index_crimes, non_index_crimes_cleared, non_index_crimes_clearance_pct
+      FROM odd.psa_crime_justice.latest.clearance_by_region
+      WHERE region_code IN ('0', '1') AND year IN (2023, 2024)
+      ORDER BY region_code, year
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - region_code
+    - year
+    limit: 4
+- id: court_caseload
+  ref: odd.psa_crime_justice.latest.court_caseload
+  rows_estimate: 36
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Cases before the trial courts of the Philippines: case input, disposals, target and clearance, disposition and accomplishment rates, by type of court and year, 2022-2024, PSA table 17.24 (0231H2BNCI0). One row is one type of court or total and one year. 12 x 3 = 36 rows, all with values."
+  columns_hint:
+    court_code: "Position of the court in the PSA list (VARCHAR): '0' grand total, '1' total without family courts, '2' second level courts, '3' regional trial courts, '4' Sharia district courts, '5' first level courts, '6' metropolitan, '7' city, '8' municipal and '9' municipal circuit trial courts, '10' Sharia circuit courts, '11' family courts."
+    court: "Court or total as published, without the leading dots (VARCHAR), e.g. 'Grand Total', 'Regional Trial Courts'."
+    year: "Year (INTEGER), 2022 to 2024."
+    case_input: "Pending cases at the start of the year plus newly filed, raffled, revived and reopened cases (DOUBLE, whole numbers)."
+    cases_disposed: "Decided, resolved and archived cases (DOUBLE, whole numbers)."
+    disposal_target: "Physical target, the number of cases planned for disposal (DOUBLE, whole numbers)."
+    clearance_rate_pct: "Cases disposed as a percentage of the cases that came in during the year (DOUBLE, whole percent). Above 100 the backlog gets smaller."
+    disposition_rate_pct: "Cases disposed as a percentage of case_input (DOUBLE, whole percent)."
+    accomplishment_rate_pct: "Cases disposed as a percentage of disposal_target (DOUBLE, whole percent)."
+  ask_for:
+  - "type of court, or the grand total"
+  - "year"
+  - "case input, disposals or a rate"
+  warnings:
+  - "Rows mix totals and courts: '0' = '1' + '11', '1' = '2' + '5', '2' = '3' + '4', and '5' = '6' to '10'. Do not sum all rows."
+  - "The published 2024 case_input of the regional trial courts ('3', 637,388) and second level courts ('2', 637,773) looks 36,000 too low. The total '1' needs 673,773 for '2', and only that fits the published disposition rate of 43 percent. ODD keeps the published values. The totals '0' and '1' are not affected."
+  - "case_input includes cases that were already pending, so it is not the number of new cases. A pending case is counted again every year, so do not sum case_input over years."
+  - "clearance_rate_pct uses the cases that came in during the year, which are not in this table, so it cannot be recomputed here."
+  - "All types of case together, civil and criminal. These are not only crime cases."
+  - "Trial courts only. The Supreme Court, the Court of Appeals, the Sandiganbayan and the Court of Tax Appeals are not in this table."
+  - "Whole country only, no regions. The source is the Office of the Court Administrator of the Supreme Court."
+  - "PSA publishes the table once a year with the yearbook and can replace the file, so later years can need a new table URL."
+  - "Each read sends one metadata request and 1 POST for the whole table, about 1 to 3 s."
+  - "Smoke sample on 2026-12-30: 1,313,708 cases before the courts in 2024 and 665,171 disposed."
+  validations:
+  - id: odd.psa_crime_justice.latest.court_caseload
+    description: "Compare all six measures for the grand total and the regional trial courts in 2022 and 2024, through a small direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT court_code,
+             CASE year_code WHEN '0' THEN 2022 WHEN '2' THEN 2024 END AS year,
+             max(value) FILTER (WHERE measure_code = '0') AS case_input,
+             max(value) FILTER (WHERE measure_code = '1') AS cases_disposed,
+             max(value) FILTER (WHERE measure_code = '2') AS disposal_target,
+             max(value) FILTER (WHERE measure_code = '3') AS clearance_rate_pct,
+             max(value) FILTER (WHERE measure_code = '4') AS disposition_rate_pct,
+             max(value) FILTER (WHERE measure_code = '5') AS accomplishment_rate_pct
+      FROM open_data_pxweb_v1_post(
+        'https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0231H2BNCI0.px',
+        '{"query":[{"code":"Court","selection":{"filter":"item","values":["0","3"]}},{"code":"Case Input","selection":{"filter":"item","values":["0","1","2","3","4","5"]}},{"code":"Year","selection":{"filter":"item","values":["0","2"]}}]}'
+      ) AS d(court_code, measure_code, year_code, value)
+      GROUP BY ALL
+      ORDER BY court_code, year
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT court_code, year, case_input, cases_disposed, disposal_target, clearance_rate_pct, disposition_rate_pct, accomplishment_rate_pct
+      FROM odd.psa_crime_justice.latest.court_caseload
+      WHERE court_code IN ('0', '3') AND year IN (2022, 2024)
+      ORDER BY court_code, year
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - court_code
+    - year
+    limit: 4
+- id: jail_population
+  ref: odd.psa_crime_justice.latest.jail_population
+  rows_estimate: 54
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Jails, detainees and sentenced prisoners in the Philippines by region and sex, as of 30 June 2025, from the Bureau of Jail Management and Penology, PSA table 17.27 (0263I2BAJP0). One row is one region and sex, including the totals. 18 x 3 = 54 rows, all with detainees."
+  columns_hint:
+    region_code: "Position of the region in the PSA list (VARCHAR): '0' the whole country, '1' NCR to '17' BARMM, the same in every table of this source. Not a PSGC code."
+    region: "Region name (VARCHAR), e.g. 'Philippines', 'NCR', 'VII - Central Visayas', 'BARMM'. ODD writes 'Philippines' for the total and removes the leading dots."
+    sex: "'Total', 'Male' or 'Female' (VARCHAR)."
+    jails: "Number of jails (DOUBLE, whole numbers). Only in the rows with sex 'Total'."
+    detainees: "People in jail who wait for investigation, trial or final judgment (DOUBLE, whole numbers)."
+    municipal_prisoners: "Sentenced to 1 day to 6 months (DOUBLE, whole numbers)."
+    city_prisoners: "Sentenced to 1 day to 3 years (DOUBLE, whole numbers)."
+    provincial_prisoners: "Sentenced to 6 months and 1 day to 3 years (DOUBLE, whole numbers)."
+    insular_prisoners: "Sentenced to 3 years and 1 day up to life (DOUBLE, whole numbers)."
+    total_sentenced: "All sentenced prisoners (DOUBLE, whole numbers). Only in the rows with sex 'Total'."
+    jail_population: "Detainees and sentenced prisoners (DOUBLE, whole numbers). Only in the rows with sex 'Total'."
+  ask_for:
+  - "region, or the whole country"
+  - "detainees, sentenced prisoners or all"
+  - "men, women or both"
+  warnings:
+  - "sex 'Total' is a row next to 'Male' and 'Female'. Filter one of them before you sum."
+  - "jails, total_sentenced and jail_population are NULL for 'Male' and 'Female'. For the total by sex, add detainees and the four groups of prisoners with coalesce(column, 0)."
+  - "region_code '0' is the whole country. Leave it out before you sum regions."
+  - "NULL in a group of prisoners means that PSA shows '..' (not applicable). The published totals add up when it counts as 0."
+  - "Only the jails that the Bureau of Jail Management and Penology reports. Provincial jails are run by the provinces and may not be included. People in the national prisons of the Bureau of Corrections are in another PSA table (17.26), so this is not the whole prison population of the country."
+  - "One date, 30 June 2025. There is no time series and no jail capacity, so the table does not show overcrowding."
+  - "The groups follow the length of the sentence, not the place: a 'city prisoner' is not a person from a city."
+  - "PSA publishes the table once a year with the yearbook and can replace the file, so later years can need a new table URL."
+  - "Each read sends one metadata request and 1 POST for the whole table, about 1 to 3 s."
+  - "Smoke sample on 2026-12-30: 114,889 people in 484 jails, 100,193 of them (87 percent) not sentenced yet."
+  validations:
+  - id: odd.psa_crime_justice.latest.jail_population
+    description: "Compare all eight measures for the Philippines and NCR, total, men and women, through a small direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT region_code,
+             CASE sex_code WHEN '0' THEN 'Total' WHEN '1' THEN 'Male' WHEN '2' THEN 'Female' END AS sex,
+             max(value) FILTER (WHERE measure_code = '0') AS jails,
+             max(value) FILTER (WHERE measure_code = '1') AS detainees,
+             max(value) FILTER (WHERE measure_code = '2') AS municipal_prisoners,
+             max(value) FILTER (WHERE measure_code = '3') AS city_prisoners,
+             max(value) FILTER (WHERE measure_code = '4') AS provincial_prisoners,
+             max(value) FILTER (WHERE measure_code = '5') AS insular_prisoners,
+             max(value) FILTER (WHERE measure_code = '6') AS total_sentenced,
+             max(value) FILTER (WHERE measure_code = '7') AS jail_population
+      FROM open_data_pxweb_v1_post(
+        'https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0263I2BAJP0.px',
+        '{"query":[{"code":"Region","selection":{"filter":"item","values":["0","1"]}},{"code":"Jail Population Data","selection":{"filter":"item","values":["0","1","2","3","4","5","6","7"]}},{"code":"Gender","selection":{"filter":"item","values":["0","1","2"]}}]}'
+      ) AS d(region_code, measure_code, sex_code, value)
+      GROUP BY ALL
+      ORDER BY region_code, sex
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, sex, jails, detainees, municipal_prisoners, city_prisoners, provincial_prisoners, insular_prisoners, total_sentenced, jail_population
+      FROM odd.psa_crime_justice.latest.jail_population
+      WHERE region_code IN ('0', '1') AND sex IN ('Total', 'Male', 'Female')
+      ORDER BY region_code, sex
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - region_code
+    - sex
+    limit: 6
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/
+discovery:
+  namespace: odd.psa_crime_justice.latest
+  # The POST returns codes only, so each facade joins the labels from the table
+  # metadata (a GET of the same URL) and names the POST columns by position. An empty
+  # query array returns the whole table. The API answers HEAD with 404 unless the URL
+  # is in the cache, which stops read_text before the GET. force_download makes the
+  # facade skip the HEAD.
+  force_download: true
+  discover_sql: |
+    SELECT 'crime_by_region' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0041H2BAMC0.px'')
+            ), labels AS (
+              SELECT v.code AS dimension, unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta
+            ), regions AS (
+              SELECT code, CASE WHEN code = ''0'' THEN ''Philippines'' ELSE regexp_replace(ltrim(label, ''. ''), '' +'', '' '', ''g'') END AS label FROM labels WHERE dimension = ''Region''
+            ), years AS (
+              SELECT code, label FROM labels WHERE dimension = ''Year''
+            ), d(region_code, measure_code, year_code, value) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0041H2BAMC0.px'',
+                ''{"query":[]}''
+              )
+            )
+            SELECT d.region_code,
+                   regions.label AS region,
+                   CAST(years.label AS INTEGER) AS year,
+                   max(d.value) FILTER (WHERE d.measure_code = ''0'') AS crime_incidents,
+                   max(d.value) FILTER (WHERE d.measure_code = ''1'') AS crimes_solved,
+                   max(d.value) FILTER (WHERE d.measure_code = ''2'') AS solution_efficiency_pct,
+                   max(d.value) FILTER (WHERE d.measure_code = ''3'') AS monthly_crime_rate
+            FROM d
+            LEFT JOIN regions ON regions.code = d.region_code
+            LEFT JOIN years ON years.code = d.year_code
+            GROUP BY ALL
+            HAVING count(d.value) > 0' AS path
+    UNION ALL
+    SELECT 'crime_by_type',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0021H2BRPI0.px'')
+            ), labels AS (
+              SELECT v.code AS dimension, unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta
+            ), indicators AS (
+              SELECT code, label FROM labels WHERE dimension = ''Indicators''
+            ), crime_types AS (
+              SELECT code, regexp_replace(label, '':$'', '''') AS label FROM labels WHERE dimension = ''Type of Crime''
+            ), years AS (
+              SELECT code, label FROM labels WHERE dimension = ''Year''
+            ), d(indicator_code, crime_code, year_code, value) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0021H2BRPI0.px'',
+                ''{"query":[]}''
+              )
+            )
+            SELECT indicators.label AS indicator,
+                   d.crime_code,
+                   crime_types.label AS crime_type,
+                   CAST(years.label AS INTEGER) AS year,
+                   d.value AS incidents
+            FROM d
+            LEFT JOIN indicators ON indicators.code = d.indicator_code
+            LEFT JOIN crime_types ON crime_types.code = d.crime_code
+            LEFT JOIN years ON years.code = d.year_code
+            WHERE d.indicator_code = CASE WHEN d.crime_code = ''0'' THEN ''0'' WHEN CAST(d.crime_code AS INTEGER) <= 17 THEN ''1'' ELSE ''2'' END'
+    UNION ALL
+    SELECT 'clearance_by_region',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0031H2BCPO0.px'')
+            ), labels AS (
+              SELECT v.code AS dimension, unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta
+            ), regions AS (
+              SELECT code, CASE WHEN code = ''0'' THEN ''Philippines'' ELSE regexp_replace(ltrim(label, ''. ''), '' +'', '' '', ''g'') END AS label FROM labels WHERE dimension = ''Region''
+            ), years AS (
+              SELECT code, label FROM labels WHERE dimension = ''Year''
+            ), d(region_code, measure_code, year_code, value) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0031H2BCPO0.px'',
+                ''{"query":[]}''
+              )
+            )
+            SELECT d.region_code,
+                   regions.label AS region,
+                   CAST(years.label AS INTEGER) AS year,
+                   max(d.value) FILTER (WHERE d.measure_code = ''0'') AS peace_and_order_crimes,
+                   max(d.value) FILTER (WHERE d.measure_code = ''1'') AS peace_and_order_crimes_cleared,
+                   max(d.value) FILTER (WHERE d.measure_code = ''2'') AS peace_and_order_crimes_clearance_pct,
+                   max(d.value) FILTER (WHERE d.measure_code = ''3'') AS index_crimes,
+                   max(d.value) FILTER (WHERE d.measure_code = ''4'') AS index_crimes_cleared,
+                   max(d.value) FILTER (WHERE d.measure_code = ''5'') AS index_crimes_clearance_pct,
+                   max(d.value) FILTER (WHERE d.measure_code = ''6'') AS non_index_crimes,
+                   max(d.value) FILTER (WHERE d.measure_code = ''7'') AS non_index_crimes_cleared,
+                   max(d.value) FILTER (WHERE d.measure_code = ''8'') AS non_index_crimes_clearance_pct
+            FROM d
+            LEFT JOIN regions ON regions.code = d.region_code
+            LEFT JOIN years ON years.code = d.year_code
+            GROUP BY ALL
+            HAVING count(d.value) > 0'
+    UNION ALL
+    SELECT 'court_caseload',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0231H2BNCI0.px'')
+            ), labels AS (
+              SELECT v.code AS dimension, unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta
+            ), courts AS (
+              SELECT code, ltrim(label, ''.'') AS label FROM labels WHERE dimension = ''Court''
+            ), years AS (
+              SELECT code, label FROM labels WHERE dimension = ''Year''
+            ), d(court_code, measure_code, year_code, value) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0231H2BNCI0.px'',
+                ''{"query":[]}''
+              )
+            )
+            SELECT d.court_code,
+                   courts.label AS court,
+                   CAST(years.label AS INTEGER) AS year,
+                   max(d.value) FILTER (WHERE d.measure_code = ''0'') AS case_input,
+                   max(d.value) FILTER (WHERE d.measure_code = ''1'') AS cases_disposed,
+                   max(d.value) FILTER (WHERE d.measure_code = ''2'') AS disposal_target,
+                   max(d.value) FILTER (WHERE d.measure_code = ''3'') AS clearance_rate_pct,
+                   max(d.value) FILTER (WHERE d.measure_code = ''4'') AS disposition_rate_pct,
+                   max(d.value) FILTER (WHERE d.measure_code = ''5'') AS accomplishment_rate_pct
+            FROM d
+            LEFT JOIN courts ON courts.code = d.court_code
+            LEFT JOIN years ON years.code = d.year_code
+            GROUP BY ALL
+            HAVING count(d.value) > 0'
+    UNION ALL
+    SELECT 'jail_population',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0263I2BAJP0.px'')
+            ), labels AS (
+              SELECT v.code AS dimension, unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta
+            ), regions AS (
+              SELECT code, CASE WHEN code = ''0'' THEN ''Philippines'' ELSE regexp_replace(ltrim(label, ''. ''), '' +'', '' '', ''g'') END AS label FROM labels WHERE dimension = ''Region''
+            ), sexes AS (
+              SELECT code, label FROM labels WHERE dimension = ''Gender''
+            ), d(region_code, measure_code, sex_code, value) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://openstat.psa.gov.ph/PXWeb/api/v1/en/DB/3S/C17/0263I2BAJP0.px'',
+                ''{"query":[]}''
+              )
+            )
+            SELECT d.region_code,
+                   regions.label AS region,
+                   sexes.label AS sex,
+                   max(d.value) FILTER (WHERE d.measure_code = ''0'') AS jails,
+                   max(d.value) FILTER (WHERE d.measure_code = ''1'') AS detainees,
+                   max(d.value) FILTER (WHERE d.measure_code = ''2'') AS municipal_prisoners,
+                   max(d.value) FILTER (WHERE d.measure_code = ''3'') AS city_prisoners,
+                   max(d.value) FILTER (WHERE d.measure_code = ''4'') AS provincial_prisoners,
+                   max(d.value) FILTER (WHERE d.measure_code = ''5'') AS insular_prisoners,
+                   max(d.value) FILTER (WHERE d.measure_code = ''6'') AS total_sentenced,
+                   max(d.value) FILTER (WHERE d.measure_code = ''7'') AS jail_population
+            FROM d
+            LEFT JOIN regions ON regions.code = d.region_code
+            LEFT JOIN sexes ON sexes.code = d.sex_code
+            GROUP BY ALL
+            HAVING count(d.value) > 0';

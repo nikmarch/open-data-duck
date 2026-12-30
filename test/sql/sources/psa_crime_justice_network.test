@@ -1,0 +1,94 @@
+# name: test/sql/sources/psa_crime_justice_network.test
+# description: psa.crime-justice source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+statement ok
+CREATE TEMP TABLE ph_region AS FROM odd.psa_crime_justice.latest.crime_by_region;
+
+statement ok
+CREATE TEMP TABLE ph_type AS FROM odd.psa_crime_justice.latest.crime_by_type;
+
+statement ok
+CREATE TEMP TABLE ph_cleared AS FROM odd.psa_crime_justice.latest.clearance_by_region;
+
+statement ok
+CREATE TEMP TABLE ph_court AS FROM odd.psa_crime_justice.latest.court_caseload;
+
+statement ok
+CREATE TEMP TABLE ph_jail AS FROM odd.psa_crime_justice.latest.jail_population;
+
+# Rows, one row per key, every code labelled.
+query TIII
+SELECT 'region', count(*), count(DISTINCT (region_code, year)), count(*) FILTER (WHERE region IS NULL OR year IS NULL) FROM ph_region
+UNION ALL
+SELECT 'type', count(*), count(DISTINCT (crime_code, year)), count(*) FILTER (WHERE crime_type IS NULL OR indicator IS NULL OR year IS NULL) FROM ph_type
+UNION ALL
+SELECT 'cleared', count(*), count(DISTINCT (region_code, year)), count(*) FILTER (WHERE region IS NULL OR year IS NULL) FROM ph_cleared
+UNION ALL
+SELECT 'court', count(*), count(DISTINCT (court_code, year)), count(*) FILTER (WHERE court IS NULL OR year IS NULL) FROM ph_court
+UNION ALL
+SELECT 'jail', count(*), count(DISTINCT (region_code, sex)), count(*) FILTER (WHERE region IS NULL OR sex IS NULL) FROM ph_jail;
+----
+region	90	90	0
+type	189	189	0
+cleared	41	41	0
+court	36	36	0
+jail	54	54	0
+
+# The region tables use the same codes and names.
+query I
+SELECT count(*)
+FROM (SELECT DISTINCT region_code, region FROM ph_region)
+JOIN (SELECT DISTINCT region_code, region FROM ph_cleared) USING (region_code, region)
+JOIN (SELECT DISTINCT region_code, region FROM ph_jail) USING (region_code, region);
+----
+18
+
+# Regions add up to the country, and the police tables agree with each other.
+query IIII
+SELECT (SELECT count(*) FROM (SELECT year FROM ph_region GROUP BY year
+                              HAVING sum(crime_incidents) <> 2 * max(crime_incidents) FILTER (WHERE region_code = '0'))),
+       (SELECT count(*) FROM (SELECT year FROM ph_cleared WHERE year >= 2023 GROUP BY year
+                              HAVING sum(index_crimes_cleared) <> 2 * max(index_crimes_cleared) FILTER (WHERE region_code = '0'))),
+       (SELECT count(*) FROM ph_region AS r JOIN ph_type AS t USING (year)
+        WHERE r.region_code = '0' AND t.crime_code = '0' AND r.crime_incidents <> t.incidents),
+       (SELECT count(*) FROM ph_cleared AS c JOIN ph_type AS t USING (year)
+        WHERE c.region_code = '0' AND t.crime_code = '2' AND c.index_crimes <> t.incidents);
+----
+0	0	0	0
+
+query TIR
+SELECT crime_type, year, incidents
+FROM ph_type
+WHERE crime_code IN ('2', '3') AND year IN (2018, 2024)
+ORDER BY crime_code, year;
+----
+Total Index Crimes	2018	77725.0
+Total Index Crimes	2024	38844.0
+Index Crimes: Murder	2018	7088.0
+Index Crimes: Murder	2024	4151.0
+
+query TRRR
+SELECT court, case_input, cases_disposed, clearance_rate_pct
+FROM ph_court
+WHERE court_code IN ('0', '3') AND year = 2022
+ORDER BY court_code;
+----
+Grand Total	1244986.0	581901.0	106.0
+Regional Trial Courts	684028.0	267063.0	108.0
+
+query TTRRR
+SELECT region, sex, jails, detainees, jail_population
+FROM ph_jail
+WHERE region_code = '0'
+ORDER BY sex DESC;
+----
+Philippines	Total	484.0	100193.0	114889.0
+Philippines	Male	NULL	91800.0	NULL
+Philippines	Female	NULL	8393.0	NULL
