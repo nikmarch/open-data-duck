@@ -59,9 +59,12 @@ def _run_offline(tmp_path: Path, table_id: str, labels: dict[str, dict[str, str]
     dimension = {name: {"category": {"label": names}} for name, names in labels.items()}
     metadata.write_text(json.dumps({"dimension": dimension}, ensure_ascii=False), encoding="utf-8")
     data.write_bytes("\r\n".join([",".join(f'"{name}"' for name in [*TABLES[table_id][1], "N"]), *rows, ""]).encode())
-    result = duckdb.connect().execute(sql.replace(metadata_url, str(metadata)).replace(data_url, str(data)))
+    result = duckdb.connect().sql(sql.replace(metadata_url, str(metadata)).replace(data_url, str(data)))
     columns = [column[0] for column in result.description]
-    assert columns == list(_tables()[table_id]["columns_hint"])
+    hints = _tables()[table_id]["columns_hint"]
+    assert columns == list(hints)
+    for name, column_type in zip(columns, result.types, strict=True):
+        assert f"({column_type}" in hints[name]
     return [dict(zip(columns, row, strict=True)) for row in result.fetchall()]
 
 
