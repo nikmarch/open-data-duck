@@ -73,7 +73,7 @@ def _run_offline(table_id: str, tmp_path: Path, labels: dict[str, dict[str, str]
     metadata = tmp_path / "metadata.json"
     variables = [{"code": code, "values": list(names), "valueTexts": list(names.values())} for code, names in labels.items()]
     metadata.write_text(json.dumps({"title": "t", "variables": variables}), encoding="utf-8")
-    sql = _facades()[table_id].replace(f"read_json('{BASE_URL}{TABLES[table_id][0]}'", f"read_json('{metadata}'")
+    sql = _facades()[table_id].replace(f"read_text('{BASE_URL}{TABLES[table_id][0]}'", f"read_text('{metadata}'")
     first = iter([f"(VALUES {rows})"])
     sql = re.sub(POST, lambda _: next(first, f"(SELECT * FROM (VALUES {rows}) LIMIT 0)"), sql, flags=re.S)
     assert "https://" not in sql
