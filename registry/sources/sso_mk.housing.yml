@@ -1,0 +1,362 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: sso_mk.housing
+name: State Statistical Office of North Macedonia (SSO, MakStat) housing construction - completed dwellings by municipality and rooms 2005-2025, monthly building permits and planned dwellings by municipality 2010-2026, and illegally built structures by type 2016-2025, keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: MK
+authority: State Statistical Office of the Republic of North Macedonia (Државен завод за статистика), the national statistical office, which compiles the official construction statistics and publishes them in the MakStat PxWeb database (makstat.stat.gov.mk, folder Gradeznistvo)
+license_url: https://www.stat.mk/en/about-us/policies-and-strategies/open-data
+attribution: "Source: State Statistical Office of the Republic of North Macedonia, MakStat tables 225_GradOpstZavrsStan_ml, 500_Grad_RegOpst_OdobrenijaBrojInvVrMesecno_ml, 525_Grad_RegOpst_OdobrenijaStanoviMesecno_ml and 200_Grad_Opst_BespravniVid_ml. Free reuse with the source indicated; do not present an application as an official cooperation or partnership with the State Statistical Office."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: completed_dwellings
+  ref: odd.sso_mk_housing.latest.completed_dwellings
+  rows_estimate: 17850
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Completed dwellings in North Macedonia by municipality and number of rooms, the whole MakStat table 225_GradOpstZavrsStan_ml. One row is one measure (dwellings, floor area, or dwellings with a given number of rooms) in one municipality and year. 85 areas (country included) x 21 years (2005-2025) x 10 measures = 17,850 rows."
+  columns_hint:
+    year: "Year as VARCHAR, '2005' to '2025'. Cast to INTEGER for arithmetic."
+    municipality_code: "Municipality code (VARCHAR): '0' = whole country, '1' = Aerodrom, '5' = Karposh, '62' = Ohrid. Valid only in this table."
+    municipality: "Municipality in English as published (VARCHAR). The whole country is 'Republic of Macedonia' here."
+    area_level: "Added by ODD (VARCHAR): 'country' or 'municipality'."
+    measure_code: "Measure code (VARCHAR): '0' = dwellings, '1' = useful floor area in m2, '2' to '8' = dwellings with 1 to 7 rooms, '9' = dwellings with 8 rooms or more."
+    measure: "Measure in English as published (VARCHAR), for example 'Number of dwellings', '2-room'."
+    value: "Number of dwellings, or m2 for measure_code '1' (DOUBLE, whole numbers). NULL when the source shows '-'."
+  ask_for:
+  - "municipality, or the whole country"
+  - "year or range of years (2005-2025)"
+  - "dwellings, floor area, or a number of rooms"
+  warnings:
+  - "Always filter measure_code: dwellings and m2 are in the same column, and measure '0' is the sum of '2' to '9'."
+  - "Rows mix the country and the municipalities. Filter area_level before you sum, or the result doubles."
+  - "NULL is the source's '-': no figure. 8,267 of the 17,850 rows are NULL on 2026-12-30. The municipalities with a figure still add up exactly to the country in every year and measure."
+  - "Vraneshtitsa, Drugovo, Zajas and Oslomej have no figures after 2012, while Kichevo continues."
+  - "Area codes are list positions and differ between tables, and English spellings differ too (Debartsa, Debrca and Debrtsa are one municipality). Do not join the tables on municipality_code or area_code, and check the names before you join on them."
+  - "Completed dwellings, not permits: planned_dwellings_monthly counts homes in issued building permits."
+  - "Each read sends one POST for the full table and one GET for the labels. Filters apply after the download. The host allows 10 calls per 10 s and then answers HTTP 429, so copy the table into a local table for repeated queries."
+  - "Annual figures, updated in place."
+  - "Overlap: eurostat.sts.building-permits has national permits; this table has completed homes by municipality."
+  - "Smoke sample on 2026-12-30, whole country: 7,917 dwellings with 645,257 m2 in 2024, 6,251 dwellings with 601,048 m2 in 2025. Aerodrom: 1,121 in 2024 and 256 in 2025."
+  validations:
+  - id: odd.sso_mk_housing.latest.completed_dwellings
+    description: "Compare completed dwellings in 2024 and 2025 for the country, Aerodrom, Karposh and Ohrid, through a direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT year, municipality_code, measure_code, value
+      FROM open_data_pxweb_v1_post(
+        'https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/PodatociZaStanovi/225_GradOpstZavrsStan_ml.px',
+        '{"query":[{"code":"Година","selection":{"filter":"item","values":["2024","2025"]}},{"code":"НТЕС ниво 4 Општини","selection":{"filter":"item","values":["0","1","5","62"]}},{"code":"Број/површина на завршени станови според видот","selection":{"filter":"item","values":["0"]}}]}'
+      ) AS d(year, municipality_code, measure_code, value)
+      ORDER BY municipality_code, year
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, municipality_code, measure_code, value
+      FROM odd.sso_mk_housing.latest.completed_dwellings
+      WHERE municipality_code IN ('0', '1', '5', '62') AND year IN ('2024', '2025') AND measure_code = '0'
+      ORDER BY municipality_code, year
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - municipality_code
+    - year
+    limit: 10
+- id: building_permits_monthly
+  ref: odd.sso_mk_housing.latest.building_permits_monthly
+  rows_estimate: 71912
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Building permits issued in North Macedonia by month, area and type of investor, with the expected value of the construction, the whole MakStat table 500_Grad_RegOpst_OdobrenijaBrojInvVrMesecno_ml. One row is one measure in one area and month. 202 months (January 2010 to October 2026) x 4 measures x 89 areas (country, 8 regions, 80 municipalities) = 71,912 rows."
+  columns_hint:
+    month: "Month as VARCHAR in the form '2026M10', always with a Latin M. Sorts chronologically as text; strptime(month, '%YM%m') gives a timestamp."
+    measure_code: "Measure code (VARCHAR): '0' = all permits, '1' = permits of private persons, '2' = permits of business entities, '3' = expected value of the construction in thousand denars."
+    measure: "Measure in English as published (VARCHAR), for example 'Number, Total'."
+    area_code: "Area code (VARCHAR): '0' = whole country, '71' = Skopje Region, '29' = Ohrid. Valid only in the two monthly tables."
+    area: "Area in English as published, without the leading spaces (VARCHAR). The whole country is 'Total'."
+    area_level: "Added by ODD (VARCHAR): 'country', 'region' (8 statistical regions) or 'municipality'."
+    value: "Number of permits, or thousand denars for measure_code '3' (DOUBLE, whole numbers). NULL when the source shows '-'."
+  ask_for:
+  - "municipality, region or the whole country"
+  - "month or range of months (2010M01 onwards)"
+  - "all permits, one type of investor, or expected value"
+  warnings:
+  - "Always filter measure_code: permits and thousand denars are in the same column, and measure '0' is '1' plus '2'."
+  - "Rows mix the country, 8 regions and 80 municipalities. Filter area_level to one value before you sum, or places are counted two or three times."
+  - "The source mixes a Cyrillic and a Latin letter M in its month codes. The facade always returns a Latin M. A direct open_data_pxweb_v1_post call must send the original codes from the table metadata."
+  - "Small source errors, kept as published: February 2010 shows 212 permits for the country, but the two investor types add up to 207. South - West Region differs from the sum of its municipalities in a few months of 2010-2013 (September 2011: 35 permits against 16)."
+  - "Permits for all kinds of construction, not only homes. Use planned_dwellings_monthly for the number of homes."
+  - "Expected value is a plan in the permit, not the final cost."
+  - "NULL is the source's '-': no figure. 30,166 of the 71,912 rows are NULL on 2026-12-30."
+  - "Area codes are list positions and differ between tables, and English spellings differ too (Debartsa, Debrca and Debrtsa are one municipality). Do not join the tables on municipality_code or area_code, and check the names before you join on them."
+  - "Each read sends one POST for the full table and one GET for the labels. Filters apply after the download. The host allows 10 calls per 10 s and then answers HTTP 429, so copy the table into a local table for repeated queries."
+  - "Monthly figures, updated in place."
+  - "Overlap: eurostat.sts.building-permits has national permits; this table goes down to the municipality."
+  - "Smoke sample on 2026-12-30, whole country, 2026M10: 575 permits (390 private persons, 185 business entities), expected value 10,602,125 thousand denars. All of 2025: 3,944 permits."
+  validations:
+  - id: odd.sso_mk_housing.latest.building_permits_monthly
+    description: "Compare permits and expected value in September and October 2026 for the country and Ohrid, through a direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT month, measure_code, area_code, value
+      FROM open_data_pxweb_v1_post(
+        'https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/MesecPodatociGradeznistvo/MesecGradeznistvo2021/500_Grad_RegOpst_OdobrenijaBrojInvVrMesecno_ml.px',
+        '{"query":[{"code":"Месец","selection":{"filter":"item","values":["2026M09","2026M10"]}},{"code":"Број на издадени одобренија за градење по видови инвеститор по региони и општини","selection":{"filter":"item","values":["0","3"]}},{"code":"Општини/Регион","selection":{"filter":"item","values":["0","29"]}}]}'
+      ) AS d(month, measure_code, area_code, value)
+      ORDER BY area_code, month, measure_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month, measure_code, area_code, value
+      FROM odd.sso_mk_housing.latest.building_permits_monthly
+      WHERE month IN ('2026M09', '2026M10') AND measure_code IN ('0', '3') AND area_code IN ('0', '29')
+      ORDER BY area_code, month, measure_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - area_code
+    - month
+    - measure_code
+    limit: 10
+- id: planned_dwellings_monthly
+  ref: odd.sso_mk_housing.latest.planned_dwellings_monthly
+  rows_estimate: 179780
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Dwellings planned in the building permits of North Macedonia by month, area and number of rooms, the whole MakStat table 525_Grad_RegOpst_OdobrenijaStanoviMesecno_ml. One row is one measure (dwellings, floor area, or dwellings with a given number of rooms) in one area and month. 202 months (January 2010 to October 2026) x 10 measures x 89 areas (country, 8 regions, 80 municipalities) = 179,780 rows."
+  columns_hint:
+    month: "Month as VARCHAR in the form '2026M10', always with a Latin M. Sorts chronologically as text; strptime(month, '%YM%m') gives a timestamp."
+    measure_code: "Measure code (VARCHAR): '0' = dwellings, '1' = useful floor area in m2, '2' to '8' = dwellings with 1 to 7 rooms, '9' = dwellings with 8 rooms or more."
+    measure: "Measure in English as published, without the leading space (VARCHAR), for example 'Number of dwellings Total', '2 rooms'."
+    area_code: "Area code (VARCHAR): '0' = whole country, '71' = Skopje Region, '29' = Ohrid. Valid only in the two monthly tables."
+    area: "Area in English as published, without the leading spaces (VARCHAR). The whole country is 'Total'."
+    area_level: "Added by ODD (VARCHAR): 'country', 'region' (8 statistical regions) or 'municipality'."
+    value: "Number of dwellings, or m2 for measure_code '1' (DOUBLE, whole numbers). NULL when the source shows '-'."
+  ask_for:
+  - "municipality, region or the whole country"
+  - "month or range of months (2010M01 onwards)"
+  - "dwellings, floor area, or a number of rooms"
+  warnings:
+  - "Always filter measure_code: dwellings and m2 are in the same column, and measure '0' is the total of '2' to '9'."
+  - "Rows mix the country, 8 regions and 80 municipalities. Filter area_level to one value before you sum, or places are counted two or three times."
+  - "The source mixes a Cyrillic and a Latin letter M in its month codes. The facade always returns a Latin M. A direct open_data_pxweb_v1_post call must send the original codes from the table metadata."
+  - "Small source errors, kept as published: in January and July 2010 the numbers by rooms do not add up to the country total (July: 410 against 379), and some regions differ from the sum of their municipalities in a few months (South - West Region, April 2011: 50 against 23)."
+  - "Planned homes in issued permits, not finished homes: 8,494 planned in 2025 against 6,251 in completed_dwellings. A home is finished after its permit, so do not compare the two for the same year as if they were the same homes."
+  - "NULL is the source's '-': no figure. 134,291 of the 179,780 rows are NULL on 2026-12-30."
+  - "Area codes are list positions and differ between tables, and English spellings differ too (Debartsa, Debrca and Debrtsa are one municipality). Do not join the tables on municipality_code or area_code, and check the names before you join on them."
+  - "Each read sends three POSTs, because the table is larger than the 100,000 cells the API allows per request, and one GET for the labels. Filters apply after the download. The host allows 10 calls per 10 s and then answers HTTP 429, so copy the table into a local table for repeated queries."
+  - "Monthly figures, updated in place."
+  - "Smoke sample on 2026-12-30, whole country, 2026M10: 1,920 dwellings with 144,996 m2, of which 684 with 2 rooms and 670 with 3 rooms."
+  validations:
+  - id: odd.sso_mk_housing.latest.planned_dwellings_monthly
+    description: "Compare planned dwellings, floor area, and dwellings with 4 rooms and with 8 rooms or more (measures from all three POSTs) in October 2026 for the country and Skopje Region, through a direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT month, measure_code, area_code, value
+      FROM open_data_pxweb_v1_post(
+        'https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/MesecPodatociGradeznistvo/MesecGradeznistvo2021/525_Grad_RegOpst_OdobrenijaStanoviMesecno_ml.px',
+        '{"query":[{"code":"Месец","selection":{"filter":"item","values":["2026M10"]}},{"code":"Предвиден број на станови, вкупно и според бројот на собите по региони и општини, по месеци","selection":{"filter":"item","values":["0","1","5","9"]}},{"code":"Општини/Регион","selection":{"filter":"item","values":["0","71"]}}]}'
+      ) AS d(month, measure_code, area_code, value)
+      ORDER BY area_code, measure_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month, measure_code, area_code, value
+      FROM odd.sso_mk_housing.latest.planned_dwellings_monthly
+      WHERE month = '2026M10' AND measure_code IN ('0', '1', '5', '9') AND area_code IN ('0', '71')
+      ORDER BY area_code, measure_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - area_code
+    - measure_code
+    limit: 10
+- id: illegal_structures
+  ref: odd.sso_mk_housing.latest.illegal_structures
+  rows_estimate: 9720
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Illegally built structures in North Macedonia by type and municipality, the whole MakStat table 200_Grad_Opst_BespravniVid_ml. One row is one type of structure in one municipality and year. 81 areas (country included) x 10 years (2016-2025) x 12 types (total included) = 9,720 rows."
+  columns_hint:
+    municipality_code: "Municipality code (VARCHAR): '0' = whole country, '3' = Gazi Baba, '58' = Ohrid. Valid only in this table."
+    municipality: "Municipality in English as published (VARCHAR). The whole country is 'Republic of North Macedonia' here."
+    area_level: "Added by ODD (VARCHAR): 'country' or 'municipality'."
+    year: "Year as VARCHAR, '2016' to '2025'. Cast to INTEGER for arithmetic."
+    structure_type_code: "Type code (VARCHAR): '0' = all types, '1' = housing units, '3' = business buildings, '4' = garages, '5' = fences, '9' = canopies."
+    structure_type: "Type in English as published (VARCHAR), for example 'Housing units'."
+    structures: "Number of illegally built structures (DOUBLE, whole numbers). NULL when the source shows '-' or '...'."
+  ask_for:
+  - "municipality, or the whole country"
+  - "year or range of years (2016-2025)"
+  - "type of structure, or all types"
+  warnings:
+  - "structure_type_code '0' is the sum of the other 11 types. Filter it to '0' or exclude '0' before you sum, or the result doubles."
+  - "Rows mix the country and the municipalities. Filter area_level before you sum, or the result doubles."
+  - "2025 is incomplete: 20 municipalities have '...' instead of a figure for every type (Butel, Saraj, Shuto Orizari, Arachinovo, Vasilevo, Vinitsa, Debar, Dojran, Dolneni, Zelenikovo, Zrnovtsi, Ilinden, Lozovo, Negotino, Petrovets, Resen, Rosoman, Sveti Nikole, Studenichani, Cheshinovo - Obleshevo). The 2025 country total of 911 is the sum of the others, so compare it with earlier years with care."
+  - "NULL has two meanings that the facade cannot tell apart: '-' (no figure, 6,780 rows on 2026-12-30) and '...' (the 240 rows of those 20 municipalities in 2025). Do not read NULL as zero."
+  - "Yearly figures, not a count of all illegal buildings that exist. The table does not say how the cases were found, so do not read a high number as proof of more illegal building."
+  - "Area codes are list positions and differ between tables, and English spellings differ too (Debartsa, Debrca and Debrtsa are one municipality). Do not join the tables on municipality_code or area_code, and check the names before you join on them."
+  - "Each read sends one POST for the full table and one GET for the labels. Filters apply after the download. The host allows 10 calls per 10 s and then answers HTTP 429, so copy the table into a local table for repeated queries."
+  - "Annual figures, updated in place."
+  - "Smoke sample on 2026-12-30, whole country, all types: 1,037 in 2016, 757 in 2024 and 911 in 2025, of which 169 housing units and 164 fences."
+  validations:
+  - id: odd.sso_mk_housing.latest.illegal_structures
+    description: "Compare illegally built structures in 2025, all types and housing units, for the country, Butel (not published) and Ohrid, through a direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT municipality_code, year, structure_type_code, structures
+      FROM open_data_pxweb_v1_post(
+        'https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/BezravnoIzgradeniObjekti/200_Grad_Opst_BespravniVid_ml.px',
+        '{"query":[{"code":"НТЕС ниво 4 Општини","selection":{"filter":"item","values":["0","2","58"]}},{"code":"Година","selection":{"filter":"item","values":["2025"]}},{"code":"Вкупно објекти/Видови објекти","selection":{"filter":"item","values":["0","1"]}}]}'
+      ) AS d(municipality_code, year, structure_type_code, structures)
+      ORDER BY municipality_code, structure_type_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT municipality_code, year, structure_type_code, structures
+      FROM odd.sso_mk_housing.latest.illegal_structures
+      WHERE municipality_code IN ('0', '2', '58') AND year = '2025' AND structure_type_code IN ('0', '1')
+      ORDER BY municipality_code, structure_type_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - municipality_code
+    - structure_type_code
+    limit: 10
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/PodatociZaStanovi/225_GradOpstZavrsStan_ml.px
+discovery:
+  namespace: odd.sso_mk_housing.latest
+  # The host allows 10 calls per 10 s. read_text plus force_download reads the
+  # labels in one GET; read_json needs four requests (HEAD and GET, twice).
+  force_download: true
+  # The POST returns codes, so labels come from the table metadata. chr(1052) is the
+  # Cyrillic letter that looks like M; month codes mix it with the Latin one. In the
+  # monthly tables only municipality labels are indented, which gives area_level.
+  # planned_dwellings_monthly has 179,780 cells and the POST cap is 100,000. Two
+  # parts would pass the cap in about two years, so the measures are split in three.
+  discover_sql: |
+    SELECT 'completed_dwellings' AS name,
+           'sql' AS reader,
+           'WITH variables AS (
+              SELECT unnest(from_json(content::JSON->''$.variables'', ''[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]'')) AS v
+              FROM read_text(''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/PodatociZaStanovi/225_GradOpstZavrsStan_ml.px'')
+            ), labels AS (
+              SELECT v.code AS variable, unnest(v."values") AS code, unnest(v."valueTexts") AS label
+              FROM variables
+            )
+            SELECT d.year,
+                   d.municipality_code, trim(a.label) AS municipality,
+                   CASE WHEN d.municipality_code = ''0'' THEN ''country'' ELSE ''municipality'' END AS area_level,
+                   d.measure_code, trim(m.label) AS measure,
+                   d.value
+            FROM open_data_pxweb_v1_post(
+              ''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/PodatociZaStanovi/225_GradOpstZavrsStan_ml.px'',
+              ''{"query":[{"code":"Година","selection":{"filter":"all","values":["*"]}},{"code":"НТЕС ниво 4 Општини","selection":{"filter":"all","values":["*"]}},{"code":"Број/површина на завршени станови според видот","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(year, municipality_code, measure_code, value)
+            LEFT JOIN labels AS a ON a.variable = ''НТЕС ниво 4 Општини'' AND a.code = d.municipality_code
+            LEFT JOIN labels AS m ON m.variable = ''Број/површина на завршени станови според видот'' AND m.code = d.measure_code' AS path
+    UNION ALL
+    SELECT 'building_permits_monthly',
+           'sql',
+           'WITH variables AS (
+              SELECT unnest(from_json(content::JSON->''$.variables'', ''[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]'')) AS v
+              FROM read_text(''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/MesecPodatociGradeznistvo/MesecGradeznistvo2021/500_Grad_RegOpst_OdobrenijaBrojInvVrMesecno_ml.px'')
+            ), labels AS (
+              SELECT v.code AS variable, unnest(v."values") AS code, unnest(v."valueTexts") AS label
+              FROM variables
+            )
+            SELECT replace(d.month_code, chr(1052), ''M'') AS month,
+                   d.measure_code, trim(m.label) AS measure,
+                   d.area_code, trim(a.label) AS area,
+                   CASE WHEN d.area_code = ''0'' THEN ''country''
+                        WHEN starts_with(a.label, '' '') THEN ''municipality''
+                        ELSE ''region'' END AS area_level,
+                   d.value
+            FROM open_data_pxweb_v1_post(
+              ''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/MesecPodatociGradeznistvo/MesecGradeznistvo2021/500_Grad_RegOpst_OdobrenijaBrojInvVrMesecno_ml.px'',
+              ''{"query":[{"code":"Месец","selection":{"filter":"all","values":["*"]}},{"code":"Број на издадени одобренија за градење по видови инвеститор по региони и општини","selection":{"filter":"all","values":["*"]}},{"code":"Општини/Регион","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(month_code, measure_code, area_code, value)
+            LEFT JOIN labels AS m ON m.variable = ''Број на издадени одобренија за градење по видови инвеститор по региони и општини'' AND m.code = d.measure_code
+            LEFT JOIN labels AS a ON a.variable = ''Општини/Регион'' AND a.code = d.area_code'
+    UNION ALL
+    SELECT 'planned_dwellings_monthly',
+           'sql',
+           'WITH variables AS (
+              SELECT unnest(from_json(content::JSON->''$.variables'', ''[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]'')) AS v
+              FROM read_text(''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/MesecPodatociGradeznistvo/MesecGradeznistvo2021/525_Grad_RegOpst_OdobrenijaStanoviMesecno_ml.px'')
+            ), labels AS (
+              SELECT v.code AS variable, unnest(v."values") AS code, unnest(v."valueTexts") AS label
+              FROM variables
+            ), cube AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+              ''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/MesecPodatociGradeznistvo/MesecGradeznistvo2021/525_Grad_RegOpst_OdobrenijaStanoviMesecno_ml.px'',
+              ''{"query":[{"code":"Месец","selection":{"filter":"all","values":["*"]}},{"code":"Предвиден број на станови, вкупно и според бројот на собите по региони и општини, по месеци","selection":{"filter":"item","values":["0","1","2","3"]}},{"code":"Општини/Регион","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS p(month_code, measure_code, area_code, value)
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+              ''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/MesecPodatociGradeznistvo/MesecGradeznistvo2021/525_Grad_RegOpst_OdobrenijaStanoviMesecno_ml.px'',
+              ''{"query":[{"code":"Месец","selection":{"filter":"all","values":["*"]}},{"code":"Предвиден број на станови, вкупно и според бројот на собите по региони и општини, по месеци","selection":{"filter":"item","values":["4","5","6"]}},{"code":"Општини/Регион","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS p(month_code, measure_code, area_code, value)
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+              ''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/MesecPodatociGradeznistvo/MesecGradeznistvo2021/525_Grad_RegOpst_OdobrenijaStanoviMesecno_ml.px'',
+              ''{"query":[{"code":"Месец","selection":{"filter":"all","values":["*"]}},{"code":"Предвиден број на станови, вкупно и според бројот на собите по региони и општини, по месеци","selection":{"filter":"item","values":["7","8","9"]}},{"code":"Општини/Регион","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS p(month_code, measure_code, area_code, value)
+            )
+            SELECT replace(d.month_code, chr(1052), ''M'') AS month,
+                   d.measure_code, trim(m.label) AS measure,
+                   d.area_code, trim(a.label) AS area,
+                   CASE WHEN d.area_code = ''0'' THEN ''country''
+                        WHEN starts_with(a.label, '' '') THEN ''municipality''
+                        ELSE ''region'' END AS area_level,
+                   d.value
+            FROM cube AS d
+            LEFT JOIN labels AS m ON m.variable = ''Предвиден број на станови, вкупно и според бројот на собите по региони и општини, по месеци'' AND m.code = d.measure_code
+            LEFT JOIN labels AS a ON a.variable = ''Општини/Регион'' AND a.code = d.area_code'
+    UNION ALL
+    SELECT 'illegal_structures',
+           'sql',
+           'WITH variables AS (
+              SELECT unnest(from_json(content::JSON->''$.variables'', ''[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]'')) AS v
+              FROM read_text(''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/BezravnoIzgradeniObjekti/200_Grad_Opst_BespravniVid_ml.px'')
+            ), labels AS (
+              SELECT v.code AS variable, unnest(v."values") AS code, unnest(v."valueTexts") AS label
+              FROM variables
+            )
+            SELECT d.municipality_code, trim(a.label) AS municipality,
+                   CASE WHEN d.municipality_code = ''0'' THEN ''country'' ELSE ''municipality'' END AS area_level,
+                   d.year,
+                   d.structure_type_code, trim(s.label) AS structure_type,
+                   d.structures
+            FROM open_data_pxweb_v1_post(
+              ''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Gradeznistvo/BezravnoIzgradeniObjekti/200_Grad_Opst_BespravniVid_ml.px'',
+              ''{"query":[{"code":"НТЕС ниво 4 Општини","selection":{"filter":"all","values":["*"]}},{"code":"Година","selection":{"filter":"all","values":["*"]}},{"code":"Вкупно објекти/Видови објекти","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(municipality_code, year, structure_type_code, structures)
+            LEFT JOIN labels AS a ON a.variable = ''НТЕС ниво 4 Општини'' AND a.code = d.municipality_code
+            LEFT JOIN labels AS s ON s.variable = ''Вкупно објекти/Видови објекти'' AND s.code = d.structure_type_code';
