@@ -1,0 +1,204 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cbs.building-pipeline
+name: Netherlands homes in the building pipeline - permits granted and construction started, and homes waiting over 2 and 5 years, by municipality, monthly since 2015 (CBS OData 82211NED)
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: NL
+authority: Centraal Bureau voor de Statistiek (CBS, Statistics Netherlands), derived from the national register of addresses and buildings (BAG)
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Source: CBS StatLine 82211NED, https://opendata.cbs.nl/, CC BY 4.0."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: building_pipeline
+  ref: odd.cbs_building_pipeline.latest.building_pipeline
+  rows_estimate: 1141464
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Homes and other building units in the Netherlands that have a building permit or are under construction but are not finished, on the last day of each month, quarter and year since 2015 (CBS 82211NED). Also counts the units waiting over 2 and over 5 years. One row is one period x region x use x dwelling type, including the totals."
+  columns_hint:
+    year: "Calendar year as INTEGER. Filter on it: each year is downloaded separately."
+    frequency: "'month', 'quarter' or 'year'. Always filter to one."
+    period_code: "CBS period code: '2026MM09' September 2026, '2026KW03' third quarter, '2025JJ00' the year 2025."
+    period_end: "Last day of the period as DATE. The counts are for this day."
+    region_type: "'country', 'part_of_country' (4 landsdelen), 'province', 'corop' (40 COROP areas) or 'municipality'. Filter to one."
+    region_code: "Region code, trimmed: 'NL01' the Netherlands, 'PV27' Noord-Holland, 'GM0363' Amsterdam. 'LD99', 'PV99', 'CR99' and 'GM0000' are units without a known region. Names are in building_pipeline_codes."
+    use_code: "'A045364' homes, 'A045365' other units such as offices, shops and hotels, 'T001419' both together."
+    dwelling_type_code: "'T001100' all, 'ZW10290' single-family (one unit is the whole building), 'ZW10340' multi-family (building with two or more units), 'ZW25809' single-family of unknown type."
+    in_pipeline: "Units with a permit or with construction started, not finished yet (BIGINT)."
+    construction_started: "Part of in_pipeline: construction has started."
+    permit_only: "Part of in_pipeline: permit granted, construction not started."
+    over_2_years: "Units whose permit or start of construction was registered at least 2 years ago."
+    construction_started_over_2_years: "Units whose construction started at least 2 years ago."
+    permit_only_over_2_years: "Units with only a permit, granted at least 2 years ago."
+    over_5_years: "Units whose permit or start of construction was registered at least 5 years ago."
+    construction_started_over_5_years: "Units whose construction started at least 5 years ago."
+    permit_only_over_5_years: "Units with only a permit, granted at least 5 years ago."
+  ask_for:
+  - "period, and month, quarter or year"
+  - "region, and the region level"
+  - "homes, other units or both"
+  - "single-family or multi-family"
+  warnings:
+  - "These are stocks on the last day of the period, not new permits. Do not add periods together. For new permits use eurostat.sts.building-permits."
+  - "Filter year, frequency, use_code and dwelling_type_code. Each combination is one request of up to 2.3 MB, and only these four columns limit the download. A filter on period_code, period_end or a region alone downloads the whole table: 432 requests, about 90 seconds."
+  - "For homes use use_code = 'A045364' and dwelling_type_code = 'T001100'. Totals sit next to their parts in both columns, and each unit is counted once per region level, so filter region_type too."
+  - "over_2_years is more than construction_started_over_2_years + permit_only_over_2_years. The rest got a permit over 2 years ago but started building less than 2 years ago (24,292 of 59,487 homes at the end of 2025). The same holds for 5 years."
+  - "Figures for 2026 are provisional. The number of homes with only a permit jumped from 126,303 in May 2026 to 149,075 in June. CBS withheld the figures from June for three months to check them, and links the jump to new rules on grid congestion. It expects only small corrections."
+  - "The unknown type ZW25809 is small (217 homes or fewer nationally). In most periods all = ZW10290 + ZW10340 + ZW25809, but in some small regions the parts do not add up."
+  - "Quarter and year rows equal the last month, except for a few small regions. Weesp (GM0457) still has 970 homes in the 2022 year row, although it joined Amsterdam in March 2022, so municipalities add up to 970 too many for that year. Use month rows for exact sums."
+  - "CBS keeps municipalities from every year in one list. A municipality has NULL counts in the years it did not exist, and its area can change after a merger."
+  validations:
+  - id: odd.cbs_building_pipeline.latest.building_pipeline
+    description: "Compare homes in the pipeline at the end of 2025 in the Netherlands and Amsterdam, by dwelling type, through a direct one-period OData read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.RegioS) AS region_code,
+             trim(v.Woningtype) AS dwelling_type_code,
+             v.VerblijfsobjectenInDePijplijnTotaal_1 AS in_pipeline,
+             v.BouwGestartPijplijn_2 AS construction_started,
+             v.Vergunningspijplijn_3 AS permit_only,
+             v.TotaalInDePijplijn2Jaar_4 AS over_2_years,
+             v.TotaalInDePijplijn5Jaar_7 AS over_5_years
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/82211NED/TypedDataSet?$format=json&$filter=Perioden%20eq%20%272025JJ00%27')
+      )
+      WHERE trim(v.Gebruiksfunctie) = 'A045364'
+        AND region_code IN ('NL01', 'GM0363')
+      ORDER BY region_code, dwelling_type_code
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, dwelling_type_code, in_pipeline, construction_started, permit_only, over_2_years, over_5_years
+      FROM odd.cbs_building_pipeline.latest.building_pipeline
+      WHERE year = 2025
+        AND frequency = 'year'
+        AND use_code = 'A045364'
+        AND region_code IN ('NL01', 'GM0363')
+      ORDER BY region_code, dwelling_type_code
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - region_code
+    - dwelling_type_code
+    limit: 8
+- id: building_pipeline_codes
+  ref: odd.cbs_building_pipeline.latest.building_pipeline_codes
+  rows_estimate: 684
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Dutch labels for the codes in building_pipeline, and whether each period is final or provisional. One row is one code of one column."
+  columns_hint:
+    dimension: "Column the code belongs to: 'region_code', 'use_code', 'dwelling_type_code' or 'period_code'."
+    code: "Code, trimmed, as used in that column."
+    title: "Dutch label, for example 'Amsterdam', 'Woning totaal' (homes) or '2026 3e kwartaal'."
+    description: "Dutch note from CBS. For periods: 'Definitieve cijfers' (final) or 'Voorlopige cijfers' (provisional). NULL when CBS gives none."
+  ask_for:
+  - "dimension"
+  warnings:
+  - "Filter on dimension when you join, for example region_code to code where dimension = 'region_code'."
+  - "Labels are in Dutch. Region titles can have a suffix, for example 'Utrecht (PV)' for the province. Match on codes, not names."
+  validations:
+  - id: odd.cbs_building_pipeline.latest.building_pipeline_codes
+    description: "Compare the four dwelling type labels through the direct OData read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Key) AS code,
+             trim(v.Title) AS title
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/82211NED/Woningtype?$format=json')
+      )
+      ORDER BY code
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT code, title
+      FROM odd.cbs_building_pipeline.latest.building_pipeline_codes
+      WHERE dimension = 'dwelling_type_code'
+      ORDER BY code
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - code
+    limit: 4
+release:
+  latest:
+    method: static-api-sample
+    url: https://opendata.cbs.nl/ODataApi/odata/82211NED
+discovery:
+  namespace: odd.cbs_building_pipeline.latest
+  force_download: true
+  # GET-only CBS OData v3 API, capped at 10,000 records per response. The table is
+  # read as one request per year x frequency x use x dwelling type. The largest,
+  # 12 months x 478 regions, has 5,736 records and does not grow over time. Those
+  # four columns come from the filename, so a filter on them prunes the requests.
+  # format, records and columns are all declared: if one is missing, DuckDB sniffs
+  # files at bind time and downloads slices that the filter does not need.
+  # A year without data yet returns an empty list. A new use or dwelling type code
+  # needs a new slice; the network test compares the codes with the CBS lists.
+  discover_sql: |
+    SELECT 'building_pipeline' AS name,
+           'sql' AS reader,
+           'SELECT year,
+                   frequency,
+                   v.Perioden AS period_code,
+                   last_day(make_date(year, CASE frequency WHEN ''year'' THEN 12 WHEN ''quarter'' THEN 3 * CAST(right(v.Perioden, 2) AS INTEGER) ELSE CAST(right(v.Perioden, 2) AS INTEGER) END, 1)) AS period_end,
+                   CASE left(v.RegioS, 2) WHEN ''NL'' THEN ''country'' WHEN ''LD'' THEN ''part_of_country'' WHEN ''PV'' THEN ''province'' WHEN ''CR'' THEN ''corop'' WHEN ''GM'' THEN ''municipality'' END AS region_type,
+                   trim(v.RegioS) AS region_code,
+                   use_code,
+                   dwelling_type_code,
+                   v.VerblijfsobjectenInDePijplijnTotaal_1 AS in_pipeline,
+                   v.BouwGestartPijplijn_2 AS construction_started,
+                   v.Vergunningspijplijn_3 AS permit_only,
+                   v.TotaalInDePijplijn2Jaar_4 AS over_2_years,
+                   v.BouwGestartPijplijn2Jaar_5 AS construction_started_over_2_years,
+                   v.Vergunningspijplijn2Jaar_6 AS permit_only_over_2_years,
+                   v.TotaalInDePijplijn5Jaar_7 AS over_5_years,
+                   v.BouwGestartPijplijn5Jaar_8 AS construction_started_over_5_years,
+                   v.Vergunningspijplijn5Jaar_9 AS permit_only_over_5_years
+            FROM (
+              SELECT CAST(regexp_extract(filename, ''%27([0-9]{4})(JJ|KW|MM)%27'', 1) AS INTEGER) AS year,
+                     CASE regexp_extract(filename, ''%27([0-9]{4})(JJ|KW|MM)%27'', 2) WHEN ''JJ'' THEN ''year'' WHEN ''KW'' THEN ''quarter'' WHEN ''MM'' THEN ''month'' END AS frequency,
+                     regexp_extract(filename, ''Gebruiksfunctie%20eq%20%27([A-Z0-9]+)%27'', 1) AS use_code,
+                     regexp_extract(filename, ''Woningtype%20eq%20%27([A-Z0-9]+)%27'', 1) AS dwelling_type_code,
+                     unnest(value) AS v
+              FROM read_json([' ||
+           string_agg('''https://opendata.cbs.nl/ODataApi/odata/82211NED/TypedDataSet?$format=json&$filter=substring(Perioden,0,6)%20eq%20%27' || y || f || '%27%20and%20Gebruiksfunctie%20eq%20%27' || u || '%27%20and%20Woningtype%20eq%20%27' || w || '%27''', ', ' ORDER BY y, f, u, w) ||
+           '], filename = true, format = ''unstructured'', records = true, columns = {''value'': ''STRUCT(RegioS VARCHAR, Perioden VARCHAR, VerblijfsobjectenInDePijplijnTotaal_1 BIGINT, BouwGestartPijplijn_2 BIGINT, Vergunningspijplijn_3 BIGINT, TotaalInDePijplijn2Jaar_4 BIGINT, BouwGestartPijplijn2Jaar_5 BIGINT, Vergunningspijplijn2Jaar_6 BIGINT, TotaalInDePijplijn5Jaar_7 BIGINT, BouwGestartPijplijn5Jaar_8 BIGINT, Vergunningspijplijn5Jaar_9 BIGINT)[]''})
+            )' AS path
+    FROM range(2015, year(current_date) + 1) AS years(y)
+    CROSS JOIN (VALUES ('JJ'), ('KW'), ('MM')) AS frequencies(f)
+    CROSS JOIN (VALUES ('T001419'), ('A045364'), ('A045365')) AS uses(u)
+    CROSS JOIN (VALUES ('T001100'), ('ZW10290'), ('ZW10340'), ('ZW25809')) AS dwelling_types(w)
+    UNION ALL
+    SELECT 'building_pipeline_codes' AS name,
+           'sql' AS reader,
+           'SELECT dimension,
+                   trim(v.Key) AS code,
+                   trim(v.Title) AS title,
+                   nullif(trim(v.Description), '''') AS description
+            FROM (' ||
+           string_agg('SELECT ''' || dimension || ''' AS dimension, unnest(value) AS v FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/82211NED/' || list || '?$format=json'')', ' UNION ALL BY NAME ' ORDER BY dimension) ||
+           ')' AS path
+    FROM (VALUES ('region_code', 'RegioS'),
+                 ('use_code', 'Gebruiksfunctie'),
+                 ('dwelling_type_code', 'Woningtype'),
+                 ('period_code', 'Perioden')) AS lists(dimension, list);

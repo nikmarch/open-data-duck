@@ -1,0 +1,78 @@
+# name: test/sql/sources/cbs_building_pipeline_network.test
+# description: cbs.building-pipeline source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# One year of every use and dwelling type: 36 of the 432 requests.
+statement ok
+CREATE TEMP TABLE pipeline AS FROM odd.cbs_building_pipeline.latest.building_pipeline WHERE year = 2025;
+
+statement ok
+CREATE TEMP TABLE codes AS FROM odd.cbs_building_pipeline.latest.building_pipeline_codes;
+
+# Full cube: 17 periods, 3 uses, 4 dwelling types, no missing slice and no duplicate key.
+query IIIII
+SELECT count(DISTINCT period_code),
+       count(*) = count(DISTINCT region_code) * 17 * 3 * 4,
+       count(*) - count(DISTINCT (period_code, region_code, use_code, dwelling_type_code)),
+       count(*) FILTER (WHERE region_type IS NULL),
+       count(*) FILTER (WHERE year(period_end) <> 2025 OR left(period_code, 4) <> '2025')
+FROM pipeline;
+----
+17	true	0	0	0
+
+# The facts and the CBS code lists have the same codes, so no slice is missing.
+query I
+WITH used AS (
+  SELECT 'region_code' AS dimension, region_code AS code FROM pipeline
+  UNION SELECT 'use_code', use_code FROM pipeline
+  UNION SELECT 'dwelling_type_code', dwelling_type_code FROM pipeline
+  UNION SELECT 'period_code', period_code FROM pipeline
+)
+SELECT count(*)
+FROM used
+FULL JOIN (FROM codes WHERE dimension <> 'period_code' OR code LIKE '2025%') AS listed USING (dimension, code)
+WHERE used.code IS NULL OR listed.title IS NULL;
+----
+0
+
+query I
+SELECT count(*) - count(DISTINCT (dimension, code)) FROM codes;
+----
+0
+
+query II
+SELECT bool_and(in_pipeline = construction_started + permit_only),
+       bool_and(over_2_years BETWEEN construction_started_over_2_years + permit_only_over_2_years AND in_pipeline)
+FROM pipeline;
+----
+true	true
+
+# Municipalities add up to the country in every month.
+query II
+SELECT count(*), bool_and(parts = total)
+FROM (
+  SELECT period_end,
+         sum(in_pipeline) FILTER (WHERE region_type = 'municipality') AS parts,
+         sum(in_pipeline) FILTER (WHERE region_type = 'country') AS total
+  FROM pipeline
+  WHERE frequency = 'month' AND use_code = 'A045364' AND dwelling_type_code = 'T001100'
+  GROUP BY period_end
+);
+----
+12	true
+
+# One year-end series since 2015 is one request per year.
+query II
+SELECT count(*) = count(DISTINCT year) AND min(year) = 2015, min(in_pipeline) > 100000
+FROM odd.cbs_building_pipeline.latest.building_pipeline
+WHERE frequency = 'year' AND use_code = 'A045364' AND dwelling_type_code = 'T001100' AND region_code = 'NL01';
+----
+true	true
