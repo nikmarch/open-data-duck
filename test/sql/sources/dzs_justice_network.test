@@ -1,0 +1,76 @@
+# name: test/sql/sources/dzs_justice_network.test
+# description: dzs.justice source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The host allows 10 requests in 10 seconds, so read each facade once and pause between them.
+statement ok
+CREATE TEMP TABLE hr_reported AS SELECT * FROM odd.dzs_justice.latest.reported_adults;
+
+sleep 10 seconds
+
+statement ok
+CREATE TEMP TABLE hr_accused AS SELECT * FROM odd.dzs_justice.latest.accused_adults;
+
+sleep 10 seconds
+
+statement ok
+CREATE TEMP TABLE hr_convicted AS SELECT * FROM odd.dzs_justice.latest.convicted_adults;
+
+sleep 10 seconds
+
+statement ok
+CREATE TEMP TABLE hr_misd AS SELECT * FROM odd.dzs_justice.latest.misdemeanours_accused;
+
+statement ok
+CREATE TEMP TABLE hr_sanctions AS SELECT * FROM odd.dzs_justice.latest.misdemeanours_sanctions;
+
+# One row per key, everything labelled, both files present.
+query TIII
+SELECT 'reported', count(*) = count(DISTINCT (year, offence)), count(*) FILTER (WHERE offence IS NULL OR chapter IS NULL), count(DISTINCT year)
+FROM hr_reported
+UNION ALL
+SELECT 'accused', count(*) = 29 * 9 * 2 * 4 AND count(*) = count(DISTINCT (year, chapter, decision, sex)), count(*) FILTER (WHERE chapter IS NULL), count(DISTINCT year)
+FROM hr_accused
+UNION ALL
+SELECT 'convicted', count(*) = count(DISTINCT (year, offence)), count(*) FILTER (WHERE offence IS NULL OR chapter IS NULL), count(DISTINCT year)
+FROM hr_convicted;
+----
+reported	true	0	4
+accused	true	0	4
+convicted	true	0	4
+
+# Offences add up to chapters and chapters to the total, so the level and chapter are right.
+query II
+SELECT (SELECT count(*) FROM (
+          SELECT year, chapter FROM hr_convicted WHERE chapter <> 'TOTAL' GROUP BY ALL
+          HAVING coalesce(sum(convicted) FILTER (WHERE offence_level = 'offence'), 0)
+                 <> coalesce(sum(convicted) FILTER (WHERE offence_level = 'chapter'), 0))),
+       (SELECT count(*) FROM (
+          SELECT year FROM hr_reported GROUP BY ALL
+          HAVING sum(reported) FILTER (WHERE offence_level = 'chapter')
+                 <> sum(reported) FILTER (WHERE offence_level = 'total')));
+----
+0	0
+
+# Convicted persons agree between two tables by chapter, across the renamed chapters.
+query II
+SELECT count(*) > 100, count(*) FILTER (WHERE coalesce(a.persons, 0) <> coalesce(c.convicted, 0))
+FROM (SELECT year, chapter, sum(persons) AS persons FROM hr_accused WHERE decision = 'Convicted persons' GROUP BY ALL) AS a
+JOIN (SELECT * FROM hr_convicted WHERE offence_level <> 'offence') AS c USING (year, chapter);
+----
+true	0
+
+# Found guilty agrees between the two misdemeanour tables, joined on the code.
+query II
+SELECT count(*) >= 1236, count(*) FILTER (WHERE m.found_guilty IS DISTINCT FROM s.found_guilty)
+FROM hr_misd AS m JOIN hr_sanctions AS s USING (year, offence_code);
+----
+true	0

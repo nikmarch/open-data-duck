@@ -1,0 +1,799 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: dzs.justice
+name: Croatian Bureau of Statistics (DZS) criminal justice - adults reported, accused and convicted by offence, decision and sentence 2022-2025, and adults accused of misdemeanours 2016-2025 with sanctions 2020-2025, attribution licence, keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: HR
+authority: Croatian Bureau of Statistics (Državni zavod za statistiku, DZS), the national statistical office of the Republic of Croatia, in the justice section (Pravosuđe) of its PxWeb database at web.dzs.hr
+license_url: https://web.dzs.hr/Hrv/about_us/Legals/Open%20Licence.pdf
+attribution: "Source: Croatian Bureau of Statistics (DZS), PxWeb tables T0101, T0202, T0301, T0701 and T0706, https://web.dzs.hr/PXWeb/. Contains public sector information licensed under the Open Licence of the Republic of Croatia (https://web.dzs.hr/Hrv/about_us/Legals/Open%20Licence.pdf). Last update of the tables: criminal offences 2026-05-05 (2025 files), misdemeanours 2026-04-30. Changes: ODD joins the 2022-2024 and 2025 files, puts the measures in columns, adds the level and chapter of each offence and uses one name for two renamed chapters. State any further changes; do not suggest endorsement by DZS."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: reported_adults
+  ref: odd.dzs_justice.latest.reported_adults
+  rows_estimate: 4916
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Adults reported for a criminal offence in Croatia and what the prosecution decided, by article of the Criminal Code, 2022-2025, DZS tables T0101_2024 and T0101_2025. One row is one offence, chapter or the total in one year. 1,227 rows for each of 2022-2024 and 1,235 for 2025."
+  columns_hint:
+    year: "Year (INTEGER), 2022 to 2025."
+    offence_level: "What the row covers (VARCHAR): 'total' for all offences, 'chapter' for a chapter of the Criminal Code, 'offence' for one article, paragraph or item. ODD adds it."
+    chapter: "Chapter in capitals as DZS writes it (VARCHAR), e.g. 'AGAINST PROPERTY'; 'TOTAL' in the total rows. ODD uses the 2025 name of the two chapters that DZS renamed."
+    offence: "Offence with its article (VARCHAR), e.g. 'Larceny, Art. 228. Para. 1.'. In total and chapter rows it is the same as chapter."
+    reported: "All reported perpetrators (DOUBLE, whole number of persons)."
+    unknown_perpetrators: "Reports without a known perpetrator (DOUBLE, whole number of persons)."
+    known_perpetrators: "Reported persons who are known, men and women (DOUBLE, whole number of persons)."
+    known_women: "Women among the known perpetrators (DOUBLE, whole number of persons)."
+    report_rejected: "Known perpetrators whose crime report was rejected (DOUBLE, whole number of persons)."
+    investigation_interrupted: "Known perpetrators with an interrupted investigation (DOUBLE, whole number of persons)."
+    investigation_terminated: "Known perpetrators with a terminated investigation (DOUBLE, whole number of persons)."
+    indicted: "Known perpetrators who were indicted (DOUBLE, whole number of persons)."
+    indicted_immediately: "Part of indicted: immediate indictment (DOUBLE, whole number of persons)."
+    indicted_without_warrant: "Part of indicted_immediately (DOUBLE, whole number of persons)."
+    indicted_with_warrant: "Part of indicted_immediately (DOUBLE, whole number of persons)."
+    indicted_after_investigation: "Part of indicted (DOUBLE, whole number of persons)."
+    indicted_mentally_incompetent: "Part of indicted (DOUBLE, whole number of persons)."
+  ask_for:
+  - "offence, chapter, or all offences"
+  - "year (2022-2025)"
+  - "all reports, known perpetrators, or a decision such as an indictment"
+  warnings:
+  - "Total, chapter and offence rows are in the same table. Filter one offence_level before you add rows, or persons are counted three times."
+  - "DZS prints no zeros. An empty cell is NULL and means that no person was counted: with NULL read as 0, the offences add up to their chapter and the chapters to the total in every column. Use coalesce(column, 0) before you calculate."
+  - "reported = unknown_perpetrators + known_perpetrators. For known persons: report_rejected + investigation_interrupted + investigation_terminated + indicted. indicted_immediately, indicted_after_investigation and indicted_mentally_incompetent are parts of indicted."
+  - "Reported, accused and convicted persons of one year are not the same people, because a case can take years. Do not read convicted / reported as the chance of a conviction."
+  - "DZS changed the article list in 2025. ODD matches the two files by name, never by code. Offences that were split or renumbered have different names before and after 2025, for example 'Violent behavior, Art. 323.a' and 'Violent behavior, Art. 323.a st. 1.'. Compare chapters for a trend."
+  - "'Aggravated murder of a female person, Art. 111.a Para. 1.' exists only in 2025."
+  - "'Negligent performance of duty, Art. 339.' is an offence of the older Criminal Code (chapter 'OTHER CRIMINAL OFFENCES FROM CC VALID UNTIL 2012'). It is not Art. 339 of the present code."
+  - "Adults only. Juveniles are in other DZS tables. Years before 2022 are in older DZS files that ODD does not read."
+  - "DZS puts each new year in a new file, so 2026 will not appear here until ODD adds that file."
+  - "The host allows 10 requests in 10 seconds and answers HTTP 429 after that. Each read sends 4 requests and takes about 8 s. Filters apply after the download, so copy the table with CREATE TEMP TABLE ... AS SELECT for repeated queries."
+  - "Free reuse, also commercial, with attribution. Name DZS, link the licence and the table, give the date of the last update and state your changes."
+  - "Smoke sample on 2026-12-30: 46,045 reported in 2022, 45,644 in 2023, 49,606 in 2024 and 48,746 in 2025, of which 20,575 unknown and 12,390 indicted."
+  validations:
+  - id: odd.dzs_justice.latest.reported_adults
+    description: "Compare the total and larceny in 2022 and 2025, whose code is 753 in one file and 761 in the other, all columns, through direct PxWeb v1 POSTs for those codes and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      -- The host allows 10 requests in 10 seconds. Wait, so that the queries before this one do not count.
+      SELECT sleep_ms(11000);
+      WITH cells AS (
+        SELECT CASE year_code WHEN '0' THEN 2022 END AS year,
+               CASE row_code WHEN '0' THEN 'total' WHEN '753' THEN 'offence' END AS offence_level,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '753' THEN 'AGAINST PROPERTY' END AS chapter,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '753' THEN 'Larceny, Art. 228. Para. 1.' END AS offence,
+               CAST(measure_code AS INTEGER) AS measure, persons
+        FROM open_data_pxweb_v1_post(
+          'https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2022-2024/T0101_2024.px',
+          '{"query":[{"code":"Kazneni zakon","selection":{"filter":"item","values":["0","753"]}},{"code":"Godina","selection":{"filter":"item","values":["0"]}},{"code":"Prijavljeni punoljetni počinitelji","selection":{"filter":"all","values":["*"]}}]}'
+        ) AS d(row_code, year_code, measure_code, persons)
+        UNION ALL
+        SELECT CASE year_code WHEN '0' THEN 2025 END AS year,
+               CASE row_code WHEN '0' THEN 'total' WHEN '761' THEN 'offence' END AS offence_level,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '761' THEN 'AGAINST PROPERTY' END AS chapter,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '761' THEN 'Larceny, Art. 228. Para. 1.' END AS offence,
+               CAST(measure_code AS INTEGER) AS measure, persons
+        FROM open_data_pxweb_v1_post(
+          'https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2025/T0101_2025.px',
+          '{"query":[{"code":"Kazneni zakon","selection":{"filter":"item","values":["0","761"]}},{"code":"Godina","selection":{"filter":"item","values":["0"]}},{"code":"Prijavljeni punoljetni počinitelji","selection":{"filter":"all","values":["*"]}}]}'
+        ) AS d(row_code, year_code, measure_code, persons)
+      )
+      SELECT year, offence_level, chapter, offence,
+             max(persons) FILTER (WHERE measure = 0) AS reported,
+             max(persons) FILTER (WHERE measure = 1) AS unknown_perpetrators,
+             max(persons) FILTER (WHERE measure = 2) AS known_perpetrators,
+             max(persons) FILTER (WHERE measure = 3) AS known_women,
+             max(persons) FILTER (WHERE measure = 4) AS report_rejected,
+             max(persons) FILTER (WHERE measure = 5) AS investigation_interrupted,
+             max(persons) FILTER (WHERE measure = 6) AS investigation_terminated,
+             max(persons) FILTER (WHERE measure = 7) AS indicted,
+             max(persons) FILTER (WHERE measure = 8) AS indicted_immediately,
+             max(persons) FILTER (WHERE measure = 9) AS indicted_without_warrant,
+             max(persons) FILTER (WHERE measure = 10) AS indicted_with_warrant,
+             max(persons) FILTER (WHERE measure = 11) AS indicted_after_investigation,
+             max(persons) FILTER (WHERE measure = 12) AS indicted_mentally_incompetent
+      FROM cells
+      GROUP BY ALL
+      ORDER BY year, offence
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, offence_level, chapter, offence, reported, unknown_perpetrators, known_perpetrators, known_women, report_rejected, investigation_interrupted, investigation_terminated, indicted, indicted_immediately, indicted_without_warrant, indicted_with_warrant, indicted_after_investigation, indicted_mentally_incompetent
+      FROM odd.dzs_justice.latest.reported_adults
+      WHERE offence IN ('TOTAL', 'Larceny, Art. 228. Para. 1.') AND year IN (2022, 2025)
+      ORDER BY year, offence
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - year
+    - offence
+    limit: 4
+- id: accused_adults
+  ref: odd.dzs_justice.latest.accused_adults
+  rows_estimate: 2088
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Adults accused of a criminal offence in Croatia, by chapter of the Criminal Code, court decision, sex and age, 2022-2025, DZS tables T0202_2024 and T0202_2025. One row is one chapter (or the total), one decision and one sex in one year. 29 x 9 x 2 x 4 = 2,088 rows."
+  columns_hint:
+    year: "Year (INTEGER), 2022 to 2025."
+    chapter: "Chapter of the Criminal Code in capitals (VARCHAR), spelled as in convicted_adults, e.g. 'AGAINST PROPERTY'; 'TOTAL' for all offences."
+    decision: "Court decision (VARCHAR): 'All accused persons', 'Convicted persons', 'Convicted on the basis of agreement', 'Not convicted persons', 'Rebuff', 'Proceeding terminated', 'Judgement of acquittal', 'Judgement rejecting charges' or 'Mentally incompetent'."
+    sex: "'men' or 'women' (VARCHAR). There is no row for both; add the two."
+    persons: "All ages (DOUBLE, whole number of persons)."
+    age_18_20: "Aged 18 to 20 (DOUBLE, whole number of persons)."
+    age_21_24: "Aged 21 to 24 (DOUBLE, whole number of persons)."
+    age_25_29: "Aged 25 to 29 (DOUBLE, whole number of persons)."
+    age_30_39: "Aged 30 to 39 (DOUBLE, whole number of persons)."
+    age_40_49: "Aged 40 to 49 (DOUBLE, whole number of persons)."
+    age_50_59: "Aged 50 to 59 (DOUBLE, whole number of persons)."
+    age_60_over: "Aged 60 and over (DOUBLE, whole number of persons)."
+    age_unknown: "Age not known (DOUBLE, whole number of persons)."
+  ask_for:
+  - "chapter, or all offences"
+  - "decision: all accused, convicted, or not convicted"
+  - "year (2022-2025), sex and age group"
+  warnings:
+  - "Decisions are nested, so filter one before you add rows. 'All accused persons' = 'Convicted persons' + 'Not convicted persons'. 'Convicted on the basis of agreement' is part of 'Convicted persons'. The other five are the parts of 'Not convicted persons'."
+  - "chapter 'TOTAL' is the sum of the 28 other chapters. Do not add it to them."
+  - "Published error: for chapter 'TOTAL', decision 'Rebuff', men, age_18_20 is 1, 3 and 1 in 2022, 2023 and 2025, but no chapter has such a person and persons does not include them. ODD keeps the DZS values."
+  - "DZS prints no zeros. An empty cell is NULL and means that no person was counted. Use coalesce(column, 0) before you calculate."
+  - "Reported, accused and convicted persons of one year are not the same people, because a case can take years. Do not read convicted / reported as the chance of a conviction."
+  - "There are no articles here, only chapters. For articles use reported_adults and convicted_adults. The convicted persons are the same as in convicted_adults, by chapter and sex."
+  - "The chapter 'OTHER CRIMINAL OFFENCES FROM CC VALID UNTIL 2012' has rows in 2025 but no persons."
+  - "Adults only. Juveniles are in other DZS tables. Years before 2022 are in older DZS files that ODD does not read."
+  - "DZS puts each new year in a new file, so 2026 will not appear here until ODD adds that file."
+  - "The host allows 10 requests in 10 seconds and answers HTTP 429 after that. Each read sends 4 requests and takes about 5 s. Filters apply after the download, so copy the table with CREATE TEMP TABLE ... AS SELECT for repeated queries."
+  - "Free reuse, also commercial, with attribution. Name DZS, link the licence and the table, give the date of the last update and state your changes."
+  - "Smoke sample on 2026-12-30, 2025: 13,795 men and 2,291 women accused, 11,632 men and 1,824 women convicted."
+  validations:
+  - id: odd.dzs_justice.latest.accused_adults
+    description: "Compare all accused and convicted persons, in total and for counterfeiting (a chapter that DZS renamed), in 2022 and 2025, all columns, through direct PxWeb v1 POSTs for those codes and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      -- The host allows 10 requests in 10 seconds. Wait, so that the queries before this one do not count.
+      SELECT sleep_ms(11000);
+      WITH cells AS (
+        SELECT CASE year_code WHEN '0' THEN 2022 END AS year,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '1' THEN 'TOTAL' WHEN '162' THEN 'COUNTERFEITING' WHEN '163' THEN 'COUNTERFEITING' END AS chapter,
+               CASE row_code WHEN '0' THEN 'All accused persons' WHEN '1' THEN 'Convicted persons' WHEN '162' THEN 'All accused persons' WHEN '163' THEN 'Convicted persons' END AS decision,
+               CAST(measure_code AS INTEGER) AS measure, persons
+        FROM open_data_pxweb_v1_post(
+          'https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2022-2024/T0202_2024.px',
+          '{"query":[{"code":"Vrsta odluke","selection":{"filter":"item","values":["0","1","162","163"]}},{"code":"Godina","selection":{"filter":"item","values":["0"]}},{"code":"Optuženi punoljetni počinitelji","selection":{"filter":"all","values":["*"]}}]}'
+        ) AS d(row_code, year_code, measure_code, persons)
+        UNION ALL
+        SELECT CASE year_code WHEN '0' THEN 2025 END AS year,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '1' THEN 'TOTAL' WHEN '162' THEN 'COUNTERFEITING' WHEN '163' THEN 'COUNTERFEITING' END AS chapter,
+               CASE row_code WHEN '0' THEN 'All accused persons' WHEN '1' THEN 'Convicted persons' WHEN '162' THEN 'All accused persons' WHEN '163' THEN 'Convicted persons' END AS decision,
+               CAST(measure_code AS INTEGER) AS measure, persons
+        FROM open_data_pxweb_v1_post(
+          'https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2025/T0202_2025.px',
+          '{"query":[{"code":"Vrsta odluke","selection":{"filter":"item","values":["0","1","162","163"]}},{"code":"Godina","selection":{"filter":"item","values":["0"]}},{"code":"Optuženi punoljetni počinitelji","selection":{"filter":"all","values":["*"]}}]}'
+        ) AS d(row_code, year_code, measure_code, persons)
+      )
+      SELECT year, chapter, decision, CASE measure % 2 WHEN 0 THEN 'men' ELSE 'women' END AS sex,
+             max(persons) FILTER (WHERE measure IN (0, 1)) AS persons,
+             max(persons) FILTER (WHERE measure IN (2, 3)) AS age_18_20,
+             max(persons) FILTER (WHERE measure IN (4, 5)) AS age_21_24,
+             max(persons) FILTER (WHERE measure IN (6, 7)) AS age_25_29,
+             max(persons) FILTER (WHERE measure IN (8, 9)) AS age_30_39,
+             max(persons) FILTER (WHERE measure IN (10, 11)) AS age_40_49,
+             max(persons) FILTER (WHERE measure IN (12, 13)) AS age_50_59,
+             max(persons) FILTER (WHERE measure IN (14, 15)) AS age_60_over,
+             max(persons) FILTER (WHERE measure IN (16, 17)) AS age_unknown
+      FROM cells
+      GROUP BY ALL
+      ORDER BY year, chapter, decision, sex
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, chapter, decision, sex, persons, age_18_20, age_21_24, age_25_29, age_30_39, age_40_49, age_50_59, age_60_over, age_unknown
+      FROM odd.dzs_justice.latest.accused_adults
+      WHERE chapter IN ('TOTAL', 'COUNTERFEITING') AND decision IN ('All accused persons', 'Convicted persons') AND year IN (2022, 2025)
+      ORDER BY year, chapter, decision, sex
+      LIMIT 16;
+    compare: exact
+    order_by:
+    - year
+    - chapter
+    - decision
+    - sex
+    limit: 16
+- id: convicted_adults
+  ref: odd.dzs_justice.latest.convicted_adults
+  rows_estimate: 4916
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Adults convicted of a criminal offence in Croatia and their sentences, by article of the Criminal Code, 2022-2025, DZS tables T0301_2024 and T0301_2025. One row is one offence, chapter or the total in one year. 1,227 rows for each of 2022-2024 and 1,235 for 2025."
+  columns_hint:
+    year: "Year (INTEGER), 2022 to 2025."
+    offence_level: "What the row covers (VARCHAR): 'total' for all offences, 'chapter' for a chapter of the Criminal Code, 'offence' for one article, paragraph or item. ODD adds it."
+    chapter: "Chapter in capitals as DZS writes it (VARCHAR), e.g. 'AGAINST PROPERTY'; 'TOTAL' in the total rows. ODD uses the 2025 name of the two chapters that DZS renamed."
+    offence: "Offence with its article (VARCHAR), e.g. 'Larceny, Art. 228. Para. 1.'. In total and chapter rows it is the same as chapter."
+    convicted: "All convicted persons (DOUBLE, whole number of persons)."
+    convicted_women: "Women among them (DOUBLE, whole number of persons)."
+    convicted_attempt: "Convicted for an attempt (DOUBLE, whole number of persons)."
+    prison: "Sentenced to prison, including suspended sentences (DOUBLE, whole number of persons)."
+    prison_suspended: "Part of prison: fully or partially suspended (DOUBLE, whole number of persons)."
+    prison_long_term: "Part of prison: long-term imprisonment (DOUBLE, whole number of persons)."
+    prison_20_years: "Part of prison (DOUBLE, whole number of persons)."
+    prison_15_to_20_years: "Part of prison (DOUBLE, whole number of persons)."
+    prison_10_to_15_years: "Part of prison (DOUBLE, whole number of persons)."
+    prison_5_to_10_years: "Part of prison (DOUBLE, whole number of persons)."
+    prison_3_to_5_years: "Part of prison (DOUBLE, whole number of persons)."
+    prison_2_to_3_years: "Part of prison (DOUBLE, whole number of persons)."
+    prison_2_to_3_years_partially_suspended: "Part of prison_2_to_3_years (DOUBLE, whole number of persons)."
+    prison_1_to_2_years: "Part of prison (DOUBLE, whole number of persons)."
+    prison_1_to_2_years_partially_suspended: "Part of prison_1_to_2_years (DOUBLE, whole number of persons)."
+    prison_1_to_2_years_suspended: "Part of prison_1_to_2_years (DOUBLE, whole number of persons)."
+    prison_6_to_12_months: "Part of prison (DOUBLE, whole number of persons)."
+    prison_6_to_12_months_suspended: "Part of prison_6_to_12_months (DOUBLE, whole number of persons)."
+    prison_3_to_6_months: "Part of prison (DOUBLE, whole number of persons)."
+    prison_3_to_6_months_suspended: "Part of prison_3_to_6_months (DOUBLE, whole number of persons)."
+    prison_2_to_3_months: "Part of prison (DOUBLE, whole number of persons)."
+    prison_2_to_3_months_suspended: "Part of prison_2_to_3_months (DOUBLE, whole number of persons)."
+    prison_1_to_2_months: "Part of prison (DOUBLE, whole number of persons)."
+    prison_1_to_2_months_suspended: "Part of prison_1_to_2_months (DOUBLE, whole number of persons)."
+    fine: "Sentenced to a fine, including suspended fines (DOUBLE, whole number of persons)."
+    fine_suspended: "Part of fine (DOUBLE, whole number of persons)."
+    no_sentence: "Convicted without a sentence (DOUBLE, whole number of persons)."
+    educational_measures: "Given an educational measure (DOUBLE, whole number of persons)."
+    juvenile_prison: "Sentenced to juvenile prison (DOUBLE, whole number of persons)."
+    juvenile_prison_suspended: "Suspended juvenile prison, not part of juvenile_prison (DOUBLE, whole number of persons)."
+    juvenile_prison_suspended_with_measure: "Suspended juvenile prison with an educational measure, not part of the other two (DOUBLE, whole number of persons)."
+  ask_for:
+  - "offence, chapter, or all offences"
+  - "year (2022-2025)"
+  - "number of convicted persons, or a type or length of sentence"
+  warnings:
+  - "Total, chapter and offence rows are in the same table. Filter one offence_level before you add rows, or persons are counted three times."
+  - "DZS prints no zeros. An empty cell is NULL and means that no person was counted: with NULL read as 0, the offences add up to their chapter and the chapters to the total in every column. Use coalesce(column, 0) before you calculate."
+  - "prison includes suspended sentences, and most prison sentences are suspended (10,682 of 13,193 in 2025). prison - prison_suspended gives the sentences without any suspension; partially suspended sentences are left out of it."
+  - "convicted = prison + fine + no_sentence + educational_measures + the three juvenile_prison columns. The length columns add up to prison; their suspended parts are included in them."
+  - "ODD leaves out three DZS columns that are empty in every row: prison of 30 days (all and suspended) and, in 2022-2024, judicial admonition."
+  - "Reported, accused and convicted persons of one year are not the same people, because a case can take years. Do not read convicted / reported as the chance of a conviction."
+  - "DZS changed the article list in 2025. ODD matches the two files by name, never by code. Offences that were split or renumbered have different names before and after 2025, for example 'Violent behavior, Art. 323.a' and 'Violent behavior, Art. 323.a st. 1.'. Compare chapters for a trend."
+  - "'Aggravated murder of a female person, Art. 111.a Para. 1.' exists only in 2025."
+  - "Adults only. Juveniles are in other DZS tables. Years before 2022 are in older DZS files that ODD does not read."
+  - "DZS puts each new year in a new file, so 2026 will not appear here until ODD adds that file."
+  - "The three years 2022-2024 have 125,154 cells and the host allows 100,000 in one request (more gets HTTP 403). ODD reads them in two parts."
+  - "The host allows 10 requests in 10 seconds and answers HTTP 429 after that. Each read sends 5 requests and takes about 15 s. Filters apply after the download, so copy the table with CREATE TEMP TABLE ... AS SELECT for repeated queries."
+  - "Free reuse, also commercial, with attribution. Name DZS, link the licence and the table, give the date of the last update and state your changes."
+  - "Smoke sample on 2026-12-30: 12,355 convicted in 2022, 11,254 in 2023, 12,609 in 2024 and 13,456 in 2025, of which 1,824 women."
+  validations:
+  - id: odd.dzs_justice.latest.convicted_adults
+    description: "Compare the total and larceny in 2022, 2024 and 2025, whose code is 753 in one file and 761 in the other, all columns, through direct PxWeb v1 POSTs for those codes and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      -- The host allows 10 requests in 10 seconds. Wait, so that the queries before this one do not count.
+      SELECT sleep_ms(11000);
+      WITH cells AS (
+        SELECT CASE year_code WHEN '0' THEN 2022 WHEN '2' THEN 2024 END AS year,
+               CASE row_code WHEN '0' THEN 'total' WHEN '753' THEN 'offence' END AS offence_level,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '753' THEN 'AGAINST PROPERTY' END AS chapter,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '753' THEN 'Larceny, Art. 228. Para. 1.' END AS offence,
+               CASE WHEN CAST(measure_code AS INTEGER) > 28 THEN CAST(measure_code AS INTEGER) - 1 WHEN measure_code <> '28' THEN CAST(measure_code AS INTEGER) END AS measure, persons
+        FROM open_data_pxweb_v1_post(
+          'https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2022-2024/T0301_2024.px',
+          '{"query":[{"code":"Kazneni zakon","selection":{"filter":"item","values":["0","753"]}},{"code":"Godina","selection":{"filter":"item","values":["0","2"]}},{"code":"Osuđeni punoljetni počinitelji","selection":{"filter":"all","values":["*"]}}]}'
+        ) AS d(row_code, year_code, measure_code, persons)
+        UNION ALL
+        SELECT CASE year_code WHEN '0' THEN 2025 END AS year,
+               CASE row_code WHEN '0' THEN 'total' WHEN '761' THEN 'offence' END AS offence_level,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '761' THEN 'AGAINST PROPERTY' END AS chapter,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '761' THEN 'Larceny, Art. 228. Para. 1.' END AS offence,
+               CAST(measure_code AS INTEGER) AS measure, persons
+        FROM open_data_pxweb_v1_post(
+          'https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2025/T0301_2025.px',
+          '{"query":[{"code":"Kazneni zakon","selection":{"filter":"item","values":["0","761"]}},{"code":"Godina","selection":{"filter":"item","values":["0"]}},{"code":"Osuđeni punoljetni počinitelji","selection":{"filter":"all","values":["*"]}}]}'
+        ) AS d(row_code, year_code, measure_code, persons)
+      )
+      SELECT year, offence_level, chapter, offence,
+             max(persons) FILTER (WHERE measure = 0) AS convicted,
+             max(persons) FILTER (WHERE measure = 1) AS convicted_women,
+             max(persons) FILTER (WHERE measure = 2) AS convicted_attempt,
+             max(persons) FILTER (WHERE measure = 3) AS prison,
+             max(persons) FILTER (WHERE measure = 4) AS prison_suspended,
+             max(persons) FILTER (WHERE measure = 5) AS prison_long_term,
+             max(persons) FILTER (WHERE measure = 6) AS prison_20_years,
+             max(persons) FILTER (WHERE measure = 7) AS prison_15_to_20_years,
+             max(persons) FILTER (WHERE measure = 8) AS prison_10_to_15_years,
+             max(persons) FILTER (WHERE measure = 9) AS prison_5_to_10_years,
+             max(persons) FILTER (WHERE measure = 10) AS prison_3_to_5_years,
+             max(persons) FILTER (WHERE measure = 11) AS prison_2_to_3_years,
+             max(persons) FILTER (WHERE measure = 12) AS prison_2_to_3_years_partially_suspended,
+             max(persons) FILTER (WHERE measure = 13) AS prison_1_to_2_years,
+             max(persons) FILTER (WHERE measure = 14) AS prison_1_to_2_years_partially_suspended,
+             max(persons) FILTER (WHERE measure = 15) AS prison_1_to_2_years_suspended,
+             max(persons) FILTER (WHERE measure = 16) AS prison_6_to_12_months,
+             max(persons) FILTER (WHERE measure = 17) AS prison_6_to_12_months_suspended,
+             max(persons) FILTER (WHERE measure = 18) AS prison_3_to_6_months,
+             max(persons) FILTER (WHERE measure = 19) AS prison_3_to_6_months_suspended,
+             max(persons) FILTER (WHERE measure = 20) AS prison_2_to_3_months,
+             max(persons) FILTER (WHERE measure = 21) AS prison_2_to_3_months_suspended,
+             max(persons) FILTER (WHERE measure = 22) AS prison_1_to_2_months,
+             max(persons) FILTER (WHERE measure = 23) AS prison_1_to_2_months_suspended,
+             max(persons) FILTER (WHERE measure = 26) AS fine,
+             max(persons) FILTER (WHERE measure = 27) AS fine_suspended,
+             max(persons) FILTER (WHERE measure = 28) AS no_sentence,
+             max(persons) FILTER (WHERE measure = 29) AS educational_measures,
+             max(persons) FILTER (WHERE measure = 30) AS juvenile_prison,
+             max(persons) FILTER (WHERE measure = 31) AS juvenile_prison_suspended,
+             max(persons) FILTER (WHERE measure = 32) AS juvenile_prison_suspended_with_measure
+      FROM cells
+      GROUP BY ALL
+      ORDER BY year, offence
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, offence_level, chapter, offence, convicted, convicted_women, convicted_attempt, prison, prison_suspended, prison_long_term, prison_20_years, prison_15_to_20_years, prison_10_to_15_years, prison_5_to_10_years, prison_3_to_5_years, prison_2_to_3_years, prison_2_to_3_years_partially_suspended, prison_1_to_2_years, prison_1_to_2_years_partially_suspended, prison_1_to_2_years_suspended, prison_6_to_12_months, prison_6_to_12_months_suspended, prison_3_to_6_months, prison_3_to_6_months_suspended, prison_2_to_3_months, prison_2_to_3_months_suspended, prison_1_to_2_months, prison_1_to_2_months_suspended, fine, fine_suspended, no_sentence, educational_measures, juvenile_prison, juvenile_prison_suspended, juvenile_prison_suspended_with_measure
+      FROM odd.dzs_justice.latest.convicted_adults
+      WHERE offence IN ('TOTAL', 'Larceny, Art. 228. Para. 1.') AND year IN (2022, 2024, 2025)
+      ORDER BY year, offence
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - year
+    - offence
+    limit: 6
+- id: misdemeanours_accused
+  ref: odd.dzs_justice.latest.misdemeanours_accused
+  rows_estimate: 2060
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Adults accused of a misdemeanour in Croatia and the decision, by type of misdemeanour, 2016-2025, DZS table T0701. One row is one type, group or the total in one year. 206 x 10 years = 2,060 rows."
+  columns_hint:
+    year: "Year (INTEGER), 2016 to 2025."
+    offence_code: "Position of the misdemeanour in the DZS list (VARCHAR), '0' to '205'. It is the same in misdemeanours_accused and misdemeanours_sanctions. It is not an article number."
+    offence_level: "What the row covers (VARCHAR): 'total' for all misdemeanours, 'chapter' for one of the four groups, 'offence' for one type. ODD adds it."
+    chapter: "Group in capitals (VARCHAR): 'PUBLIC ORDER AND PEACE AND GENERAL SAFETY', 'SAFETY OF ROAD TRAFFIC', 'ECONOMY' or 'FINANCIAL ACTIVITIES'; 'TOTAL' in the total rows."
+    offence: "Type of misdemeanour in English (VARCHAR), e.g. 'Violent behaviour in family'. In total and chapter rows it is the same as chapter."
+    accused: "All accused adults (DOUBLE, whole number of persons)."
+    accused_women: "Women among them (DOUBLE, whole number of persons)."
+    found_guilty: "Found guilty (DOUBLE, whole number of persons)."
+    not_guilty: "Not found guilty, the sum of the five columns that follow (DOUBLE, whole number of persons)."
+    not_guilty_rebuff: "Part of not_guilty: DZS calls it rebuff. Empty from 2018 on (DOUBLE, whole number of persons)."
+    not_guilty_terminated: "Part of not_guilty: proceeding terminated (DOUBLE, whole number of persons)."
+    not_guilty_charges_rejected: "Part of not_guilty: judgement rejecting the charges (DOUBLE, whole number of persons)."
+    not_guilty_acquitted: "Part of not_guilty: acquitted (DOUBLE, whole number of persons)."
+    not_guilty_mentally_incompetent: "Part of not_guilty: mentally incompetent. Empty from 2018 on (DOUBLE, whole number of persons)."
+  ask_for:
+  - "type of misdemeanour, one of the four groups, or all"
+  - "year or range of years (2016-2025)"
+  - "all accused, found guilty, or not found guilty"
+  warnings:
+  - "Total, chapter and offence rows are in the same table. Filter one offence_level before you add rows, or persons are counted three times."
+  - "DZS prints no zeros. An empty cell is NULL and means that no person was counted: with NULL read as 0, the offences add up to their chapter and the chapters to the total in every column. Use coalesce(column, 0) before you calculate."
+  - "A misdemeanour is a lesser offence than those in the Criminal Code. Do not add this table to reported_adults or accused_adults."
+  - "accused = found_guilty + not_guilty. not_guilty_rebuff and not_guilty_mentally_incompetent are empty from 2018 on."
+  - "Names of 14 types are spelled differently in misdemeanours_sanctions ('vine' and 'wine'). Join the two tables on year and offence_code."
+  - "Adults only. Juveniles and legal entities are not in this table."
+  - "Updated every year in the same file. Last change 2026-04-30."
+  - "The host allows 10 requests in 10 seconds and answers HTTP 429 after that. Each read sends 2 requests and takes about 3 s. Filters apply after the download, so copy the table with CREATE TEMP TABLE ... AS SELECT for repeated queries."
+  - "Free reuse, also commercial, with attribution. Name DZS, link the licence and the table, give the date of the last update and state your changes."
+  - "Smoke sample on 2026-12-30: 140,816 accused and 111,006 found guilty in 2016, 102,552 and 84,609 in 2025."
+  validations:
+  - id: odd.dzs_justice.latest.misdemeanours_accused
+    description: "Compare the total and public order in 2016 and 2025, all columns, through direct PxWeb v1 POSTs for those codes and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      -- The host allows 10 requests in 10 seconds. Wait, so that the queries before this one do not count.
+      SELECT sleep_ms(11000);
+      WITH cells AS (
+        SELECT CASE year_code WHEN '0' THEN 2016 WHEN '9' THEN 2025 END AS year,
+               row_code AS offence_code,
+               CASE row_code WHEN '0' THEN 'total' WHEN '1' THEN 'chapter' END AS offence_level,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '1' THEN 'PUBLIC ORDER AND PEACE AND GENERAL SAFETY' END AS chapter,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '1' THEN 'PUBLIC ORDER AND PEACE AND GENERAL SAFETY' END AS offence,
+               CAST(measure_code AS INTEGER) AS measure, persons
+        FROM open_data_pxweb_v1_post(
+          'https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/prekrsaji/punoljetni/T0701.px',
+          '{"query":[{"code":"Klasifikacija prekršaja","selection":{"filter":"item","values":["0","1"]}},{"code":"Godina","selection":{"filter":"item","values":["0","9"]}},{"code":"Okrivljene punoljetne osobe","selection":{"filter":"all","values":["*"]}}]}'
+        ) AS d(row_code, year_code, measure_code, persons)
+      )
+      SELECT year, offence_code, offence_level, chapter, offence,
+             max(persons) FILTER (WHERE measure = 0) AS accused,
+             max(persons) FILTER (WHERE measure = 1) AS accused_women,
+             max(persons) FILTER (WHERE measure = 2) AS found_guilty,
+             max(persons) FILTER (WHERE measure = 3) AS not_guilty,
+             max(persons) FILTER (WHERE measure = 4) AS not_guilty_rebuff,
+             max(persons) FILTER (WHERE measure = 5) AS not_guilty_terminated,
+             max(persons) FILTER (WHERE measure = 6) AS not_guilty_charges_rejected,
+             max(persons) FILTER (WHERE measure = 7) AS not_guilty_acquitted,
+             max(persons) FILTER (WHERE measure = 8) AS not_guilty_mentally_incompetent
+      FROM cells
+      GROUP BY ALL
+      ORDER BY year, offence_code
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, offence_code, offence_level, chapter, offence, accused, accused_women, found_guilty, not_guilty, not_guilty_rebuff, not_guilty_terminated, not_guilty_charges_rejected, not_guilty_acquitted, not_guilty_mentally_incompetent
+      FROM odd.dzs_justice.latest.misdemeanours_accused
+      WHERE offence_code IN ('0', '1') AND year IN (2016, 2025)
+      ORDER BY year, offence_code
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - year
+    - offence_code
+    limit: 4
+- id: misdemeanours_sanctions
+  ref: odd.dzs_justice.latest.misdemeanours_sanctions
+  rows_estimate: 1236
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Adults found guilty of a misdemeanour in Croatia and their sanctions, by type of misdemeanour, 2020-2025, DZS table T0706. One row is one type, group or the total in one year. 206 x 6 years = 1,236 rows."
+  columns_hint:
+    year: "Year (INTEGER), 2020 to 2025."
+    offence_code: "Position of the misdemeanour in the DZS list (VARCHAR), '0' to '205'. It is the same in misdemeanours_accused and misdemeanours_sanctions. It is not an article number."
+    offence_level: "What the row covers (VARCHAR): 'total' for all misdemeanours, 'chapter' for one of the four groups, 'offence' for one type. ODD adds it."
+    chapter: "Group in capitals (VARCHAR): 'PUBLIC ORDER AND PEACE AND GENERAL SAFETY', 'SAFETY OF ROAD TRAFFIC', 'ECONOMY' or 'FINANCIAL ACTIVITIES'; 'TOTAL' in the total rows."
+    offence: "Type of misdemeanour in English (VARCHAR), e.g. 'Violent behaviour in family'. In total and chapter rows it is the same as chapter."
+    found_guilty: "All adults found guilty (DOUBLE, whole number of persons)."
+    found_guilty_women: "Women among them (DOUBLE, whole number of persons)."
+    fine: "Given a fine (DOUBLE, whole number of persons)."
+    admonition: "Given an admonition (DOUBLE, whole number of persons)."
+    no_sentence: "Found guilty without a sentence (DOUBLE, whole number of persons)."
+    prison: "Sentenced to prison, including suspended sentences (DOUBLE, whole number of persons)."
+    prison_suspended: "Part of prison (DOUBLE, whole number of persons)."
+  ask_for:
+  - "type of misdemeanour, one of the four groups, or all"
+  - "year or range of years (2020-2025)"
+  - "all found guilty, or a sanction: fine, admonition, prison"
+  warnings:
+  - "Total, chapter and offence rows are in the same table. Filter one offence_level before you add rows, or persons are counted three times."
+  - "DZS prints no zeros. An empty cell is NULL and means that no person was counted: with NULL read as 0, the offences add up to their chapter and the chapters to the total in every column. Use coalesce(column, 0) before you calculate."
+  - "found_guilty = fine + admonition + no_sentence + prison. prison includes prison_suspended."
+  - "found_guilty is the same as in misdemeanours_accused for 2020-2025. This table starts four years later."
+  - "Names of 14 types are spelled differently in misdemeanours_accused ('wine' and 'vine'). Join the two tables on year and offence_code."
+  - "Adults only. Juveniles and legal entities are not in this table."
+  - "Updated every year in the same file. Last change 2026-04-30."
+  - "The host allows 10 requests in 10 seconds and answers HTTP 429 after that. Each read sends 2 requests and takes about 3 s. Filters apply after the download, so copy the table with CREATE TEMP TABLE ... AS SELECT for repeated queries."
+  - "Free reuse, also commercial, with attribution. Name DZS, link the licence and the table, give the date of the last update and state your changes."
+  - "Smoke sample on 2026-12-30: 67,067 found guilty and 56,936 fined in 2020, 84,609 and 75,327 in 2025."
+  validations:
+  - id: odd.dzs_justice.latest.misdemeanours_sanctions
+    description: "Compare the total and road traffic in 2020 and 2025, all columns, through direct PxWeb v1 POSTs for those codes and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      -- The host allows 10 requests in 10 seconds. Wait, so that the queries before this one do not count.
+      SELECT sleep_ms(11000);
+      WITH cells AS (
+        SELECT CASE year_code WHEN '0' THEN 2020 WHEN '5' THEN 2025 END AS year,
+               row_code AS offence_code,
+               CASE row_code WHEN '0' THEN 'total' WHEN '42' THEN 'chapter' END AS offence_level,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '42' THEN 'SAFETY OF ROAD TRAFFIC' END AS chapter,
+               CASE row_code WHEN '0' THEN 'TOTAL' WHEN '42' THEN 'SAFETY OF ROAD TRAFFIC' END AS offence,
+               CAST(measure_code AS INTEGER) AS measure, persons
+        FROM open_data_pxweb_v1_post(
+          'https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/prekrsaji/punoljetni/T0706.px',
+          '{"query":[{"code":"Klasifikacija prekršaja","selection":{"filter":"item","values":["0","42"]}},{"code":"Godina","selection":{"filter":"item","values":["0","5"]}},{"code":"Punoljetne osobe proglašene krivima","selection":{"filter":"all","values":["*"]}}]}'
+        ) AS d(row_code, year_code, measure_code, persons)
+      )
+      SELECT year, offence_code, offence_level, chapter, offence,
+             max(persons) FILTER (WHERE measure = 0) AS found_guilty,
+             max(persons) FILTER (WHERE measure = 1) AS found_guilty_women,
+             max(persons) FILTER (WHERE measure = 2) AS fine,
+             max(persons) FILTER (WHERE measure = 3) AS admonition,
+             max(persons) FILTER (WHERE measure = 4) AS no_sentence,
+             max(persons) FILTER (WHERE measure = 5) AS prison,
+             max(persons) FILTER (WHERE measure = 6) AS prison_suspended
+      FROM cells
+      GROUP BY ALL
+      ORDER BY year, offence_code
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, offence_code, offence_level, chapter, offence, found_guilty, found_guilty_women, fine, admonition, no_sentence, prison, prison_suspended
+      FROM odd.dzs_justice.latest.misdemeanours_sanctions
+      WHERE offence_code IN ('0', '42') AND year IN (2020, 2025)
+      ORDER BY year, offence_code
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - year
+    - offence_code
+    limit: 4
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/
+discovery:
+  namespace: odd.dzs_justice.latest
+  # One GET per metadata file. Without it httpfs also sends a HEAD and sometimes a
+  # range probe, which counts against the host limit of 10 requests in 10 seconds.
+  force_download: true
+  # Codes are positions in a list and differ between the 2022-2024 and the 2025 files,
+  # so rows and measures are matched by the labels from the table metadata (GET on the
+  # same URL). A chapter is a label in capitals; its offences follow it in the list.
+  # TRY_CAST for the year: DuckDB pushes a filter on year down to all labels.
+  # T0301 for 2022-2024 is over the cap of 100,000 cells and is read in two POSTs.
+  discover_sql: |
+    SELECT 'reported_adults' AS name,
+           'sql' AS reader,
+           'WITH meta AS (
+      SELECT ''2022-2024'' AS file, unnest(variables) AS v
+      FROM read_json(''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2022-2024/T0101_2024.px'', format = ''unstructured'', records = true, columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+      UNION ALL
+      SELECT ''2025'' AS file, unnest(variables) AS v
+      FROM read_json(''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2025/T0101_2025.px'', format = ''unstructured'', records = true, columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+    ), labels AS MATERIALIZED (
+      SELECT file, v.code AS dimension, unnest(v."values") AS code,
+             trim(regexp_replace(unnest(v."valueTexts"), '' +'', '' '', ''g'')) AS label
+      FROM meta
+    ), offences AS (
+      SELECT file, code, regexp_replace(label, ''^AGAINST (COUNTERFEITING|SEXUAL MALTREATMENT)'', ''\1'') AS offence,
+             CASE WHEN code = ''0'' THEN ''total'' WHEN label = upper(label) THEN ''chapter'' ELSE ''offence'' END AS offence_level,
+             last_value(CASE WHEN label = upper(label) THEN regexp_replace(label, ''^AGAINST (COUNTERFEITING|SEXUAL MALTREATMENT)'', ''\1'') END IGNORE NULLS)
+               OVER (PARTITION BY file ORDER BY CAST(code AS INTEGER)) AS chapter
+      FROM labels
+      WHERE dimension = ''Kazneni zakon''
+    ), cells AS (
+      SELECT ''2022-2024'' AS file, *
+      FROM open_data_pxweb_v1_post(
+        ''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2022-2024/T0101_2024.px'',
+        ''{"query":[{"code":"Kazneni zakon","selection":{"filter":"all","values":["*"]}},{"code":"Godina","selection":{"filter":"all","values":["*"]}},{"code":"Prijavljeni punoljetni počinitelji","selection":{"filter":"all","values":["*"]}}]}''
+      ) AS d(row_code, year_code, measure_code, persons)
+      UNION ALL
+      SELECT ''2025'' AS file, *
+      FROM open_data_pxweb_v1_post(
+        ''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2025/T0101_2025.px'',
+        ''{"query":[{"code":"Kazneni zakon","selection":{"filter":"all","values":["*"]}},{"code":"Godina","selection":{"filter":"all","values":["*"]}},{"code":"Prijavljeni punoljetni počinitelji","selection":{"filter":"all","values":["*"]}}]}''
+      ) AS d(row_code, year_code, measure_code, persons)
+    )
+    SELECT TRY_CAST(y.label AS INTEGER) AS year,
+           o.offence_level,
+           o.chapter,
+           o.offence,
+           max(c.persons) FILTER (WHERE m.label = ''Reported perpetrators, total'') AS reported,
+           max(c.persons) FILTER (WHERE m.label = ''Unknown perpetrators'') AS unknown_perpetrators,
+           max(c.persons) FILTER (WHERE m.label = ''Known perpetrators, overall'') AS known_perpetrators,
+           max(c.persons) FILTER (WHERE m.label = ''Known perpetrators, women'') AS known_women,
+           max(c.persons) FILTER (WHERE m.label = ''Known perpetrators, rejected crime report, overall'') AS report_rejected,
+           max(c.persons) FILTER (WHERE m.label = ''Known perpetrators, interrupted investigation, overall'') AS investigation_interrupted,
+           max(c.persons) FILTER (WHERE m.label = ''Known perpetrators, terminated investigation, overall'') AS investigation_terminated,
+           max(c.persons) FILTER (WHERE m.label = ''Known perpetrators, indictment, overall'') AS indicted,
+           max(c.persons) FILTER (WHERE m.label = ''Known perpetrators, immediate indictment, overall'') AS indicted_immediately,
+           max(c.persons) FILTER (WHERE m.label = ''Indictment without warrant'') AS indicted_without_warrant,
+           max(c.persons) FILTER (WHERE m.label = ''Indictment with warrant'') AS indicted_with_warrant,
+           max(c.persons) FILTER (WHERE m.label = ''Indictment following investigation'') AS indicted_after_investigation,
+           max(c.persons) FILTER (WHERE m.label = ''Indictment against mentally incompetent defendant'') AS indicted_mentally_incompetent
+    FROM cells AS c
+    LEFT JOIN offences AS o ON o.file = c.file AND o.code = c.row_code
+    LEFT JOIN labels AS y ON y.file = c.file AND y.dimension = ''Godina'' AND y.code = c.year_code
+    LEFT JOIN labels AS m ON m.file = c.file AND m.dimension = ''Prijavljeni punoljetni počinitelji'' AND m.code = c.measure_code
+    GROUP BY ALL' AS path
+    UNION ALL
+    SELECT 'accused_adults',
+           'sql',
+           'WITH meta AS (
+      SELECT ''2022-2024'' AS file, unnest(variables) AS v
+      FROM read_json(''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2022-2024/T0202_2024.px'', format = ''unstructured'', records = true, columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+      UNION ALL
+      SELECT ''2025'' AS file, unnest(variables) AS v
+      FROM read_json(''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2025/T0202_2025.px'', format = ''unstructured'', records = true, columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+    ), labels AS MATERIALIZED (
+      SELECT file, v.code AS dimension, unnest(v."values") AS code,
+             trim(regexp_replace(unnest(v."valueTexts"), '' +'', '' '', ''g'')) AS label
+      FROM meta
+    ), cells AS (
+      SELECT ''2022-2024'' AS file, *
+      FROM open_data_pxweb_v1_post(
+        ''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2022-2024/T0202_2024.px'',
+        ''{"query":[{"code":"Vrsta odluke","selection":{"filter":"all","values":["*"]}},{"code":"Godina","selection":{"filter":"all","values":["*"]}},{"code":"Optuženi punoljetni počinitelji","selection":{"filter":"all","values":["*"]}}]}''
+      ) AS d(row_code, year_code, measure_code, persons)
+      UNION ALL
+      SELECT ''2025'' AS file, *
+      FROM open_data_pxweb_v1_post(
+        ''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2025/T0202_2025.px'',
+        ''{"query":[{"code":"Vrsta odluke","selection":{"filter":"all","values":["*"]}},{"code":"Godina","selection":{"filter":"all","values":["*"]}},{"code":"Optuženi punoljetni počinitelji","selection":{"filter":"all","values":["*"]}}]}''
+      ) AS d(row_code, year_code, measure_code, persons)
+    )
+    SELECT TRY_CAST(y.label AS INTEGER) AS year,
+           regexp_replace(upper(split_part(o.label, '' - '', -1)), ''^AGAINST (COUNTERFEITING|SEXUAL MALTREATMENT)'', ''\1'') AS chapter,
+           CASE WHEN contains(o.label, '' - '') THEN split_part(o.label, '' - '', 1) ELSE ''All accused persons'' END AS decision,
+           CASE WHEN m.label LIKE ''%women%'' THEN ''women'' ELSE ''men'' END AS sex,
+           max(c.persons) FILTER (WHERE m.label LIKE ''%, total'') AS persons,
+           max(c.persons) FILTER (WHERE m.label LIKE ''% 18 - 20 %'') AS age_18_20,
+           max(c.persons) FILTER (WHERE m.label LIKE ''% 21 - 24 %'') AS age_21_24,
+           max(c.persons) FILTER (WHERE m.label LIKE ''% 25 - 29 %'') AS age_25_29,
+           max(c.persons) FILTER (WHERE m.label LIKE ''% 30 - 39 %'') AS age_30_39,
+           max(c.persons) FILTER (WHERE m.label LIKE ''% 40 - 49 %'') AS age_40_49,
+           max(c.persons) FILTER (WHERE m.label LIKE ''% 50 - 59 %'') AS age_50_59,
+           max(c.persons) FILTER (WHERE m.label LIKE ''% 60 and over%'') AS age_60_over,
+           max(c.persons) FILTER (WHERE m.label LIKE ''% unknown age%'') AS age_unknown
+    FROM cells AS c
+    LEFT JOIN labels AS o ON o.file = c.file AND o.dimension = ''Vrsta odluke'' AND o.code = c.row_code
+    LEFT JOIN labels AS y ON y.file = c.file AND y.dimension = ''Godina'' AND y.code = c.year_code
+    LEFT JOIN labels AS m ON m.file = c.file AND m.dimension = ''Optuženi punoljetni počinitelji'' AND m.code = c.measure_code
+    GROUP BY ALL'
+    UNION ALL
+    SELECT 'convicted_adults',
+           'sql',
+           'WITH meta AS (
+      SELECT ''2022-2024'' AS file, unnest(variables) AS v
+      FROM read_json(''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2022-2024/T0301_2024.px'', format = ''unstructured'', records = true, columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+      UNION ALL
+      SELECT ''2025'' AS file, unnest(variables) AS v
+      FROM read_json(''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2025/T0301_2025.px'', format = ''unstructured'', records = true, columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+    ), labels AS MATERIALIZED (
+      SELECT file, v.code AS dimension, unnest(v."values") AS code,
+             trim(regexp_replace(unnest(v."valueTexts"), '' +'', '' '', ''g'')) AS label
+      FROM meta
+    ), offences AS (
+      SELECT file, code, regexp_replace(label, ''^AGAINST (COUNTERFEITING|SEXUAL MALTREATMENT)'', ''\1'') AS offence,
+             CASE WHEN code = ''0'' THEN ''total'' WHEN label = upper(label) THEN ''chapter'' ELSE ''offence'' END AS offence_level,
+             last_value(CASE WHEN label = upper(label) THEN regexp_replace(label, ''^AGAINST (COUNTERFEITING|SEXUAL MALTREATMENT)'', ''\1'') END IGNORE NULLS)
+               OVER (PARTITION BY file ORDER BY CAST(code AS INTEGER)) AS chapter
+      FROM labels
+      WHERE dimension = ''Kazneni zakon''
+    ), cells AS (
+      SELECT ''2022-2024'' AS file, *
+      FROM open_data_pxweb_v1_post(
+        ''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2022-2024/T0301_2024.px'',
+        ''{"query":[{"code":"Kazneni zakon","selection":{"filter":"all","values":["*"]}},{"code":"Godina","selection":{"filter":"item","values":["0","1"]}},{"code":"Osuđeni punoljetni počinitelji","selection":{"filter":"all","values":["*"]}}]}''
+      ) AS d(row_code, year_code, measure_code, persons)
+      UNION ALL
+      SELECT ''2022-2024'' AS file, *
+      FROM open_data_pxweb_v1_post(
+        ''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2022-2024/T0301_2024.px'',
+        ''{"query":[{"code":"Kazneni zakon","selection":{"filter":"all","values":["*"]}},{"code":"Godina","selection":{"filter":"item","values":["2"]}},{"code":"Osuđeni punoljetni počinitelji","selection":{"filter":"all","values":["*"]}}]}''
+      ) AS d(row_code, year_code, measure_code, persons)
+      UNION ALL
+      SELECT ''2025'' AS file, *
+      FROM open_data_pxweb_v1_post(
+        ''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/kaznena/punoljetni/2025/T0301_2025.px'',
+        ''{"query":[{"code":"Kazneni zakon","selection":{"filter":"all","values":["*"]}},{"code":"Godina","selection":{"filter":"all","values":["*"]}},{"code":"Osuđeni punoljetni počinitelji","selection":{"filter":"all","values":["*"]}}]}''
+      ) AS d(row_code, year_code, measure_code, persons)
+    )
+    SELECT TRY_CAST(y.label AS INTEGER) AS year,
+           o.offence_level,
+           o.chapter,
+           o.offence,
+           max(c.persons) FILTER (WHERE m.label = ''Convicted perpetrators, total'') AS convicted,
+           max(c.persons) FILTER (WHERE m.label = ''Convicted perpetrators, women'') AS convicted_women,
+           max(c.persons) FILTER (WHERE m.label = ''Convicted perpetrators for attemp'') AS convicted_attempt,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment - overall'') AS prison,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment - suspended'') AS prison_suspended,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment - long-term'') AS prison_long_term,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 20 years'') AS prison_20_years,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 15 - 20 years'') AS prison_15_to_20_years,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 10 - 15 years'') AS prison_10_to_15_years,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 5 - 10 years'') AS prison_5_to_10_years,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 3 - 5 years'') AS prison_3_to_5_years,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 2 - 3 years - overall'') AS prison_2_to_3_years,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 2 - 3 years, partially suspended'') AS prison_2_to_3_years_partially_suspended,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 1 - 2 years - overall'') AS prison_1_to_2_years,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 1 - 2 years - partially suspended'') AS prison_1_to_2_years_partially_suspended,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 1 - 2 years - suspended'') AS prison_1_to_2_years_suspended,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 6 - 12 months - overall'') AS prison_6_to_12_months,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 6 - 12 months - suspended'') AS prison_6_to_12_months_suspended,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 3 - 6 months - overall'') AS prison_3_to_6_months,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 3 - 6 months - suspended'') AS prison_3_to_6_months_suspended,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 2 - 3 months - overall'') AS prison_2_to_3_months,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 2 - 3 months - suspended'') AS prison_2_to_3_months_suspended,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 1 - 2 months - overall'') AS prison_1_to_2_months,
+           max(c.persons) FILTER (WHERE m.label = ''Imprisonment, 1 - 2 months - suspended'') AS prison_1_to_2_months_suspended,
+           max(c.persons) FILTER (WHERE m.label = ''Fine - overall'') AS fine,
+           max(c.persons) FILTER (WHERE m.label = ''Fine - suspended'') AS fine_suspended,
+           max(c.persons) FILTER (WHERE m.label = ''Convicted persons, but no penal sentence'') AS no_sentence,
+           max(c.persons) FILTER (WHERE m.label = ''Educational measures'') AS educational_measures,
+           max(c.persons) FILTER (WHERE m.label = ''Juvenile imprisonment'') AS juvenile_prison,
+           max(c.persons) FILTER (WHERE m.label = ''Suspended juvenile imprisonment'') AS juvenile_prison_suspended,
+           max(c.persons) FILTER (WHERE m.label = ''Suspended juvenile imprisonment with pronounced educational measure'') AS juvenile_prison_suspended_with_measure
+    FROM cells AS c
+    LEFT JOIN offences AS o ON o.file = c.file AND o.code = c.row_code
+    LEFT JOIN labels AS y ON y.file = c.file AND y.dimension = ''Godina'' AND y.code = c.year_code
+    LEFT JOIN labels AS m ON m.file = c.file AND m.dimension = ''Osuđeni punoljetni počinitelji'' AND m.code = c.measure_code
+    GROUP BY ALL'
+    UNION ALL
+    SELECT 'misdemeanours_accused',
+           'sql',
+           'WITH meta AS (
+      SELECT unnest(variables) AS v
+      FROM read_json(''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/prekrsaji/punoljetni/T0701.px'', format = ''unstructured'', records = true, columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+    ), labels AS MATERIALIZED (
+      SELECT v.code AS dimension, unnest(v."values") AS code,
+             trim(regexp_replace(unnest(v."valueTexts"), '' +'', '' '', ''g'')) AS label
+      FROM meta
+    ), offences AS (
+      SELECT code, label AS offence,
+             CASE WHEN code = ''0'' THEN ''total'' WHEN label = upper(label) THEN ''chapter'' ELSE ''offence'' END AS offence_level,
+             last_value(CASE WHEN label = upper(label) THEN label END IGNORE NULLS)
+               OVER (ORDER BY CAST(code AS INTEGER)) AS chapter
+      FROM labels
+      WHERE dimension = ''Klasifikacija prekršaja''
+    ), cells AS (
+      SELECT *
+      FROM open_data_pxweb_v1_post(
+        ''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/prekrsaji/punoljetni/T0701.px'',
+        ''{"query":[{"code":"Klasifikacija prekršaja","selection":{"filter":"all","values":["*"]}},{"code":"Godina","selection":{"filter":"all","values":["*"]}},{"code":"Okrivljene punoljetne osobe","selection":{"filter":"all","values":["*"]}}]}''
+      ) AS d(row_code, year_code, measure_code, persons)
+    )
+    SELECT TRY_CAST(y.label AS INTEGER) AS year,
+           c.row_code AS offence_code,
+           o.offence_level,
+           o.chapter,
+           o.offence,
+           max(c.persons) FILTER (WHERE m.label = ''Total'') AS accused,
+           max(c.persons) FILTER (WHERE m.label = ''Women'') AS accused_women,
+           max(c.persons) FILTER (WHERE m.label = ''Found guilty'') AS found_guilty,
+           max(c.persons) FILTER (WHERE m.label = ''Not found guilty - overall'') AS not_guilty,
+           max(c.persons) FILTER (WHERE m.label = ''Not found guilty - rebuf'') AS not_guilty_rebuff,
+           max(c.persons) FILTER (WHERE m.label = ''Not found guilty - Terminated proceeding'') AS not_guilty_terminated,
+           max(c.persons) FILTER (WHERE m.label = ''Not found guilty - Judgement rejecting charges'') AS not_guilty_charges_rejected,
+           max(c.persons) FILTER (WHERE m.label = ''Not found guilty - judgement of acquittal'') AS not_guilty_acquitted,
+           max(c.persons) FILTER (WHERE m.label = ''Not found guilty - mentally incompetent persons'') AS not_guilty_mentally_incompetent
+    FROM cells AS c
+    LEFT JOIN offences AS o ON o.code = c.row_code
+    LEFT JOIN labels AS y ON y.dimension = ''Godina'' AND y.code = c.year_code
+    LEFT JOIN labels AS m ON m.dimension = ''Okrivljene punoljetne osobe'' AND m.code = c.measure_code
+    GROUP BY ALL'
+    UNION ALL
+    SELECT 'misdemeanours_sanctions',
+           'sql',
+           'WITH meta AS (
+      SELECT unnest(variables) AS v
+      FROM read_json(''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/prekrsaji/punoljetni/T0706.px'', format = ''unstructured'', records = true, columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+    ), labels AS MATERIALIZED (
+      SELECT v.code AS dimension, unnest(v."values") AS code,
+             trim(regexp_replace(unnest(v."valueTexts"), '' +'', '' '', ''g'')) AS label
+      FROM meta
+    ), offences AS (
+      SELECT code, label AS offence,
+             CASE WHEN code = ''0'' THEN ''total'' WHEN label = upper(label) THEN ''chapter'' ELSE ''offence'' END AS offence_level,
+             last_value(CASE WHEN label = upper(label) THEN label END IGNORE NULLS)
+               OVER (ORDER BY CAST(code AS INTEGER)) AS chapter
+      FROM labels
+      WHERE dimension = ''Klasifikacija prekršaja''
+    ), cells AS (
+      SELECT *
+      FROM open_data_pxweb_v1_post(
+        ''https://web.dzs.hr/PXWeb/api/v1/en/Pravosudje/prekrsaji/punoljetni/T0706.px'',
+        ''{"query":[{"code":"Klasifikacija prekršaja","selection":{"filter":"all","values":["*"]}},{"code":"Godina","selection":{"filter":"all","values":["*"]}},{"code":"Punoljetne osobe proglašene krivima","selection":{"filter":"all","values":["*"]}}]}''
+      ) AS d(row_code, year_code, measure_code, persons)
+    )
+    SELECT TRY_CAST(y.label AS INTEGER) AS year,
+           c.row_code AS offence_code,
+           o.offence_level,
+           o.chapter,
+           o.offence,
+           max(c.persons) FILTER (WHERE m.label = ''Found guilty'') AS found_guilty,
+           max(c.persons) FILTER (WHERE m.label = ''Women'') AS found_guilty_women,
+           max(c.persons) FILTER (WHERE m.label = ''Pronounced sanctions - Fine'') AS fine,
+           max(c.persons) FILTER (WHERE m.label = ''Pronounced sanctions - Admonition'') AS admonition,
+           max(c.persons) FILTER (WHERE m.label = ''Pronounced sanctions - Found guilty, but no penal sentence'') AS no_sentence,
+           max(c.persons) FILTER (WHERE m.label = ''Pronounced sanctions - Imprisonment - Total'') AS prison,
+           max(c.persons) FILTER (WHERE m.label = ''Pronounced sanctions - Imprisonment - suspended'') AS prison_suspended
+    FROM cells AS c
+    LEFT JOIN offences AS o ON o.code = c.row_code
+    LEFT JOIN labels AS y ON y.dimension = ''Godina'' AND y.code = c.year_code
+    LEFT JOIN labels AS m ON m.dimension = ''Punoljetne osobe proglašene krivima'' AND m.code = c.measure_code
+    GROUP BY ALL';
