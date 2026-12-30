@@ -1,0 +1,566 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: nso_mn.housing
+name: National Statistics Office of Mongolia (NSO, 1212.mn) housing - monthly apartment prices from 2022 and rents from 2026-04 in six Ulaanbaatar districts, quarterly prices 2007-2021, housing price index, housing stock and new housing 1989-2025, CC BY 4.0, keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: MN
+authority: National Statistics Office of Mongolia (NSO), the national statistical office; housing statistics disseminated through the 1212.mn PxWeb database (data.1212.mn)
+license_url: https://www.1212.mn/en/terms_of_use
+attribution: "Source: National Statistics Office of Mongolia (1212.mn), tables DT_NSO_0300_00V4 / DT_NSO_0300_00V5 / DT_NSO_0300_00V3 / DT_NSO_0300_071V0 / DT_NSO_1700_001V1 / DT_NSO_1700_005V1, CC BY 4.0. Indicate any changes."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: apartment_prices_monthly
+  ref: odd.nso_mn.latest.apartment_prices_monthly
+  rows_estimate: 812
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Average asking price per square metre of new and old apartments in the six central districts of Ulaanbaatar, by month, the whole NSO table DT_NSO_0300_00V4. One row is one apartment type in one district in one month. 2 types x 7 districts (with the average) x 58 months (2022-02 to 2026-11) = 812 rows."
+  columns_hint:
+    indicator: "Apartment type (VARCHAR): 'Average price of new apartment' or 'Average price of old apartment'."
+    district: "District of Ulaanbaatar in English (VARCHAR): 'Bayangol', 'Bayanzurkh', 'Songinokhairkhan', 'Sukhbaatar', 'Khan-Uul', 'Chingeltei', or 'Average' for the six together."
+    month: "Month as VARCHAR in the form '2026-11'. Sorts chronologically as text."
+    price_million_mnt_m2: "Average price in million togrogs (MNT) per m2 (DOUBLE, 2 decimals): 4.87 means 4,870,000 MNT per m2."
+  ask_for:
+  - "district, or 'Average' for the six districts together"
+  - "new or old apartments"
+  - "month or range of months (2022-02 onwards)"
+  warnings:
+  - "Prices are in million togrogs per m2. apartment_prices_quarterly is in thousand togrogs: multiply this column by 1,000 to compare."
+  - "Asking prices: NSO collects them from internet adverts. They are not prices from completed sales."
+  - "Do not join this table to apartment_prices_quarterly as one series. That one ends in 2021-Q4, comes from an NSO survey and does not split new and old apartments."
+  - "'Average' is NSO's own figure for the six districts, not the simple mean of the district rows (4.87 against 4.59 for new apartments in 2026-11). Exclude it before you aggregate districts."
+  - "Average prices also move when the mix of advertised apartments changes. For price change over time use housing_price_index."
+  - "Prices are nominal, not adjusted for inflation. They cover the six central districts only, not all of Ulaanbaatar or Mongolia."
+  - "NSO misspells one month label as '22026-08'. The facade keeps the last 7 characters, so it reads '2026-08'."
+  - "The API's own month codes are positions that shift with every release, so the facade shows only the label."
+  - "Updated every month in place. NSO last changed this table on 2026-12-14; the next update is announced for 2027-01-12."
+  - "Each read sends one metadata GET and one POST for the full table, about 1-3 s. Filters apply after the download. NSO's terms allow 1 request per second per IP address, so copy a table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30 (million MNT per m2), average of the six districts: new apartments 3.08 in 2022-02 and 4.87 in 2026-11, old apartments 2.94 and 5.02."
+  validations:
+  - id: odd.nso_mn.latest.apartment_prices_monthly
+    description: "Compare new and old apartment prices for Khan-Uul and the six-district average in 2022-02, 2026-08 (the misspelled label) and 2026-11 through the direct PxWeb v1 metadata GET plus POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_00V4.px')
+      ), indicators AS (
+        SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = 'Үзүүлэлт'
+      ), districts AS (
+        SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = 'Дүүрэг'
+      ), months AS (
+        SELECT unnest(v."values") AS code, right(trim(unnest(v.valueTexts)), 7) AS label FROM meta WHERE v.code = 'Сар'
+      )
+      SELECT indicators.label AS indicator,
+             districts.label AS district,
+             months.label AS month,
+             d."AVERAGE PRICE OF APARTMENT, per square meter, by central 6 districts of Ulaanbaatar city, and by month" AS price_million_mnt_m2
+      FROM open_data_pxweb_v1_post(
+        'https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_00V4.px',
+        '{"query":[{"code":"Үзүүлэлт","selection":{"filter":"all","values":["*"]}},{"code":"Дүүрэг","selection":{"filter":"all","values":["*"]}},{"code":"Сар","selection":{"filter":"all","values":["*"]}}]}'
+      ) AS d
+      LEFT JOIN indicators ON indicators.code = d."Үзүүлэлт"
+      LEFT JOIN districts ON districts.code = d."Дүүрэг"
+      LEFT JOIN months ON months.code = d."Сар"
+      WHERE districts.label IN ('Average', 'Khan-Uul') AND months.label IN ('2022-02', '2026-08', '2026-11')
+      ORDER BY indicator, district, month
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT indicator, district, month, price_million_mnt_m2
+      FROM odd.nso_mn.latest.apartment_prices_monthly
+      WHERE district IN ('Average', 'Khan-Uul') AND month IN ('2022-02', '2026-08', '2026-11')
+      ORDER BY indicator, district, month
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - indicator
+    - district
+    - month
+    limit: 12
+- id: apartment_rents_monthly
+  ref: odd.nso_mn.latest.apartment_rents_monthly
+  rows_estimate: 168
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Average advertised monthly rent of one-, two- and three-room apartments in the six central districts of Ulaanbaatar, the whole NSO table DT_NSO_0300_00V5. One row is one apartment size in one district in one month. 3 sizes x 7 districts (with the average) x 8 months (2026-04 to 2026-11) = 168 rows."
+  columns_hint:
+    rooms: "Apartment size (VARCHAR): 'One-room', 'Two-room' or 'Three-room'."
+    district: "District of Ulaanbaatar in English (VARCHAR): 'Bayangol', 'Bayanzurkh', 'Songinokhairkhan', 'Sukhbaatar', 'Khan-Uul', 'Chingeltei', or 'Average' for the six together."
+    month: "Month as VARCHAR in the form '2026-11'. Sorts chronologically as text."
+    rent_million_mnt: "Average rent for one month in million togrogs (MNT) for the whole apartment (DOUBLE, 2 decimals): 1.38 means 1,380,000 MNT."
+  ask_for:
+  - "district, or 'Average' for the six districts together"
+  - "number of rooms (one, two or three)"
+  - "month or range of months (2026-04 onwards)"
+  warnings:
+  - "Rent is in million togrogs per apartment per month, not per m2. apartment_prices_monthly is per m2, so a rental yield needs an assumed apartment size."
+  - "Asking rents: NSO collects them from internet adverts. They are not the rents that current tenants pay."
+  - "The series starts in 2026-04, so there is no comparison with the year before yet."
+  - "'Average' is NSO's own figure for the six districts, not the simple mean of the district rows. Exclude it before you aggregate districts."
+  - "There is no row for all sizes together and none for apartments with more than three rooms."
+  - "Rents are nominal, not adjusted for inflation. They cover the six central districts only."
+  - "The API's own month codes are positions that shift with every release, so the facade shows only the label."
+  - "Updated every month in place. NSO last changed this table on 2026-12-14; the next update is announced for 2027-01-12."
+  - "Each read sends one metadata GET and one POST for the full table, about 1-3 s. Filters apply after the download. NSO's terms allow 1 request per second per IP address, so copy a table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30, average of the six districts in 2026-11 (million MNT): one room 1.38, two rooms 1.91, three rooms 2.77."
+  validations:
+  - id: odd.nso_mn.latest.apartment_rents_monthly
+    description: "Compare rents by number of rooms for Khan-Uul and the six-district average in 2026-04 and 2026-11 through the direct PxWeb v1 metadata GET plus POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_00V5.px')
+      ), indicators AS (
+        SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = 'Үзүүлэлт'
+      ), districts AS (
+        SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = 'Дүүрэг'
+      ), months AS (
+        SELECT unnest(v."values") AS code, right(trim(unnest(v.valueTexts)), 7) AS label FROM meta WHERE v.code = 'Сар'
+      )
+      SELECT indicators.label AS rooms,
+             districts.label AS district,
+             months.label AS month,
+             d."AVERAGE MONTHLY RENT OF APARTMENTS, by central 6 districts of Ulaanbaatar city, and by month" AS rent_million_mnt
+      FROM open_data_pxweb_v1_post(
+        'https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_00V5.px',
+        '{"query":[{"code":"Үзүүлэлт","selection":{"filter":"all","values":["*"]}},{"code":"Дүүрэг","selection":{"filter":"all","values":["*"]}},{"code":"Сар","selection":{"filter":"all","values":["*"]}}]}'
+      ) AS d
+      LEFT JOIN indicators ON indicators.code = d."Үзүүлэлт"
+      LEFT JOIN districts ON districts.code = d."Дүүрэг"
+      LEFT JOIN months ON months.code = d."Сар"
+      WHERE districts.label IN ('Average', 'Khan-Uul') AND months.label IN ('2026-04', '2026-11')
+      ORDER BY rooms, district, month
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT rooms, district, month, rent_million_mnt
+      FROM odd.nso_mn.latest.apartment_rents_monthly
+      WHERE district IN ('Average', 'Khan-Uul') AND month IN ('2026-04', '2026-11')
+      ORDER BY rooms, district, month
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - rooms
+    - district
+    - month
+    limit: 12
+- id: apartment_prices_quarterly
+  ref: odd.nso_mn.latest.apartment_prices_quarterly
+  rows_estimate: 399
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Average price per square metre of apartments in the six central districts of Ulaanbaatar by quarter, the whole NSO table DT_NSO_0300_00V3, a closed series. One row is one district in one quarter. 7 districts (with the average) x 57 quarters (2007-Q4 to 2021-Q4) = 399 rows."
+  columns_hint:
+    district: "District of Ulaanbaatar in English (VARCHAR): 'Bayangol', 'Bayanzurkh', 'Songinokhairkhan', 'Sukhbaatar', 'Khan-Uul', 'Chingeltei', or 'Average' for the six together."
+    quarter: "Quarter as VARCHAR in the form '2021-Q4'. NSO writes it '2021-04'; ODD changes it so that it does not look like a month."
+    price_thousand_mnt_m2: "Average price in thousand togrogs (MNT) per m2 (DOUBLE, 1 decimal): 1847.7 means 1,847,700 MNT per m2."
+  ask_for:
+  - "district, or 'Average' for the six districts together"
+  - "quarter or range of quarters (2007-Q4 to 2021-Q4)"
+  warnings:
+  - "Prices are in thousand togrogs per m2. apartment_prices_monthly is in million togrogs: divide this column by 1,000 to compare."
+  - "Closed series: it ends in 2021-Q4. For 2022 onwards use apartment_prices_monthly."
+  - "Do not join this table to apartment_prices_monthly as one series. This one comes from NSO's quarterly housing price survey; the monthly one comes from internet adverts and splits new and old apartments."
+  - "'Average' is NSO's own figure for the six districts, not the simple mean of the district rows (1,847.7 against 1,869.6 in 2021-Q4). Exclude it before you aggregate districts."
+  - "Prices are nominal, not adjusted for inflation. They cover the six central districts only."
+  - "NSO's quarter labels look like months ('2021-04' is quarter 4, not April). The facade writes '2021-Q4'."
+  - "NSO's district codes differ between this table and the monthly tables, so the facade shows names only. Compare districts by name."
+  - "Each read sends one metadata GET and one POST for the full table, about 1-3 s. Filters apply after the download. NSO's terms allow 1 request per second per IP address, so copy a table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30, average of the six districts (thousand MNT per m2): 805.6 in 2007-Q4, 2,130.5 in 2014-Q3, 1,847.7 in 2021-Q4."
+  validations:
+  - id: odd.nso_mn.latest.apartment_prices_quarterly
+    description: "Compare prices for Khan-Uul and the six-district average in 2007-Q4, 2014-Q3 and 2021-Q4 through the direct PxWeb v1 metadata GET plus POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_00V3.px')
+      ), districts AS (
+        SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = 'Дүүрэг'
+      ), quarters AS (
+        SELECT unnest(v."values") AS code, replace(trim(unnest(v.valueTexts)), '-0', '-Q') AS label FROM meta WHERE v.code = 'Улирал'
+      )
+      SELECT districts.label AS district,
+             quarters.label AS quarter,
+             d."AVERAGE PRICE OF APARTMENT, per square meter, by central 6 districts of Ulaanbaatar, and by quarter, in 2007-2021" AS price_thousand_mnt_m2
+      FROM open_data_pxweb_v1_post(
+        'https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_00V3.px',
+        '{"query":[{"code":"Дүүрэг","selection":{"filter":"all","values":["*"]}},{"code":"Улирал","selection":{"filter":"all","values":["*"]}}]}'
+      ) AS d
+      LEFT JOIN districts ON districts.code = d."Дүүрэг"
+      LEFT JOIN quarters ON quarters.code = d."Улирал"
+      WHERE districts.label IN ('Average', 'Khan-Uul') AND quarters.label IN ('2007-Q4', '2014-Q3', '2021-Q4')
+      ORDER BY district, quarter
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT district, quarter, price_thousand_mnt_m2
+      FROM odd.nso_mn.latest.apartment_prices_quarterly
+      WHERE district IN ('Average', 'Khan-Uul') AND quarter IN ('2007-Q4', '2014-Q3', '2021-Q4')
+      ORDER BY district, quarter
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - district
+    - quarter
+    limit: 6
+- id: housing_price_index
+  ref: odd.nso_mn.latest.housing_price_index
+  rows_estimate: 177
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Housing price index of Mongolia's statistical office by month, in three versions, the whole NSO table DT_NSO_0300_071V0. One row is one version of the index in one month. 3 versions x 59 months (2022-01 to 2026-11) = 177 rows, 112 of them with a value."
+  columns_hint:
+    reference_period: "Version of the index (VARCHAR): '2022.I=1.0' (2022-01 to 2024-03), '2023.I=1.0' (2023-01 to 2026-02), or '2023.I=1.0* index calculated using the updated regression model.' (2023-01 onwards, the current one)."
+    month: "Month as VARCHAR in the form '2026-11'. Sorts chronologically as text."
+    price_index: "Index as a ratio to the reference period (DOUBLE, 2 decimals): 1.49 means 49 percent above the reference period. NULL when this version has no value for the month."
+  ask_for:
+  - "which version of the index; default to the updated regression model for recent months"
+  - "month or range of months (2022-01 onwards)"
+  warnings:
+  - "Always filter reference_period: the table holds three versions of the index. Never average them or mix them in one series."
+  - "For recent months use reference_period LIKE '%updated regression model%'. The other two versions stopped in 2024-03 and 2026-02."
+  - "The two versions with base 2023.I differ a little for the same month (1.38 against 1.41 in 2026-02), because the model changed."
+  - "The index is a ratio with base 1.0, not 100. NSO's metadata gives the unit as '%', but 1.49 is not 1.49 percent."
+  - "Values have 2 decimals, so small changes from one month to the next are lost in rounding."
+  - "65 of the 177 rows are NULL: months outside the range of that version."
+  - "NSO calculates it with hedonic regression on internet adverts, so it follows asking prices. It is nominal, not adjusted for inflation."
+  - "The API's own month codes are positions that shift with every release, so the facade shows only the label."
+  - "Updated every month in place. NSO last changed this table on 2026-12-14; the next update is announced for 2027-01-12."
+  - "Each read sends one metadata GET and one POST for the full table, about 1-3 s. Filters apply after the download. NSO's terms allow 1 request per second per IP address, so copy a table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30, updated model: 1.00 in 2023-01, 1.41 in 2025-11, 1.49 in 2026-11."
+  validations:
+  - id: odd.nso_mn.latest.housing_price_index
+    description: "Compare all three versions of the index in 2023-01, 2024-03 and 2026-02, including the months without a value through the direct PxWeb v1 metadata GET plus POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_071V0.px')
+      ), reference_periods AS (
+        SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = 'Суурь хугацаа'
+      ), months AS (
+        SELECT unnest(v."values") AS code, right(trim(unnest(v.valueTexts)), 7) AS label FROM meta WHERE v.code = 'Сар'
+      )
+      SELECT reference_periods.label AS reference_period,
+             months.label AS month,
+             d."HOUSING PRICE INDEX, by months" AS price_index
+      FROM open_data_pxweb_v1_post(
+        'https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_071V0.px',
+        '{"query":[{"code":"Суурь хугацаа","selection":{"filter":"all","values":["*"]}},{"code":"Сар","selection":{"filter":"all","values":["*"]}}]}'
+      ) AS d
+      LEFT JOIN reference_periods ON reference_periods.code = d."Суурь хугацаа"
+      LEFT JOIN months ON months.code = d."Сар"
+      WHERE months.label IN ('2023-01', '2024-03', '2026-02')
+      ORDER BY reference_period, month
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT reference_period, month, price_index
+      FROM odd.nso_mn.latest.housing_price_index
+      WHERE month IN ('2023-01', '2024-03', '2026-02')
+      ORDER BY reference_period, month
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - reference_period
+    - month
+    limit: 9
+- id: housing_stock
+  ref: odd.nso_mn.latest.housing_stock
+  rows_estimate: 74
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Floor area of the housing stock of Mongolia by year, with the living area of newly commissioned housing, the whole NSO table DT_NSO_1700_001V1. One row is one indicator in one year, for the whole country. 2 indicators x 37 years (1989-2025) = 74 rows."
+  columns_hint:
+    indicator: "What is measured (VARCHAR): 'Housing stock' = all housing, 'Living area' = living area of housing commissioned in that year."
+    year: "Calendar year (INTEGER, 1989-2025)."
+    area_thousand_m2: "Floor area in thousand m2 (DOUBLE, 1 decimal). The unit is inferred, see the warnings."
+  ask_for:
+  - "housing stock or newly commissioned living area"
+  - "year or range of years (1989-2025)"
+  warnings:
+  - "'Living area' is not the living area of the stock. It matches the living area of homes commissioned in that year: it equals 'Living area' / 'Total' in commissioned_dwellings in every year except 2012 (530.5 against 510.5) and 2013 (906.4 against 890.6). Do not divide it by the stock."
+  - "Never sum the two indicators."
+  - "The unit is thousand m2, but NSO's metadata for this table does not say so: the English metadata says 'square meter' and the Mongolian says 'other'. ODD infers thousand m2 from the size of the figures."
+  - "Area, not number of homes. The table has no number of dwellings and no region."
+  - "NSO calculates the stock from reports on commissioned and demolished buildings, not from a yearly count of homes."
+  - "Annual release, updated in place. NSO last changed this table on 2026-05-15."
+  - "Each read sends one metadata GET and one POST for the full table, about 1-3 s. Filters apply after the download. NSO's terms allow 1 request per second per IP address, so copy a table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30 (thousand m2): housing stock 5,265.8 in 1989, 24,083.4 in 2024, 25,970.8 in 2025."
+  validations:
+  - id: odd.nso_mn.latest.housing_stock
+    description: "Compare the housing stock and the newly commissioned living area in 1989, 2012, 2024 and 2025 through the direct PxWeb v1 metadata GET plus POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_1700_001V1.px')
+      ), indicators AS (
+        SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = 'Үзүүлэлт'
+      ), years AS (
+        SELECT unnest(v."values") AS code, CAST(unnest(v.valueTexts) AS INTEGER) AS label FROM meta WHERE v.code = 'Он'
+      )
+      SELECT indicators.label AS indicator,
+             years.label AS year,
+             d."HOUSING STOCK, by living area, and by year" AS area_thousand_m2
+      FROM open_data_pxweb_v1_post(
+        'https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_1700_001V1.px',
+        '{"query":[{"code":"Үзүүлэлт","selection":{"filter":"all","values":["*"]}},{"code":"Он","selection":{"filter":"all","values":["*"]}}]}'
+      ) AS d
+      LEFT JOIN indicators ON indicators.code = d."Үзүүлэлт"
+      LEFT JOIN years ON years.code = d."Он"
+      WHERE years.label IN (1989, 2012, 2024, 2025)
+      ORDER BY indicator, year
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT indicator, year, area_thousand_m2
+      FROM odd.nso_mn.latest.housing_stock
+      WHERE year IN (1989, 2012, 2024, 2025)
+      ORDER BY indicator, year
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - indicator
+    - year
+    limit: 8
+- id: commissioned_dwellings
+  ref: odd.nso_mn.latest.commissioned_dwellings
+  rows_estimate: 222
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Total and living area of housing put into use in Mongolia each year by type of ownership, the whole NSO table DT_NSO_1700_005V1. One row is one area measure for one ownership type in one year, for the whole country. 2 measures x 3 ownership types (with the total) x 37 years (1989-2025) = 222 rows."
+  columns_hint:
+    indicator: "Area measure (VARCHAR): 'Total area' or 'Living area'. Living area is part of total area."
+    ownership: "Type of ownership (VARCHAR): 'Total', 'Public' or 'Private'."
+    year: "Calendar year (INTEGER, 1989-2025)."
+    area_thousand_m2: "Floor area in thousand m2 (DOUBLE, 1 decimal). The unit is inferred, see the warnings."
+  ask_for:
+  - "total area or living area"
+  - "ownership: all, public or private"
+  - "year or range of years (1989-2025)"
+  warnings:
+  - "Always filter indicator and ownership. Living area is part of total area, and 'Total' is the sum of 'Public' and 'Private', so a plain sum counts the same homes more than once."
+  - "The unit is thousand m2, but NSO's metadata for this table does not say so: the English metadata says 'Other (please specify)'. ODD infers thousand m2 from the size of the figures."
+  - "Area, not number of homes. The table has no number of dwellings and no region."
+  - "New housing only. For the area of all housing use housing_stock with indicator = 'Housing stock'."
+  - "Annual release, updated in place. NSO last changed this table on 2026-05-15."
+  - "Each read sends one metadata GET and one POST for the full table, about 1-3 s. Filters apply after the download. NSO's terms allow 1 request per second per IP address, so copy a table into a local table for repeated queries."
+  - "Smoke sample on 2026-12-30, 2025 (thousand m2): total area 2,033.4, of which private 1,993.8 and public 39.6; living area 1,803.2."
+  validations:
+  - id: odd.nso_mn.latest.commissioned_dwellings
+    description: "Compare total and living area by ownership in 1989 and 2025 through the direct PxWeb v1 metadata GET plus POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      WITH meta AS (
+        SELECT unnest(variables) AS v
+        FROM read_json('https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_1700_005V1.px')
+      ), indicators AS (
+        SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = 'Үзүүлэлт'
+      ), ownerships AS (
+        SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = 'Өмчийн хэлбэр'
+      ), years AS (
+        SELECT unnest(v."values") AS code, CAST(unnest(v.valueTexts) AS INTEGER) AS label FROM meta WHERE v.code = 'Он'
+      )
+      SELECT indicators.label AS indicator,
+             ownerships.label AS ownership,
+             years.label AS year,
+             d."COMMISSIONED DWELLING, by type of ownership, and by year" AS area_thousand_m2
+      FROM open_data_pxweb_v1_post(
+        'https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_1700_005V1.px',
+        '{"query":[{"code":"Үзүүлэлт","selection":{"filter":"all","values":["*"]}},{"code":"Өмчийн хэлбэр","selection":{"filter":"all","values":["*"]}},{"code":"Он","selection":{"filter":"all","values":["*"]}}]}'
+      ) AS d
+      LEFT JOIN indicators ON indicators.code = d."Үзүүлэлт"
+      LEFT JOIN ownerships ON ownerships.code = d."Өмчийн хэлбэр"
+      LEFT JOIN years ON years.code = d."Он"
+      WHERE years.label IN (1989, 2025)
+      ORDER BY indicator, ownership, year
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT indicator, ownership, year, area_thousand_m2
+      FROM odd.nso_mn.latest.commissioned_dwellings
+      WHERE year IN (1989, 2025)
+      ORDER BY indicator, ownership, year
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - indicator
+    - ownership
+    - year
+    limit: 12
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/
+discovery:
+  namespace: odd.nso_mn.latest
+  # PxWeb rows carry codes only. Period codes are positions that shift with every
+  # release ('0' is always the newest) and district codes differ between tables, so
+  # each facade joins the labels from the table metadata (GET on the same URL).
+  discover_sql: |
+    SELECT 'apartment_prices_monthly' AS name,
+           'sql' AS reader,
+           'WITH meta AS (
+             SELECT unnest(variables) AS v
+             FROM read_json(''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_00V4.px'')
+           ), indicators AS (
+             SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = ''Үзүүлэлт''
+           ), districts AS (
+             SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = ''Дүүрэг''
+           ), months AS (
+             SELECT unnest(v."values") AS code, right(trim(unnest(v.valueTexts)), 7) AS label FROM meta WHERE v.code = ''Сар''
+           )
+           SELECT indicators.label AS indicator,
+                  districts.label AS district,
+                  months.label AS month,
+                  d."AVERAGE PRICE OF APARTMENT, per square meter, by central 6 districts of Ulaanbaatar city, and by month" AS price_million_mnt_m2
+           FROM open_data_pxweb_v1_post(
+             ''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_00V4.px'',
+             ''{"query":[{"code":"Үзүүлэлт","selection":{"filter":"all","values":["*"]}},{"code":"Дүүрэг","selection":{"filter":"all","values":["*"]}},{"code":"Сар","selection":{"filter":"all","values":["*"]}}]}''
+           ) AS d
+           LEFT JOIN indicators ON indicators.code = d."Үзүүлэлт"
+           LEFT JOIN districts ON districts.code = d."Дүүрэг"
+           LEFT JOIN months ON months.code = d."Сар"' AS path
+    UNION ALL
+    SELECT 'apartment_rents_monthly',
+           'sql',
+           'WITH meta AS (
+             SELECT unnest(variables) AS v
+             FROM read_json(''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_00V5.px'')
+           ), indicators AS (
+             SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = ''Үзүүлэлт''
+           ), districts AS (
+             SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = ''Дүүрэг''
+           ), months AS (
+             SELECT unnest(v."values") AS code, right(trim(unnest(v.valueTexts)), 7) AS label FROM meta WHERE v.code = ''Сар''
+           )
+           SELECT indicators.label AS rooms,
+                  districts.label AS district,
+                  months.label AS month,
+                  d."AVERAGE MONTHLY RENT OF APARTMENTS, by central 6 districts of Ulaanbaatar city, and by month" AS rent_million_mnt
+           FROM open_data_pxweb_v1_post(
+             ''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_00V5.px'',
+             ''{"query":[{"code":"Үзүүлэлт","selection":{"filter":"all","values":["*"]}},{"code":"Дүүрэг","selection":{"filter":"all","values":["*"]}},{"code":"Сар","selection":{"filter":"all","values":["*"]}}]}''
+           ) AS d
+           LEFT JOIN indicators ON indicators.code = d."Үзүүлэлт"
+           LEFT JOIN districts ON districts.code = d."Дүүрэг"
+           LEFT JOIN months ON months.code = d."Сар"'
+    UNION ALL
+    SELECT 'apartment_prices_quarterly',
+           'sql',
+           'WITH meta AS (
+             SELECT unnest(variables) AS v
+             FROM read_json(''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_00V3.px'')
+           ), districts AS (
+             SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = ''Дүүрэг''
+           ), quarters AS (
+             SELECT unnest(v."values") AS code, replace(trim(unnest(v.valueTexts)), ''-0'', ''-Q'') AS label FROM meta WHERE v.code = ''Улирал''
+           )
+           SELECT districts.label AS district,
+                  quarters.label AS quarter,
+                  d."AVERAGE PRICE OF APARTMENT, per square meter, by central 6 districts of Ulaanbaatar, and by quarter, in 2007-2021" AS price_thousand_mnt_m2
+           FROM open_data_pxweb_v1_post(
+             ''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_00V3.px'',
+             ''{"query":[{"code":"Дүүрэг","selection":{"filter":"all","values":["*"]}},{"code":"Улирал","selection":{"filter":"all","values":["*"]}}]}''
+           ) AS d
+           LEFT JOIN districts ON districts.code = d."Дүүрэг"
+           LEFT JOIN quarters ON quarters.code = d."Улирал"'
+    UNION ALL
+    SELECT 'housing_price_index',
+           'sql',
+           'WITH meta AS (
+             SELECT unnest(variables) AS v
+             FROM read_json(''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_071V0.px'')
+           ), reference_periods AS (
+             SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = ''Суурь хугацаа''
+           ), months AS (
+             SELECT unnest(v."values") AS code, right(trim(unnest(v.valueTexts)), 7) AS label FROM meta WHERE v.code = ''Сар''
+           )
+           SELECT reference_periods.label AS reference_period,
+                  months.label AS month,
+                  d."HOUSING PRICE INDEX, by months" AS price_index
+           FROM open_data_pxweb_v1_post(
+             ''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_0300_071V0.px'',
+             ''{"query":[{"code":"Суурь хугацаа","selection":{"filter":"all","values":["*"]}},{"code":"Сар","selection":{"filter":"all","values":["*"]}}]}''
+           ) AS d
+           LEFT JOIN reference_periods ON reference_periods.code = d."Суурь хугацаа"
+           LEFT JOIN months ON months.code = d."Сар"'
+    UNION ALL
+    SELECT 'housing_stock',
+           'sql',
+           'WITH meta AS (
+             SELECT unnest(variables) AS v
+             FROM read_json(''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_1700_001V1.px'')
+           ), indicators AS (
+             SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = ''Үзүүлэлт''
+           ), years AS (
+             SELECT unnest(v."values") AS code, CAST(unnest(v.valueTexts) AS INTEGER) AS label FROM meta WHERE v.code = ''Он''
+           )
+           SELECT indicators.label AS indicator,
+                  years.label AS year,
+                  d."HOUSING STOCK, by living area, and by year" AS area_thousand_m2
+           FROM open_data_pxweb_v1_post(
+             ''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_1700_001V1.px'',
+             ''{"query":[{"code":"Үзүүлэлт","selection":{"filter":"all","values":["*"]}},{"code":"Он","selection":{"filter":"all","values":["*"]}}]}''
+           ) AS d
+           LEFT JOIN indicators ON indicators.code = d."Үзүүлэлт"
+           LEFT JOIN years ON years.code = d."Он"'
+    UNION ALL
+    SELECT 'commissioned_dwellings',
+           'sql',
+           'WITH meta AS (
+             SELECT unnest(variables) AS v
+             FROM read_json(''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_1700_005V1.px'')
+           ), indicators AS (
+             SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = ''Үзүүлэлт''
+           ), ownerships AS (
+             SELECT unnest(v."values") AS code, trim(unnest(v.valueTexts)) AS label FROM meta WHERE v.code = ''Өмчийн хэлбэр''
+           ), years AS (
+             SELECT unnest(v."values") AS code, CAST(unnest(v.valueTexts) AS INTEGER) AS label FROM meta WHERE v.code = ''Он''
+           )
+           SELECT indicators.label AS indicator,
+                  ownerships.label AS ownership,
+                  years.label AS year,
+                  d."COMMISSIONED DWELLING, by type of ownership, and by year" AS area_thousand_m2
+           FROM open_data_pxweb_v1_post(
+             ''https://data.1212.mn/api/v1/en/NSO/Economy,%20environment/Housing%20price%20index/DT_NSO_1700_005V1.px'',
+             ''{"query":[{"code":"Үзүүлэлт","selection":{"filter":"all","values":["*"]}},{"code":"Өмчийн хэлбэр","selection":{"filter":"all","values":["*"]}},{"code":"Он","selection":{"filter":"all","values":["*"]}}]}''
+           ) AS d
+           LEFT JOIN indicators ON indicators.code = d."Үзүүлэлт"
+           LEFT JOIN ownerships ON ownerships.code = d."Өмчийн хэлбэр"
+           LEFT JOIN years ON years.code = d."Он"';

@@ -1,0 +1,83 @@
+# name: test/sql/sources/nso_mn_housing_network.test
+# description: nso_mn.housing source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Whole tables, every code resolved to a label, and every month in the form YYYY-MM
+# (NSO published one as '22026-08').
+query IIIII
+SELECT count(*) = 2 * 7 * count(DISTINCT month) AS full_table,
+       min(month) = '2022-02' AS starts_2022,
+       max(month) >= '2026-11' AS has_2026_11,
+       bool_and(regexp_full_match(month, '20\d\d-(0[1-9]|1[0-2])')) AS clean_months,
+       count(*) FILTER (WHERE indicator IS NULL OR district IS NULL OR month IS NULL) = 0 AS all_labelled
+FROM odd.nso_mn.latest.apartment_prices_monthly;
+----
+true	true	true	true	true
+
+query IIII
+SELECT count(*) = 3 * 7 * count(DISTINCT month) AS full_table,
+       min(month) = '2026-04' AS starts_2026_04,
+       bool_and(regexp_full_match(month, '20\d\d-(0[1-9]|1[0-2])')) AS clean_months,
+       count(*) FILTER (WHERE rooms IS NULL OR district IS NULL OR month IS NULL) = 0 AS all_labelled
+FROM odd.nso_mn.latest.apartment_rents_monthly;
+----
+true	true	true	true
+
+# Closed series.
+query IIIII
+SELECT count(*), min(quarter), max(quarter),
+       bool_and(regexp_full_match(quarter, '20\d\d-Q[1-4]')) AS clean_quarters,
+       count(*) FILTER (WHERE district IS NULL) = 0 AS all_labelled
+FROM odd.nso_mn.latest.apartment_prices_quarterly;
+----
+399	2007-Q4	2021-Q4	true	true
+
+query III
+SELECT count(*) = count(DISTINCT reference_period) * count(DISTINCT month) AS full_table,
+       count(price_index) < count(*) AS has_nulls,
+       count(*) FILTER (WHERE reference_period IS NULL OR month IS NULL) = 0 AS all_labelled
+FROM odd.nso_mn.latest.housing_price_index;
+----
+true	true	true
+
+# The monthly prices are in million togrogs and the quarterly prices in thousand togrogs:
+# the first month of one is within a factor of two of the last quarter of the other.
+query I
+SELECT bool_and(m.price_million_mnt_m2 * 1000 / q.price_thousand_mnt_m2 BETWEEN 1 AND 2)
+FROM odd.nso_mn.latest.apartment_prices_monthly AS m
+JOIN odd.nso_mn.latest.apartment_prices_quarterly AS q USING (district)
+WHERE m.month = '2022-02' AND q.quarter = '2021-Q4' AND m.district = 'Average';
+----
+true
+
+# 'Living area' in the stock table is the newly commissioned living area.
+query II
+SELECT count(*) >= 37 AS all_years,
+       count(*) FILTER (WHERE s.area_thousand_m2 = c.area_thousand_m2) >= count(*) - 4 AS same_series
+FROM odd.nso_mn.latest.housing_stock AS s
+JOIN odd.nso_mn.latest.commissioned_dwellings AS c USING (year, indicator)
+WHERE s.indicator = 'Living area' AND c.ownership = 'Total';
+----
+true	true
+
+# Public and private add up to the total.
+query II
+SELECT count(DISTINCT year) >= 37 AS all_years,
+       bool_and(abs(total - parts) < 0.2) AS adds_up
+FROM (
+    SELECT indicator, year,
+           sum(area_thousand_m2) FILTER (WHERE ownership = 'Total') AS total,
+           sum(area_thousand_m2) FILTER (WHERE ownership IN ('Public', 'Private')) AS parts
+    FROM odd.nso_mn.latest.commissioned_dwellings
+    GROUP BY ALL
+);
+----
+true	true
