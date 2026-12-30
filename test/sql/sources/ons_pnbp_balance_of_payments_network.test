@@ -1,0 +1,91 @@
+# name: test/sql/sources/ons_pnbp_balance_of_payments_network.test
+# description: ons.pnbp.balance-of-payments source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# ONS PNBP balance of payments CSV on www.ons.gov.uk, unpivoted from one column
+# per series to one row per series x period.
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ons_bop.latest.%';
+----
+odd.ons_bop.latest.balance_of_payments
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM odd.ons_bop.latest.balance_of_payments);
+----
+cdid	VARCHAR
+title	VARCHAR
+unit	VARCHAR
+release_date	DATE
+period	VARCHAR
+period_type	VARCHAR
+period_start	DATE
+value	DOUBLE
+
+# The headline series exist with their published titles and units. The file is
+# revised every quarter, so values are not pinned here.
+query TTT
+SELECT cdid, title, unit
+FROM odd.ons_bop.latest.balance_of_payments
+WHERE cdid IN ('AA6H', 'HBOP', 'BOKI', 'IKBD', 'IKBJ', 'HBOJ', 'HBNT')
+GROUP BY ALL
+ORDER BY cdid;
+----
+AA6H	BoP: current account balance as per cent of GDP	NULL
+BOKI	Trade in Goods (T): WW: Balance: BOP: CP: SA	m
+HBNT	BoP FA total Net flows NSA £m	m
+HBOJ	BoP Primary Income Balance SA £m	m
+HBOP	BoP Current Account Balance SA £m	m
+IKBD	Trade in Services (TS): WW: Balance: BOP: CP: SA	m
+IKBJ	Total Trade (TT): WW: Balance: BOP: CP: SA	m
+
+# Both frequencies are present and period labels parse to period_start.
+query TTT
+SELECT period, period_type, period_start
+FROM odd.ons_bop.latest.balance_of_payments
+WHERE cdid = 'HBOP' AND period IN ('2000', '2000 Q1', '2000 Q4')
+ORDER BY period_start, period_type;
+----
+2000 Q1	quarter	2000-01-01
+2000	year	2000-01-01
+2000 Q4	quarter	2000-10-01
+
+# Accounting identities hold in every period whatever the revision: goods plus
+# services is total trade, and the current, capital and financial accounts plus
+# errors and omissions sum to zero (tolerance of £5 million for rounding).
+query III
+SELECT count(goods + services - trade) > 300,
+       count(*) FILTER (WHERE abs(goods + services - trade) > 5),
+       count(*) FILTER (WHERE abs(current_account + capital + financial + errors) > 5)
+FROM (
+  SELECT period,
+         max(value) FILTER (WHERE cdid = 'BOKI') AS goods,
+         max(value) FILTER (WHERE cdid = 'IKBD') AS services,
+         max(value) FILTER (WHERE cdid = 'IKBJ') AS trade,
+         max(value) FILTER (WHERE cdid = 'HBOG') AS current_account,
+         max(value) FILTER (WHERE cdid = 'FKMJ') AS capital,
+         max(value) FILTER (WHERE cdid = 'HBNT') AS financial,
+         max(value) FILTER (WHERE cdid = 'HHDH') AS errors
+  FROM odd.ons_bop.latest.balance_of_payments
+  GROUP BY period);
+----
+true	0	0
+
+# Every observation has a parsed period and a numeric value, no metadata rows
+# leak into the observations, and (cdid, period) is unique.
+query IIII
+SELECT count(*) FILTER (WHERE period_start IS NULL),
+       count(*) FILTER (WHERE value IS NULL),
+       count(*) FILTER (WHERE period NOT SIMILAR TO '[0-9]{4}( Q[1-4]| [A-Z]{3})?'),
+       count(*) - count(DISTINCT (cdid, period))
+FROM odd.ons_bop.latest.balance_of_payments;
+----
+0	0	0	0
