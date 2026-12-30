@@ -1,0 +1,263 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: sso_mk.justice
+name: State Statistical Office of North Macedonia (SSO, MakStat) criminal justice - adults reported, accused and convicted by offence group 2008-2025, convicted adults by offence, sex and sentence 2017-2025, and reported adults by public prosecutor's office 2023-2025, keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: MK
+authority: State Statistical Office of the Republic of North Macedonia (Државен завод за статистика), the national statistical office, which compiles the official statistics on perpetrators of criminal offences and publishes them in the MakStat PxWeb database (makstat.stat.gov.mk, folder Judicature)
+license_url: https://www.stat.mk/en/about-us/policies-and-strategies/open-data
+attribution: "Source: State Statistical Office of the Republic of North Macedonia, MakStat tables 100_SK_Mk_T1_ml, 275_SK2_Mk_T13_ml and 100_SK1_Mk_T1b_ml. Free reuse with the source indicated; do not present an application as an official cooperation or partnership with the State Statistical Office."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: adults_by_offence_group_stage
+  ref: odd.sso_mk_justice.latest.adults_by_offence_group_stage
+  rows_estimate: 1188
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Adult perpetrators in North Macedonia by offence group and stage of the procedure, the whole MakStat table 100_SK_Mk_T1_ml. One row is one offence group in one year at one stage (reported, accused or convicted). 22 groups (Total included) x 18 years (2008-2025) x 3 stages = 1,188 rows."
+  columns_hint:
+    offence_code: "Offence group code (VARCHAR): '1' = Total, '2' = crimes against life and body, '8' = crimes against property. Valid only in this table."
+    offence: "Offence group in English as published (VARCHAR), for example 'Crimes against property'."
+    year: "Year as VARCHAR, '2008' to '2025'. Cast to INTEGER for arithmetic."
+    stage_code: "Stage code (VARCHAR): '1' = reported, '2' = accused, '3' = convicted. '1' is not a total here."
+    stage: "Stage in English (VARCHAR): 'Reported', 'Accused' or 'Convicted'."
+    persons: "Number of adults (DOUBLE, whole numbers). NULL when the source shows '-'."
+  ask_for:
+  - offence group, or offence_code '1' for all offences
+  - year or range of years (2008-2025)
+  - stage (reported, accused or convicted)
+  warnings:
+  - "offence_code '1' (Total) is the sum of the other 21 groups. Exclude it when you sum over groups, or the result doubles."
+  - "Stages are separate counts, not parts of a whole: never sum over stage_code. People reported, accused and convicted in one year are not the same group of people, so convicted / reported is not a conviction rate."
+  - "Offence codes differ between the three sso_mk_justice tables: crimes against property are '8' here, '47' in convicted_adults_by_offence_sentence and '6' in reported_adults_by_prosecutor_office. Do not join the tables on offence_code."
+  - "The reported Total here (18,765 for 2025) is larger than in reported_adults_by_prosecutor_office (14,237), which counts known perpetrators only."
+  - "NULL is the source's '-': no figure. 35 of the 1,188 rows are NULL on 2026-12-30, and no row has the value 0."
+  - "Adults only. Juveniles are in other MakStat tables, which are not in this source."
+  - "Each read sends one POST for the full table and a small metadata request for the labels. Filters apply after the download. The host answers HTTP 429 after a quick run of requests, so copy the table locally for repeated queries."
+  - "Annual release, updated in place."
+  - "Overlap: eurostat.crime has police-recorded offences for North Macedonia; this source counts persons at the prosecution and court stages."
+  - "Smoke sample on 2026-12-30, Total for 2025: 18,765 reported, 6,996 accused, 6,371 convicted."
+  validations:
+  - id: odd.sso_mk_justice.latest.adults_by_offence_group_stage
+    description: Compare adults reported, accused and convicted in 2025 for all offences, crimes against life and body, and crimes against property through a direct PxWeb v1 POST and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT offence_code, year, stage_code, persons
+      FROM open_data_pxweb_v1_post(
+        'https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Sudstvo/ObvinetiOsudeniStoriteli/100_SK_Mk_T1_ml.px',
+        '{"query":[{"code":"Кривични дела","selection":{"filter":"item","values":["1","2","8"]}},{"code":"Година","selection":{"filter":"item","values":["2025"]}},{"code":"Пријавени,обвинети и осудени","selection":{"filter":"all","values":["*"]}}]}'
+      ) AS d(offence_code, year, stage_code, persons)
+      ORDER BY offence_code, stage_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT offence_code, year, stage_code, persons
+      FROM odd.sso_mk_justice.latest.adults_by_offence_group_stage
+      WHERE offence_code IN ('1', '2', '8') AND year = '2025'
+      ORDER BY offence_code, stage_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - offence_code
+    - stage_code
+    limit: 10
+- id: convicted_adults_by_offence_sentence
+  ref: odd.sso_mk_justice.latest.convicted_adults_by_offence_sentence
+  rows_estimate: 8694
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Convicted adults in North Macedonia by detailed offence, sex and type of sentence, the whole MakStat table 275_SK2_Mk_T13_ml. One row is one offence in one year for one measure (total, women, men, or one of four sentence types). 138 offences (Total and group rows included) x 9 years (2017-2025) x 7 measures = 8,694 rows."
+  columns_hint:
+    offence_code: "Offence code (VARCHAR): '1' = Total, '2' = crimes against life and body, '3' = murder, '47' = crimes against property. Valid only in this table."
+    offence: "Offence in English as published (VARCHAR), without the leading dots that mark detail rows, for example 'Murder'."
+    offence_level: "Level of the row (VARCHAR): 'total', 'group' (22 groups) or 'offence' (115 detail rows inside the groups). Filter on one level before you sum."
+    year: "Year as VARCHAR, '2017' to '2025'. Cast to INTEGER for arithmetic."
+    measure_code: "Measure code (VARCHAR): '1' = all convicted, '2' = women, '6' = men, '3' = punishments, '4' = alternative measures, '5' = convicted but no penal sentence, '7' = security measure without a punishment."
+    measure: "Measure in English as published (VARCHAR), for example 'Punishments - Total'."
+    persons: "Number of convicted adults (DOUBLE, whole numbers). NULL when the source shows '-'."
+  ask_for:
+  - offence, or offence_code '1' for all offences
+  - year or range of years (2017-2025)
+  - "measure: all convicted, women, men, or a sentence type"
+  warnings:
+  - "Total, group and detail rows are all present. Filter offence_level to one value before you sum over offences, or people are counted two or three times."
+  - "Measures overlap: '1' = '2' + '6' (women + men), and '1' also = '3' + '4' + '5' + '7' (sentence types). Filter measure_code; never sum over all seven."
+  - "offence_level is derived by ODD: rows that MakStat indents with dots are 'offence'. 'Criminal association' (code '115') has no dots in the source but is counted inside crimes against the public order ('110'), so it is 'offence' too."
+  - "Detail rows add up to their group in every year except 2021, when crimes against the environment and nature show 73 for the group and 74 for its details."
+  - "Offence codes differ between the three sso_mk_justice tables: crimes against property are '47' here and '8' in adults_by_offence_group_stage. Codes are not in list order: '134' (stalking) belongs to group '9'."
+  - "NULL is the source's '-': no figure. 3,918 of the 8,694 rows are NULL on 2026-12-30, mostly rare offences, and no row has the value 0."
+  - "Offence names are kept as published, with a few typing errors ('orturing animals'). Filter on offence_code."
+  - "The Total for measure '1' equals the convicted Total in adults_by_offence_group_stage in every year from 2017 to 2025. The two tables group offences differently, so do not expect every group to match."
+  - "Each read sends one POST for the full table and a small metadata request for the labels. Filters apply after the download. The host answers HTTP 429 after a quick run of requests, so copy the table locally for repeated queries."
+  - "Annual release, updated in place."
+  - "Smoke sample on 2026-12-30, all offences in 2025: 6,371 convicted adults, 586 women and 5,785 men; 3,150 punishments, 3,190 alternative measures and 31 security measures. Murder: 11 convicted."
+  validations:
+  - id: odd.sso_mk_justice.latest.convicted_adults_by_offence_sentence
+    description: Compare adults convicted in 2025 for all offences and for murder, in total and by sex, through a direct PxWeb v1 POST and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT offence_code, year, measure_code, persons
+      FROM open_data_pxweb_v1_post(
+        'https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Sudstvo/ObvinetiOsudeniStoriteli/275_SK2_Mk_T13_ml.px',
+        '{"query":[{"code":"кривични дела","selection":{"filter":"item","values":["1","3"]}},{"code":"Година","selection":{"filter":"item","values":["2025"]}},{"code":"Санкции","selection":{"filter":"item","values":["1","2","6"]}}]}'
+      ) AS d(offence_code, year, measure_code, persons)
+      ORDER BY offence_code, measure_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT offence_code, year, measure_code, persons
+      FROM odd.sso_mk_justice.latest.convicted_adults_by_offence_sentence
+      WHERE offence_code IN ('1', '3') AND year = '2025' AND measure_code IN ('1', '2', '6')
+      ORDER BY offence_code, measure_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - offence_code
+    - measure_code
+    limit: 10
+- id: reported_adults_by_prosecutor_office
+  ref: odd.sso_mk_justice.latest.reported_adults_by_prosecutor_office
+  rows_estimate: 936
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Reported adults (known perpetrators) in North Macedonia by basic public prosecutor's office and offence group, the whole MakStat table 100_SK1_Mk_T1b_ml. One row is one office in one year for one offence group. 24 offices (Total included) x 3 years (2023-2025) x 13 groups (Total included) = 936 rows."
+  columns_hint:
+    office_code: "Prosecutor's office code (VARCHAR): '1' = Total, '21' = Skopje, '22' = Skopje - organized crime."
+    office: "Prosecutor's office in English as published (VARCHAR), for example 'Bitola'."
+    year: "Year as VARCHAR, '2023' to '2025'. Cast to INTEGER for arithmetic."
+    offence_code: "Offence group code (VARCHAR): '1' = Total, '2' = crimes against life and body, '6' = crimes against property. Valid only in this table."
+    offence: "Offence group in English as published (VARCHAR). 'Total - known perpetrators' for offence_code '1'."
+    persons: "Number of reported adults (DOUBLE, whole numbers). NULL when the source shows '-'."
+  ask_for:
+  - prosecutor's office, or office_code '1' for the whole country
+  - year (2023-2025)
+  - offence group, or offence_code '1' for all offences
+  warnings:
+  - "office_code '1' and offence_code '1' are both totals. Filter each to '1' or exclude '1' before you sum, or the result doubles."
+  - "Known perpetrators only: 14,237 for 2025, against 18,765 reported adults in adults_by_offence_group_stage. Do not mix the two tables."
+  - "Offence codes differ between the three sso_mk_justice tables: crimes against property are '6' here and '8' in adults_by_offence_group_stage. Do not join them on offence_code."
+  - "Offices are areas of prosecution, not municipalities or statistical regions. 'Skopje - organized crime' ('22') is a specialised office, separate from 'Skopje' ('21')."
+  - "NULL is the source's '-': no figure. 31 of the 936 rows are NULL on 2026-12-30, and no row has the value 0."
+  - "Names are kept as published, with a few typing errors ('Crimes agains public order'). Filter on the codes."
+  - "Each read sends one POST for the full table and a small metadata request for the labels. Filters apply after the download. The host answers HTTP 429 after a quick run of requests, so copy the table locally for repeated queries."
+  - "Annual release, updated in place."
+  - "Smoke sample on 2026-12-30, all offices and offences: 11,574 for 2023, 13,374 for 2024 and 14,237 for 2025."
+  validations:
+  - id: odd.sso_mk_justice.latest.reported_adults_by_prosecutor_office
+    description: Compare reported adults in 2025 for the whole country, Bitola and Skopje, all offences and crimes against property, through a direct PxWeb v1 POST and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT office_code, year, offence_code, persons
+      FROM open_data_pxweb_v1_post(
+        'https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Sudstvo/PrijaveniPolnoletniStoriteli/100_SK1_Mk_T1b_ml.px',
+        '{"query":[{"code":"Основни јавни обвинителства","selection":{"filter":"item","values":["1","5","21"]}},{"code":"Година","selection":{"filter":"item","values":["2025"]}},{"code":"Групи на кривичните дела","selection":{"filter":"item","values":["1","6"]}}]}'
+      ) AS d(office_code, year, offence_code, persons)
+      ORDER BY office_code, offence_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT office_code, year, offence_code, persons
+      FROM odd.sso_mk_justice.latest.reported_adults_by_prosecutor_office
+      WHERE office_code IN ('1', '5', '21') AND year = '2025' AND offence_code IN ('1', '6')
+      ORDER BY office_code, offence_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - office_code
+    - offence_code
+    limit: 10
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Sudstvo/ObvinetiOsudeniStoriteli/100_SK_Mk_T1_ml.px
+discovery:
+  namespace: odd.sso_mk_justice.latest
+  # Each cube is far below the 100,000-cell POST cap. The POST returns codes, so
+  # labels come from the table metadata. Note the lower-case variable code
+  # "кривични дела" in the sentence table; the other two spell it differently.
+  discover_sql: |
+    SELECT 'adults_by_offence_group_stage' AS name,
+           'sql' AS reader,
+           'WITH variables AS (
+              SELECT unnest(variables) AS v
+              FROM read_json(''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Sudstvo/ObvinetiOsudeniStoriteli/100_SK_Mk_T1_ml.px'',
+                             columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+            ), labels AS (
+              SELECT v.code AS variable, unnest(v."values") AS code, unnest(v."valueTexts") AS label
+              FROM variables
+            )
+            SELECT d.offence_code, o.label AS offence,
+                   d.year,
+                   d.stage_code, s.label AS stage,
+                   d.persons
+            FROM open_data_pxweb_v1_post(
+              ''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Sudstvo/ObvinetiOsudeniStoriteli/100_SK_Mk_T1_ml.px'',
+              ''{"query":[{"code":"Кривични дела","selection":{"filter":"all","values":["*"]}},{"code":"Година","selection":{"filter":"all","values":["*"]}},{"code":"Пријавени,обвинети и осудени","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(offence_code, year, stage_code, persons)
+            LEFT JOIN labels AS o ON o.variable = ''Кривични дела'' AND o.code = d.offence_code
+            LEFT JOIN labels AS s ON s.variable = ''Пријавени,обвинети и осудени'' AND s.code = d.stage_code' AS path
+    UNION ALL
+    SELECT 'convicted_adults_by_offence_sentence',
+           'sql',
+           'WITH variables AS (
+              SELECT unnest(variables) AS v
+              FROM read_json(''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Sudstvo/ObvinetiOsudeniStoriteli/275_SK2_Mk_T13_ml.px'',
+                             columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+            ), labels AS (
+              SELECT v.code AS variable, unnest(v."values") AS code, unnest(v."valueTexts") AS label
+              FROM variables
+            )
+            SELECT d.offence_code,
+                   regexp_replace(o.label, ''^[.… ]+'', '''') AS offence,
+                   CASE WHEN d.offence_code = ''1'' THEN ''total''
+                        WHEN d.offence_code = ''115'' OR regexp_matches(o.label, ''^[.…]'') THEN ''offence''
+                        ELSE ''group'' END AS offence_level,
+                   d.year,
+                   d.measure_code, m.label AS measure,
+                   d.persons
+            FROM open_data_pxweb_v1_post(
+              ''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Sudstvo/ObvinetiOsudeniStoriteli/275_SK2_Mk_T13_ml.px'',
+              ''{"query":[{"code":"кривични дела","selection":{"filter":"all","values":["*"]}},{"code":"Година","selection":{"filter":"all","values":["*"]}},{"code":"Санкции","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(offence_code, year, measure_code, persons)
+            LEFT JOIN labels AS o ON o.variable = ''кривични дела'' AND o.code = d.offence_code
+            LEFT JOIN labels AS m ON m.variable = ''Санкции'' AND m.code = d.measure_code'
+    UNION ALL
+    SELECT 'reported_adults_by_prosecutor_office',
+           'sql',
+           'WITH variables AS (
+              SELECT unnest(variables) AS v
+              FROM read_json(''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Sudstvo/PrijaveniPolnoletniStoriteli/100_SK1_Mk_T1b_ml.px'',
+                             columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+            ), labels AS (
+              SELECT v.code AS variable, unnest(v."values") AS code, unnest(v."valueTexts") AS label
+              FROM variables
+            )
+            SELECT d.office_code, p.label AS office,
+                   d.year,
+                   d.offence_code, o.label AS offence,
+                   d.persons
+            FROM open_data_pxweb_v1_post(
+              ''https://makstat.stat.gov.mk/PXWeb/api/v1/en/MakStat/Sudstvo/PrijaveniPolnoletniStoriteli/100_SK1_Mk_T1b_ml.px'',
+              ''{"query":[{"code":"Основни јавни обвинителства","selection":{"filter":"all","values":["*"]}},{"code":"Година","selection":{"filter":"all","values":["*"]}},{"code":"Групи на кривичните дела","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(office_code, year, offence_code, persons)
+            LEFT JOIN labels AS p ON p.variable = ''Основни јавни обвинителства'' AND p.code = d.office_code
+            LEFT JOIN labels AS o ON o.variable = ''Групи на кривичните дела'' AND o.code = d.offence_code';
