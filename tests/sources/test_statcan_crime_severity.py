@@ -36,7 +36,8 @@ def _facade_over(row: dict[str, str]) -> duckdb.DuckDBPyRelation:
     assert replaced == 1
     headers = re.findall(r'"([^"]+)"', sql)
     con = duckdb.connect()
-    con.execute(f"CREATE TABLE fixture ({', '.join(f'"{header}" VARCHAR' for header in headers)})")
+    columns = ", ".join(f'"{header}" VARCHAR' for header in headers)
+    con.execute(f"CREATE TABLE fixture ({columns})")
     con.execute(f"INSERT INTO fixture VALUES ({', '.join('?' for _ in headers)})", [row.get(h) for h in headers])
     return con.sql(sql)
 
