@@ -1,0 +1,72 @@
+# name: test/sql/sources/eurostat_gov_deficit_debt_expenditure_network.test
+# description: eurostat.gov.deficit-debt-expenditure source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT count(*) = 3
+FROM odd.tables
+WHERE table_reference LIKE 'odd.eurostat_gov.latest.%'
+  AND reader = 'open_data_api_query';
+----
+true
+
+# Eurostat revises these figures, so check shape, sign and size rather than exact values.
+query IIII
+SELECT count(*) = 8 AS two_items_four_countries,
+       bool_and(time_period = 2025) AS year_only,
+       bool_and(obs_value BETWEEN -15 AND 10) FILTER (WHERE na_item = 'B9') AS plausible_balance,
+       bool_and(obs_value BETWEEN 40 AND 220) FILTER (WHERE na_item = 'GD') AS plausible_debt
+FROM odd.eurostat_gov.latest.deficit_debt_annual
+WHERE unit = 'PC_GDP' AND sector = 'S13' AND na_item IN ('B9', 'GD')
+  AND geo IN ('DE', 'FR', 'IT', 'EL') AND time_period = 2025;
+----
+true	true	true	true
+
+# Debt is the sum of its instruments; this fails if key slots or columns are swapped.
+query I
+SELECT abs(sum(CASE na_item WHEN 'GD' THEN obs_value ELSE -obs_value END)) < 1
+FROM odd.eurostat_gov.latest.debt_quarterly
+WHERE na_item IN ('GD', 'F2', 'F3', 'F4') AND sector = 'S13' AND unit = 'MIO_EUR'
+  AND geo = 'IT' AND time_period = '2026-Q2';
+----
+true
+
+# A quarter range is one request with both ends included.
+query II
+SELECT count(*) = 6, min(time_period) = '2025-Q1' AND max(time_period) = '2026-Q2'
+FROM odd.eurostat_gov.latest.debt_quarterly
+WHERE na_item = 'GD' AND sector = 'S13' AND unit = 'PC_GDP'
+  AND geo = 'DE' AND time_period BETWEEN '2025-Q1' AND '2026-Q2';
+----
+true	true
+
+# The ten COFOG divisions add up to total expenditure.
+query II
+SELECT count(*) = 11,
+       abs(sum(CASE cofog99 WHEN 'TOTAL' THEN obs_value ELSE -obs_value END)) < 5
+FROM odd.eurostat_gov.latest.expenditure_by_function
+WHERE unit = 'MIO_EUR' AND sector = 'S13' AND na_item = 'TE' AND geo = 'SE' AND time_period = 2024
+  AND cofog99 IN ('TOTAL', 'GF01', 'GF02', 'GF03', 'GF04', 'GF05', 'GF06', 'GF07', 'GF08', 'GF09', 'GF10');
+----
+true	true
+
+statement error
+SELECT count(*) FROM odd.eurostat_gov.latest.deficit_debt_annual WHERE na_item = 'GD';
+----
+<REGEX>:.*odd\.eurostat_gov\.latest\.deficit_debt_annual needs a unit filter.*
+
+statement error
+SELECT count(*) FROM odd.eurostat_gov.latest.debt_quarterly WHERE unit = 'PC_GDP';
+----
+<REGEX>:.*odd\.eurostat_gov\.latest\.debt_quarterly needs.*na_item.*filter.*
+
+statement error
+SELECT count(*) FROM odd.eurostat_gov.latest.expenditure_by_function WHERE unit = 'PC_GDP' AND na_item = 'TE';
+----
+<REGEX>:.*odd\.eurostat_gov\.latest\.expenditure_by_function needs.*sector.*filter.*
