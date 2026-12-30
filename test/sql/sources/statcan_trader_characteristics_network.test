@@ -1,0 +1,70 @@
+# name: test/sql/sources/statcan_trader_characteristics_network.test
+# description: statcan.trader-characteristics network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.statcan_trader_characteristics.latest.%';
+----
+odd.statcan_trader_characteristics.latest.exporters_by_country,odd.statcan_trader_characteristics.latest.exporters_by_metro,odd.statcan_trader_characteristics.latest.exporters_by_related_party,odd.statcan_trader_characteristics.latest.exporters_by_size_industry,odd.statcan_trader_characteristics.latest.importers_by_country
+
+# Early years are stable; the first year of each table is the natural pin.
+query ITIT
+SELECT year, measure, value, scale
+FROM odd.statcan_trader_characteristics.latest.exporters_by_country
+WHERE year = 2000 AND geography = 'Canada' AND destination = 'United States'
+ORDER BY measure;
+----
+2000	Number of exporting establishments	47947	units
+2000	Value of exports	322546540	thousands
+
+# Missing values are NULL and always carry a status; a value never has one.
+query II
+SELECT count(*) FILTER (status IN ('F', '..', '0s')) > 0, count(*) FILTER ((value IS NULL) <> (status IS NOT NULL))
+FROM odd.statcan_trader_characteristics.latest.exporters_by_country;
+----
+true	0
+
+# Imports stop at 2023, and goods made in Canada can come back as imports.
+query III
+SELECT max(year), min(year), count(*) FILTER (geography = 'Canada' AND origin = 'Canada' AND measure = 'Number of importing establishments' AND value > 0)
+FROM odd.statcan_trader_characteristics.latest.importers_by_country;
+----
+2023	2005	19
+
+# One establishment is counted once in its own metro area, so the 41 areas add
+# up to the metro total, and metro plus non-metro add up to Canada.
+query III
+SELECT sum(value) FILTER (dguid IS NOT NULL AND geography <> 'Canada'),
+       max(value) FILTER (geography = 'Census metropolitan area (CMA)'),
+       max(value) FILTER (geography = 'Census metropolitan area (CMA)') + max(value) FILTER (geography = 'Non-Census metropolitan area') - max(value) FILTER (geography = 'Canada')
+FROM odd.statcan_trader_characteristics.latest.exporters_by_metro
+WHERE year = 2010 AND measure = 'Number of exporting establishments' AND partner_countries = 'All partner countries';
+----
+34902	34902	0
+
+# Enterprises in the size table equal enterprises in the related-party table for the same year.
+query II
+SELECT (SELECT value FROM odd.statcan_trader_characteristics.latest.exporters_by_size_industry
+        WHERE year = 2014 AND measure = 'Number of exporting enterprises'
+          AND employment_size = 'All enterprise employment sizes' AND industry = 'All industries'),
+       (SELECT value FROM odd.statcan_trader_characteristics.latest.exporters_by_related_party
+        WHERE year = 2014 AND measure = 'Number of exporting enterprises'
+          AND destination = 'All countries' AND related_party = 'Total, related and unrelated parties');
+----
+43530	43530
+
+# Before 2021 only the United States has a related-party split.
+query I
+SELECT count(*) FILTER (value IS NOT NULL)
+FROM odd.statcan_trader_characteristics.latest.exporters_by_related_party
+WHERE year < 2021 AND destination <> 'United States' AND related_party <> 'Total, related and unrelated parties';
+----
+0

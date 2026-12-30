@@ -1,0 +1,396 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.trader-characteristics
+name: "Canada exporters and importers — number of businesses and trade value by partner country, province, metro area, enterprise size and industry, exports 2000–2025 and imports 2005–2023 (Statistics Canada, Tables 12-10-0094-01, 12-10-0104-01, 12-10-0114-01, 12-10-0137-01 and 12-10-0158-01)"
+status: candidate
+source_type: other
+categories:
+- trade
+- economy-labor
+geography:
+- level: country
+  code: CA
+authority: "Statistics Canada, International Accounts and Trade Division — the national statistics office of Canada, which links customs export and import records to its Business Register to count the businesses behind the trade"
+license_url: https://open.canada.ca/en/open-government-licence-canada
+attribution: "Source: Statistics Canada, Table 12-10-0094-01 Trade in goods by exporter characteristics, by enterprise employment size and industry; Table 12-10-0104-01 Trade in goods by exporter characteristics, by country of destination; Table 12-10-0114-01 Trade in goods by importer characteristics, by country of origin; Table 12-10-0137-01 Trade in goods by exporter characteristics, by census metropolitan area and number of partner countries; Table 12-10-0158-01 Trade in goods by exporter characteristics, by country of destination and related parties. Contains information licensed under the Open Government Licence – Canada. Changes: ODD renames the headers to snake_case, casts the year and values to numbers, and leaves out columns that are constant or internal to Statistics Canada."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: exporters_by_country
+  ref: odd.statcan_trader_characteristics.latest.exporters_by_country
+  rows_estimate: 112316
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Canadian businesses that export goods, by the country they export to. One row is one year, one area (Canada, one of the ten provinces, or the three territories together), one destination (all countries, a region such as Europe, or a country) and one measure (number of exporting establishments, or value of exports in thousands of Canadian dollars). 2000 to 2025, 112,316 rows, 82,080 with a value."
+  columns_hint:
+    year: "INTEGER calendar year, 2000 onwards."
+    geography: "VARCHAR area: 'Canada', a province such as 'Ontario', or 'Territories' (Yukon, Northwest Territories and Nunavut together). No codes in the label."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2021A000235' for Ontario."
+    measure: "VARCHAR 'Number of exporting establishments' or 'Value of exports'. Always filter it."
+    destination: "VARCHAR country of destination, for example 'United States', 'China'. Also 'All countries' and eight regions: 'Europe', 'Africa', 'North America', 'Central America, South America, and Caribbean', 'Asia', 'Middle East', 'Oceania and Antarctica' and 'Unspecified' (Greenland, Saint Pierre and Miquelon, High Seas)."
+    value: "BIGINT number of establishments (scale 'units') or export value (scale 'thousands' of Canadian dollars). NULL when status is 'F', '..' or '0s'."
+    scale: "VARCHAR 'units' for counts, 'thousands' for dollar values. Multiply the value by 1000 for dollars."
+    status: "VARCHAR reason for a missing value: 'F' too unreliable to publish, '..' not available, '0s' rounded to zero. NULL when there is a value."
+    vector: "VARCHAR Statistics Canada series id, for example 'v110755316'. It stays the same between releases."
+  ask_for:
+  - years
+  - Canada, a province, or the territories
+  - destination country or region
+  - number of exporters or value of exports
+  warnings:
+  - "Always filter measure. Counts of businesses and dollar values are rows of the same value column, with scale saying which is which."
+  - "Never add business counts across destinations. A business that exports to the United States and to China is counted once under each. The regions and 'All countries' are published rows, not sums."
+  - "Values of exports do add up: the eight regions sum to 'All countries' and the provinces sum to Canada, to within rounding."
+  - "This table counts establishments. Tables 12-10-0094-01 and 12-10-0158-01 (exporters_by_size_industry and exporters_by_related_party) count enterprises, which are fewer. Do not compare the two counts."
+  - "The export value is only the part of domestic exports that could be linked to a business in the Business Register, so it is lower than the total exports in statcan.cimt or Table 12-10-0175-01."
+  - "Most missing values are small-area counts: 30,236 of 112,316 rows have no value, 16,520 of them with status 'F' (too unreliable to publish). Do not read NULL as zero."
+  - "Each yearly release replaces the file and can revise earlier years. Pinned results can shift at the next release."
+  - "ODD reads 12100104.csv from the 16 MB ZIP on every query through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  - "Overlap: statcan.cimt has the value of trade by HS product, partner and province but nothing about the businesses; prefer this source for how many exporters there are, and statcan.cimt for what is traded."
+  validations:
+  - id: odd.statcan_trader_characteristics.latest.exporters_by_country
+    description: "Compare Canadian exporters to the United States and China in 2024 and 2025, through a direct zipfs read_csv and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - year
+    - destination
+    - measure
+    limit: 8
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT CAST(REF_DATE AS INTEGER) AS year, "Country of destination" AS destination, "Estimates" AS measure, CAST(VALUE AS BIGINT) AS value, SCALAR_FACTOR AS scale
+      FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100104-eng.zip/12100104.csv', header = true, all_varchar = true)
+      WHERE REF_DATE IN ('2024', '2025') AND GEO = 'Canada' AND "Country of destination" IN ('United States', 'China')
+      ORDER BY year, destination, measure
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, destination, measure, value, scale
+      FROM odd.statcan_trader_characteristics.latest.exporters_by_country
+      WHERE year IN (2024, 2025) AND geography = 'Canada' AND destination IN ('United States', 'China')
+      ORDER BY year, destination, measure
+      LIMIT 8;
+- id: importers_by_country
+  ref: odd.statcan_trader_characteristics.latest.importers_by_country
+  rows_estimate: 90750
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Canadian businesses that import goods, by the country the goods come from. One row is one year, one area (Canada, one of the ten provinces, or the three territories together), one country of origin (all countries, a region, or a country) and one measure (number of importing establishments, or value of imports in thousands of Canadian dollars). 2005 to 2023, 90,750 rows, 64,108 with a value."
+  columns_hint:
+    year: "INTEGER calendar year, 2005 to 2023."
+    geography: "VARCHAR area of the importer: 'Canada', a province such as 'Ontario', or 'Territories' (Yukon, Northwest Territories and Nunavut together). No codes in the label."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2021A000235' for Ontario."
+    measure: "VARCHAR 'Number of importing establishments' or 'Value of imports'. Always filter it."
+    origin: "VARCHAR country of origin, where the goods were produced, for example 'United States', 'China'. Also 'All countries' and eight regions: 'Europe', 'Africa', 'North America', 'Central America, South America, and Caribbean', 'Asia', 'Middle East', 'Oceania and Antarctica' and 'Unspecified'. 'Canada' is a real origin: goods made in Canada that come back."
+    value: "BIGINT number of establishments (scale 'units') or import value (scale 'thousands' of Canadian dollars). NULL when status is 'F', '..' or '0s'."
+    scale: "VARCHAR 'units' for counts, 'thousands' for dollar values. Multiply the value by 1000 for dollars."
+    status: "VARCHAR reason for a missing value: 'F' too unreliable to publish, '..' not available, '0s' rounded to zero. NULL when there is a value."
+    vector: "VARCHAR Statistics Canada series id, for example 'v119043564'. It stays the same between releases."
+  ask_for:
+  - years, 2005 to 2023
+  - Canada, a province, or the territories
+  - country or region of origin
+  - number of importers or value of imports
+  warnings:
+  - "Always filter measure. Counts of businesses and dollar values are rows of the same value column, with scale saying which is which."
+  - "Never add business counts across origins. A business that imports from the United States and from China is counted once under each. The regions and 'All countries' are published rows, not sums."
+  - "The data stops at 2023. Statistics Canada last released this table on 2024-05-16, while the export tables run to 2025. Do not compare the newest year of imports with the newest year of exports."
+  - "Origin is where the goods were made, not where they were shipped from. 'Canada' is a real origin with 13,000 to 16,000 importing establishments a year: Canadian goods that went abroad and came back."
+  - "The import value is only the part of imports that could be linked to a business in the Business Register, so it is lower than the total imports in statcan.cimt or Table 12-10-0175-01."
+  - "Most missing values are small-area counts: 26,642 of 90,750 rows have no value, 11,361 of them with status 'F' (too unreliable to publish). Do not read NULL as zero."
+  - "ODD reads 12100114.csv from the 13 MB ZIP on every query through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  - "Overlap: statcan.cimt has the value of imports by HS product, partner and province but nothing about the businesses; prefer this source for how many importers there are."
+  validations:
+  - id: odd.statcan_trader_characteristics.latest.importers_by_country
+    description: "Compare Canadian importers from the United States and China in 2022 and 2023, through a direct zipfs read_csv and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - year
+    - origin
+    - measure
+    limit: 8
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT CAST(REF_DATE AS INTEGER) AS year, "Country" AS origin, "Estimates" AS measure, CAST(VALUE AS BIGINT) AS value
+      FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100114-eng.zip/12100114.csv', header = true, all_varchar = true)
+      WHERE REF_DATE IN ('2022', '2023') AND GEO = 'Canada' AND "Country" IN ('United States', 'China')
+      ORDER BY year, origin, measure
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, origin, measure, value
+      FROM odd.statcan_trader_characteristics.latest.importers_by_country
+      WHERE year IN (2022, 2023) AND geography = 'Canada' AND origin IN ('United States', 'China')
+      ORDER BY year, origin, measure
+      LIMIT 8;
+- id: exporters_by_metro
+  ref: odd.statcan_trader_characteristics.latest.exporters_by_metro
+  rows_estimate: 6108
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Canadian businesses that export goods, by census metropolitan area and by whether they export to one country or to several. One row is one year, one area (Canada, all metropolitan areas together, the rest of Canada, or one of 41 metropolitan areas), one partner-country group and one measure (number of exporting establishments, or value of exports in thousands of Canadian dollars). 2000 to 2025, 6,108 rows."
+  columns_hint:
+    year: "INTEGER calendar year, 2000 onwards."
+    geography: "VARCHAR area: 'Canada', 'Census metropolitan area (CMA)' (all metro areas together), 'Non-Census metropolitan area' (the rest), or a metro area with its province, for example 'Toronto, Ontario', 'Montréal, Quebec', 'Ottawa-Gatineau, Ontario/Quebec'."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2021S0503535' for Toronto. NULL for the two metro and non-metro totals."
+    measure: "VARCHAR 'Number of exporting establishments' or 'Value of exports'. Always filter it."
+    partner_countries: "VARCHAR 'All partner countries', '1 partner country' or '2 or more partner countries'. The last two add up to the first."
+    value: "BIGINT number of establishments (scale 'units') or export value (scale 'thousands' of Canadian dollars). NULL when status is '..'."
+    scale: "VARCHAR 'units' for counts, 'thousands' for dollar values. Multiply the value by 1000 for dollars."
+    status: "VARCHAR '..' when the value is not available, which is the years before an area became a metro area. NULL when there is a value."
+    vector: "VARCHAR Statistics Canada series id, for example 'v1070722905'. It stays the same between releases."
+  ask_for:
+  - years
+  - Canada, all metro areas, or one metro area such as Toronto
+  - all exporters, or those with one or with several partner countries
+  - number of exporters or value of exports
+  warnings:
+  - "Always filter measure. Counts of businesses and dollar values are rows of the same value column, with scale saying which is which."
+  - "Do not add 'Canada', 'Census metropolitan area (CMA)' and 'Non-Census metropolitan area' to the metro areas. The 41 metro areas sum to the CMA total, and the CMA and non-CMA totals sum to Canada."
+  - "Here one business is counted once, in its own area, so counts can be added across areas. This is unlike exporters_by_country, where one business appears under every destination."
+  - "Metro areas join the list when the census redraws them: Kingston and Abbotsford-Mission from 2001; Moncton, Barrie, Brantford, Guelph, Peterborough and Kelowna from 2006; Belleville - Quinte West and Lethbridge from 2016; Fredericton, Drummondville, Red Deer, Kamloops, Chilliwack and Nanaimo from 2021. Before that their exporters are in 'Non-Census metropolitan area' and their own rows have status '..'."
+  - "This table counts establishments, so it matches exporters_by_country and not the enterprise counts of exporters_by_size_industry."
+  - "The export value is only the part of domestic exports that could be linked to a business in the Business Register, so it is lower than total exports."
+  - "ODD reads 12100137.csv from the 1 MB ZIP on every query through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  validations:
+  - id: odd.statcan_trader_characteristics.latest.exporters_by_metro
+    description: "Compare the number of exporting establishments in Toronto, Montréal and Vancouver in 2025 by partner-country group, through a direct zipfs read_csv and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - geography
+    - partner_countries
+    limit: 9
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT GEO AS geography, "Partner countries" AS partner_countries, CAST(VALUE AS BIGINT) AS value
+      FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100137-eng.zip/12100137.csv', header = true, all_varchar = true)
+      WHERE REF_DATE = '2025' AND "Estimates" = 'Number of exporting establishments'
+        AND GEO IN ('Toronto, Ontario', 'Montréal, Quebec', 'Vancouver, British Columbia')
+      ORDER BY geography, partner_countries
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geography, partner_countries, value
+      FROM odd.statcan_trader_characteristics.latest.exporters_by_metro
+      WHERE year = 2025 AND measure = 'Number of exporting establishments'
+        AND geography IN ('Toronto, Ontario', 'Montréal, Quebec', 'Vancouver, British Columbia')
+      ORDER BY geography, partner_countries
+      LIMIT 9;
+- id: exporters_by_size_industry
+  ref: odd.statcan_trader_characteristics.latest.exporters_by_size_industry
+  rows_estimate: 20944
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Canadian enterprises that export goods, by how many people they employ and by industry. One row is one year, one employment-size class (nine, including totals), one NAICS industry (45, including totals) and one measure (number of exporting enterprises, or value of exports in thousands of Canadian dollars). Canada only. 2000 to 2025, 20,944 rows."
+  columns_hint:
+    year: "INTEGER calendar year, 2000 onwards."
+    geography: "VARCHAR always 'Canada'."
+    dguid: "VARCHAR always '2021A000011124', the identifier of Canada."
+    measure: "VARCHAR 'Number of exporting enterprises' or 'Value of exports'. Always filter it."
+    employment_size: "VARCHAR 'All enterprise employment sizes'; 'Small and medium-sized enterprises (0 to 499 employees)' and 'Large enterprises (500 or more employees)', which add up to the total; and inside the small and medium group '0 or unreported employees', '1 to 9 employees', '10 to 49 employees', '50 to 99 employees', '100 to 249 employees' and '250 to 499 employees'."
+    industry: "VARCHAR NAICS industry with its code in brackets, for example 'Manufacturing [31-33]', 'Wholesale trade [41]', 'Food manufacturing [311]', or 'All industries'. Two-digit sectors add up to 'All industries'; the 21 three-digit manufacturing industries add up to 'Manufacturing [31-33]'; 'Oil and gas extraction [211]', 'Mining and quarrying (except oil and gas) [212]' and 'Support activities for mining, and oil and gas extraction [213]' add up to sector 21."
+    value: "BIGINT number of enterprises (scale 'units') or export value (scale 'thousands' of Canadian dollars). NULL when status is 'F' or '..'."
+    scale: "VARCHAR 'units' for counts, 'thousands' for dollar values. Multiply the value by 1000 for dollars."
+    status: "VARCHAR reason for a missing value: 'F' too unreliable to publish, '..' not available. NULL when there is a value."
+    vector: "VARCHAR Statistics Canada series id, for example 'v108796423'. It stays the same between releases."
+  ask_for:
+  - years
+  - employment-size class, or all sizes
+  - NAICS sector or industry, or all industries
+  - number of exporters or value of exports
+  warnings:
+  - "Always filter measure. Counts of businesses and dollar values are rows of the same value column, with scale saying which is which."
+  - "Do not sum all employment sizes or all industries. 'All enterprise employment sizes' and 'All industries' are rows, and the size classes and the industry codes are nested: the six detailed classes sit inside 'Small and medium-sized enterprises (0 to 499 employees)', and three-digit industries such as 'Food manufacturing [311]' sit inside 'Manufacturing [31-33]'. Filter on one level or use the bracketed code, for example industry LIKE '%[3__]'."
+  - "'0 or unreported employees' holds both enterprises with no employees and those that did not report employment, between about 7,000 and 12,000 exporters a year."
+  - "This table counts enterprises, which are legal businesses; exporters_by_country and exporters_by_metro count establishments, which are locations, and there are about 5,000 more of them. Do not compare the two counts."
+  - "The export value is only the part of domestic exports that could be linked to a business in the Business Register, so it is lower than total exports."
+  - "Each yearly release replaces the file and can revise earlier years. Pinned results can shift at the next release."
+  - "ODD reads 12100094.csv from the 4 MB ZIP on every query through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  validations:
+  - id: odd.statcan_trader_characteristics.latest.exporters_by_size_industry
+    description: "Compare small and medium-sized with large exporting enterprises in 2025, through a direct zipfs read_csv and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - employment_size
+    - measure
+    limit: 4
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT "Enterprise employment size" AS employment_size, "Estimates" AS measure, CAST(VALUE AS BIGINT) AS value
+      FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100094-eng.zip/12100094.csv', header = true, all_varchar = true)
+      WHERE REF_DATE = '2025' AND "North American Industry Classification System (NAICS)" = 'All industries'
+        AND "Enterprise employment size" IN ('Small and medium-sized enterprises (0 to 499 employees)', 'Large enterprises (500 or more employees)')
+      ORDER BY employment_size, measure
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT employment_size, measure, value
+      FROM odd.statcan_trader_characteristics.latest.exporters_by_size_industry
+      WHERE year = 2025 AND industry = 'All industries'
+        AND employment_size IN ('Small and medium-sized enterprises (0 to 499 employees)', 'Large enterprises (500 or more employees)')
+      ORDER BY employment_size, measure
+      LIMIT 4;
+- id: exporters_by_related_party
+  ref: odd.statcan_trader_characteristics.latest.exporters_by_related_party
+  rows_estimate: 11228
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Canadian enterprises that export goods, by destination and by whether the foreign buyer is a related party (one side owns ten percent or more of the other). One row is one year, one destination (all countries, a region, or a country), one related-party status and one measure (number of exporting enterprises, or value of exports in thousands of Canadian dollars). Canada only. 2014 to 2025, 11,228 rows."
+  columns_hint:
+    year: "INTEGER calendar year, 2014 onwards."
+    geography: "VARCHAR always 'Canada'."
+    dguid: "VARCHAR always '2021A000011124', the identifier of Canada."
+    measure: "VARCHAR 'Number of exporting enterprises' or 'Value of exports'. Always filter it."
+    destination: "VARCHAR country of destination, for example 'United States', 'China'. Also 'All countries' and eight regions: 'Europe', 'Africa', 'North America', 'Central America, South America, and Caribbean', 'Asia', 'Middle East', 'Oceania and Antarctica' and 'Unspecified'."
+    related_party: "VARCHAR 'Total, related and unrelated parties', 'Related party', 'Unrelated party' or 'Unknown status'. A related party holds or controls ten percent or more of the voting shares of the other side."
+    value: "BIGINT number of enterprises (scale 'units') or export value (scale 'thousands' of Canadian dollars). NULL when status is 'F', '..' or '0s'."
+    scale: "VARCHAR 'units' for counts, 'thousands' for dollar values. Multiply the value by 1000 for dollars."
+    status: "VARCHAR reason for a missing value: 'F' too unreliable to publish, '..' not available, '0s' rounded to zero. NULL when there is a value."
+    vector: "VARCHAR Statistics Canada series id, for example 'v1545283243'. It stays the same between releases."
+  ask_for:
+  - years, 2014 onwards
+  - destination country or region
+  - related, unrelated, or all parties
+  - number of exporters or value of exports
+  warnings:
+  - "Always filter measure. Counts of businesses and dollar values are rows of the same value column, with scale saying which is which."
+  - "Never add business counts across destinations or across related-party statuses. One enterprise can sell to a related and to an unrelated buyer in the same country, and is counted under both. Values of exports do add up, with 'Unknown status' included in the total."
+  - "Before 2021 the related-party split exists only for the United States. For every other destination, 'Related party', 'Unrelated party' and 'Unknown status' have values from 2021."
+  - "'Unknown status' is export transactions for which the related-party status was not recorded, under 1.5 percent of the value in every year and often far less."
+  - "This table counts enterprises, which are legal businesses; exporters_by_country counts establishments, which are locations. Do not compare the two counts."
+  - "The export value is only the part of domestic exports that could be linked to a business in the Business Register, so it is lower than total exports."
+  - "Each yearly release replaces the file and can revise earlier years. Pinned results can shift at the next release."
+  - "ODD reads 12100158.csv from the 2 MB ZIP on every query through DuckDB community zipfs; zipfs availability depends on community extension artifacts for the active DuckDB version and platform."
+  validations:
+  - id: odd.statcan_trader_characteristics.latest.exporters_by_related_party
+    description: "Compare exports to related and unrelated parties in the United States in 2025, through a direct zipfs read_csv and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - related_party
+    - measure
+    limit: 4
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT "Related party status" AS related_party, "Estimates" AS measure, CAST(VALUE AS BIGINT) AS value
+      FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100158-eng.zip/12100158.csv', header = true, all_varchar = true)
+      WHERE REF_DATE = '2025' AND "Country of destination" = 'United States'
+        AND "Related party status" IN ('Related party', 'Unrelated party')
+      ORDER BY related_party, measure
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT related_party, measure, value
+      FROM odd.statcan_trader_characteristics.latest.exporters_by_related_party
+      WHERE year = 2025 AND destination = 'United States'
+        AND related_party IN ('Related party', 'Unrelated party')
+      ORDER BY related_party, measure
+      LIMIT 4;
+release:
+  latest:
+    method: static-zip-member
+    url: https://www150.statcan.gc.ca/n1/tbl/csv/12100104-eng.zip
+discovery:
+  namespace: odd.statcan_trader_characteristics.latest
+  # Missing values are empty strings, which read_csv turns into NULL; the reason
+  # is in STATUS. The casts are strict: a text marker in VALUE must fail, not
+  # turn into NULL. Every value in these five files is a whole number.
+  discover_sql: |
+    SELECT 'exporters_by_country' AS name,
+           'sql' AS reader,
+           'SELECT CAST(REF_DATE AS INTEGER) AS year,
+                   GEO AS geography,
+                   DGUID AS dguid,
+                   "Estimates" AS measure,
+                   "Country of destination" AS destination,
+                   CAST(VALUE AS BIGINT) AS value,
+                   SCALAR_FACTOR AS scale,
+                   STATUS AS status,
+                   VECTOR AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100104-eng.zip/12100104.csv'', header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'importers_by_country',
+           'sql',
+           'SELECT CAST(REF_DATE AS INTEGER) AS year,
+                   GEO AS geography,
+                   DGUID AS dguid,
+                   "Estimates" AS measure,
+                   "Country" AS origin,
+                   CAST(VALUE AS BIGINT) AS value,
+                   SCALAR_FACTOR AS scale,
+                   STATUS AS status,
+                   VECTOR AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100114-eng.zip/12100114.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'exporters_by_metro',
+           'sql',
+           'SELECT CAST(REF_DATE AS INTEGER) AS year,
+                   GEO AS geography,
+                   DGUID AS dguid,
+                   "Estimates" AS measure,
+                   "Partner countries" AS partner_countries,
+                   CAST(VALUE AS BIGINT) AS value,
+                   SCALAR_FACTOR AS scale,
+                   STATUS AS status,
+                   VECTOR AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100137-eng.zip/12100137.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'exporters_by_size_industry',
+           'sql',
+           'SELECT CAST(REF_DATE AS INTEGER) AS year,
+                   GEO AS geography,
+                   DGUID AS dguid,
+                   "Estimates" AS measure,
+                   "Enterprise employment size" AS employment_size,
+                   "North American Industry Classification System (NAICS)" AS industry,
+                   CAST(VALUE AS BIGINT) AS value,
+                   SCALAR_FACTOR AS scale,
+                   STATUS AS status,
+                   VECTOR AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100094-eng.zip/12100094.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'exporters_by_related_party',
+           'sql',
+           'SELECT CAST(REF_DATE AS INTEGER) AS year,
+                   GEO AS geography,
+                   DGUID AS dguid,
+                   "Estimates" AS measure,
+                   "Country of destination" AS destination,
+                   "Related party status" AS related_party,
+                   CAST(VALUE AS BIGINT) AS value,
+                   SCALAR_FACTOR AS scale,
+                   STATUS AS status,
+                   VECTOR AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100158-eng.zip/12100158.csv'', header = true, all_varchar = true)';
