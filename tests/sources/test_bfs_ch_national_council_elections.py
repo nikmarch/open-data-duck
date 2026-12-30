@@ -78,6 +78,10 @@ def _run_offline(tmp_path: Path, table_id: str, dimensions: dict[str, dict[str, 
     for name, column_type in zip(result.columns, result.types, strict=True):
         assert f"({column_type}" in hints[name]
     fetched = result.fetchall()
+    # A filter is pushed below the label join, where it also meets codes such as 'CH'.
+    keys = [name for name in ("year", "party_code") if name in result.columns]
+    condition = " AND ".join(f"{name} = {fetched[0][result.columns.index(name)]}" for name in keys)
+    assert 0 < len(duckdb.connect().execute(f"SELECT * FROM ({sql}) WHERE {condition}").fetchall()) < rows
     assert len(fetched) == rows
     # Put the rows back in file order by their first measure.
     ordered = sorted(fetched, key=lambda row: row[-width])
