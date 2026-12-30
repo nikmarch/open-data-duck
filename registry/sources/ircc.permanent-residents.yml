@@ -1,0 +1,552 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ircc.permanent-residents
+name: Canada new permanent residents - monthly since 2015 by citizenship, immigration category, province, metropolitan area, city, planned occupation, age and gender (IRCC, tab-separated files)
+status: candidate
+source_type: other
+categories:
+- demographics
+geography:
+- level: country
+  code: CA
+authority: Immigration, Refugees and Citizenship Canada (IRCC), the federal department that grants permanent residence
+license_url: https://open.canada.ca/en/open-government-licence-canada
+attribution: "Contains information licensed under the Open Government Licence – Canada. Source: Immigration, Refugees and Citizenship Canada, Permanent Residents – Monthly IRCC Updates (https://open.canada.ca/data/en/dataset/f7e5498e-0ad8-4417-85c9-9b8aff9b9eda). Changes: ODD keeps the English labels, translates the category names that are only in French, renames the columns, adds the month as a date, splits the occupation code from its name, and returns '--' as NULL with a suppressed flag."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: by_citizenship
+  ref: odd.ircc_permanent_residents.latest.by_citizenship
+  rows_estimate: 23715
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "New permanent residents of Canada by month since January 2015, by country of citizenship. One row is one month x country."
+  columns_hint:
+    month_start: "Month when the person became a permanent resident, as its first day (DATE), for example 2026-09-01. Use it to sort and filter."
+    year: "Year (INTEGER). The newest year is not complete."
+    month: "Month as IRCC prints it: 'Jan', 'Feb', 'Mar' and so on."
+    citizenship: "Country of citizenship in English as IRCC prints it, for example 'India', 'China, People's Republic of', 'Korea, Republic of', 'United States of America'. Also 'Stateless', 'Other' and 'Country not stated'."
+    permanent_residents: "People who became permanent residents (BIGINT), rounded to the nearest 5. NULL when suppressed is true."
+    suppressed: "True when IRCC prints '--', which means a value from 0 to 5."
+  ask_for:
+  - period
+  - country of citizenship
+  warnings:
+  - "A NULL in permanent_residents is a hidden value from 0 to 5, not zero. sum() skips it, so a sum over small groups is too low. Show how many rows are suppressed."
+  - "IRCC rounds each value to the nearest 5 and marks the file 'not for calculations'. Sums are approximate and do not match published totals exactly."
+  - "The eight tables of this source count the same people in different ways. Do not add them together."
+  - "Citizenship is not the country of birth or the country where the person lived before."
+  - "The newest year is not complete. Do not compare it with full years."
+  - "Many combinations have no row, and IRCC does not explain why. It probably means nobody, but it is not a published zero."
+  - "This counts new permanent residents in the month, not all permanent residents in Canada, and not students, temporary workers or asylum claimants. Many of these people already lived in Canada."
+  - "IRCC calls the data preliminary and replaces the file every month without a date in the URL. Save your result if you need to repeat it later."
+  validations:
+  - id: odd.ircc_permanent_residents.latest.by_citizenship
+    description: Compare three countries in August and September 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT EN_MONTH AS month, EN_COUNTRY_OF_CITIZENSHIP AS citizenship,
+             TRY_CAST(replace(TOTAL, ',', '') AS BIGINT) AS permanent_residents, TOTAL = '--' AS suppressed
+      FROM read_csv('https://www.ircc.canada.ca/opendata-donneesouvertes/data/ODP-PR-Citz.csv',
+                    delim = '\t', header = true, all_varchar = true)
+      WHERE EN_YEAR = '2026' AND EN_MONTH IN ('Aug', 'Sep') AND EN_COUNTRY_OF_CITIZENSHIP IN ('Afghanistan', 'India', 'Philippines')
+      ORDER BY month, citizenship
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month, citizenship, permanent_residents, suppressed
+      FROM odd.ircc_permanent_residents.latest.by_citizenship
+      WHERE year = 2026 AND month IN ('Aug', 'Sep') AND citizenship IN ('Afghanistan', 'India', 'Philippines')
+      ORDER BY month, citizenship
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - month
+    - citizenship
+    limit: 10
+- id: by_citizenship_category
+  ref: odd.ircc_permanent_residents.latest.by_citizenship_category
+  rows_estimate: 136550
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "New permanent residents of Canada by month since January 2015, by country of citizenship and immigration category. One row is one month x country x immigration category."
+  columns_hint:
+    month_start: "Month when the person became a permanent resident, as its first day (DATE), for example 2026-09-01. Use it to sort and filter."
+    year: "Year (INTEGER). The newest year is not complete."
+    month: "Month as IRCC prints it: 'Jan', 'Feb', 'Mar' and so on."
+    citizenship: "Country of citizenship in English as IRCC prints it, for example 'India', 'China, People's Republic of', 'Korea, Republic of', 'United States of America'. Also 'Stateless', 'Other' and 'Country not stated'."
+    main_category: "'Economic', 'Sponsored Family', 'Resettled Refugee & Protected Person in Canada' or 'All Other Immigration'."
+    category_group: "Group inside the main category, for example 'Worker Program', 'Provincial Nominee Program', 'Business', 'Resettled Refugee', 'Humanitarian & Compassionate'."
+    category: "Immigration category in English, for example 'Skilled Worker', 'Canadian Experience', 'Sponsored Spouse or Partner', 'Government-Assisted Refugee'. ODD translates it, because IRCC prints French in the English column. All rows of the main category 'All Other Immigration' have the same value here, so use category_group for them."
+    permanent_residents: "People who became permanent residents (BIGINT), rounded to the nearest 5. NULL when suppressed is true."
+    suppressed: "True when IRCC prints '--', which means a value from 0 to 5."
+  ask_for:
+  - period
+  - country of citizenship
+  - immigration category
+  warnings:
+  - "A NULL in permanent_residents is a hidden value from 0 to 5, not zero. sum() skips it, so a sum over small groups is too low. Show how many rows are suppressed."
+  - "IRCC rounds each value to the nearest 5 and marks the file 'not for calculations'. Sums are approximate and do not match published totals exactly."
+  - "The eight tables of this source count the same people in different ways. Do not add them together."
+  - "Half of the rows are hidden values. For a country total use by_citizenship, and for a category total use by_province_category."
+  - "The categories are a little less detailed than in by_province_category: 'Protected Person in Canada' and 'All Other Immigration' are not split."
+  - "If IRCC adds a new category, its name can be in French until ODD adds a translation."
+  - "Each query reads the whole file (about 29 MB). Make a local copy if you need many queries."
+  - "The newest year is not complete. Do not compare it with full years."
+  - "Many combinations have no row, and IRCC does not explain why. It probably means nobody, but it is not a published zero."
+  - "This counts new permanent residents in the month, not all permanent residents in Canada, and not students, temporary workers or asylum claimants. Many of these people already lived in Canada."
+  - "IRCC calls the data preliminary and replaces the file every month without a date in the URL. Save your result if you need to repeat it later."
+  validations:
+  - id: odd.ircc_permanent_residents.latest.by_citizenship_category
+    description: Compare the family categories of three countries in September 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT EN_COUNTRY_OF_CITIZENSHIP AS citizenship,
+             CASE "EN_IMMIGRATION_CATEGORY-COMPONENT"
+               WHEN 'Enfants parrainés' THEN 'Sponsored Children'
+               WHEN 'Membres de la famille élargie parrainés' THEN 'Sponsored Extended Family Member'
+               WHEN 'Parents ou grands-parents parrainés' THEN 'Sponsored Parent or Grandparent'
+               WHEN 'Époux ou conjoints de fait parrainés' THEN 'Sponsored Spouse or Partner'
+               ELSE "EN_IMMIGRATION_CATEGORY-COMPONENT" END AS category,
+             TRY_CAST(replace(TOTAL, ',', '') AS BIGINT) AS permanent_residents, TOTAL = '--' AS suppressed
+      FROM read_csv('https://www.ircc.canada.ca/opendata-donneesouvertes/data/ODP-PR-Citz_immcat.csv',
+                    delim = '\t', header = true, all_varchar = true)
+      WHERE EN_YEAR = '2025' AND EN_MONTH = 'Sep' AND "EN_IMMIGRATION_CATEGORY-MAIN_CATEGORY" = 'Sponsored Family'
+        AND EN_COUNTRY_OF_CITIZENSHIP IN ('India', 'Pakistan', 'Philippines')
+      ORDER BY citizenship, category
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT citizenship, category, permanent_residents, suppressed
+      FROM odd.ircc_permanent_residents.latest.by_citizenship_category
+      WHERE month_start = DATE '2025-09-01' AND main_category = 'Sponsored Family'
+        AND citizenship IN ('India', 'Pakistan', 'Philippines')
+      ORDER BY citizenship, category
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - citizenship
+    - category
+    limit: 20
+- id: by_province_category
+  ref: odd.ircc_permanent_residents.latest.by_province_category
+  rows_estimate: 21089
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "New permanent residents of Canada by month since January 2015, by province or territory and immigration category. One row is one month x province x immigration category."
+  columns_hint:
+    month_start: "Month when the person became a permanent resident, as its first day (DATE), for example 2026-09-01. Use it to sort and filter."
+    year: "Year (INTEGER). The newest year is not complete."
+    month: "Month as IRCC prints it: 'Jan', 'Feb', 'Mar' and so on."
+    province: "Province or territory in English where the person planned to live, for example 'Ontario', 'Quebec', 'British Columbia', or 'Province/Territory not stated'."
+    main_category: "'Economic', 'Sponsored Family', 'Resettled Refugee & Protected Person in Canada' or 'All Other Immigration'."
+    category_group: "Group inside the main category, for example 'Worker Program', 'Provincial Nominee Program', 'Business', 'Resettled Refugee', 'Humanitarian & Compassionate'."
+    category: "Immigration category in English, for example 'Skilled Worker', 'Canadian Experience', 'Caregiver', 'Sponsored Spouse or Partner', 'Protected Person'."
+    permanent_residents: "People who became permanent residents (BIGINT), rounded to the nearest 5. NULL when suppressed is true."
+    suppressed: "True when IRCC prints '--', which means a value from 0 to 5."
+  ask_for:
+  - period
+  - province or all of Canada
+  - immigration category
+  warnings:
+  - "A NULL in permanent_residents is a hidden value from 0 to 5, not zero. sum() skips it, so a sum over small groups is too low. Show how many rows are suppressed."
+  - "IRCC rounds each value to the nearest 5 and marks the file 'not for calculations'. Sums are approximate and do not match published totals exactly."
+  - "The eight tables of this source count the same people in different ways. Do not add them together."
+  - "Quebec selects its own economic immigrants, so compare its economic categories with other provinces carefully."
+  - "The place is where the person planned to live when they became a permanent resident. It is not where they live now."
+  - "The newest year is not complete. Do not compare it with full years."
+  - "Many combinations have no row, and IRCC does not explain why. It probably means nobody, but it is not a published zero."
+  - "This counts new permanent residents in the month, not all permanent residents in Canada, and not students, temporary workers or asylum claimants. Many of these people already lived in Canada."
+  - "IRCC calls the data preliminary and replaces the file every month without a date in the URL. Save your result if you need to repeat it later."
+  validations:
+  - id: odd.ircc_permanent_residents.latest.by_province_category
+    description: Compare the categories in Ontario in September 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT "EN_IMMIGRATION_CATEGORY-MAIN_CATEGORY" AS main_category, "EN_IMMIGRATION_CATEGORY-COMPONENT" AS category,
+             TRY_CAST(replace(TOTAL, ',', '') AS BIGINT) AS permanent_residents, TOTAL = '--' AS suppressed
+      FROM read_csv('https://www.ircc.canada.ca/opendata-donneesouvertes/data/ODP-PR-PT_IMMCAT.csv',
+                    delim = '\t', header = true, all_varchar = true)
+      WHERE EN_YEAR = '2025' AND EN_MONTH = 'Sep' AND EN_PROVINCE_TERRITORY = 'Ontario'
+      ORDER BY main_category, category
+      LIMIT 30;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT main_category, category, permanent_residents, suppressed
+      FROM odd.ircc_permanent_residents.latest.by_province_category
+      WHERE month_start = DATE '2025-09-01' AND province = 'Ontario'
+      ORDER BY main_category, category
+      LIMIT 30;
+    compare: exact
+    order_by:
+    - main_category
+    - category
+    limit: 30
+- id: by_metro_area
+  ref: odd.ircc_permanent_residents.latest.by_metro_area
+  rows_estimate: 22051
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "New permanent residents of Canada by month since January 2015, by province or territory and metropolitan area. One row is one month x province x metropolitan area."
+  columns_hint:
+    month_start: "Month when the person became a permanent resident, as its first day (DATE), for example 2026-09-01. Use it to sort and filter."
+    year: "Year (INTEGER). The newest year is not complete."
+    month: "Month as IRCC prints it: 'Jan', 'Feb', 'Mar' and so on."
+    province: "Province or territory in English where the person planned to live, for example 'Ontario', 'Quebec', 'British Columbia', or 'Not stated'."
+    metro_area: "Census metropolitan area or smaller census agglomeration, for example 'Toronto', 'Montréal', 'Vancouver', 'Ottawa - Gatineau (Ontario part)'. 'Other - Ontario' and similar values are the rest of the province. Also 'Census metropolitan area not stated'."
+    permanent_residents: "People who became permanent residents (BIGINT), rounded to the nearest 5. NULL when suppressed is true."
+    suppressed: "True when IRCC prints '--', which means a value from 0 to 5."
+  ask_for:
+  - period
+  - metropolitan area or province
+  warnings:
+  - "A NULL in permanent_residents is a hidden value from 0 to 5, not zero. sum() skips it, so a sum over small groups is too low. Show how many rows are suppressed."
+  - "IRCC rounds each value to the nearest 5 and marks the file 'not for calculations'. Sums are approximate and do not match published totals exactly."
+  - "The eight tables of this source count the same people in different ways. Do not add them together."
+  - "A metropolitan area is larger than the city with the same name. For the city use by_census_subdivision."
+  - "Areas that cross a province border are split, for example 'Ottawa - Gatineau (Ontario part)' and 'Ottawa - Gatineau (Quebec part)'. Add both parts for the full area."
+  - "The place is where the person planned to live when they became a permanent resident. It is not where they live now."
+  - "The newest year is not complete. Do not compare it with full years."
+  - "Many combinations have no row, and IRCC does not explain why. It probably means nobody, but it is not a published zero."
+  - "This counts new permanent residents in the month, not all permanent residents in Canada, and not students, temporary workers or asylum claimants. Many of these people already lived in Canada."
+  - "IRCC calls the data preliminary and replaces the file every month without a date in the URL. Save your result if you need to repeat it later."
+  validations:
+  - id: odd.ircc_permanent_residents.latest.by_metro_area
+    description: Compare four metropolitan areas in September 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT EN_CENSUS_METROPOLITAN_AREA AS metro_area,
+             TRY_CAST(replace(TOTAL, ',', '') AS BIGINT) AS permanent_residents, TOTAL = '--' AS suppressed
+      FROM read_csv('https://www.ircc.canada.ca/opendata-donneesouvertes/data/ODP-PR-PT_CMA.csv',
+                    delim = '\t', header = true, all_varchar = true)
+      WHERE EN_YEAR = '2025' AND EN_MONTH = 'Sep' AND EN_CENSUS_METROPOLITAN_AREA IN ('Calgary', 'Montréal', 'Toronto', 'Vancouver')
+      ORDER BY metro_area
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT metro_area, permanent_residents, suppressed
+      FROM odd.ircc_permanent_residents.latest.by_metro_area
+      WHERE month_start = DATE '2025-09-01' AND metro_area IN ('Calgary', 'Montréal', 'Toronto', 'Vancouver')
+      ORDER BY metro_area
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - metro_area
+    limit: 10
+- id: by_census_subdivision
+  ref: odd.ircc_permanent_residents.latest.by_census_subdivision
+  rows_estimate: 96407
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "New permanent residents of Canada by month since January 2015, by province or territory, census division and census subdivision (city, town or other municipality). One row is one month x province x census division x census subdivision."
+  columns_hint:
+    month_start: "Month when the person became a permanent resident, as its first day (DATE), for example 2026-09-01. Use it to sort and filter."
+    year: "Year (INTEGER). The newest year is not complete."
+    month: "Month as IRCC prints it: 'Jan', 'Feb', 'Mar' and so on."
+    province: "Province or territory in English where the person planned to live, for example 'Ontario', 'Quebec', 'British Columbia', or 'Not stated'."
+    census_division: "Census division, a county or region, for example 'Peel', 'Greater Vancouver', 'Division No. 6', or 'Census division not stated'. ODD removes the extra spaces that IRCC prints in names like 'Division No.  6'."
+    census_subdivision: "City, town or other municipality, for example 'Brampton', 'Surrey', 'Calgary', or 'Census subdivision not stated'."
+    permanent_residents: "People who became permanent residents (BIGINT), rounded to the nearest 5. NULL when suppressed is true."
+    suppressed: "True when IRCC prints '--', which means a value from 0 to 5."
+  ask_for:
+  - period
+  - city or town
+  - province
+  warnings:
+  - "A NULL in permanent_residents is a hidden value from 0 to 5, not zero. sum() skips it, so a sum over small groups is too low. Show how many rows are suppressed."
+  - "IRCC rounds each value to the nearest 5 and marks the file 'not for calculations'. Sums are approximate and do not match published totals exactly."
+  - "The eight tables of this source count the same people in different ways. Do not add them together."
+  - "About 60% of the rows are hidden values. Do not build province or Canada totals from this table. Use by_metro_area or by_gender."
+  - "Some names exist in more than one place, for example 'Victoria' and 'Aberdeen'. Filter by province and census division too."
+  - "The place is where the person planned to live when they became a permanent resident. It is not where they live now."
+  - "The newest year is not complete. Do not compare it with full years."
+  - "Many combinations have no row, and IRCC does not explain why. It probably means nobody, but it is not a published zero."
+  - "This counts new permanent residents in the month, not all permanent residents in Canada, and not students, temporary workers or asylum claimants. Many of these people already lived in Canada."
+  - "IRCC calls the data preliminary and replaces the file every month without a date in the URL. Save your result if you need to repeat it later."
+  validations:
+  - id: odd.ircc_permanent_residents.latest.by_census_subdivision
+    description: Compare the municipalities of Peel and Greater Vancouver in September 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT EN_CENSUS_DIVISION AS census_division, EN_CENSUS_SUBDIVISION AS census_subdivision,
+             TRY_CAST(replace(TOTAL, ',', '') AS BIGINT) AS permanent_residents, TOTAL = '--' AS suppressed
+      FROM read_csv('https://www.ircc.canada.ca/opendata-donneesouvertes/data/ODP-PR-CSD.csv',
+                    delim = '\t', header = true, all_varchar = true)
+      WHERE EN_YEAR = '2025' AND EN_MONTH = 'Sep' AND EN_CENSUS_DIVISION IN ('Peel', 'Greater Vancouver')
+      ORDER BY census_division, census_subdivision
+      LIMIT 30;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT census_division, census_subdivision, permanent_residents, suppressed
+      FROM odd.ircc_permanent_residents.latest.by_census_subdivision
+      WHERE month_start = DATE '2025-09-01' AND census_division IN ('Peel', 'Greater Vancouver')
+      ORDER BY census_division, census_subdivision
+      LIMIT 30;
+    compare: exact
+    order_by:
+    - census_division
+    - census_subdivision
+    limit: 30
+- id: by_occupation
+  ref: odd.ircc_permanent_residents.latest.by_occupation
+  rows_estimate: 186716
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "New permanent residents of Canada by month since January 2015, aged 15 or older, by province or territory and intended occupation. One row is one month x province x occupation."
+  columns_hint:
+    month_start: "Month when the person became a permanent resident, as its first day (DATE), for example 2026-09-01. Use it to sort and filter."
+    year: "Year (INTEGER). The newest year is not complete."
+    month: "Month as IRCC prints it: 'Jan', 'Feb', 'Mar' and so on."
+    province: "Province or territory in English where the person planned to live, for example 'Ontario', 'Quebec', 'British Columbia', or 'Province not stated'."
+    noc_code: "Occupation code with 4 digits from the National Occupational Classification (NOC) 2011, as text, for example '2173' or '0013'. NULL for 'Other occupations' and 'Occupation not stated'."
+    occupation: "Occupation the person planned to have, in English and without the code, for example 'Software engineers and designers'. Also 'Other occupations' and 'Occupation not stated'."
+    permanent_residents: "People who became permanent residents (BIGINT), rounded to the nearest 5. NULL when suppressed is true."
+    suppressed: "True when IRCC prints '--', which means a value from 0 to 5."
+  ask_for:
+  - period
+  - occupation
+  - province or all of Canada
+  warnings:
+  - "A NULL in permanent_residents is a hidden value from 0 to 5, not zero. sum() skips it, so a sum over small groups is too low. Show how many rows are suppressed."
+  - "IRCC rounds each value to the nearest 5 and marks the file 'not for calculations'. Sums are approximate and do not match published totals exactly."
+  - "The eight tables of this source count the same people in different ways. Do not add them together."
+  - "About 72% of the rows are hidden values. Do not build totals from this table."
+  - "Most people are in 'Other occupations', which includes people with no planned occupation, students and homemakers. Do not read it as a type of job."
+  - "This is the occupation the person planned to have, not the job they have now."
+  - "This table has only people aged 15 or older. The other tables have all ages."
+  - "The codes are NOC 2011. Do not join them to NOC 2021 codes, which have 5 digits."
+  - "Each query reads the whole file (about 32 MB). Make a local copy if you need many queries."
+  - "The place is where the person planned to live when they became a permanent resident. It is not where they live now."
+  - "The newest year is not complete. Do not compare it with full years."
+  - "Many combinations have no row, and IRCC does not explain why. It probably means nobody, but it is not a published zero."
+  - "This counts new permanent residents in the month, not all permanent residents in Canada, and not students, temporary workers or asylum claimants. Many of these people already lived in Canada."
+  - "IRCC calls the data preliminary and replaces the file every month without a date in the URL. Save your result if you need to repeat it later."
+  validations:
+  - id: odd.ircc_permanent_residents.latest.by_occupation
+    description: Compare the computer occupations in Ontario in September 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT left(EN_OCCUPATION, 4) AS noc_code, substr(EN_OCCUPATION, 8) AS occupation,
+             TRY_CAST(replace(TOTAL, ',', '') AS BIGINT) AS permanent_residents, TOTAL = '--' AS suppressed
+      FROM read_csv('https://www.ircc.canada.ca/opendata-donneesouvertes/data/ODP-PR-PT_NOC4.csv',
+                    delim = '\t', header = true, all_varchar = true)
+      WHERE EN_YEAR = '2025' AND EN_MONTH = 'Sep' AND "EN_PROVINCE/TERRITORY" = 'Ontario' AND EN_OCCUPATION LIKE '217%'
+      ORDER BY noc_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT noc_code, occupation, permanent_residents, suppressed
+      FROM odd.ircc_permanent_residents.latest.by_occupation
+      WHERE month_start = DATE '2025-09-01' AND province = 'Ontario' AND noc_code LIKE '217%'
+      ORDER BY noc_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - noc_code
+    limit: 10
+- id: by_age
+  ref: odd.ircc_permanent_residents.latest.by_age
+  rows_estimate: 9804
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "New permanent residents of Canada by month since January 2015, by province or territory and age group. One row is one month x province x age group."
+  columns_hint:
+    month_start: "Month when the person became a permanent resident, as its first day (DATE), for example 2026-09-01. Use it to sort and filter."
+    year: "Year (INTEGER). The newest year is not complete."
+    month: "Month as IRCC prints it: 'Jan', 'Feb', 'Mar' and so on."
+    province: "Province or territory in English where the person planned to live, for example 'Ontario', 'Quebec', 'British Columbia', or 'Province/territory not stated'."
+    age_group: "'0 to 14 years old', '15 to 29 years old', '30 to 44 years old', '45 to 59 years old', '60 to 74 years old', '75 years old or more' or 'Age not stated'."
+    permanent_residents: "People who became permanent residents (BIGINT), rounded to the nearest 5. NULL when suppressed is true."
+    suppressed: "True when IRCC prints '--', which means a value from 0 to 5."
+  ask_for:
+  - period
+  - province or all of Canada
+  - age group
+  warnings:
+  - "A NULL in permanent_residents is a hidden value from 0 to 5, not zero. sum() skips it, so a sum over small groups is too low. Show how many rows are suppressed."
+  - "IRCC rounds each value to the nearest 5 and marks the file 'not for calculations'. Sums are approximate and do not match published totals exactly."
+  - "The eight tables of this source count the same people in different ways. Do not add them together."
+  - "The place is where the person planned to live when they became a permanent resident. It is not where they live now."
+  - "The newest year is not complete. Do not compare it with full years."
+  - "Many combinations have no row, and IRCC does not explain why. It probably means nobody, but it is not a published zero."
+  - "This counts new permanent residents in the month, not all permanent residents in Canada, and not students, temporary workers or asylum claimants. Many of these people already lived in Canada."
+  - "IRCC calls the data preliminary and replaces the file every month without a date in the URL. Save your result if you need to repeat it later."
+  validations:
+  - id: odd.ircc_permanent_residents.latest.by_age
+    description: Compare the age groups in Ontario in September 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT EN_AGE AS age_group,
+             TRY_CAST(replace(TOTAL, ',', '') AS BIGINT) AS permanent_residents, TOTAL = '--' AS suppressed
+      FROM read_csv('https://www.ircc.canada.ca/opendata-donneesouvertes/data/ODP-PR-AgeGroup.csv',
+                    delim = '\t', header = true, all_varchar = true)
+      WHERE EN_YEAR = '2025' AND EN_MONTH = 'Sep' AND EN_PROVINCE_TERRITORY = 'Ontario'
+      ORDER BY age_group
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT age_group, permanent_residents, suppressed
+      FROM odd.ircc_permanent_residents.latest.by_age
+      WHERE month_start = DATE '2025-09-01' AND province = 'Ontario'
+      ORDER BY age_group
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - age_group
+    limit: 10
+- id: by_gender
+  ref: odd.ircc_permanent_residents.latest.by_gender
+  rows_estimate: 3986
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "New permanent residents of Canada by month since January 2015, by province or territory and gender. One row is one month x province x gender."
+  columns_hint:
+    month_start: "Month when the person became a permanent resident, as its first day (DATE), for example 2026-09-01. Use it to sort and filter."
+    year: "Year (INTEGER). The newest year is not complete."
+    month: "Month as IRCC prints it: 'Jan', 'Feb', 'Mar' and so on."
+    province: "Province or territory in English where the person planned to live, for example 'Ontario', 'Quebec', 'British Columbia', or 'Province/territory not stated'."
+    gender: "'Female', 'Male' or 'Another gender'."
+    permanent_residents: "People who became permanent residents (BIGINT), rounded to the nearest 5. NULL when suppressed is true."
+    suppressed: "True when IRCC prints '--', which means a value from 0 to 5."
+  ask_for:
+  - period
+  - province or all of Canada
+  - gender
+  warnings:
+  - "A NULL in permanent_residents is a hidden value from 0 to 5, not zero. sum() skips it, so a sum over small groups is too low. Show how many rows are suppressed."
+  - "IRCC rounds each value to the nearest 5 and marks the file 'not for calculations'. Sums are approximate and do not match published totals exactly."
+  - "The eight tables of this source count the same people in different ways. Do not add them together."
+  - "All values for 'Another gender' were hidden in the file of December 2026, so this table cannot show how many people that is."
+  - "The place is where the person planned to live when they became a permanent resident. It is not where they live now."
+  - "The newest year is not complete. Do not compare it with full years."
+  - "Many combinations have no row, and IRCC does not explain why. It probably means nobody, but it is not a published zero."
+  - "This counts new permanent residents in the month, not all permanent residents in Canada, and not students, temporary workers or asylum claimants. Many of these people already lived in Canada."
+  - "IRCC calls the data preliminary and replaces the file every month without a date in the URL. Save your result if you need to repeat it later."
+  validations:
+  - id: odd.ircc_permanent_residents.latest.by_gender
+    description: Compare the genders in Ontario and Quebec in September 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SELECT EN_PROVINCE_TERRITORY AS province, EN_GENDER AS gender,
+             TRY_CAST(replace(TOTAL, ',', '') AS BIGINT) AS permanent_residents, TOTAL = '--' AS suppressed
+      FROM read_csv('https://www.ircc.canada.ca/opendata-donneesouvertes/data/ODP-PR-Gender.csv',
+                    delim = '\t', header = true, all_varchar = true)
+      WHERE EN_YEAR = '2025' AND EN_MONTH = 'Sep' AND EN_PROVINCE_TERRITORY IN ('Ontario', 'Quebec')
+      ORDER BY province, gender
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT province, gender, permanent_residents, suppressed
+      FROM odd.ircc_permanent_residents.latest.by_gender
+      WHERE month_start = DATE '2025-09-01' AND province IN ('Ontario', 'Quebec')
+      ORDER BY province, gender
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - province
+    - gender
+    limit: 10
+release:
+  latest:
+    method: static-csv-file
+    url: https://open.canada.ca/data/en/dataset/f7e5498e-0ad8-4417-85c9-9b8aff9b9eda
+discovery:
+  namespace: odd.ircc_permanent_residents.latest
+  # The files are named .csv but are tab-separated. IRCC overwrites them in place every
+  # month. The counts use CAST after '--' becomes NULL, so a new text marker fails the
+  # query instead of looking like a suppressed value.
+  # In Citz_immcat the English component column has French labels. The CASE translates
+  # them and keeps any other value, so it still works if IRCC fixes the file.
+  discover_sql: |
+    WITH files(name, file, select_list) AS (
+      VALUES ('by_citizenship', 'Citz',
+              'EN_COUNTRY_OF_CITIZENSHIP AS citizenship'),
+             ('by_citizenship_category', 'Citz_immcat',
+              'EN_COUNTRY_OF_CITIZENSHIP AS citizenship,
+               "EN_IMMIGRATION_CATEGORY-MAIN_CATEGORY" AS main_category,
+               "EN_IMMIGRATION_CATEGORY-GROUP" AS category_group,
+               CASE "EN_IMMIGRATION_CATEGORY-COMPONENT"
+                 WHEN ''Aides familiaux'' THEN ''Caregiver''
+                 WHEN ''Candidats des provinces ou des territoires'' THEN ''Provincial Nominee Program''
+                 WHEN ''Catégorie de l’expérience canadienne'' THEN ''Canadian Experience''
+                 WHEN ''Démarrage d''''entreprise'' THEN ''Start-up Business''
+                 WHEN ''Enfants parrainés'' THEN ''Sponsored Children''
+                 WHEN ''Entrepreneurs'' THEN ''Entrepreneur''
+                 WHEN ''Investisseurs'' THEN ''Investor''
+                 WHEN ''Membres de la famille élargie parrainés'' THEN ''Sponsored Extended Family Member''
+                 WHEN ''Métiers spécialisés'' THEN ''Skilled Trade''
+                 WHEN ''Parents ou grands-parents parrainés'' THEN ''Sponsored Parent or Grandparent''
+                 WHEN ''Personnes protégées au Canada'' THEN ''Protected Person in Canada''
+                 WHEN ''Pilote sur l’immigration agroalimentaire'' THEN ''Agri-Food Pilot''
+                 WHEN ''Programme de parrainage mixte des réfugiés'' THEN ''Blended Sponsorship Refugee''
+                 WHEN ''Programme d’immigration dans les communautés rurales et du Nord'' THEN ''Rural and Northern Immigration''
+                 WHEN ''Programmes d’immigration au Canada atlantique'' THEN ''Atlantic Immigration Programs''
+                 WHEN ''Programmes pilotes d’immigration au Canada atlantique'' THEN ''Atlantic Immigration Pilot Programs''
+                 WHEN ''Projet pilote sur la voie d’accès à la mobilité économique fédéral'' THEN ''Federal Economic Mobility Pathways Pilot''
+                 WHEN ''Réfugiés parrainés par le secteur privé'' THEN ''Privately Sponsored Refugee''
+                 WHEN ''Réfugiés pris en charge par le gouvernement'' THEN ''Government-Assisted Refugee''
+                 WHEN ''Toute autre immigration'' THEN ''All Other Immigration''
+                 WHEN ''Travailleurs autonomes'' THEN ''Self-Employed''
+                 WHEN ''Travailleurs qualifiés'' THEN ''Skilled Worker''
+                 WHEN ''Voie d’accès de la résidence temporaire à la résidence permanente'' THEN ''Temporary Resident to Permanent Resident Pathway''
+                 WHEN ''Époux ou conjoints de fait parrainés'' THEN ''Sponsored Spouse or Partner''
+                 ELSE "EN_IMMIGRATION_CATEGORY-COMPONENT" END AS category'),
+             ('by_province_category', 'PT_IMMCAT',
+              'EN_PROVINCE_TERRITORY AS province,
+               "EN_IMMIGRATION_CATEGORY-MAIN_CATEGORY" AS main_category,
+               "EN_IMMIGRATION_CATEGORY-GROUP" AS category_group,
+               "EN_IMMIGRATION_CATEGORY-COMPONENT" AS category'),
+             ('by_metro_area', 'PT_CMA',
+              'EN_PROVINCE_TERRITORY AS province,
+               EN_CENSUS_METROPOLITAN_AREA AS metro_area'),
+             ('by_census_subdivision', 'CSD',
+              'EN_PROVINCE_TERRITORY AS province,
+               regexp_replace(EN_CENSUS_DIVISION, '' +'', '' '', ''g'') AS census_division,
+               EN_CENSUS_SUBDIVISION AS census_subdivision'),
+             ('by_occupation', 'PT_NOC4',
+              '"EN_PROVINCE/TERRITORY" AS province,
+               nullif(regexp_extract(EN_OCCUPATION, ''^([0-9]{4}) - '', 1), '''') AS noc_code,
+               regexp_replace(EN_OCCUPATION, ''^[0-9]{4} - '', '''') AS occupation'),
+             ('by_age', 'AgeGroup',
+              'EN_PROVINCE_TERRITORY AS province,
+               EN_AGE AS age_group'),
+             ('by_gender', 'Gender',
+              'EN_PROVINCE_TERRITORY AS province,
+               EN_GENDER AS gender')
+    )
+    SELECT name,
+           'sql' AS reader,
+           'SELECT CAST(strptime(EN_YEAR || '' '' || EN_MONTH, ''%Y %b'') AS DATE) AS month_start,
+               CAST(EN_YEAR AS INTEGER) AS year, EN_MONTH AS month,
+               ' || select_list || ',
+               CAST(replace(nullif(TOTAL, ''--''), '','', '''') AS BIGINT) AS permanent_residents,
+               TOTAL = ''--'' AS suppressed
+        FROM read_csv(''https://www.ircc.canada.ca/opendata-donneesouvertes/data/ODP-PR-' || file || '.csv'',
+                      delim = ''\t'', quote = '''', escape = '''', header = true, all_varchar = true)' AS path
+    FROM files
+    ORDER BY name;
