@@ -1,0 +1,585 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ksh.stadat.housing
+name: Hungarian Central Statistical Office (KSH) STADAT housing (18.1-18.2) - homes sold by private persons 2007-2026 by year, quarter, region and settlement type, mean price per square metre by region, settlement type and building type 2007-2025, quarterly housing price indices 2021-2026Q2, dwellings built and ceased and construction permits by county 2000-2025; keyless Windows-1250 CSV, CC BY 4.0
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: HU
+authority: Hungarian Central Statistical Office (Kozponti Statisztikai Hivatal, KSH / HCSO) - Hungary's national statistical office; STADAT chapter 18 publishes housing market, dwelling construction and construction permit summary tables as HTML, XLSX and CSV at stable URLs on ksh.hu
+license_url: https://www.ksh.hu/copyright_hungarian_central_statistical_office
+attribution: "Source: HCSO / ksh.hu, STADAT tables 18.1.1.15, 18.1.2.4, 18.1.2.6, 18.1.2.9, 18.1.2.10, 18.1.2.12, 18.2.1.8 and 18.2.1.9 (Housing). Released under the Creative Commons Attribution 4.0 International licence (https://www.ksh.hu/copyright_hungarian_central_statistical_office). Changes: ODD renames the English headers to snake_case, unpivots the wide year columns into long rows, carries the stacked block labels and the year of quarterly rows down, drops empty future quarters and parses the Hungarian-formatted numbers (space thousands separator, decimal comma; '..' not available becomes NULL and the dash becomes 0)."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - encodings
+tables:
+- id: sales_annual
+  ref: odd.ksh_stadat_housing.latest.sales_annual
+  rows_estimate: 20
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Homes sold by private persons in Hungary from STADAT table 18.1.1.15 (lak0015.csv). One row is one year from 2007 with second-hand, new and total dwelling sales. The newest row can be a part-year count: 2026 covers the first two quarters only."
+  columns_hint:
+    year: "Reference year as INTEGER, from 2007; the newest year can be incomplete."
+    second_hand_sales: "Second-hand dwellings sold as BIGINT (184,767 in 2007; 139,846 in 2025)."
+    new_dwelling_sales: "New dwellings sold as BIGINT (6,403 in 2007; 10,282 in 2025)."
+    total_sales: "Second-hand plus new dwellings sold as BIGINT (150,128 in 2025)."
+  ask_for:
+  - year or year range from 2007
+  - second-hand, new or all dwellings
+  warnings:
+  - "The newest year can be partial: the 2026 row (64,030) is the sum of 2026Q1 and 2026Q2 in sales_quarterly, not a full year. Exclude it from annual trends, or compare the same quarters through sales_quarterly."
+  - "Counts cover housing transactions made by private persons, so they are not every property transfer in Hungary."
+  - "KSH revises recent periods as more transactions are processed. The Windows-1250 semicolon CSV is read with the core DuckDB encodings extension on every query and is rewritten in place at each release; numbers are parsed with TRY_CAST, so an unexpected marker becomes NULL."
+  validations:
+  - id: odd.ksh_stadat_housing.latest.sales_annual
+    description: Compare second-hand and new dwelling sales in 2007 and 2025 through a direct Windows-1250 read_csv of lak0015.csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      SELECT CAST("Year" AS INTEGER) AS year,
+             TRY_CAST(replace("Second hand dwellings", ' ', '') AS BIGINT) AS second_hand_sales,
+             TRY_CAST(replace("New dwellings", ' ', '') AS BIGINT) AS new_dwelling_sales
+      FROM read_csv('https://www.ksh.hu/stadat_files/lak/en/lak0015.csv', delim = ';', header = true, skip = 1,
+                    all_varchar = true, encoding = 'windows-1250')
+      WHERE "Year" IN ('2007', '2025')
+      ORDER BY year
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, second_hand_sales, new_dwelling_sales
+      FROM odd.ksh_stadat_housing.latest.sales_annual
+      WHERE year IN (2007, 2025)
+      ORDER BY year
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - year
+    limit: 2
+- id: sales_quarterly
+  ref: odd.ksh_stadat_housing.latest.sales_quarterly
+  rows_estimate: 22
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Homes sold by private persons in Hungary by quarter from STADAT table 18.2.1.9 (lak0037.csv). One row is one published quarter from 2021Q1 (to 2026Q2 in the current edition) with second-hand, new and total dwelling sales."
+  columns_hint:
+    year: "Reference year as INTEGER, from 2021, filled down from the Q1 row."
+    quarter: "Quarter of the year as INTEGER, 1 to 4."
+    second_hand_sales: "Second-hand dwellings sold in the quarter as BIGINT."
+    new_dwelling_sales: "New dwellings sold in the quarter as BIGINT."
+    total_sales: "Second-hand plus new dwellings sold in the quarter as BIGINT."
+  ask_for:
+  - year and quarter range from 2021Q1
+  - second-hand, new or all dwellings
+  warnings:
+  - "KSH prints the year only on the Q1 row and lists future quarters with empty cells; the facade fills the year down and drops the empty quarters."
+  - "Counts are not seasonally adjusted; compare a quarter with the same quarter of an earlier year. The four quarters of a closed year add up to sales_annual."
+  - "Recent quarters are revised as more transactions are processed. The Windows-1250 semicolon CSV is read with the core DuckDB encodings extension on every query and rewritten in place at each release."
+  validations:
+  - id: odd.ksh_stadat_housing.latest.sales_quarterly
+    description: Compare first-quarter sales in 2021 and 2025 (the rows that print the year) through a direct Windows-1250 read_csv of lak0037.csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      SELECT CAST("Year" AS INTEGER) AS year,
+             TRY_CAST(replace("Second hand dwellings", ' ', '') AS BIGINT) AS second_hand_sales,
+             TRY_CAST(replace("New dwellings", ' ', '') AS BIGINT) AS new_dwelling_sales
+      FROM read_csv('https://www.ksh.hu/stadat_files/lak/en/lak0037.csv', delim = ';', header = true, skip = 1,
+                    all_varchar = true, encoding = 'windows-1250')
+      WHERE "Year" IN ('2021', '2025') AND "Quarters" = 'Q1'
+      ORDER BY year
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, second_hand_sales, new_dwelling_sales
+      FROM odd.ksh_stadat_housing.latest.sales_quarterly
+      WHERE year IN (2021, 2025) AND quarter = 1
+      ORDER BY year
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - year
+    limit: 2
+- id: sales_by_region
+  ref: odd.ksh_stadat_housing.latest.sales_by_region
+  rows_estimate: 1254
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Homes sold by private persons by region and settlement type from STADAT table 18.1.2.10 (lak0026.csv), unpivoted. One row is one region (8 regions and 'Country') x settlement type x dwelling type (second-hand or new) x year, 2007-2025."
+  columns_hint:
+    region: "English region name: 'Budapest', 'Pest', 'Central Transdanubia', 'Western Transdanubia', 'Southern Transdanubia', 'Northern Hungary', 'Northern Great Plain', 'Southern Great Plain' or 'Country' for Hungary."
+    settlement_type: "'capital' (Budapest), 'county seats', 'towns', 'villages'; 'together' is the region total and 'total' the country total. Pest has no 'county seats' row."
+    dwelling_type: "'second-hand' or 'new', carried down from the block title."
+    year: "Reference year as INTEGER, from 2007."
+    sales: "Dwellings sold as BIGINT; the KSH dash (none sold) is 0."
+  ask_for:
+  - region, or 'Country' for Hungary
+  - settlement type, or the total row
+  - second-hand or new dwellings
+  - year or year range from 2007
+  warnings:
+  - "Not additive across all rows: 'together' and 'total' repeat the settlement types and region 'Country' repeats the regions. For region totals use settlement_type = 'together' (Budapest has only 'capital'); for Hungary use region = 'Country' AND settlement_type = 'total'."
+  - "Always filter or group by dwelling_type; the source stacks second-hand and new dwellings as two blocks with the same row labels."
+  - "The Windows-1250 semicolon CSV is read with the core DuckDB encodings extension and unpivoted on every query, and is rewritten in place at each release."
+  validations:
+  - id: odd.ksh_stadat_housing.latest.sales_by_region
+    description: Compare second-hand and new dwelling sales in Budapest in 2025 through a direct Windows-1250 read_csv of lak0026.csv (the first Budapest row is second-hand, the second is new) and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      WITH raw AS (
+        SELECT row_number() OVER () AS rn, *
+        FROM read_csv('https://www.ksh.hu/stadat_files/lak/en/lak0026.csv', delim = ';', header = true, skip = 1,
+                      all_varchar = true, encoding = 'windows-1250')
+      )
+      SELECT CASE row_number() OVER (ORDER BY rn) WHEN 1 THEN 'second-hand' ELSE 'new' END AS dwelling_type,
+             TRY_CAST(replace("2025", ' ', '') AS BIGINT) AS sales
+      FROM raw
+      WHERE "Region" = 'Budapest'
+      ORDER BY dwelling_type
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT dwelling_type, sales
+      FROM odd.ksh_stadat_housing.latest.sales_by_region
+      WHERE region = 'Budapest' AND year = 2025
+      ORDER BY dwelling_type
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - dwelling_type
+    limit: 2
+- id: price_per_m2_by_settlement
+  ref: odd.ksh_stadat_housing.latest.price_per_m2_by_settlement
+  rows_estimate: 1254
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Mean price per square metre of homes sold by region and settlement type from STADAT table 18.1.2.9 (lak0025.csv), unpivoted. One row is one region x settlement type x dwelling type (second-hand or new) x year, 2007-2025, in thousand forints."
+  columns_hint:
+    region: "English region name: 'Budapest', 'Pest', the six other regions, or 'Country' for Hungary."
+    settlement_type: "'capital' (Budapest), 'county seats', 'towns', 'villages'; 'together' is the region mean and 'total' the country mean."
+    dwelling_type: "'second-hand' or 'new', carried down from the block title."
+    year: "Reference year as INTEGER, from 2007."
+    price_thousand_huf_per_m2: "Mean price in thousand HUF per square metre as BIGINT, nominal (Budapest second-hand 1,207 in 2025); NULL where KSH prints '..'."
+  ask_for:
+  - region, or 'Country' for Hungary
+  - settlement type, or the mean over all types
+  - second-hand or new dwellings
+  - year or year range from 2007
+  warnings:
+  - "Values are thousand HUF: 1,207 means 1,207,000 forints per square metre. Prices are nominal, not adjusted for inflation."
+  - "Mean prices do not adjust for the mix of homes sold, so a change can come from a different mix. Use the pure price change columns of price_index_quarterly for price trends."
+  - "Never sum or average the rows: 'together', 'total' and 'Country' are already means. New dwellings are often NULL ('..', not available) for villages and smaller regions."
+  - "The Windows-1250 semicolon CSV is read with the core DuckDB encodings extension and unpivoted on every query, and is rewritten in place at each release."
+  validations:
+  - id: odd.ksh_stadat_housing.latest.price_per_m2_by_settlement
+    description: Compare the mean second-hand and new price per square metre in Budapest in 2025 through a direct Windows-1250 read_csv of lak0025.csv (the first Budapest row is second-hand, the second is new) and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      WITH raw AS (
+        SELECT row_number() OVER () AS rn, *
+        FROM read_csv('https://www.ksh.hu/stadat_files/lak/en/lak0025.csv', delim = ';', header = true, skip = 1,
+                      all_varchar = true, encoding = 'windows-1250')
+      )
+      SELECT CASE row_number() OVER (ORDER BY rn) WHEN 1 THEN 'second-hand' ELSE 'new' END AS dwelling_type,
+             TRY_CAST(replace("2025", ' ', '') AS BIGINT) AS price_thousand_huf_per_m2
+      FROM raw
+      WHERE "Region" = 'Budapest'
+      ORDER BY dwelling_type
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT dwelling_type, price_thousand_huf_per_m2
+      FROM odd.ksh_stadat_housing.latest.price_per_m2_by_settlement
+      WHERE region = 'Budapest' AND year = 2025
+      ORDER BY dwelling_type
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - dwelling_type
+    limit: 2
+- id: price_per_m2_by_building
+  ref: odd.ksh_stadat_housing.latest.price_per_m2_by_building
+  rows_estimate: 1368
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Mean price per square metre of homes sold by region and building type from STADAT table 18.1.2.12 (lak0028.csv), unpivoted. One row is one region x building type x dwelling type (second-hand or new) x year, 2007-2025, in thousand forints."
+  columns_hint:
+    region: "English region name: 'Budapest', 'Pest', the six other regions, or 'Country' for Hungary."
+    building_type: "'detached', 'condominium' or 'housing estate'; 'together' is the region mean and 'total' the country mean."
+    dwelling_type: "'second-hand' or 'new', carried down from the block title."
+    year: "Reference year as INTEGER, from 2007."
+    price_thousand_huf_per_m2: "Mean price in thousand HUF per square metre as BIGINT, nominal (Budapest second-hand condominium 1,270 in 2025); NULL where KSH prints '..'."
+  ask_for:
+  - region, or 'Country' for Hungary
+  - building type (detached, condominium, housing estate) or the mean over all types
+  - second-hand or new dwellings
+  - year or year range from 2007
+  warnings:
+  - "Values are thousand HUF: 1,270 means 1,270,000 forints per square metre. Prices are nominal, not adjusted for inflation."
+  - "Mean prices do not adjust for the mix of homes sold. Use the pure price change columns of price_index_quarterly for price trends."
+  - "Never sum or average the rows: 'together', 'total' and 'Country' are already means. New dwellings are mostly NULL ('..', not available) for detached homes and housing estates outside Budapest and Pest."
+  - "A few new-dwelling region means differ slightly from price_per_m2_by_settlement in the published files, for example Southern Transdanubia 2009 (269 here, 276 there)."
+  - "The Windows-1250 semicolon CSV is read with the core DuckDB encodings extension and unpivoted on every query, and is rewritten in place at each release."
+  validations:
+  - id: odd.ksh_stadat_housing.latest.price_per_m2_by_building
+    description: Compare the mean second-hand and new price per square metre of condominiums in Budapest in 2025 through a direct Windows-1250 read_csv of lak0028.csv (the first matching row is second-hand, the second is new) and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      WITH raw AS (
+        SELECT row_number() OVER () AS rn, *
+        FROM read_csv('https://www.ksh.hu/stadat_files/lak/en/lak0028.csv', delim = ';', header = true, skip = 1,
+                      all_varchar = true, encoding = 'windows-1250')
+      )
+      SELECT CASE row_number() OVER (ORDER BY rn) WHEN 1 THEN 'second-hand' ELSE 'new' END AS dwelling_type,
+             TRY_CAST(replace("2025", ' ', '') AS BIGINT) AS price_thousand_huf_per_m2
+      FROM raw
+      WHERE "Region" = 'Budapest' AND "Building type" = 'condominium'
+      ORDER BY dwelling_type
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT dwelling_type, price_thousand_huf_per_m2
+      FROM odd.ksh_stadat_housing.latest.price_per_m2_by_building
+      WHERE region = 'Budapest' AND building_type = 'condominium' AND year = 2025
+      ORDER BY dwelling_type
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - dwelling_type
+    limit: 2
+- id: price_index_quarterly
+  ref: odd.ksh_stadat_housing.latest.price_index_quarterly
+  rows_estimate: 66
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Quarterly housing price indices for Hungary from STADAT table 18.2.1.8 (lak0036.csv). One row is one index base (2025 = 100, previous period = 100, or corresponding period of the previous year = 100) x published quarter from 2021Q1 (to 2026Q2 in the current edition), with composition effect, pure price change and total price change for second-hand and new dwellings and the aggregated index."
+  columns_hint:
+    index_base: "Which period equals 100, from the block title: '2025', 'previous period' or 'corresponding period of the previous year'. KSH can move the fixed base year in a later edition."
+    year: "Reference year as INTEGER, from 2021, filled down from the Q1 row."
+    quarter: "Quarter of the year as INTEGER, 1 to 4."
+    second_hand_composition_effect: "Second-hand dwellings: index of the change caused by a different mix of homes sold, as DOUBLE."
+    second_hand_pure_price_change: "Second-hand dwellings: price index with the mix held constant, as DOUBLE."
+    second_hand_total_price_change: "Second-hand dwellings: index of the mean price, mix and pure price change together, as DOUBLE."
+    new_composition_effect: "New dwellings: composition effect index as DOUBLE."
+    new_pure_price_change: "New dwellings: pure price change index as DOUBLE."
+    new_total_price_change: "New dwellings: total price change index as DOUBLE."
+    aggregated_price_index: "Aggregated housing price index for second-hand and new dwellings together, as DOUBLE."
+  ask_for:
+  - index base (fixed base year, previous period, or same period of the previous year)
+  - second-hand, new or aggregated
+  - year and quarter range from 2021Q1
+  warnings:
+  - "Always filter to one index_base. The file stacks three bases with the same quarters, and mixing them gives meaningless numbers."
+  - "Values are index levels, not percent changes: 111.5 with base 'corresponding period of the previous year' means 11.5 percent higher. Use the pure price change columns for price trends."
+  - "Indices are nominal and national only. KSH prints the year only on the Q1 row and lists future quarters with empty cells; the facade fills the year down and drops the empty quarters."
+  - "Overlap: eurostat.prc-hpi.house-prices and oecd.ahp.house-prices carry house price indices for Hungary for cross-country comparison; this table adds the split into composition effect and pure price change."
+  - "Recent quarters are revised. The Windows-1250 semicolon CSV uses a decimal comma, is read with the core DuckDB encodings extension on every query and is rewritten in place at each release."
+  validations:
+  - id: odd.ksh_stadat_housing.latest.price_index_quarterly
+    description: Compare the first-quarter 2025 pure price change and aggregated index under all three bases through a direct Windows-1250 read_csv of lak0036.csv (blocks in file order) and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      WITH raw AS (
+        SELECT row_number() OVER () AS rn, *
+        FROM read_csv('https://www.ksh.hu/stadat_files/lak/en/lak0036.csv', delim = ';', header = true, skip = 1,
+                      all_varchar = true, encoding = 'windows-1250')
+      )
+      SELECT CASE row_number() OVER (ORDER BY rn) WHEN 1 THEN '2025' WHEN 2 THEN 'previous period'
+                  ELSE 'corresponding period of the previous year' END AS index_base,
+             TRY_CAST(replace("Second hand dwellings, pure price change", ',', '.') AS DOUBLE) AS second_hand_pure_price_change,
+             TRY_CAST(replace("Aggregated housing price index", ',', '.') AS DOUBLE) AS aggregated_price_index
+      FROM raw
+      WHERE "Year" = '2025' AND "Quarters" = 'Q1'
+      ORDER BY index_base
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT index_base, second_hand_pure_price_change, aggregated_price_index
+      FROM odd.ksh_stadat_housing.latest.price_index_quarterly
+      WHERE year = 2025 AND quarter = 1
+      ORDER BY index_base
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - index_base
+    limit: 3
+- id: homes_built_by_county
+  ref: odd.ksh_stadat_housing.latest.homes_built_by_county
+  rows_estimate: 3900
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Dwellings built and ceased by county and region from STADAT table 18.1.2.6 (lak0022.csv), unpivoted. One row is one territorial unit (30: Budapest, 19 counties, 6 regions, 3 large regions and the country Total) x measure (5) x year, 2000-2025."
+  columns_hint:
+    territorial_unit: "English name with Hungarian diacritics, trimmed: 'Budapest', 'Pest', 'Fejér', 'Győr-Moson-Sopron', the regions, the large regions, and 'Total' for Hungary."
+    level: "'county', 'capital, region' (Budapest), 'county, region' (Pest), 'region', 'large region' or 'country'."
+    measure: "Lower-cased block title: 'built dwellings', 'of which: enterprise with legal entity' (dwellings built by such enterprises), 'average floor space of dwellings built, m2', 'built dwellings per thousand inhabitants' or 'number of ceased dwellings'."
+    year: "Reference year as INTEGER, from 2000."
+    value: "Value of the measure as DOUBLE (count, square metres, or rate per thousand inhabitants); the KSH dash (none) is 0."
+  ask_for:
+  - county, region or 'Total' for Hungary
+  - measure (dwellings built, floor space, rate per thousand inhabitants, dwellings ceased)
+  - year or year range from 2000
+  warnings:
+  - "Filter to one measure: the units differ (counts, square metres, rate). Never sum the floor space average or the rate."
+  - "Filter to one level before summing counts: counties, regions, large regions and the country repeat each other. The county set is level IN ('county', 'capital, region', 'county, region') and adds up to 'Total'."
+  - "'of which: enterprise with legal entity' is a subset of 'built dwellings'; do not add the two."
+  - "The Windows-1250 semicolon CSV is read with the core DuckDB encodings extension and unpivoted on every query, and is rewritten in place at each release."
+  validations:
+  - id: odd.ksh_stadat_housing.latest.homes_built_by_county
+    description: Compare dwellings built in Hungary in 2000 and 2025 through a direct Windows-1250 read_csv of lak0022.csv (the first Total row is the built dwellings block) and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      WITH raw AS (
+        SELECT row_number() OVER () AS rn, *
+        FROM read_csv('https://www.ksh.hu/stadat_files/lak/en/lak0022.csv', delim = ';', header = true, skip = 1,
+                      all_varchar = true, encoding = 'windows-1250')
+      ), built AS (
+        SELECT * FROM raw WHERE "Name of territorial units" = 'Total' ORDER BY rn LIMIT 1
+      )
+      SELECT CAST(year AS INTEGER) AS year, TRY_CAST(replace(val, ' ', '') AS DOUBLE) AS value
+      FROM (UNPIVOT built ON "2000", "2025" INTO NAME year VALUE val)
+      ORDER BY year
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, value
+      FROM odd.ksh_stadat_housing.latest.homes_built_by_county
+      WHERE territorial_unit = 'Total' AND measure = 'built dwellings' AND year IN (2000, 2025)
+      ORDER BY year
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - year
+    limit: 2
+- id: permits_by_county
+  ref: odd.ksh_stadat_housing.latest.permits_by_county
+  rows_estimate: 5460
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Construction permits issued by county and region from STADAT table 18.1.2.4 (lak0020.csv), unpivoted. One row is one territorial unit (30: Budapest, 19 counties, 6 regions, 3 large regions and the country Total) x measure (7) x year, 2000-2025."
+  columns_hint:
+    territorial_unit: "English name with Hungarian diacritics, trimmed: 'Budapest', 'Pest', 'Fejér', 'Győr-Moson-Sopron', the regions, the large regions, and 'Total' for Hungary."
+    level: "'county', 'capital, region' (Budapest), 'county, region' (Pest), 'region', 'large region' or 'country'."
+    measure: "Lower-cased block title: 'issued dwelling construction permits', 'number of residential buildings to be constructed', 'of which: number of buildings with one dwelling', 'basic floor space of residential buildings to be constructed, thousand m2', 'of which: basic floor space of residential buildings with one dwelling, thousand m2', 'number of non-residential buildings to be constructed' or 'basic floor space of non-residential buildings to be constructed, thousand m2'."
+    year: "Reference year as INTEGER, from 2000."
+    value: "Value of the measure as DOUBLE (dwellings, buildings, or thousand square metres)."
+  ask_for:
+  - county, region or 'Total' for Hungary
+  - measure (dwellings permitted, residential or non-residential buildings, floor space)
+  - year or year range from 2000
+  warnings:
+  - "Likely publisher error in 2000: the non-residential floor space of all 30 territorial units is identical to the residential floor space (Total 4,047 in both blocks). The facade keeps the published values; start non-residential floor space at 2001."
+  - "Filter to one measure: dwellings, buildings and thousand square metres are different units, and the 'of which' measures are subsets of the residential measures."
+  - "Filter to one level before summing: counties, regions, large regions and the country repeat each other. The county set is level IN ('county', 'capital, region', 'county, region'); floor space sums can differ from 'Total' by a few thousand square metres because of rounding."
+  - "A permit is not a finished home; use homes_built_by_county for completions. Overlap: eurostat.sts.building-permits has national permit indices for cross-country comparison, without counties."
+  - "The Windows-1250 semicolon CSV is read with the core DuckDB encodings extension and unpivoted on every query, and is rewritten in place at each release."
+  validations:
+  - id: odd.ksh_stadat_housing.latest.permits_by_county
+    description: Compare dwelling construction permits issued in Hungary in 2000 and 2025 through a direct Windows-1250 read_csv of lak0020.csv (the first Total row is the dwelling permits block) and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs; INSTALL encodings; LOAD encodings;
+      WITH raw AS (
+        SELECT row_number() OVER () AS rn, *
+        FROM read_csv('https://www.ksh.hu/stadat_files/lak/en/lak0020.csv', delim = ';', header = true, skip = 1,
+                      all_varchar = true, encoding = 'windows-1250')
+      ), permits AS (
+        SELECT * FROM raw WHERE "Name of territorial units" = 'Total' ORDER BY rn LIMIT 1
+      )
+      SELECT CAST(year AS INTEGER) AS year, TRY_CAST(replace(val, ' ', '') AS DOUBLE) AS value
+      FROM (UNPIVOT permits ON "2000", "2025" INTO NAME year VALUE val)
+      ORDER BY year
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, value
+      FROM odd.ksh_stadat_housing.latest.permits_by_county
+      WHERE territorial_unit = 'Total' AND measure = 'issued dwelling construction permits' AND year IN (2000, 2025)
+      ORDER BY year
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - year
+    limit: 2
+release:
+  latest:
+    method: static-url
+    url: https://www.ksh.hu/stadat_files/lak/en/lak0015.csv
+discovery:
+  namespace: odd.ksh_stadat_housing.latest
+  # KSH STADAT CSVs are Windows-1250, semicolon-delimited, with a title row before
+  # the header. The quarterly tables fill the year down from the Q1 row. The wide
+  # tables number the rows, carry the stacked block title (a row with an empty
+  # second column) down with last_value over file order and unpivot the year
+  # columns. '..' becomes NULL through TRY_CAST; the en dash, chr(8211), means
+  # "none" and becomes 0. Native validation rejects any semicolon, hence chr(59).
+  discover_sql: |
+    SELECT 'sales_annual' AS name,
+           'sql' AS reader,
+           'SELECT TRY_CAST(year AS INTEGER) AS year,
+                   TRY_CAST(replace(second_hand_sales, '' '', '''') AS BIGINT) AS second_hand_sales,
+                   TRY_CAST(replace(new_dwelling_sales, '' '', '''') AS BIGINT) AS new_dwelling_sales,
+                   TRY_CAST(replace(total_sales, '' '', '''') AS BIGINT) AS total_sales
+            FROM read_csv(''https://www.ksh.hu/stadat_files/lak/en/lak0015.csv'', delim = chr(59), header = false, skip = 2, all_varchar = true, encoding = ''windows-1250'',
+                          names = [''year'', ''second_hand_sales'', ''new_dwelling_sales'', ''total_sales''])
+            WHERE TRY_CAST(year AS INTEGER) IS NOT NULL' AS path
+    UNION ALL
+    SELECT 'sales_quarterly',
+           'sql',
+           'WITH raw AS (
+              SELECT row_number() OVER () AS rn, *
+              FROM read_csv(''https://www.ksh.hu/stadat_files/lak/en/lak0037.csv'', delim = chr(59), header = false, skip = 2, all_varchar = true, encoding = ''windows-1250'',
+                            names = [''year_label'', ''quarter_label'', ''second_hand'', ''new_dwelling'', ''total''])
+            ),
+            filled AS (
+              SELECT last_value(TRY_CAST(year_label AS INTEGER) IGNORE NULLS) OVER (ORDER BY rn ROWS UNBOUNDED PRECEDING) AS year,
+                     TRY_CAST(replace(quarter_label, ''Q'', '''') AS INTEGER) AS quarter,
+                     TRY_CAST(replace(second_hand, '' '', '''') AS BIGINT) AS second_hand_sales,
+                     TRY_CAST(replace(new_dwelling, '' '', '''') AS BIGINT) AS new_dwelling_sales,
+                     TRY_CAST(replace(total, '' '', '''') AS BIGINT) AS total_sales
+              FROM raw
+            )
+            SELECT * FROM filled WHERE quarter IS NOT NULL AND total_sales IS NOT NULL'
+    UNION ALL
+    SELECT 'sales_by_region',
+           'sql',
+           'WITH raw AS (
+              SELECT row_number() OVER () AS rn, *
+              FROM read_csv(''https://www.ksh.hu/stadat_files/lak/en/lak0026.csv'', delim = chr(59), header = false, skip = 1, names = [''region'', ''settlement_type''], all_varchar = true, encoding = ''windows-1250'')
+            ),
+            u AS (UNPIVOT raw ON COLUMNS(* EXCLUDE (rn, region, settlement_type)) INTO NAME col VALUE val),
+            hdr AS (SELECT col, TRY_CAST(val AS INTEGER) AS year FROM u WHERE rn = 1),
+            blk AS (
+              SELECT rn, trim(region) AS region, trim(settlement_type) AS settlement_type,
+                     replace(lower(trim(last_value(CASE WHEN settlement_type IS NULL THEN region END IGNORE NULLS)
+                                        OVER (ORDER BY rn ROWS UNBOUNDED PRECEDING))), '' dwellings'', '''') AS dwelling_type
+              FROM raw WHERE rn > 1
+            )
+            SELECT blk.region, blk.settlement_type, blk.dwelling_type, hdr.year,
+                   TRY_CAST(replace(replace(u.val, '' '', ''''), chr(8211), ''0'') AS BIGINT) AS sales
+            FROM u JOIN hdr USING (col) JOIN blk USING (rn)
+            WHERE blk.settlement_type IS NOT NULL AND hdr.year IS NOT NULL'
+    UNION ALL
+    SELECT 'price_per_m2_by_settlement',
+           'sql',
+           'WITH raw AS (
+              SELECT row_number() OVER () AS rn, *
+              FROM read_csv(''https://www.ksh.hu/stadat_files/lak/en/lak0025.csv'', delim = chr(59), header = false, skip = 1, names = [''region'', ''settlement_type''], all_varchar = true, encoding = ''windows-1250'')
+            ),
+            u AS (UNPIVOT raw ON COLUMNS(* EXCLUDE (rn, region, settlement_type)) INTO NAME col VALUE val),
+            hdr AS (SELECT col, TRY_CAST(val AS INTEGER) AS year FROM u WHERE rn = 1),
+            blk AS (
+              SELECT rn, trim(region) AS region, trim(settlement_type) AS settlement_type,
+                     replace(lower(trim(last_value(CASE WHEN settlement_type IS NULL THEN region END IGNORE NULLS)
+                                        OVER (ORDER BY rn ROWS UNBOUNDED PRECEDING))), '' dwellings'', '''') AS dwelling_type
+              FROM raw WHERE rn > 1
+            )
+            SELECT blk.region, blk.settlement_type, blk.dwelling_type, hdr.year,
+                   TRY_CAST(replace(u.val, '' '', '''') AS BIGINT) AS price_thousand_huf_per_m2
+            FROM u JOIN hdr USING (col) JOIN blk USING (rn)
+            WHERE blk.settlement_type IS NOT NULL AND hdr.year IS NOT NULL'
+    UNION ALL
+    SELECT 'price_per_m2_by_building',
+           'sql',
+           'WITH raw AS (
+              SELECT row_number() OVER () AS rn, *
+              FROM read_csv(''https://www.ksh.hu/stadat_files/lak/en/lak0028.csv'', delim = chr(59), header = false, skip = 1, names = [''region'', ''building_type''], all_varchar = true, encoding = ''windows-1250'')
+            ),
+            u AS (UNPIVOT raw ON COLUMNS(* EXCLUDE (rn, region, building_type)) INTO NAME col VALUE val),
+            hdr AS (SELECT col, TRY_CAST(val AS INTEGER) AS year FROM u WHERE rn = 1),
+            blk AS (
+              SELECT rn, trim(region) AS region, trim(building_type) AS building_type,
+                     replace(lower(trim(last_value(CASE WHEN building_type IS NULL THEN region END IGNORE NULLS)
+                                        OVER (ORDER BY rn ROWS UNBOUNDED PRECEDING))), '' dwellings'', '''') AS dwelling_type
+              FROM raw WHERE rn > 1
+            )
+            SELECT blk.region, blk.building_type, blk.dwelling_type, hdr.year,
+                   TRY_CAST(replace(u.val, '' '', '''') AS BIGINT) AS price_thousand_huf_per_m2
+            FROM u JOIN hdr USING (col) JOIN blk USING (rn)
+            WHERE blk.building_type IS NOT NULL AND hdr.year IS NOT NULL'
+    UNION ALL
+    SELECT 'price_index_quarterly',
+           'sql',
+           'WITH raw AS (
+              SELECT row_number() OVER () AS rn, *
+              FROM read_csv(''https://www.ksh.hu/stadat_files/lak/en/lak0036.csv'', delim = chr(59), header = false, skip = 2, all_varchar = true, encoding = ''windows-1250'',
+                            names = [''year_label'', ''quarter_label'', ''sh_mix'', ''sh_pure'', ''sh_total'', ''new_mix'', ''new_pure'', ''new_total'', ''aggregated''])
+            ),
+            filled AS (
+              SELECT lower(trim(split_part(last_value(CASE WHEN quarter_label IS NULL THEN year_label END IGNORE NULLS)
+                                           OVER (ORDER BY rn ROWS UNBOUNDED PRECEDING), ''='', 1))) AS index_base,
+                     last_value(TRY_CAST(year_label AS INTEGER) IGNORE NULLS) OVER (ORDER BY rn ROWS UNBOUNDED PRECEDING) AS year,
+                     TRY_CAST(replace(quarter_label, ''Q'', '''') AS INTEGER) AS quarter,
+                     TRY_CAST(replace(sh_mix, '','', ''.'') AS DOUBLE) AS second_hand_composition_effect,
+                     TRY_CAST(replace(sh_pure, '','', ''.'') AS DOUBLE) AS second_hand_pure_price_change,
+                     TRY_CAST(replace(sh_total, '','', ''.'') AS DOUBLE) AS second_hand_total_price_change,
+                     TRY_CAST(replace(new_mix, '','', ''.'') AS DOUBLE) AS new_composition_effect,
+                     TRY_CAST(replace(new_pure, '','', ''.'') AS DOUBLE) AS new_pure_price_change,
+                     TRY_CAST(replace(new_total, '','', ''.'') AS DOUBLE) AS new_total_price_change,
+                     TRY_CAST(replace(aggregated, '','', ''.'') AS DOUBLE) AS aggregated_price_index
+              FROM raw
+            )
+            SELECT * FROM filled WHERE quarter IS NOT NULL AND aggregated_price_index IS NOT NULL'
+    UNION ALL
+    SELECT 'homes_built_by_county',
+           'sql',
+           'WITH raw AS (
+              SELECT row_number() OVER () AS rn, *
+              FROM read_csv(''https://www.ksh.hu/stadat_files/lak/en/lak0022.csv'', delim = chr(59), header = false, skip = 1, names = [''territorial_unit'', ''level''], all_varchar = true, encoding = ''windows-1250'')
+            ),
+            u AS (UNPIVOT raw ON COLUMNS(* EXCLUDE (rn, territorial_unit, level)) INTO NAME col VALUE val),
+            hdr AS (SELECT col, TRY_CAST(val AS INTEGER) AS year FROM u WHERE rn = 1),
+            blk AS (
+              SELECT rn, trim(territorial_unit) AS territorial_unit, trim(level) AS level,
+                     lower(trim(last_value(CASE WHEN level IS NULL THEN territorial_unit END IGNORE NULLS)
+                                OVER (ORDER BY rn ROWS UNBOUNDED PRECEDING))) AS measure
+              FROM raw WHERE rn > 1
+            )
+            SELECT blk.territorial_unit, blk.level, blk.measure, hdr.year,
+                   TRY_CAST(replace(replace(replace(u.val, '' '', ''''), '','', ''.''), chr(8211), ''0'') AS DOUBLE) AS value
+            FROM u JOIN hdr USING (col) JOIN blk USING (rn)
+            WHERE blk.level IS NOT NULL AND hdr.year IS NOT NULL'
+    UNION ALL
+    SELECT 'permits_by_county',
+           'sql',
+           'WITH raw AS (
+              SELECT row_number() OVER () AS rn, *
+              FROM read_csv(''https://www.ksh.hu/stadat_files/lak/en/lak0020.csv'', delim = chr(59), header = false, skip = 1, names = [''territorial_unit'', ''level''], all_varchar = true, encoding = ''windows-1250'')
+            ),
+            u AS (UNPIVOT raw ON COLUMNS(* EXCLUDE (rn, territorial_unit, level)) INTO NAME col VALUE val),
+            hdr AS (SELECT col, TRY_CAST(val AS INTEGER) AS year FROM u WHERE rn = 1),
+            blk AS (
+              SELECT rn, trim(territorial_unit) AS territorial_unit, trim(level) AS level,
+                     lower(trim(last_value(CASE WHEN level IS NULL THEN territorial_unit END IGNORE NULLS)
+                                OVER (ORDER BY rn ROWS UNBOUNDED PRECEDING))) AS measure
+              FROM raw WHERE rn > 1
+            )
+            SELECT blk.territorial_unit, blk.level, blk.measure, hdr.year,
+                   TRY_CAST(replace(replace(replace(u.val, '' '', ''''), '','', ''.''), chr(8211), ''0'') AS DOUBLE) AS value
+            FROM u JOIN hdr USING (col) JOIN blk USING (rn)
+            WHERE blk.level IS NOT NULL AND hdr.year IS NOT NULL';
