@@ -1,0 +1,374 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.intimate-partner-violence
+name: "Canada intimate partner violence — police-reported victims and rates by gender, age group, province and metropolitan area, detailed relationship to the accused and type of violation, yearly from 2009 (Statistics Canada, Tables 35-10-0218-01 to 35-10-0221-01)"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: CA
+authority: "Statistics Canada, Canadian Centre for Justice and Community Safety Statistics, Uniform Crime Reporting (UCR) Survey Trend Database — the national statistics office of Canada, which collects these victim records from police services covering 99% of the population (https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3510021801)"
+license_url: https://open.canada.ca/en/open-government-licence-canada
+attribution: "Source: Statistics Canada, Table 35-10-0218-01 Victims of police-reported intimate partner and non-intimate partner violence, by gender of victim, province or territory and census metropolitan area; Table 35-10-0219-01 Victims of police-reported intimate partner and non-intimate partner violence, by age group of victim, province or territory and census metropolitan area; Table 35-10-0220-01 Victims of police-reported intimate partner and non-intimate partner violence, by gender and age group of victim, and detailed relationship of accused to victim, Canada; Table 35-10-0221-01 Victims of police-reported intimate partner and non-intimate partner violence, by gender and age group of victim, and type of violation, Canada. Contains information licensed under the Open Government Licence – Canada. Changes: ODD renames the headers to snake_case, casts the year and the value to numbers, and leaves out columns that are constant or internal to Statistics Canada."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: by_gender_area
+  ref: odd.statcan_intimate_partner_violence.latest.by_gender_area
+  rows_estimate: 16830
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Victims of police-reported violence by gender of the victim and whether the accused was an intimate partner, for Canada, each province and territory and 42 census metropolitan areas. One row is one year, area, gender, relationship group and statistic (count or rate), from 2009. Table 35-10-0218-01."
+  columns_hint:
+    year: "INTEGER calendar year in which the incident ended, 2009 onwards."
+    geography: "VARCHAR 'Canada', a province or territory such as 'Ontario', or a metropolitan area with its province, for example 'Toronto, Ontario' or 'Ottawa–Gatineau, Quebec part'."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2021A000235' for Ontario or '2021S0503535' for Toronto."
+    victim_gender: "VARCHAR 'Women and girls', 'Men and boys' or 'Total, gender of victim'."
+    relationship: "VARCHAR 'Intimate partner', 'Non-intimate partner' or 'Total, relationship of accused to victim'."
+    statistic: "VARCHAR 'Number of victims' or 'Rate per 100,000 population'."
+    unit: "VARCHAR unit of the value: Number or Rate per 100,000 population."
+    value: "DOUBLE victims or rate, depending on statistic."
+    status: "VARCHAR '..' when the value is not available, otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1787547260'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "area: Canada, a province or territory, or a metropolitan area"
+  - "gender of the victim, or the total"
+  - "intimate partner, non-intimate partner, or the total"
+  - "number of victims or rate"
+  warnings:
+  - "Always filter statistic. Counts and rates are separate rows with the same dimensions."
+  - "victim_gender and relationship each have a total row, and Canada is the sum of the provinces and territories. Fix every column you do not group by to its total, and do not sum across geography."
+  - "These are incidents reported to police, not all violence. Victims are counted once per incident, so one person who reports several incidents in a year is counted several times. Victims under 12, of unknown age, of unknown gender, or whose relationship to the accused was unknown are left out."
+  - "Rates use the population of the same gender in the same area. The rate for 'Women and girls' is per 100,000 women and girls, not per 100,000 people."
+  - "value is NULL where status is '..' (not available), in 1,854 of 16,830 rows in the 2025 release. NULL is not zero."
+  - "Six metropolitan areas have values only from 2021: Fredericton, Drummondville, Red Deer, Kamloops, Chilliwack and Nanaimo. Belleville–Quinte West and Lethbridge have values only from 2016. 'Saint John, New Brunswick' is a row with no values at all, because its police records were removed for quality reasons; its province still excludes them."
+  - "Ottawa–Gatineau is two rows, the Ontario part and the Quebec part. There is no combined row, and the Oshawa area is not in the table."
+  - "Metropolitan areas follow police service boundaries. Toronto covers about 90% and Hamilton about 76% of the census area, so counts differ from other sources."
+  - "Since 2018 police can record a victim as non-binary. The publisher assigns those victims to 'Women and girls' or 'Men and boys' to protect privacy."
+  - "All four tables in this source count the same victims in different ways. Do not add tables together."
+  - "Statistics Canada replaces the file with each yearly release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_intimate_partner_violence.latest.by_gender_area
+    description: "Compare the intimate partner violence rate by gender for Canada in 2024 and 2025, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT year, victim_gender, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "GEO" AS geography, "Gender of victim" AS victim_gender, "Relationship of accused to victim (intimate partner, non-intimate partner)" AS relationship, "Statistics" AS statistic, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100218-eng.zip/35100218.csv', header = true, all_varchar = true)
+      )
+      WHERE year IN (2024, 2025)
+        AND geography = 'Canada'
+        AND relationship = 'Intimate partner'
+        AND statistic = 'Rate per 100,000 population'
+      ORDER BY year, victim_gender
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, victim_gender, value
+      FROM odd.statcan_intimate_partner_violence.latest.by_gender_area
+      WHERE year IN (2024, 2025)
+        AND geography = 'Canada'
+        AND relationship = 'Intimate partner'
+        AND statistic = 'Rate per 100,000 population'
+      ORDER BY year, victim_gender
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - year
+    - victim_gender
+    limit: 6
+- id: by_age_area
+  ref: odd.statcan_intimate_partner_violence.latest.by_age_area
+  rows_estimate: 28050
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Victims of police-reported violence by age group of the victim and whether the accused was an intimate partner, for Canada, each province and territory and 42 census metropolitan areas. One row is one year, area, age group, relationship group and statistic (count or rate), from 2009. Table 35-10-0219-01."
+  columns_hint:
+    year: "INTEGER calendar year in which the incident ended, 2009 onwards."
+    geography: "VARCHAR 'Canada', a province or territory such as 'Ontario', or a metropolitan area with its province, for example 'Toronto, Ontario' or 'Ottawa–Gatineau, Quebec part'."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2021A000235' for Ontario or '2021S0503535' for Toronto."
+    victim_age_group: "VARCHAR '12 to 24 years', '25 to 34 years', '35 to 49 years', '50 years and older' or 'Total, age group of victim'."
+    relationship: "VARCHAR 'Intimate partner', 'Non-intimate partner' or 'Total, relationship of accused to victim'."
+    statistic: "VARCHAR 'Number of victims' or 'Rate per 100,000 population'."
+    unit: "VARCHAR unit of the value: Number or Rate per 100,000 population."
+    value: "DOUBLE victims or rate, depending on statistic."
+    status: "VARCHAR '..' when the value is not available, otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1790353237'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "area: Canada, a province or territory, or a metropolitan area"
+  - "age group of the victim, or the total"
+  - "intimate partner, non-intimate partner, or the total"
+  - "number of victims or rate"
+  warnings:
+  - "Always filter statistic. Counts and rates are separate rows with the same dimensions."
+  - "victim_age_group and relationship each have a total row, and Canada is the sum of the provinces and territories. Fix every column you do not group by to its total, and do not sum across geography."
+  - "These are incidents reported to police, not all violence. Victims are counted once per incident, so one person who reports several incidents in a year is counted several times. Victims under 12, of unknown age, of unknown gender, or whose relationship to the accused was unknown are left out."
+  - "Age is the victim's age when the incident ended, as reported by police. Some incidents cover violence over months or years."
+  - "Rates use the population of the same age group in the same area. The rate for '12 to 24 years' is per 100,000 people aged 12 to 24."
+  - "value is NULL where status is '..' (not available), in 3,090 of 28,050 rows in the 2025 release. NULL is not zero."
+  - "Six metropolitan areas have values only from 2021: Fredericton, Drummondville, Red Deer, Kamloops, Chilliwack and Nanaimo. Belleville–Quinte West and Lethbridge have values only from 2016. 'Saint John, New Brunswick' is a row with no values at all, because its police records were removed for quality reasons; its province still excludes them."
+  - "Ottawa–Gatineau is two rows, the Ontario part and the Quebec part. There is no combined row, and the Oshawa area is not in the table."
+  - "Metropolitan areas follow police service boundaries. Toronto covers about 90% and Hamilton about 76% of the census area, so counts differ from other sources."
+  - "All four tables in this source count the same victims in different ways. Do not add tables together."
+  - "Statistics Canada replaces the file with each yearly release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_intimate_partner_violence.latest.by_age_area
+    description: "Compare intimate partner violence victims by age group for Canada in 2024 and 2025, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT year, victim_age_group, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "GEO" AS geography, "Age group of victim" AS victim_age_group, "Relationship of accused to victim (intimate partner, non-intimate partner)" AS relationship, "Statistics" AS statistic, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100219-eng.zip/35100219.csv', header = true, all_varchar = true)
+      )
+      WHERE year IN (2024, 2025)
+        AND geography = 'Canada'
+        AND relationship = 'Intimate partner'
+        AND statistic = 'Number of victims'
+      ORDER BY year, victim_age_group
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, victim_age_group, value
+      FROM odd.statcan_intimate_partner_violence.latest.by_age_area
+      WHERE year IN (2024, 2025)
+        AND geography = 'Canada'
+        AND relationship = 'Intimate partner'
+        AND statistic = 'Number of victims'
+      ORDER BY year, victim_age_group
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - year
+    - victim_age_group
+    limit: 10
+- id: by_relationship
+  ref: odd.statcan_intimate_partner_violence.latest.by_relationship
+  rows_estimate: 7140
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Victims of police-reported violence in Canada by gender and age group of the victim and the detailed relationship of the accused to the victim, for example current spouse, former dating partner or stranger. One row is one year, gender, age group, relationship and statistic (count or rate), from 2009. Table 35-10-0220-01."
+  columns_hint:
+    year: "INTEGER calendar year in which the incident ended, 2009 onwards."
+    geography: "VARCHAR always 'Canada'."
+    dguid: "VARCHAR Statistics Canada geography identifier, always '2021A000011124'."
+    victim_gender: "VARCHAR 'Women and girls', 'Men and boys' or 'Total, gender of victim'."
+    victim_age_group: "VARCHAR '12 to 24 years', '25 to 34 years', '35 to 49 years', '50 years and older' or 'Total, age group of victim'."
+    relationship: "VARCHAR one of 14 labels on four levels. 'Total, relationship of accused to victim' splits into 'Intimate partner' and 'Non-intimate partner'. Intimate partner splits into 'Spouse', 'Non-spousal intimate partner', 'Non-spousal intimate partner, living arrangement unknown' and 'Other intimate partner'; Spouse into 'Current spouse' and 'Former spouse'; Non-spousal intimate partner into 'Current non-spousal intimate partner' and 'Former non-spousal intimate partner'. Non-intimate partner splits into 'Non-spousal family member', 'Stranger' and 'Other relationship'."
+    statistic: "VARCHAR 'Number of victims' or 'Rate per 100,000 population'."
+    unit: "VARCHAR unit of the value: Number or Rate per 100,000 population."
+    value: "DOUBLE victims or rate, depending on statistic."
+    status: "VARCHAR '..' when the value is not available, otherwise NULL. No row has a status in the 2025 release."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1790358739'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "gender or age group of the victim, or the totals"
+  - "relationship of the accused, and at which level of detail"
+  - "number of victims or rate"
+  warnings:
+  - "Always filter statistic. Counts and rates are separate rows with the same dimensions."
+  - "relationship has four levels in one column. Pick one level: the two groups, the four intimate partner types, or the detailed labels. Summing across levels double counts."
+  - "victim_gender and victim_age_group each have a total row. Fix every column you do not group by to its total."
+  - "'Spouse' includes married, separated, divorced and common-law spouses, and dating partners who lived together. 'Non-spousal intimate partner' is dating partners who did not live together. 'Other intimate partner' is, for example, one-night stands. 'Non-spousal family member' is parents, children, siblings and extended family. 'Other relationship' covers friends, acquaintances, neighbours, roommates, business, criminal and authority relationships."
+  - "These are incidents reported to police, not all violence. Victims are counted once per incident, so one person who reports several incidents in a year is counted several times. Victims under 12, of unknown age, of unknown gender, or whose relationship to the accused was unknown are left out."
+  - "Rates use the population of the same gender and age group. The rate for women aged 25 to 34 is per 100,000 women aged 25 to 34."
+  - "Canada only. This table has no provinces or metropolitan areas."
+  - "Since 2018 police can record a victim as non-binary. The publisher assigns those victims to 'Women and girls' or 'Men and boys' to protect privacy."
+  - "All four tables in this source count the same victims in different ways. Do not add tables together."
+  - "Statistics Canada replaces the file with each yearly release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_intimate_partner_violence.latest.by_relationship
+    description: "Compare victims by detailed relationship for all victims in Canada in 2024, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT year, relationship, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "Gender of victim" AS victim_gender, "Age group of victim" AS victim_age_group, "Relationship of accused to victim (intimate partner, non-intimate partner)" AS relationship, "Statistics" AS statistic, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100220-eng.zip/35100220.csv', header = true, all_varchar = true)
+      )
+      WHERE year = 2024
+        AND victim_gender = 'Total, gender of victim'
+        AND victim_age_group = 'Total, age group of victim'
+        AND statistic = 'Number of victims'
+      ORDER BY year, relationship
+      LIMIT 14;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, relationship, value
+      FROM odd.statcan_intimate_partner_violence.latest.by_relationship
+      WHERE year = 2024
+        AND victim_gender = 'Total, gender of victim'
+        AND victim_age_group = 'Total, age group of victim'
+        AND statistic = 'Number of victims'
+      ORDER BY year, relationship
+      LIMIT 14;
+    compare: exact
+    order_by:
+    - year
+    - relationship
+    limit: 14
+- id: by_violation
+  ref: odd.statcan_intimate_partner_violence.latest.by_violation
+  rows_estimate: 18360
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Victims of police-reported violence in Canada by gender and age group of the victim, whether the accused was an intimate partner, and the type of violation, for example assault, sexual offence or criminal harassment. One row is one year, gender, age group, relationship group, violation and statistic (count or rate), from 2009. Table 35-10-0221-01."
+  columns_hint:
+    year: "INTEGER calendar year in which the incident ended, 2009 onwards."
+    geography: "VARCHAR always 'Canada'."
+    dguid: "VARCHAR Statistics Canada geography identifier, always '2021A000011124'."
+    victim_gender: "VARCHAR 'Women and girls', 'Men and boys' or 'Total, gender of victim'."
+    victim_age_group: "VARCHAR '12 to 24 years', '25 to 34 years', '35 to 49 years', '50 years and older' or 'Total, age group of victim'."
+    relationship: "VARCHAR 'Intimate partner', 'Non-intimate partner' or 'Total, relationship of accused to victim'."
+    violation: "VARCHAR one of 12 labels on three levels. 'Total, type of violation' splits into 'Sexual offences', 'Assaults' and 'Other violent violations'. Assaults splits into 'Assault level 1', 'Assault level 2 and 3' and 'Other assaults'. Other violent violations splits into 'Robbery', 'Criminal harassment', 'Indecent or harassing communications', 'Uttering threats' and 'Other violations'."
+    statistic: "VARCHAR 'Number of victims' or 'Rate per 100,000 population'."
+    unit: "VARCHAR unit of the value: Number or Rate per 100,000 population."
+    value: "DOUBLE victims or rate, depending on statistic."
+    status: "VARCHAR '..' when the value is not available, otherwise NULL. No row has a status in the 2025 release."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1790359159'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "gender or age group of the victim, or the totals"
+  - "intimate partner, non-intimate partner, or the total"
+  - "type of violation, and at which level of detail"
+  - "number of victims or rate"
+  warnings:
+  - "Always filter statistic. Counts and rates are separate rows with the same dimensions."
+  - "violation has three levels in one column. Pick one level: the three groups, or the detailed labels under them. Summing across levels double counts."
+  - "victim_gender, victim_age_group and relationship each have a total row. Fix every column you do not group by to its total."
+  - "'Assault level 1' is common assault. 'Assault level 2 and 3' is assault with a weapon or causing bodily harm, and aggravated assault. 'Sexual offences' includes sexual assault at all three levels, sexual violations against children and other sexual violations."
+  - "The detailed violations add up to their group and the three groups add up to the total, so each victim is in exactly one detailed violation row: the most serious violation against them in the incident."
+  - "These are incidents reported to police, not all violence. Victims are counted once per incident, so one person who reports several incidents in a year is counted several times. Victims under 12, of unknown age, of unknown gender, or whose relationship to the accused was unknown are left out."
+  - "Rates use the population of the same gender and age group. The rate for women aged 25 to 34 is per 100,000 women aged 25 to 34."
+  - "Canada only. This table has no provinces or metropolitan areas."
+  - "Since 2018 police can record a victim as non-binary. The publisher assigns those victims to 'Women and girls' or 'Men and boys' to protect privacy."
+  - "All four tables in this source count the same victims in different ways. Do not add tables together."
+  - "Statistics Canada replaces the file with each yearly release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_intimate_partner_violence.latest.by_violation
+    description: "Compare intimate partner violence victims by type of violation for all victims in Canada in 2024, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT year, violation, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "Gender of victim" AS victim_gender, "Age group of victim" AS victim_age_group, "Relationship of accused to victim (intimate partner, non-intimate partner)" AS relationship, "Type of violation" AS violation, "Statistics" AS statistic, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100221-eng.zip/35100221.csv', header = true, all_varchar = true)
+      )
+      WHERE year = 2024
+        AND victim_gender = 'Total, gender of victim'
+        AND victim_age_group = 'Total, age group of victim'
+        AND relationship = 'Intimate partner'
+        AND statistic = 'Number of victims'
+      ORDER BY year, violation
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, violation, value
+      FROM odd.statcan_intimate_partner_violence.latest.by_violation
+      WHERE year = 2024
+        AND victim_gender = 'Total, gender of victim'
+        AND victim_age_group = 'Total, age group of victim'
+        AND relationship = 'Intimate partner'
+        AND statistic = 'Number of victims'
+      ORDER BY year, violation
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - year
+    - violation
+    limit: 12
+release:
+  latest:
+    method: static-zip-member
+    url: https://www150.statcan.gc.ca/n1/tbl/csv/35100218-eng.zip
+discovery:
+  namespace: odd.statcan_intimate_partner_violence.latest
+  # Every column is read as text, then year and value are cast. The casts are strict:
+  # a new text marker in the value must fail, not turn into NULL.
+  discover_sql: |
+    SELECT 'by_gender_area' AS name,
+           'sql' AS reader,
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Gender of victim" AS victim_gender,
+                   "Relationship of accused to victim (intimate partner, non-intimate partner)" AS relationship,
+                   "Statistics" AS statistic,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100218-eng.zip/35100218.csv'', header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'by_age_area',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Age group of victim" AS victim_age_group,
+                   "Relationship of accused to victim (intimate partner, non-intimate partner)" AS relationship,
+                   "Statistics" AS statistic,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100219-eng.zip/35100219.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'by_relationship',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Gender of victim" AS victim_gender,
+                   "Age group of victim" AS victim_age_group,
+                   "Relationship of accused to victim (intimate partner, non-intimate partner)" AS relationship,
+                   "Statistics" AS statistic,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100220-eng.zip/35100220.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'by_violation',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Gender of victim" AS victim_gender,
+                   "Age group of victim" AS victim_age_group,
+                   "Relationship of accused to victim (intimate partner, non-intimate partner)" AS relationship,
+                   "Type of violation" AS violation,
+                   "Statistics" AS statistic,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/35100221-eng.zip/35100221.csv'', header = true, all_varchar = true)';
