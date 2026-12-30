@@ -1,0 +1,284 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: homeoffice.immigration-detention
+name: "UK immigration detention — people entering, held and leaving by nationality, age, sex, place, length of detention and reason for leaving, quarterly from 2010 (Home Office)"
+status: candidate
+source_type: other
+categories:
+- conflict-humanitarian
+geography:
+- level: country
+  code: GB
+authority: "Home Office (UK Government), Immigration System Statistics — the department that runs the UK immigration and asylum system; accredited official statistics published on GOV.UK (https://www.gov.uk/government/statistical-data-sets/immigration-system-statistics-data-tables)"
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Home Office, Immigration System Statistics, Immigration detention detailed datasets, year ending <month year>, https://www.gov.uk/government/statistical-data-sets/immigration-system-statistics-data-tables, Crown copyright, licensed under the Open Government Licence v3.0. Changes: ODD renames the headers to snake_case, casts the year and the counts to integers, and converts Excel serial numbers to dates."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - excel
+tables:
+- id: entering_detention
+  ref: odd.homeoffice_immigration_detention.latest.entering_detention
+  rows_estimate: 85765
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Entries into UK immigration detention. One row is a count for one quarter, nationality, sex, age group and first place of detention. The September 2026 release covers 2010 Q1 to 2026 Q3."
+  columns_hint:
+    year: "INTEGER calendar year of entry, 2010 onwards."
+    quarter: "VARCHAR calendar quarter of entry as published, for example '2025 Q3' (July to September)."
+    nationality: "VARCHAR nationality in Home Office spelling, for example 'Albania', 'Iran', 'Myanmar (Burma)', 'Stateless', 'Other and unknown'. There is no country code."
+    region: "VARCHAR Home Office world region of the nationality, for example 'Middle East', 'Asia South', 'Europe Other'. EU countries are split into 'EU 14', 'EU 8', 'EU 2' and 'EU Other'."
+    sex: "VARCHAR Male, Female or Unknown."
+    age_group: "VARCHAR 17 and under, 18 to 29, 30 to 49, 50 to 69, 70 and over."
+    first_place_of_detention: "VARCHAR first place where the person was held, for example 'Harmondsworth IRC', 'Manchester STHF', 'Gatwick PDA', 'HM Prisons'. IRC is an immigration removal centre, STHF a short-term holding facility, PDA pre-departure accommodation."
+    people_entering: "BIGINT number of entries into detention."
+  ask_for:
+  - years or quarters
+  - nationality or region
+  - whether people entering, held or leaving are wanted
+  warnings:
+  - "Counts are entries, not different people. A person detained twice in a period counts twice."
+  - "Only the first place of detention is recorded. Later moves are not counted, so this is not the number of people who passed through each centre."
+  - "Always use sum(people_entering). From 2013 to 2020 some Tinsley House IRC combinations have two rows."
+  - "People held in prisons under immigration powers are included only from July 2017. Do not compare totals across that date."
+  - "Police cells and short-term holding rooms at ports and airports, including Manston, are not included."
+  - "The last year can be incomplete: 2026 stops at Q3 in the September 2026 release. Check max(quarter) before you compare years."
+  - "Data from 2026 Q1 is provisional, and each quarterly release can revise older quarters too. latest is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE homeoffice_immigration_detention_release = '6afd7e70de9fa70eb8b5700b/immigration-detention-datasets-sep-2026'."
+  - "Every query downloads the whole 12 MB workbook. For repeated work, copy the table into a local table first."
+  validations:
+  - id: odd.homeoffice_immigration_detention.latest.entering_detention
+    description: "Compare entries into detention by sex for 2023 to 2025, through a direct read_xlsx of the newest workbook and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - year
+    - sex
+    limit: 9
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE detention_release = (
+        SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y'))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/immigration-detention-datasets-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+        )
+      );
+      SELECT CAST("Year" AS INTEGER) AS year, "Sex" AS sex, sum(CAST("Entering" AS BIGINT)) AS people_entering
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/' || getvariable('detention_release') || '.xlsx',
+                     sheet = 'Data_Det_D01', range = 'A2:H1048576', header = true, all_varchar = true, stop_at_empty = true)
+      WHERE CAST("Year" AS INTEGER) BETWEEN 2023 AND 2025
+      GROUP BY ALL
+      ORDER BY year, sex
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, sex, sum(people_entering) AS people_entering
+      FROM odd.homeoffice_immigration_detention.latest.entering_detention
+      WHERE year BETWEEN 2023 AND 2025
+      GROUP BY ALL
+      ORDER BY year, sex
+      LIMIT 9;
+- id: in_detention
+  ref: odd.homeoffice_immigration_detention.latest.in_detention
+  rows_estimate: 85727
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People held in UK immigration detention on the last day of each quarter. One row is a count for one date, nationality, sex, age group, place and length of detention so far. The September 2026 release covers 31 March 2010 to 30 September 2026."
+  columns_hint:
+    date: "DATE last day of the quarter, for example 2026-09-30."
+    nationality: "VARCHAR nationality in Home Office spelling, for example 'Albania', 'Iran', 'Myanmar (Burma)', 'Stateless'. There is no country code. 'Not available' for prisons on 30 September 2023."
+    region: "VARCHAR Home Office world region of the nationality, for example 'Middle East', 'Asia South', 'Europe Other'. EU countries are split into 'EU 14', 'EU 8', 'EU 2' and 'EU Other'."
+    sex: "VARCHAR Male, Female or 'Not available'."
+    age_group: "VARCHAR 17 and under, 18 to 29, 30 to 49, 50 to 69, 70 and over, or 'Not available'."
+    place_of_detention: "VARCHAR place where the person was held on that date, for example 'Harmondsworth IRC', 'Manchester STHF', 'HM Prisons'. IRC is an immigration removal centre, STHF a short-term holding facility, PDA pre-departure accommodation."
+    length_of_detention: "VARCHAR time held so far, in 14 bands from 'A: Up to 3 days' to 'N: Over 4 years'. The letter keeps them in order. 'Not available' on every date from 31 December 2022."
+    people_in_detention: "BIGINT number of people held on that date."
+  ask_for:
+  - date (end of a quarter)
+  - nationality or region
+  - whether people entering, held or leaving are wanted
+  warnings:
+  - "This is a count on one day. Do not add dates together: filter on one date or group by date."
+  - "Length of detention is 'Not available' for all rows from 31 December 2022. For recent years, use length_of_detention in leaving_detention."
+  - "The data source changed on 31 December 2022, from the case system to lists from detention centres and prisons. From then, prisons in Scotland and Northern Ireland are not included."
+  - "People held in prisons under immigration powers are included only from July 2017. Do not compare totals across that date."
+  - "Police cells and short-term holding rooms at ports and airports, including Manston, are not included."
+  - "Some details are 'Not available' in 2023: age at Harmondsworth on 30 June, and nationality, sex and age in prisons on 30 September. Keep these people in totals."
+  - "Data from 2026 Q1 is provisional, and each quarterly release can revise older quarters too. latest is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE homeoffice_immigration_detention_release = '6afd7e70de9fa70eb8b5700b/immigration-detention-datasets-sep-2026'."
+  - "Every query downloads the whole 12 MB workbook. For repeated work, copy the table into a local table first."
+  validations:
+  - id: odd.homeoffice_immigration_detention.latest.in_detention
+    description: "Compare people held by place on 30 September 2025, through a direct read_xlsx of the newest workbook and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - place_of_detention
+    limit: 20
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE detention_release = (
+        SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y'))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/immigration-detention-datasets-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+        )
+      );
+      SELECT DATE '1899-12-30' + CAST("Date (as at…)" AS INTEGER) AS date, "Current place of detention" AS place_of_detention, sum(CAST("People" AS BIGINT)) AS people_in_detention
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/' || getvariable('detention_release') || '.xlsx',
+                     sheet = 'Data_Det_D02', range = 'A2:H1048576', header = true, all_varchar = true, stop_at_empty = true)
+      WHERE DATE '1899-12-30' + CAST("Date (as at…)" AS INTEGER) = DATE '2025-09-30'
+      GROUP BY ALL
+      ORDER BY place_of_detention
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT date, place_of_detention, sum(people_in_detention) AS people_in_detention
+      FROM odd.homeoffice_immigration_detention.latest.in_detention
+      WHERE date = DATE '2025-09-30'
+      GROUP BY ALL
+      ORDER BY place_of_detention
+      LIMIT 20;
+- id: leaving_detention
+  ref: odd.homeoffice_immigration_detention.latest.leaving_detention
+  rows_estimate: 124973
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Departures from UK immigration detention, with the reason and the time held. One row is a count for one quarter, nationality, sex, age group, reason for leaving and length of detention. The September 2026 release covers 2010 Q1 to 2026 Q3."
+  columns_hint:
+    year: "INTEGER calendar year of leaving detention, 2010 onwards."
+    quarter: "VARCHAR calendar quarter of leaving detention as published, for example '2025 Q3' (July to September)."
+    nationality: "VARCHAR nationality in Home Office spelling, for example 'Albania', 'Iran', 'Myanmar (Burma)', 'Stateless', 'Other and unknown'. There is no country code."
+    region: "VARCHAR Home Office world region of the nationality, for example 'Middle East', 'Asia South', 'Europe Other'. EU countries are split into 'EU 14', 'EU 8', 'EU 2' and 'EU Other'."
+    sex: "VARCHAR Male, Female or Unknown."
+    age_group: "VARCHAR 17 and under, 18 to 29, 30 to 49, 50 to 69, 70 and over."
+    reason: "VARCHAR 'Returned' (left the UK), 'Bailed (SoS)' (released by the Home Office), 'Bailed (IJ)' (released by an immigration judge), 'Granted LTE/LTR' (given leave to enter or remain) or 'Other' (for example custody, detained in error, escape or death)."
+    length_of_detention: "VARCHAR total time held, in 14 bands from 'A: Up to 3 days' to 'N: Over 4 years'. The letter keeps them in order."
+    people_leaving: "BIGINT number of departures from detention."
+  ask_for:
+  - years or quarters
+  - nationality or region
+  - reason for leaving
+  - whether people entering, held or leaving are wanted
+  warnings:
+  - "Counts are departures, not different people. A person who leaves detention twice in a period counts twice."
+  - "'Returned' means returned directly from detention. People released on bail can be returned later, and that does not show here."
+  - "'Returned' includes people refused entry at a port, then detained, who left the UK. The Home Office returns tables do not count them as returns from detention, so their figure is lower."
+  - "Do not compare length_of_detention before and after July 2017. Time held in prisons under immigration powers is counted only from that date."
+  - "'Bailed (SoS)' was called temporary admission or release before 15 January 2018. The file uses the new name for all years."
+  - "Police cells and short-term holding rooms at ports and airports, including Manston, are not included."
+  - "The last year can be incomplete: 2026 stops at Q3 in the September 2026 release. Check max(quarter) before you compare years."
+  - "Data from 2026 Q1 is provisional, and each quarterly release can revise older quarters too. latest is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE homeoffice_immigration_detention_release = '6afd7e70de9fa70eb8b5700b/immigration-detention-datasets-sep-2026'."
+  - "Every query downloads the whole 12 MB workbook. For repeated work, copy the table into a local table first."
+  validations:
+  - id: odd.homeoffice_immigration_detention.latest.leaving_detention
+    description: "Compare people leaving detention by reason for 2024 and 2025, through a direct read_xlsx of the newest workbook and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - year
+    - reason
+    limit: 10
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE detention_release = (
+        SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y'))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/immigration-detention-datasets-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+        )
+      );
+      SELECT CAST("Year" AS INTEGER) AS year, "Reason for leaving detention" AS reason, sum(CAST("Leaving" AS BIGINT)) AS people_leaving
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/' || getvariable('detention_release') || '.xlsx',
+                     sheet = 'Data_Det_D03', range = 'A2:I1048576', header = true, all_varchar = true, stop_at_empty = true)
+      WHERE CAST("Year" AS INTEGER) IN (2024, 2025)
+      GROUP BY ALL
+      ORDER BY year, reason
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, reason, sum(people_leaving) AS people_leaving
+      FROM odd.homeoffice_immigration_detention.latest.leaving_detention
+      WHERE year IN (2024, 2025)
+      GROUP BY ALL
+      ORDER BY year, reason
+      LIMIT 10;
+release:
+  latest:
+    method: html-listing
+    url: https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables
+    # The release is the GOV.UK media path of the quarterly workbook without its
+    # extension. The media id is random, so the newest file is the one with the
+    # latest month and year in its name, not max() of the path.
+    resolve_sql: |
+      SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y')) AS release
+      FROM (
+        SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/immigration-detention-datasets-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+        FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+      );
+  pinned:
+    duckdb_setting: homeoffice_immigration_detention_release
+    example: '6afd7e70de9fa70eb8b5700b/immigration-detention-datasets-sep-2026'
+discovery:
+  namespace: odd.homeoffice_immigration_detention.latest
+  force_download: true
+  # Row 1 of each data sheet is a title, so the header is in row 2. The casts are
+  # strict: a new text marker in a count must fail, not turn into NULL. The range
+  # runs to the last possible sheet row, and the filter drops the empty rows.
+  discover_sql: |
+    SELECT 'entering_detention' AS name,
+           'sql' AS reader,
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "Quarter" AS quarter,
+                   "Nationality" AS nationality,
+                   "Region" AS region,
+                   "Sex" AS sex,
+                   "Age" AS age_group,
+                   "First place of detention" AS first_place_of_detention,
+                   CAST("Entering" AS BIGINT) AS people_entering
+            FROM read_xlsx(''https://assets.publishing.service.gov.uk/media/{release}.xlsx'', sheet = ''Data_Det_D01'', range = ''A2:H1048576'', header = true, all_varchar = true)
+            WHERE "Year" IS NOT NULL' AS path
+    UNION ALL
+    SELECT 'in_detention',
+           'sql',
+           'SELECT DATE ''1899-12-30'' + CAST("Date (as at…)" AS INTEGER) AS date,
+                   "Nationality" AS nationality,
+                   "Region" AS region,
+                   "Sex" AS sex,
+                   "Age" AS age_group,
+                   "Current place of detention" AS place_of_detention,
+                   "Length of detention" AS length_of_detention,
+                   CAST("People" AS BIGINT) AS people_in_detention
+            FROM read_xlsx(''https://assets.publishing.service.gov.uk/media/{release}.xlsx'', sheet = ''Data_Det_D02'', range = ''A2:H1048576'', header = true, all_varchar = true)
+            WHERE "Date (as at…)" IS NOT NULL'
+    UNION ALL
+    SELECT 'leaving_detention',
+           'sql',
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "Quarter" AS quarter,
+                   "Nationality" AS nationality,
+                   "Region" AS region,
+                   "Sex" AS sex,
+                   "Age" AS age_group,
+                   "Reason for leaving detention" AS reason,
+                   "Length of detention" AS length_of_detention,
+                   CAST("Leaving" AS BIGINT) AS people_leaving
+            FROM read_xlsx(''https://assets.publishing.service.gov.uk/media/{release}.xlsx'', sheet = ''Data_Det_D03'', range = ''A2:I1048576'', header = true, all_varchar = true)
+            WHERE "Year" IS NOT NULL';
