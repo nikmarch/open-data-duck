@@ -1,0 +1,99 @@
+# name: test/sql/sources/surs_justice_network.test
+# description: surs.justice source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+statement ok
+CREATE TEMP TABLE si_convicted AS FROM odd.surs_justice.latest.convicted_adults;
+
+statement ok
+CREATE TEMP TABLE si_court AS FROM odd.surs_justice.latest.court_decisions;
+
+statement ok
+CREATE TEMP TABLE si_chapter AS FROM odd.surs_justice.latest.sentences_by_chapter;
+
+statement ok
+CREATE TEMP TABLE si_group AS FROM odd.surs_justice.latest.convictions_by_offence_group;
+
+statement ok
+CREATE TEMP TABLE si_place AS FROM odd.surs_justice.latest.convicted_by_municipality;
+
+# One row per key, every code labelled.
+query TIII
+SELECT 'convicted', count(*) - count(DISTINCT (offence_code, year)), count(*) FILTER (WHERE offence IS NULL), min(year) FROM si_convicted
+UNION ALL
+SELECT 'court', count(*) - count(DISTINCT (offence_code, year)), count(*) FILTER (WHERE offence IS NULL), min(year) FROM si_court
+UNION ALL
+SELECT 'chapter', count(*) - count(DISTINCT (offence_code, sanction_code, sex, year)), count(*) FILTER (WHERE offence IS NULL OR sanction IS NULL OR sex IS NULL), min(year) FROM si_chapter
+UNION ALL
+SELECT 'group', count(*) - count(DISTINCT (offence_code, sanction_code, sex, year)), count(*) FILTER (WHERE offence IS NULL OR sanction IS NULL OR sex IS NULL), min(year) FROM si_group
+UNION ALL
+SELECT 'place', count(*) - count(DISTINCT (municipality_code, year)), count(*) FILTER (WHERE municipality IS NULL), min(year) FROM si_place;
+----
+convicted	0	0	2014
+court	0	0	2014
+chapter	0	0	2014
+group	0	0	2025
+place	0	0	2006
+
+# The facade asks for a fixed list of offence codes. Articles, plus the codes without
+# articles, add up to the total of each year; a new SURS code that is not listed fails here.
+query II
+SELECT (SELECT count(*) FROM (SELECT year FROM si_convicted GROUP BY year
+                              HAVING coalesce(sum(convicted) FILTER (WHERE offence_level = 'article' OR offence_code IN ('2', '3', '9')), 0)
+                                     <> max(convicted) FILTER (WHERE offence_code = 'TOT'))),
+       (SELECT count(*) FROM (SELECT year FROM si_court GROUP BY year
+                              HAVING coalesce(sum(adults_tried) FILTER (WHERE offence_level = 'article' OR offence_code IN ('2', '3', '9')), 0)
+                                     <> max(adults_tried) FILTER (WHERE offence_code = 'TOT')));
+----
+0	0
+
+# The columns add up, and the tables agree with each other.
+query IIII
+SELECT (SELECT count(*) FROM si_convicted
+        WHERE convicted <> men + women
+           OR convicted <> prison_unsuspended + prison_suspended + fine_unsuspended + fine_suspended + reprimand + discharge + security_measure),
+       (SELECT count(*) FROM si_court
+        WHERE adults_tried <> men + women
+           OR adults_tried <> found_guilty + security_measure + acquitted + charge_rejected + charge_rejected_time_limit + procedure_stopped
+                              + procedure_stopped_time_limit + indictment_rejected + indictment_rejected_time_limit + referred_abroad),
+       (SELECT count(*) FROM si_convicted AS a JOIN si_court AS b USING (offence_code, year)
+        WHERE offence_code = 'TOT' AND a.convicted <> b.found_guilty + b.security_measure),
+       (SELECT count(*) FROM si_convicted AS a JOIN si_chapter AS b USING (offence_code, year)
+        WHERE b.sanction_code = '111' AND b.sex = 'Total' AND a.prison_unsuspended <> b.convicted);
+----
+0	0	0	0
+
+query TIRRR
+SELECT offence_code, year, convicted, women, prison_unsuspended
+FROM si_convicted
+WHERE offence_code IN ('TOT', '4151160') AND year = 2025
+ORDER BY offence_code;
+----
+4151160	2025	6.0	2.0	4.0
+TOT	2025	5114.0	726.0	1406.0
+
+query TTR
+SELECT offence_code, offence, convictions
+FROM si_group
+WHERE offence_code IN ('TOT', '0502') AND sanction_code = 'TOT' AND sex = 'Total' AND year = 2025
+ORDER BY offence_code;
+----
+0502	Theft	967.0
+TOT	Total	5114.0
+
+query TRR
+SELECT municipality, convicted, convicted_per_1000
+FROM si_place
+WHERE municipality_code IN ('0', '061', '148', '888') AND year = 2025
+ORDER BY municipality_code;
+----
+Slovenia	5417.0	2.5
+Ljubljana	635.0	2.1
+Benedikt	NULL	NULL
+Abroad	970.0	NULL
