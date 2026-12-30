@@ -1,0 +1,224 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: nisra.housing
+name: NISRA / LPS Northern Ireland housing — quarterly House Price Index and standardised price, annual verified sales and sale price distribution by new vs existing dwelling, and dwelling stock by type, for the 11 local government districts (PxStat LPSHPI01, NIDHPSSTLGD, NIHSLGD)
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: GB
+authority: Northern Ireland Statistics and Research Agency (NISRA) data portal (https://data.nisra.gov.uk/), with statistics produced by Land & Property Services (LPS), Department of Finance
+license_url: https://www.nisra.gov.uk/crown-copyright
+attribution: "Source: NISRA / Land & Property Services, Northern Ireland House Price Index, annual descriptive house price statistics and housing stock, https://data.nisra.gov.uk/. Contains public sector information licensed under the Open Government Licence v3.0. Changes: Open Data Duck renames the PxStat columns to snake_case and drops the duplicate period label."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: house_price_index
+  ref: odd.nisra.latest.house_price_index
+  rows_estimate: 2088
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: Northern Ireland House Price Index and standardised price (PxStat LPSHPI01). One row is one quarter x one area (Northern Ireland or one of 11 local government districts) x one statistic, from 2005Q1.
+  columns_hint:
+    statistic: "VARCHAR statistic code: HPI = house price index, SP = standardised price."
+    statistic_label: "VARCHAR statistic name; for HPI it carries the base period, 'House Price Index (Q1 2023=100)'."
+    quarter: "VARCHAR quarter such as '2026Q3'; sorts and compares correctly as text."
+    lgd_code: "VARCHAR ONS area code: N92000002 = Northern Ireland, N09000001 to N09000011 = districts (N09000003 = Belfast)."
+    lgd_name: "VARCHAR area name, for example Belfast, Mid Ulster or Northern Ireland."
+    unit: "VARCHAR unit: INDEX for HPI, Pounds Sterling (£) for SP."
+    value: "DOUBLE index value or price in GBP, depending on statistic."
+  ask_for:
+  - statistic (HPI for price change, SP for a typical price in GBP)
+  - area (Northern Ireland or a local government district)
+  - quarter range
+  warnings:
+  - "Always filter statistic: value holds index points for HPI and GBP for SP."
+  - "Northern Ireland (N92000002) is a row beside its 11 districts; exclude one or the other before you aggregate."
+  - "The index is 100 in Q1 2023 in every area. It shows change within one area; use SP to compare price levels between areas."
+  - "SP is a standardised price, not the mean of actual sales. For actual sale prices use house_price_statistics."
+  - "Each quarterly release replaces the cube, so earlier quarters can change. No older release can be pinned."
+  - "Overlap: hmlr.ukhpi also has rows for Northern Ireland and its districts. Use it for comparisons with the rest of the UK and do not mix the two series."
+  validations:
+  - id: odd.nisra.latest.house_price_index
+    description: Compare the Northern Ireland index and standardised price for 2026 Q1 to Q3 through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SET force_download = true;
+      SELECT "TLIST(Q1)" AS quarter, STATISTIC AS statistic, VALUE AS value
+      FROM read_csv('https://ws-data.nisra.gov.uk/public/api.restful/PxStat.Data.Cube_API.ReadDataset/LPSHPI01/CSV/1.0/en', header = true)
+      WHERE LGD2014 = 'N92000002' AND "TLIST(Q1)" IN ('2026Q1', '2026Q2', '2026Q3')
+      ORDER BY statistic, quarter
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT quarter, statistic, value
+      FROM odd.nisra.latest.house_price_index
+      WHERE lgd_code = 'N92000002' AND quarter IN ('2026Q1', '2026Q2', '2026Q3')
+      ORDER BY statistic, quarter
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - statistic
+    - quarter
+    limit: 10
+- id: house_price_statistics
+  ref: odd.nisra.latest.house_price_statistics
+  rows_estimate: 4620
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: Annual verified sales and sale price distribution in Northern Ireland (PxStat NIDHPSSTLGD). One row is one calendar year x one of 11 local government districts x one sale type (all, new or existing dwelling) x one statistic, from 2005.
+  columns_hint:
+    statistic: "VARCHAR statistic code: VS = number of verified sales; MEAN, MEDIAN, LQ (lower quartile), UQ (upper quartile), MIN and MAX = sale price."
+    statistic_label: "VARCHAR statistic name, for example Median sale price."
+    year: "INTEGER calendar year."
+    lgd_code: "VARCHAR ONS district code, N09000001 to N09000011 (N09000003 = Belfast)."
+    lgd_name: "VARCHAR district name."
+    sale_type_code: "VARCHAR sale type code: All, 1 = existing dwelling, 2 = new dwelling."
+    sale_type: "VARCHAR sale type: All, Existing dwelling or New dwelling."
+    unit: "VARCHAR unit: Number for VS, Pounds Sterling (£) for the price statistics."
+    value: "BIGINT number of sales or price in GBP, depending on statistic."
+  ask_for:
+  - statistic (VS, MEAN, MEDIAN, LQ, UQ, MIN or MAX)
+  - sale type (All, New dwelling or Existing dwelling)
+  - local government district
+  - year range
+  warnings:
+  - "Always filter statistic and sale_type: value holds sale counts and GBP prices, and All is the total of new and existing dwellings."
+  - "There is no Northern Ireland row. Sum VS over the 11 districts for a total, but never sum or average medians, means or quartiles across districts."
+  - "Do not use the mean or median to measure price change over time; NISRA warns that the mix of homes sold differs between periods. Use house_price_index for that."
+  - "Some sales are excluded: non arms-length sales, sales under £20,000 and homes under 30 or over 1,000 square metres. NISRA publishes prices only where an area had at least 30 sales in the year."
+  - "The cube is updated separately from house_price_index and can be behind it; on 2026-12-30 the latest year was 2024."
+  validations:
+  - id: odd.nisra.latest.house_price_statistics
+    description: Compare 2024 verified sales and median price by sale type in Belfast through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SET force_download = true;
+      SELECT "TLIST(A1)" AS year, STATISTIC AS statistic, "Sale type" AS sale_type, VALUE AS value
+      FROM read_csv('https://ws-data.nisra.gov.uk/public/api.restful/PxStat.Data.Cube_API.ReadDataset/NIDHPSSTLGD/CSV/1.0/en', header = true)
+      WHERE LGD2014 = 'N09000003' AND "TLIST(A1)" = 2024 AND STATISTIC IN ('VS', 'MEDIAN')
+      ORDER BY statistic, sale_type
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, statistic, sale_type, value
+      FROM odd.nisra.latest.house_price_statistics
+      WHERE lgd_code = 'N09000003' AND year = 2024 AND statistic IN ('VS', 'MEDIAN')
+      ORDER BY statistic, sale_type
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - statistic
+    - sale_type
+    limit: 10
+- id: housing_stock
+  ref: odd.nisra.latest.housing_stock
+  rows_estimate: 1080
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: Northern Ireland dwelling stock from the LPS Valuation List (PxStat NIHSLGD). One row is one year x one area (Northern Ireland or one of 11 local government districts) x one accommodation type, from 2008, counted at the start of the financial year.
+  columns_hint:
+    statistic: "VARCHAR statistic code, always HSNGSTCK."
+    statistic_label: "VARCHAR statistic name, always Housing stock."
+    year: "INTEGER year as published; the source counts stock at the start of each financial year."
+    lgd_code: "VARCHAR ONS area code: N92000002 = Northern Ireland, N09000001 to N09000011 = districts."
+    lgd_name: "VARCHAR area name."
+    accommodation_type_code: "VARCHAR type code: All, 1 = apartment, 2 = detached, 3 = semi-detached, 4 = terrace."
+    accommodation_type: "VARCHAR type: All, Apartment, Detached, Semi-Detached or Terrace."
+    unit: "VARCHAR unit, always Number."
+    value: "BIGINT number of dwellings."
+  ask_for:
+  - area (Northern Ireland or a local government district)
+  - accommodation type, or All for the total
+  - year range
+  warnings:
+  - "All is the total of the four accommodation types and Northern Ireland is the total of the 11 districts; filter both before you sum."
+  - "The count covers social and private self-contained dwellings valued as domestic or mixed for rating. It excludes caravans and domestic garages, stores and parking spaces."
+  - "This is stock, not new building; a year-on-year difference is a net change."
+  - "Overlap: voa.council-tax-stock has dwelling stock for England and Wales only."
+  validations:
+  - id: odd.nisra.latest.housing_stock
+    description: Compare the 2025 Northern Ireland dwelling stock by type through direct httpfs read_csv and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SET force_download = true;
+      SELECT "TLIST(A1)" AS year, "Accommodation type" AS accommodation_type, VALUE AS value
+      FROM read_csv('https://ws-data.nisra.gov.uk/public/api.restful/PxStat.Data.Cube_API.ReadDataset/NIHSLGD/CSV/1.0/en', header = true)
+      WHERE LGD2014 = 'N92000002' AND "TLIST(A1)" = 2025
+      ORDER BY accommodation_type
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, accommodation_type, value
+      FROM odd.nisra.latest.housing_stock
+      WHERE lgd_code = 'N92000002' AND year = 2025
+      ORDER BY accommodation_type
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - accommodation_type
+    limit: 10
+release:
+  latest:
+    method: static-pxstat-restful-csv
+    url: https://ws-data.nisra.gov.uk/public/api.restful/PxStat.Data.Cube_API.ReadDataset/LPSHPI01/CSV/1.0/en
+discovery:
+  namespace: odd.nisra.latest
+  # The PxStat API answers HEAD with Content-Length: 0, so skip HEAD and read
+  # each cube with one GET. The cubes are small (0.6 MB or less).
+  force_download: true
+  discover_sql: |
+    SELECT 'house_price_index' AS name,
+           'sql' AS reader,
+           'SELECT STATISTIC AS statistic,
+                   "Statistic Label" AS statistic_label,
+                   "TLIST(Q1)" AS quarter,
+                   LGD2014 AS lgd_code,
+                   "Local Government District" AS lgd_name,
+                   UNIT AS unit,
+                   CAST(VALUE AS DOUBLE) AS value
+            FROM read_csv(''https://ws-data.nisra.gov.uk/public/api.restful/PxStat.Data.Cube_API.ReadDataset/LPSHPI01/CSV/1.0/en'', header = true)' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'house_price_statistics',
+           'sql',
+           'SELECT STATISTIC AS statistic,
+                   "Statistic Label" AS statistic_label,
+                   CAST("TLIST(A1)" AS INTEGER) AS year,
+                   LGD2014 AS lgd_code,
+                   "Local Government District" AS lgd_name,
+                   CAST(SALETYPE AS VARCHAR) AS sale_type_code,
+                   "Sale type" AS sale_type,
+                   UNIT AS unit,
+                   CAST(VALUE AS BIGINT) AS value
+            FROM read_csv(''https://ws-data.nisra.gov.uk/public/api.restful/PxStat.Data.Cube_API.ReadDataset/NIDHPSSTLGD/CSV/1.0/en'', header = true)',
+           NULL,
+           NULL
+    UNION ALL
+    SELECT 'housing_stock',
+           'sql',
+           'SELECT STATISTIC AS statistic,
+                   "Statistic Label" AS statistic_label,
+                   CAST("TLIST(A1)" AS INTEGER) AS year,
+                   LGD2014 AS lgd_code,
+                   "Local Government District" AS lgd_name,
+                   CAST(ACCTYPE AS VARCHAR) AS accommodation_type_code,
+                   "Accommodation type" AS accommodation_type,
+                   UNIT AS unit,
+                   CAST(VALUE AS BIGINT) AS value
+            FROM read_csv(''https://ws-data.nisra.gov.uk/public/api.restful/PxStat.Data.Cube_API.ReadDataset/NIHSLGD/CSV/1.0/en'', header = true)',
+           NULL,
+           NULL
