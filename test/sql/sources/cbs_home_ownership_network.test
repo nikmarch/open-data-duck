@@ -1,0 +1,78 @@
+# name: test/sql/sources/cbs_home_ownership_network.test
+# description: cbs.home-ownership source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# opendata.cbs.nl answers GET but returns 404 to HEAD.
+statement ok
+SET force_download = true;
+
+query I
+SELECT count(*)
+FROM odd.tables
+WHERE table_reference IN (
+  'odd.cbs_home_ownership.latest.homes_by_owner',
+  'odd.cbs_home_ownership.latest.rental_homes_portfolio',
+  'odd.cbs_home_ownership.latest.landlords',
+  'odd.cbs_home_ownership.latest.rent_increase',
+  'odd.cbs_home_ownership.latest.home_ownership_codes'
+)
+  AND reader = 'sql';
+----
+5
+
+# Full cube, and the owner columns add up to all homes (rounded to fives).
+# CBS corrects figures in place, so assert invariants instead of exact values.
+query I
+SELECT min(year) = 2021
+   AND max(year) >= 2026
+   AND count(*) = count(DISTINCT (year, region_code, occupancy_code))
+   AND count(*) = count(DISTINCT year) * count(DISTINCT region_code) * 4
+   AND bool_and(region_type IS NOT NULL)
+   AND max(abs(homes - owner_occupied - rented - owner_unknown)) <= 20
+FROM odd.cbs_home_ownership.latest.homes_by_owner;
+----
+true
+
+# Every portfolio code has an English label, and no slice is missing.
+query I
+SELECT min(year) = 2021
+   AND count(*) = count(DISTINCT (year, region_code, portfolio_code))
+   AND count(*) = count(DISTINCT year) * count(DISTINCT region_code) * 26
+   AND bool_and(region_type IS NOT NULL AND owner_type IS NOT NULL AND portfolio_size IS NOT NULL)
+FROM odd.cbs_home_ownership.latest.rental_homes_portfolio;
+----
+true
+
+query I
+SELECT count(*) = count(DISTINCT year) * 26
+   AND bool_and(owner_type IS NOT NULL AND portfolio_size IS NOT NULL)
+   AND bool_and((landlords IS NULL) = (portfolio_size = 'unknown'))
+FROM odd.cbs_home_ownership.latest.landlords;
+----
+true
+
+query I
+SELECT min(year) = 2015
+   AND max(year) >= 2026
+   AND count(*) = count(DISTINCT year) * 21
+   AND bool_and(rent_increase_pct BETWEEN -5 AND 20)
+   AND bool_and(rent_increase_same_tenant_pct <= rent_increase_pct)
+FROM odd.cbs_home_ownership.latest.rent_increase;
+----
+true
+
+# Every region code has a label.
+query I
+SELECT count(*)
+FROM (SELECT DISTINCT region_code AS code FROM odd.cbs_home_ownership.latest.homes_by_owner) f
+ANTI JOIN (FROM odd.cbs_home_ownership.latest.home_ownership_codes WHERE dimension = 'region_code') c USING (code);
+----
+0

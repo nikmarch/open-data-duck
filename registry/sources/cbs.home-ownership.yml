@@ -1,0 +1,473 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cbs.home-ownership
+name: Netherlands home ownership and landlords - owner-occupied, rented and vacant homes by municipality, rental homes by landlord type and portfolio size since 2021, and yearly rent increases since 2015 (CBS OData 86286NED, 86287NED, 86288NED, 83162NED)
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: NL
+authority: Centraal Bureau voor de Statistiek (CBS, Statistics Netherlands)
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Source: CBS StatLine 86286NED, 86287NED, 86288NED and 83162NED, https://opendata.cbs.nl/, CC BY 4.0."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: homes_by_owner
+  ref: odd.cbs_home_ownership.latest.homes_by_owner
+  rows_estimate: 9936
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Homes in the Netherlands on 1 January by region, occupancy and owner, 2021-2026 (CBS 86286NED). One row is one year x region x occupancy status, with owner-occupied homes and rental homes split by type of landlord."
+  columns_hint:
+    year: "Calendar year as INTEGER. Counts are for 1 January of that year."
+    period_code: "CBS period code, for example '2026JJ00' for 2026."
+    region_code: "Region code, trimmed: 'NL01' the Netherlands, 'PV27' Noord-Holland, 'GM0363' Amsterdam. Names are in home_ownership_codes."
+    region_type: "'country', 'part_of_country' (4 landsdelen), 'province', 'corop' (40 COROP areas) or 'municipality'. Filter to one."
+    occupancy_code: "'T001742' all homes, 'A059380' lived in, 'A059382' other use, 'A059383' vacant."
+    homes: "All homes (BIGINT)."
+    owner_occupied: "Homes owned by the resident, and second homes used by their owner."
+    rented: "Rental homes, all landlords together."
+    rented_natural_person: "Rental homes owned by private individuals."
+    housing_association: "Rental homes owned by housing associations (woningcorporaties)."
+    rented_company: "Rental homes owned by companies (BV or NV)."
+    rented_other_legal_entity: "Rental homes owned by other legal entities, often foundations."
+    owner_unknown: "Homes with an unknown owner. They are in homes, but not in owner_occupied or rented."
+  ask_for:
+  - "year"
+  - "region, and the region level"
+  - "owner type"
+  - "all homes or only vacant ones"
+  warnings:
+  - "Each home is in several rows: once per region level, and once in the occupancy total and again in its status. Filter region_type and occupancy_code before you sum. Use occupancy_code = 'T001742' for all homes."
+  - "homes = owner_occupied + rented + owner_unknown. Numbers are rounded to fives, so parts can differ slightly from a total."
+  - "owner_occupied includes second homes. housing_association counts homes by owner, not by rent, so it is not the number of social-rent homes."
+  - "Vacant (A059383) is an administrative status: nobody is registered at the address and the property tax register has no user. It is not a physical inspection."
+  - "CBS keeps municipalities from every year in one list. A municipality has NULL counts in the years it did not exist (for example Weesp from 2023, Voorne aan Zee before 2023), and GM0000 (not assigned) is always NULL. In 2026, 342 municipalities have figures."
+  - "CBS corrected the 2025 occupancy figures on 2026-12-24. Older copies differ."
+  - "Every query downloads the whole table in 4 requests. The API returns HTTP 500 for more than 10,000 records, and its region keys are padded with spaces (%27NL01%20%20%27)."
+  - "Overlap: cbs.housing has Dutch house prices and sales, not ownership."
+  validations:
+  - id: odd.cbs_home_ownership.latest.homes_by_owner
+    description: "Compare all homes and vacant homes in the Netherlands and Amsterdam on 1 January 2026 through a direct one-year OData read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.RegioS) AS region_code,
+             trim(v.StatusVanBewoning) AS occupancy_code,
+             v.TotaleWoningvoorraad_1 AS homes,
+             v.Koopwoningen_2 AS owner_occupied,
+             v.TotaalHuurwoningen_3 AS rented,
+             v.EigendomWoningcorporaties_5 AS housing_association
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/86286NED/TypedDataSet?$format=json&$filter=Perioden%20eq%20%272026JJ00%27')
+      )
+      WHERE region_code IN ('NL01', 'GM0363')
+        AND occupancy_code IN ('T001742', 'A059383')
+      ORDER BY region_code, occupancy_code
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, occupancy_code, homes, owner_occupied, rented, housing_association
+      FROM odd.cbs_home_ownership.latest.homes_by_owner
+      WHERE period_code = '2026JJ00'
+        AND region_code IN ('NL01', 'GM0363')
+        AND occupancy_code IN ('T001742', 'A059383')
+      ORDER BY region_code, occupancy_code
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - region_code
+    - occupancy_code
+    limit: 4
+- id: rental_homes_portfolio
+  ref: odd.cbs_home_ownership.latest.rental_homes_portfolio
+  rows_estimate: 64584
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Rental homes in the Netherlands on 1 January by region, type of landlord and how many homes the landlord has, 2021-2026 (CBS 86287NED). One row is one year x region x landlord type and portfolio size, including the totals."
+  columns_hint:
+    year: "Calendar year as INTEGER. Counts are for 1 January of that year."
+    period_code: "CBS period code, for example '2026JJ00' for 2026."
+    region_code: "Region code, trimmed: 'NL01' the Netherlands, 'PV27' Noord-Holland, 'GM0363' Amsterdam. Names are in home_ownership_codes."
+    region_type: "'country', 'part_of_country' (4 landsdelen), 'province', 'corop' (40 COROP areas) or 'municipality'. Filter to one."
+    portfolio_code: "CBS code for landlord type and portfolio size: 'T001757' all, 'A069711' all natural persons. owner_type and portfolio_size say the same in English."
+    owner_type: "'all', 'natural_person' (private landlords), 'housing_association', 'company' (BV or NV) or 'other_legal_entity' (often foundations)."
+    portfolio_size: "Number of homes the landlord has: 'all', or a size band. Natural persons: '1', '2', '3-9', '10-49', '50+'. Housing associations: 'under 2000' to '15000+'. Companies and others: 'under 10' to '1000+'; others also have 'unknown'."
+    rental_homes: "Number of rental homes (BIGINT)."
+  ask_for:
+  - "year"
+  - "region, and the region level"
+  - "landlord type"
+  - "portfolio size"
+  warnings:
+  - "Totals sit next to their parts. For one figure per landlord type use portfolio_size = 'all' and owner_type <> 'all'. For size bands use portfolio_size <> 'all'. Filter region_type too."
+  - "Size bands differ by landlord type, so check the limits before you compare a band across types."
+  - "portfolio_size is the landlord's whole portfolio, not the number of homes in the region. It is based on legal ownership shares."
+  - "The portfolio codes differ from the codes in landlords. Join the two tables on year, owner_type and portfolio_size, with region_code = 'NL01'."
+  - "CBS keeps municipalities from every year in one list. A municipality has NULL counts in the years it did not exist (for example Weesp from 2023, Voorne aan Zee before 2023), and GM0000 (not assigned) is always NULL. In 2026, 342 municipalities have figures."
+  - "Numbers are rounded to fives, so parts can differ slightly from a total."
+  - "From 2025 to 2026 companies with 1,000 or more homes fell from 121,650 to 98,490 homes, while other legal entities of that size rose from 42,020 to 66,540. The table does not say why, so do not read it as homes being sold."
+  - "Every query downloads the whole table in 13 requests. The API returns HTTP 500 for more than 10,000 records."
+  validations:
+  - id: odd.cbs_home_ownership.latest.rental_homes_portfolio
+    description: "Compare all 26 landlord type and portfolio entries for the Netherlands on 1 January 2026 through a direct filtered OData read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.PortefeuilleVerhuurder) AS portfolio_code,
+             v.VoorraadHuurwoningen_1 AS rental_homes
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=Perioden%20eq%20%272026JJ00%27%20and%20RegioS%20eq%20%27NL01%20%20%27')
+      )
+      ORDER BY portfolio_code
+      LIMIT 26;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT portfolio_code, rental_homes
+      FROM odd.cbs_home_ownership.latest.rental_homes_portfolio
+      WHERE period_code = '2026JJ00'
+        AND region_code = 'NL01'
+      ORDER BY portfolio_code
+      LIMIT 26;
+    compare: exact
+    order_by:
+    - portfolio_code
+    limit: 26
+- id: landlords
+  ref: odd.cbs_home_ownership.latest.landlords
+  rows_estimate: 156
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Number of landlords in the Netherlands on 1 January by type and how many homes they have, 2021-2026 (CBS 86288NED). One row is one year x landlord type and portfolio size, national only."
+  columns_hint:
+    year: "Calendar year as INTEGER. Counts are for 1 January of that year."
+    period_code: "CBS period code, for example '2026JJ00' for 2026."
+    landlord_code: "CBS code for landlord type and portfolio size: 'T001756' all, 'A069685' all natural persons. owner_type and portfolio_size say the same in English."
+    owner_type: "'all', 'natural_person' (private landlords), 'housing_association', 'company' (BV or NV) or 'other_legal_entity' (often foundations)."
+    portfolio_size: "Number of homes the landlord has: 'all', or a size band. Natural persons: '1', '2', '3-9', '10-49', '50+'. Housing associations: 'under 2000' to '15000+'. Companies and others: 'under 10' to '1000+'; others also have 'unknown'."
+    landlords: "Number of landlords (BIGINT). NULL for portfolio_size 'unknown'."
+  ask_for:
+  - "year"
+  - "landlord type"
+  - "portfolio size"
+  warnings:
+  - "This table counts landlords. The number of homes they own is in rental_homes_portfolio."
+  - "Totals sit next to their parts. For one figure per landlord type use portfolio_size = 'all' and owner_type <> 'all'."
+  - "There are more one-home private landlords (269,150 in 2026) than homes in that band (204,095). CBS sizes portfolios by adding up ownership shares, so homes divided by landlords is not an exact average."
+  - "Numbers are rounded to fives. That matters for small groups, such as companies with 1,000 or more homes (25 in 2026)."
+  validations:
+  - id: odd.cbs_home_ownership.latest.landlords
+    description: "Compare all 26 landlord entries for 1 January 2026 through the direct OData read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.EigenarenVanHuurwoningen) AS landlord_code,
+             v.EigenarenHuurwoningen_1 AS landlords
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/86288NED/TypedDataSet?$format=json')
+      )
+      WHERE v.Perioden = '2026JJ00'
+      ORDER BY landlord_code
+      LIMIT 26;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT landlord_code, landlords
+      FROM odd.cbs_home_ownership.latest.landlords
+      WHERE period_code = '2026JJ00'
+      ORDER BY landlord_code
+      LIMIT 26;
+    compare: exact
+    order_by:
+    - landlord_code
+    limit: 26
+- id: rent_increase
+  ref: odd.cbs_home_ownership.latest.rent_increase
+  rows_estimate: 252
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Average yearly rent increase in the Netherlands, 2015-2026 (CBS 83162NED). One row is one year x region: the country, 4 parts of the country, 12 provinces and the cities Amsterdam, Rotterdam, The Hague and Utrecht."
+  columns_hint:
+    year: "Calendar year as INTEGER."
+    period_code: "CBS period code, for example '2026JJ00' for 2026."
+    region_code: "Region code, trimmed: 'NL01' the Netherlands, 'PV27' Noord-Holland, 'GM0363' Amsterdam. Names are in home_ownership_codes."
+    region_type: "'country', 'part_of_country' (4 landsdelen), 'province' or 'municipality' (four cities)."
+    rent_increase_pct: "Average rent increase in percent, including increases when a new tenant moves in (huurharmonisatie)."
+    rent_increase_same_tenant_pct: "Average rent increase in percent, without increases when a new tenant moves in."
+  ask_for:
+  - "year"
+  - "region"
+  - "with or without increases between tenants"
+  warnings:
+  - "Say which measure you use. In 2026 the national increase was 4.4% with changes of tenant and 3.8% without."
+  - "These are percentages compared with a year earlier, not rent levels. Do not sum them, and do not average regions without weights."
+  - "The figures cover regulated, mid-range and free-market rental homes together. Increases caused by renovation are left out."
+  - "Only four municipalities are included. Utrecht is both a province (PV26) and a city (GM0344)."
+  validations:
+  - id: odd.cbs_home_ownership.latest.rent_increase
+    description: "Compare the 2023-2026 rent increases for the Netherlands and Amsterdam through the direct OData read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.RegioS) AS region_code,
+             v.Perioden AS period_code,
+             v.HuurverhogingInclusiefHuurharmonisatie_1 AS rent_increase_pct,
+             v.HuurverhogingExclusiefHuurharmonisatie_2 AS rent_increase_same_tenant_pct
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/83162NED/TypedDataSet?$format=json')
+      )
+      WHERE region_code IN ('NL01', 'GM0363')
+        AND period_code BETWEEN '2023JJ00' AND '2026JJ00'
+      ORDER BY region_code, period_code
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, period_code, rent_increase_pct, rent_increase_same_tenant_pct
+      FROM odd.cbs_home_ownership.latest.rent_increase
+      WHERE region_code IN ('NL01', 'GM0363')
+        AND period_code BETWEEN '2023JJ00' AND '2026JJ00'
+      ORDER BY region_code, period_code
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - region_code
+    - period_code
+    limit: 8
+- id: home_ownership_codes
+  ref: odd.cbs_home_ownership.latest.home_ownership_codes
+  rows_estimate: 470
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Dutch labels for the codes in the other four tables. One row is one code of one column."
+  columns_hint:
+    dimension: "Column the code belongs to: 'region_code', 'occupancy_code', 'portfolio_code' or 'landlord_code'."
+    code: "Code, trimmed, as used in that column."
+    title: "Dutch label, for example 'Leegstaande woningen' (vacant homes) or 'Amsterdam'."
+    description: "Dutch explanation from CBS; empty for some codes."
+  ask_for:
+  - "dimension"
+  warnings:
+  - "Filter on dimension when you join, for example region_code to code where dimension = 'region_code'."
+  - "Region titles can have a suffix, for example '(PV)' for a province or '(gemeente)' for a municipality. Match on codes, not names."
+  - "Labels are in Dutch only. rental_homes_portfolio and landlords already have English owner_type and portfolio_size columns."
+  validations:
+  - id: odd.cbs_home_ownership.latest.home_ownership_codes
+    description: "Compare the four occupancy codes through the direct OData read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Key) AS code,
+             trim(v.Title) AS title
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/86286NED/StatusVanBewoning?$format=json')
+      )
+      ORDER BY code
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT code, title
+      FROM odd.cbs_home_ownership.latest.home_ownership_codes
+      WHERE dimension = 'occupancy_code'
+      ORDER BY code
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - code
+    limit: 4
+release:
+  latest:
+    method: static-api-sample
+    url: https://opendata.cbs.nl/ODataApi/odata/86286NED
+discovery:
+  namespace: odd.cbs_home_ownership.latest
+  force_download: true
+  # GET-only CBS OData v3 API, capped at 10,000 records per response.
+  # - homes_by_owner: one request per occupancy status (2,484 rows each). The
+  #   table has 9,936 rows now, so one full read would fail once 2027 is added.
+  # - rental_homes_portfolio: two of the 26 portfolio codes per request (4,968
+  #   rows each, 828 more per year). It reaches the cap when 2033 is published.
+  # A slice above the cap fails the query. It never drops rows silently.
+  discover_sql: |
+    SELECT 'homes_by_owner' AS name,
+           'sql' AS reader,
+           'SELECT CAST(left(v.Perioden, 4) AS INTEGER) AS year,
+                   v.Perioden AS period_code,
+                   trim(v.RegioS) AS region_code,
+                   CASE left(v.RegioS, 2) WHEN ''NL'' THEN ''country'' WHEN ''LD'' THEN ''part_of_country'' WHEN ''PV'' THEN ''province'' WHEN ''CR'' THEN ''corop'' WHEN ''GM'' THEN ''municipality'' END AS region_type,
+                   trim(v.StatusVanBewoning) AS occupancy_code,
+                   v.TotaleWoningvoorraad_1 AS homes,
+                   v.Koopwoningen_2 AS owner_occupied,
+                   v.TotaalHuurwoningen_3 AS rented,
+                   v.EigendomNatuurlijkePersonen_4 AS rented_natural_person,
+                   v.EigendomWoningcorporaties_5 AS housing_association,
+                   v.EigendomBVSEnNVS_6 AS rented_company,
+                   v.EigendomOverigeRechtspersonen_7 AS rented_other_legal_entity,
+                   v.EigendomOnbekend_8 AS owner_unknown
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto([
+                ''https://opendata.cbs.nl/ODataApi/odata/86286NED/TypedDataSet?$format=json&$filter=StatusVanBewoning%20eq%20%27T001742%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86286NED/TypedDataSet?$format=json&$filter=StatusVanBewoning%20eq%20%27A059380%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86286NED/TypedDataSet?$format=json&$filter=StatusVanBewoning%20eq%20%27A059382%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86286NED/TypedDataSet?$format=json&$filter=StatusVanBewoning%20eq%20%27A059383%27''
+              ])
+            )' AS path
+    UNION ALL
+    SELECT 'rental_homes_portfolio' AS name,
+           'sql' AS reader,
+           'SELECT CAST(left(v.Perioden, 4) AS INTEGER) AS year,
+                   v.Perioden AS period_code,
+                   trim(v.RegioS) AS region_code,
+                   CASE left(v.RegioS, 2) WHEN ''NL'' THEN ''country'' WHEN ''LD'' THEN ''part_of_country'' WHEN ''PV'' THEN ''province'' WHEN ''CR'' THEN ''corop'' WHEN ''GM'' THEN ''municipality'' END AS region_type,
+                   trim(v.PortefeuilleVerhuurder) AS portfolio_code,
+                   k.owner_type,
+                   k.portfolio_size,
+                   v.VoorraadHuurwoningen_1 AS rental_homes
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto([
+                ''https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=PortefeuilleVerhuurder%20eq%20%27T001757%27%20or%20PortefeuilleVerhuurder%20eq%20%27A069711%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=PortefeuilleVerhuurder%20eq%20%27A069712%27%20or%20PortefeuilleVerhuurder%20eq%20%27A069713%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=PortefeuilleVerhuurder%20eq%20%27A069714%27%20or%20PortefeuilleVerhuurder%20eq%20%27A069715%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=PortefeuilleVerhuurder%20eq%20%27A069716%27%20or%20PortefeuilleVerhuurder%20eq%20%27A069717%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=PortefeuilleVerhuurder%20eq%20%27A069718%27%20or%20PortefeuilleVerhuurder%20eq%20%27A069719%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=PortefeuilleVerhuurder%20eq%20%27A069720%27%20or%20PortefeuilleVerhuurder%20eq%20%27A069721%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=PortefeuilleVerhuurder%20eq%20%27A069722%27%20or%20PortefeuilleVerhuurder%20eq%20%27A069723%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=PortefeuilleVerhuurder%20eq%20%27A069724%27%20or%20PortefeuilleVerhuurder%20eq%20%27A069725%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=PortefeuilleVerhuurder%20eq%20%27A069726%27%20or%20PortefeuilleVerhuurder%20eq%20%27A069727%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=PortefeuilleVerhuurder%20eq%20%27A069728%27%20or%20PortefeuilleVerhuurder%20eq%20%27A069729%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=PortefeuilleVerhuurder%20eq%20%27A069730%27%20or%20PortefeuilleVerhuurder%20eq%20%27A069731%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=PortefeuilleVerhuurder%20eq%20%27A069732%27%20or%20PortefeuilleVerhuurder%20eq%20%27A069733%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/86287NED/TypedDataSet?$format=json&$filter=PortefeuilleVerhuurder%20eq%20%27A069734%27%20or%20PortefeuilleVerhuurder%20eq%20%27A069735%27''
+              ])
+            )
+            LEFT JOIN (VALUES
+              (''T001757'', ''all'', ''all''),
+              (''A069711'', ''natural_person'', ''all''),
+              (''A069712'', ''natural_person'', ''1''),
+              (''A069713'', ''natural_person'', ''2''),
+              (''A069714'', ''natural_person'', ''3-9''),
+              (''A069715'', ''natural_person'', ''10-49''),
+              (''A069716'', ''natural_person'', ''50+''),
+              (''A069717'', ''housing_association'', ''all''),
+              (''A069718'', ''housing_association'', ''under 2000''),
+              (''A069719'', ''housing_association'', ''2000-4999''),
+              (''A069720'', ''housing_association'', ''5000-9999''),
+              (''A069721'', ''housing_association'', ''10000-14999''),
+              (''A069722'', ''housing_association'', ''15000+''),
+              (''A069723'', ''company'', ''all''),
+              (''A069724'', ''company'', ''under 10''),
+              (''A069725'', ''company'', ''10-49''),
+              (''A069726'', ''company'', ''50-499''),
+              (''A069727'', ''company'', ''500-999''),
+              (''A069728'', ''company'', ''1000+''),
+              (''A069729'', ''other_legal_entity'', ''all''),
+              (''A069730'', ''other_legal_entity'', ''under 10''),
+              (''A069731'', ''other_legal_entity'', ''10-49''),
+              (''A069732'', ''other_legal_entity'', ''50-499''),
+              (''A069733'', ''other_legal_entity'', ''500-999''),
+              (''A069734'', ''other_legal_entity'', ''1000+''),
+              (''A069735'', ''other_legal_entity'', ''unknown'')
+            ) AS k(code, owner_type, portfolio_size) ON k.code = trim(v.PortefeuilleVerhuurder)' AS path
+    UNION ALL
+    SELECT 'landlords' AS name,
+           'sql' AS reader,
+           'SELECT CAST(left(v.Perioden, 4) AS INTEGER) AS year,
+                   v.Perioden AS period_code,
+                   trim(v.EigenarenVanHuurwoningen) AS landlord_code,
+                   k.owner_type,
+                   k.portfolio_size,
+                   v.EigenarenHuurwoningen_1 AS landlords
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/86288NED/TypedDataSet?$format=json'')
+            )
+            LEFT JOIN (VALUES
+              (''T001756'', ''all'', ''all''),
+              (''A069685'', ''natural_person'', ''all''),
+              (''A069686'', ''natural_person'', ''1''),
+              (''A069687'', ''natural_person'', ''2''),
+              (''A069688'', ''natural_person'', ''3-9''),
+              (''A069689'', ''natural_person'', ''10-49''),
+              (''A069690'', ''natural_person'', ''50+''),
+              (''A069691'', ''housing_association'', ''all''),
+              (''A069692'', ''housing_association'', ''under 2000''),
+              (''A069693'', ''housing_association'', ''2000-4999''),
+              (''A069694'', ''housing_association'', ''5000-9999''),
+              (''A069695'', ''housing_association'', ''10000-14999''),
+              (''A069696'', ''housing_association'', ''15000+''),
+              (''A069697'', ''company'', ''all''),
+              (''A069698'', ''company'', ''under 10''),
+              (''A069699'', ''company'', ''10-49''),
+              (''A069700'', ''company'', ''50-499''),
+              (''A069701'', ''company'', ''500-999''),
+              (''A069702'', ''company'', ''1000+''),
+              (''A069703'', ''other_legal_entity'', ''all''),
+              (''A069704'', ''other_legal_entity'', ''under 10''),
+              (''A069705'', ''other_legal_entity'', ''10-49''),
+              (''A069706'', ''other_legal_entity'', ''50-499''),
+              (''A069707'', ''other_legal_entity'', ''500-999''),
+              (''A069708'', ''other_legal_entity'', ''1000+''),
+              (''A069709'', ''other_legal_entity'', ''unknown'')
+            ) AS k(code, owner_type, portfolio_size) ON k.code = trim(v.EigenarenVanHuurwoningen)' AS path
+    UNION ALL
+    SELECT 'rent_increase' AS name,
+           'sql' AS reader,
+           'SELECT CAST(left(v.Perioden, 4) AS INTEGER) AS year,
+                   v.Perioden AS period_code,
+                   trim(v.RegioS) AS region_code,
+                   CASE left(v.RegioS, 2) WHEN ''NL'' THEN ''country'' WHEN ''LD'' THEN ''part_of_country'' WHEN ''PV'' THEN ''province'' WHEN ''CR'' THEN ''corop'' WHEN ''GM'' THEN ''municipality'' END AS region_type,
+                   v.HuurverhogingInclusiefHuurharmonisatie_1 AS rent_increase_pct,
+                   v.HuurverhogingExclusiefHuurharmonisatie_2 AS rent_increase_same_tenant_pct
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/83162NED/TypedDataSet?$format=json'')
+            )' AS path
+    UNION ALL
+    SELECT 'home_ownership_codes' AS name,
+           'sql' AS reader,
+           'SELECT dimension,
+                   trim(v.Key) AS code,
+                   trim(v.Title) AS title,
+                   v.Description AS description
+            FROM (
+              SELECT ''region_code'' AS dimension, unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/86286NED/RegioS?$format=json'')
+              UNION ALL
+              SELECT ''occupancy_code'' AS dimension, unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/86286NED/StatusVanBewoning?$format=json'')
+              UNION ALL
+              SELECT ''portfolio_code'' AS dimension, unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/86287NED/PortefeuilleVerhuurder?$format=json'')
+              UNION ALL
+              SELECT ''landlord_code'' AS dimension, unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/86288NED/EigenarenVanHuurwoningen?$format=json'')
+            )' AS path;
