@@ -1,0 +1,68 @@
+# name: test/sql/sources/hmrc_uktradeinfo_rts_network.test
+# description: hmrc_uktradeinfo.rts source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# One quarter is 14 requests. The API allows 60 per minute.
+statement ok
+CREATE TEMP TABLE trade AS FROM odd.hmrc_uktradeinfo_rts.latest.regional_trade WHERE quarter_start = 202507;
+
+statement ok
+CREATE TEMP TABLE region AS FROM odd.hmrc_uktradeinfo_rts.latest.region;
+
+statement ok
+CREATE TEMP TABLE sitc AS FROM odd.hmrc_uktradeinfo_rts.latest.sitc;
+
+# No duplicate key, no other quarter, both flows, and no slice near the 30,000-row cap.
+query IIIII
+SELECT count(*) > 50000,
+       count(*) - count(DISTINCT (flow_type_id, region_id, country_id, sitc2_id)),
+       count(*) FILTER (WHERE quarter_start <> 202507),
+       list_sort(list(DISTINCT flow_type_id)),
+       (SELECT max(n) < 20000 FROM (SELECT count(*) AS n FROM trade GROUP BY region_id))
+FROM trade;
+----
+true	0	0	[3, 4]	true
+
+# The slices are all region ids that HMRC lists.
+query I
+SELECT count(*)
+FROM (SELECT DISTINCT region_id FROM trade) AS used
+FULL JOIN region USING (region_id)
+WHERE used.region_id IS NULL OR region.region_name IS NULL;
+----
+0
+
+query I
+SELECT count(*) - count(DISTINCT sitc_id) FROM sitc;
+----
+0
+
+# Every product group has one two-digit name.
+query I
+SELECT count(*)
+FROM trade
+LEFT JOIN sitc ON sitc_id = sitc2_id AND length(sitc_code) = 2
+WHERE description IS NULL;
+----
+0
+
+# The slices add up to the row count that the API reports for the quarter.
+query I
+SELECT "@odata.count" = (SELECT count(*) FROM trade)
+FROM read_json_auto('https://api.uktradeinfo.com/RTS?$filter=MonthId%20eq%20202507&$count=true&$top=1');
+----
+true
+
+# A quarter that never has data is not an error.
+query I
+SELECT count(*) FROM odd.hmrc_uktradeinfo_rts.latest.regional_trade WHERE quarter_start = 202508;
+----
+0
