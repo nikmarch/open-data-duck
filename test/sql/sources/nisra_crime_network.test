@@ -1,0 +1,52 @@
+# name: test/sql/sources/nisra_crime_network.test
+# description: nisra.crime network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# PSNI revises earlier years, so assert shape and totals instead of counts.
+query IIIT
+SELECT count(*) >= 6300, count(DISTINCT lgd_code), count(DISTINCT crime_class), min(financial_year)
+FROM odd.nisra.latest.recorded_crime_by_district;
+----
+true	12	21	2001/02
+
+# Northern Ireland = sum of the 11 districts.
+query I
+SELECT count(*)
+FROM (
+  SELECT sum(crimes) FILTER (lgd_code = 'N92000002') AS total, sum(crimes) FILTER (lgd_code <> 'N92000002') AS parts
+  FROM odd.nisra.latest.recorded_crime_by_district
+  GROUP BY financial_year, crime_class
+)
+WHERE total IS DISTINCT FROM parts;
+----
+0
+
+query IIIT
+SELECT count(*) >= 81025, count(DISTINCT ward_code), count(DISTINCT crime_class), min(financial_year)
+FROM odd.nisra.latest.recorded_crime_by_ward;
+----
+true	463	7	2001/02
+
+# The ward table decodes a flat array, so check it against the district CSV.
+query I
+SELECT count(*)
+FROM (
+  SELECT financial_year, 'N090000' || substr(ward_code, 6, 2) AS lgd_code, sum(crimes) AS crimes
+  FROM odd.nisra.latest.recorded_crime_by_ward
+  WHERE crime_class = 'All' AND ward_code LIKE 'N08%'
+  GROUP BY ALL
+) wards
+FULL JOIN (
+  SELECT financial_year, lgd_code, crimes
+  FROM odd.nisra.latest.recorded_crime_by_district
+  WHERE crime_class = 'All' AND lgd_code LIKE 'N09%'
+) districts USING (financial_year, lgd_code)
+WHERE wards.crimes IS DISTINCT FROM districts.crimes;
+----
+0
