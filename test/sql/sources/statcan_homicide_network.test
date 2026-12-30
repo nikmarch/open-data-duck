@@ -1,0 +1,117 @@
+# name: test/sql/sources/statcan_homicide_network.test
+# description: statcan.homicide network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT count(*)
+FROM odd.tables
+WHERE starts_with(table_reference, 'odd.statcan_homicide.latest.');
+----
+7
+
+# Old years, because each yearly release can revise recent ones.
+query ITR
+SELECT year, geography, value
+FROM odd.statcan_homicide.latest.victims_by_province
+WHERE year IN (1961, 2000)
+  AND geography IN ('Canada', 'Ontario')
+  AND measure = 'Number of homicide victims'
+ORDER BY year, geography;
+----
+1961	Canada	233.0
+1961	Ontario	89.0
+2000	Canada	546.0
+2000	Ontario	158.0
+
+query IR
+SELECT year, value
+FROM odd.statcan_homicide.latest.victims_by_metro_area
+WHERE year IN (1981, 2000)
+  AND geography = 'Toronto, Ontario [35535]'
+  AND measure = 'Number of homicide victims'
+ORDER BY year;
+----
+1981	71.0
+2000	81.0
+
+# A year before the area existed is NULL with a status, not zero.
+query RT
+SELECT value, status
+FROM odd.statcan_homicide.latest.victims_by_metro_area
+WHERE year = 2000
+  AND geography = 'Kingston, Ontario [35521]'
+  AND measure = 'Number of homicide victims';
+----
+NULL	..
+
+query TR
+SELECT method, value
+FROM odd.statcan_homicide.latest.victims_by_method
+WHERE year = 1974
+  AND method IN ('Shooting', 'Total methods used')
+ORDER BY method;
+----
+Shooting	283.0
+Total methods used	597.0
+
+query TR
+SELECT firearm_type, value
+FROM odd.statcan_homicide.latest.victims_by_firearm_type
+WHERE year = 1980
+  AND measure = 'Number of homicide victims'
+  AND firearm_type IN ('Handgun', 'Rifle or shotgun', 'Total firearms')
+ORDER BY firearm_type;
+----
+Handgun	62.0
+Rifle or shotgun	123.0
+Total firearms	194.0
+
+query TR
+SELECT gender, value
+FROM odd.statcan_homicide.latest.victims_and_accused_by_age
+WHERE year = 1974
+  AND measure = 'Number of homicide victims'
+  AND indigenous_identity = 'Total, by Indigenous identity'
+  AND age_group = 'Total all ages'
+  AND gender IN ('All genders', 'Male')
+ORDER BY gender;
+----
+All genders	597.0
+Male	373.0
+
+# The identity tables are recent and can be revised: check that the parts add up.
+query I
+SELECT bool_and(total = parts)
+FROM (
+  SELECT year,
+         sum(value) FILTER (indigenous_identity LIKE 'Total%') AS total,
+         sum(value) FILTER (indigenous_identity NOT LIKE 'Total%') AS parts
+  FROM odd.statcan_homicide.latest.victims_by_indigenous_identity
+  WHERE geography = 'Canada'
+    AND gender = 'All genders'
+    AND measure = 'Number of homicide victims'
+  GROUP BY year
+);
+----
+true
+
+query I
+SELECT bool_and(total = parts)
+FROM (
+  SELECT year,
+         sum(value) FILTER (racialized_group LIKE 'Total%') AS total,
+         sum(value) FILTER (racialized_group IN ('Racialized identity group', 'Rest of the population', 'Unknown racialized identity group')) AS parts
+  FROM odd.statcan_homicide.latest.victims_by_racialized_group
+  WHERE geography = 'Canada'
+    AND gender = 'All genders'
+    AND measure = 'Number of homicide victims'
+  GROUP BY year
+);
+----
+true
