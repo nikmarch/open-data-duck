@@ -1,0 +1,83 @@
+# name: test/sql/sources/eurostat_migr_asylum_backlog_network.test
+# description: eurostat.migr.asylum-backlog source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Eurostat revises values, so check documented identities and wide ranges, not exact figures.
+# sex and age fall back to the totals.
+query IIII
+SELECT count(*), bool_and(obs_value BETWEEN 50000 AND 3000000), bool_and(sex = 'T'), bool_and(age = 'TOTAL')
+FROM odd.eurostat_asylum_backlog.latest.pending_applications_monthly
+WHERE citizen = 'TOTAL' AND geo IN ('DE', 'IT', 'EU27_2020') AND time_period = '2026-06';
+----
+3	true	true	true
+
+# Positive and negative decisions add up to all final decisions.
+query II
+SELECT count(*), abs(sum(CASE decision WHEN 'TOTAL' THEN obs_value ELSE -obs_value END)) <= 10
+FROM odd.eurostat_asylum_backlog.latest.final_decisions_annual
+WHERE citizen = 'TOTAL' AND decision IN ('TOTAL', 'POS', 'NEG') AND geo = 'EU27_2020' AND time_period = 2025;
+----
+3	true
+
+# The three types add up to all withdrawals. This dataset has age before unit in its key.
+query III
+SELECT count(*), abs(sum(CASE withdraw WHEN 'TOTAL' THEN obs_value ELSE -obs_value END)) <= 10, bool_and(age = 'TOTAL' AND unit = 'PER')
+FROM odd.eurostat_asylum_backlog.latest.withdrawn_applications_annual
+WHERE citizen = 'TOTAL' AND withdraw IN ('TOTAL', 'EXPLC', 'IMPLC', 'UNK') AND geo = 'DE' AND time_period = 2025;
+----
+4	true	true
+
+query III
+SELECT count(*), bool_and(obs_value BETWEEN 500 AND 100000), bool_and(sex = 'T' AND age = 'TOTAL')
+FROM odd.eurostat_asylum_backlog.latest.resettled_annual
+WHERE citizen = 'TOTAL' AND geo IN ('DE', 'FR', 'EU27_2020') AND time_period = 2024;
+----
+3	true	true
+
+# decision and withdraw fall back to the totals.
+query I
+SELECT DISTINCT decision
+FROM odd.eurostat_asylum_backlog.latest.final_decisions_annual
+WHERE citizen = 'TOTAL' AND time_period = 2025;
+----
+TOTAL
+
+query I
+SELECT DISTINCT withdraw
+FROM odd.eurostat_asylum_backlog.latest.withdrawn_applications_annual
+WHERE citizen = 'TOTAL' AND time_period = 2025;
+----
+TOTAL
+
+# The license does not cover UK. Eurostat returns rows for it; the facades must not.
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE geo = 'UK')
+FROM odd.eurostat_asylum_backlog.latest.pending_applications_monthly
+WHERE citizen = 'TOTAL' AND time_period = '2019-06';
+----
+true	0
+
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE geo = 'UK')
+FROM odd.eurostat_asylum_backlog.latest.resettled_annual
+WHERE citizen = 'TOTAL' AND time_period = 2018;
+----
+true	0
+
+query I
+SELECT count(*)
+FROM odd.eurostat_asylum_backlog.latest.final_decisions_annual
+WHERE citizen = 'TOTAL' AND geo = 'UK' AND time_period = 2018;
+----
+0
+
+statement error
+SELECT count(*) FROM odd.eurostat_asylum_backlog.latest.pending_applications_monthly WHERE citizen = 'SY';
+----
+<REGEX>:.*odd\.eurostat_asylum_backlog\.latest\.pending_applications_monthly needs.*time_period.*filter.*
