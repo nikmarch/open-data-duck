@@ -1,0 +1,97 @@
+# name: test/sql/sources/scb_housing_network.test
+# description: scb.housing source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.scb_housing.%'
+ORDER BY table_reference;
+----
+odd.scb_housing.latest.completed_dwellings	sql
+odd.scb_housing.latest.dwelling_stock	sql
+odd.scb_housing.latest.rents_by_municipality	sql
+
+statement ok
+CREATE TEMP TABLE rents AS SELECT * FROM odd.scb_housing.latest.rents_by_municipality;
+
+statement ok
+CREATE TEMP TABLE stock AS SELECT * FROM odd.scb_housing.latest.dwelling_stock;
+
+statement ok
+CREATE TEMP TABLE completed AS SELECT * FROM odd.scb_housing.latest.completed_dwellings;
+
+# Full cubes, one row per key, every code labelled.
+query IIII
+SELECT count(*) >= 6864,
+       count(*) = count(DISTINCT (region, rent_type, year)),
+       count(*) = count(DISTINCT region) * 2 * count(DISTINCT year),
+       count(*) FILTER (WHERE area IS NULL OR regexp_matches(area, '[0-9]'))
+FROM rents;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 179712,
+       count(*) = count(DISTINCT (region, building_type_code, tenure_code, year)),
+       count(*) = count(DISTINCT region) * 16 * count(DISTINCT year),
+       count(*) FILTER (WHERE area IS NULL OR building_type IS NULL OR tenure IS NULL)
+FROM stock;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 65520,
+       count(*) = count(DISTINCT (region, building_type_code, tenure_code, year)),
+       count(*) = count(DISTINCT region) * 6 * count(DISTINCT year),
+       count(*) FILTER (WHERE area IS NULL OR building_type IS NULL OR tenure IS NULL)
+FROM completed;
+----
+true	true	true	0
+
+# The two year ranges of dwelling_stock leave no gap.
+query I
+SELECT min(year) = '1990' AND count(DISTINCT year) = max(year)::INTEGER - 1990 + 1
+FROM stock;
+----
+true
+
+# Each area level adds up to the country.
+query I
+SELECT bool_and(country = counties AND country = municipalities)
+FROM (
+  SELECT sum(dwellings) FILTER (WHERE area_level = 'country') AS country,
+         sum(dwellings) FILTER (WHERE area_level = 'county') AS counties,
+         sum(dwellings) FILTER (WHERE area_level = 'municipality') AS municipalities
+  FROM (SELECT 'stock' AS source_table, * FROM stock UNION ALL SELECT 'completed', * FROM completed)
+  GROUP BY source_table, building_type, tenure, year
+);
+----
+true
+
+query TTTII
+SELECT region, area, area_level, median_rent_sek_m2, median_margin
+FROM rents
+WHERE region IN ('00', '1480') AND rent_type = 'Ah_kvm' AND year = '2016'
+ORDER BY region;
+----
+00	Sweden	country	1018	5
+1480	Göteborg	municipality	1098	24
+
+query TTI
+SELECT building_type, tenure, dwellings
+FROM stock
+WHERE region = '00' AND year = '1990' AND dwellings > 0
+ORDER BY building_type, tenure;
+----
+multi-dwelling buildings	rented	1554457
+multi-dwelling buildings	tenant-owned	616078
+one- or two-dwelling buildings	owner-occupied	1710282
+one- or two-dwelling buildings	rented	97238
+one- or two-dwelling buildings	tenant-owned	66713
