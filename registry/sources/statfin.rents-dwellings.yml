@@ -1,0 +1,461 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statfin.rents-dwellings
+name: "Statistics Finland (StatFin) rents, tenure and homebuilding - rent per m2 and rent index by area from 2025Q1, rent quartiles in large cities, households by tenure and municipality 2005-2025, and monthly permits, starts and completions of new dwellings from 1995 (tables 15fa / 15fc / 15gn / 156f), CC BY 4.0, keyless PxWeb API v1 POST"
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: FI
+authority: "Statistics Finland (Tilastokeskus), the national statistical institute, which publishes the official statistics on rents of dwellings, household-dwelling units and housing conditions, and building stock and new production in its StatFin PxWeb database (pxdata.stat.fi)"
+license_url: https://stat.fi/org/lainsaadanto/copyright_en.html
+attribution: "Source: Statistics Finland, StatFin tables 15fa, 15fc, 15gn and 156f, CC BY 4.0. Changes: ODD renames the columns to English, adds the published labels and an area_level column."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: rents_quarterly
+  ref: odd.statfin_rents_dwellings.latest.rents_quarterly
+  rows_estimate: 7140
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Average rent per m2 and rent index (2025=100) in Finland by area, type of funding, number of rooms and quarter, from 2025Q1, StatFin table 15fa. One row is one area, funding type, number of rooms and quarter, including the totals. 85 x 3 x 4 x 7 = 7,140 rows, 7,126 of them with a rent."
+  columns_hint:
+    area_code: "StatFin area code (VARCHAR): 'SSS' the whole country, 'pks' Greater Helsinki, 'msu' the country without Greater Helsinki, 'keh' satellite municipalities, 'MK01' to 'MK19' regions, three digits = municipality ('091' Helsinki), '091_1' = part of a municipality."
+    area: "Area as published (VARCHAR), e.g. 'Greater Helsinki', 'MK01 Uusimaa', 'Helsinki 1'."
+    area_level: "Added by ODD from the code (VARCHAR): 'country', 'combined area', 'region', 'municipality' or 'part of a municipality'."
+    funding_code: "'SSS' total, '1' non-subsidised, '2' government-subsidised (VARCHAR)."
+    funding: "Type of funding as published (VARCHAR)."
+    rooms_code: "'SSS' total, '1' one room, '2' two rooms, '3' three rooms or more (VARCHAR). The kitchen is not a room."
+    rooms: "Number of rooms as published (VARCHAR), e.g. 'One-room flat', 'Three-room flat+'."
+    quarter: "Quarter (VARCHAR), '2025Q1' to '2026Q3'. Sorts correctly as text."
+    rent_index: "Rent index, 2025=100 (DOUBLE)."
+    rent_index_qoq_pct: "Change of the index from the previous quarter in percent (DOUBLE). NULL for 2025Q1."
+    rent_index_yoy_pct: "Change of the index from the same quarter a year earlier in percent (DOUBLE). NULL for 2025."
+    rent_eur_per_m2: "Average rent in EUR per m2 per month, all tenancies (DOUBLE)."
+    rent_observations: "Number of observations behind rent_eur_per_m2 (DOUBLE, whole numbers)."
+    new_tenancy_rent_eur_per_m2: "Average rent in EUR per m2 per month in new tenancies (DOUBLE), started at most six months before. Published for non-subsidised homes only."
+    new_tenancy_observations: "Number of observations behind new_tenancy_rent_eur_per_m2 (DOUBLE, whole numbers)."
+  ask_for:
+  - "area: whole country, Greater Helsinki, region, city or part of a city"
+  - "number of rooms, or the total"
+  - "non-subsidised, government-subsidised or all rental homes"
+  - "quarter (from 2025Q1)"
+  - "level (EUR per m2) or change (index)"
+  warnings:
+  - "Every dimension has totals as rows. Fix funding_code and rooms_code ('SSS' = total) and one area_level. Never sum or average the rows."
+  - "The average rent is not a price index. Statistics Finland says it is not suitable for calculating changes in rents; use rent_index for change over time."
+  - "The series starts in 2025Q1. The older series (2015=100) ended with 2025Q4, was made with another method and is not in this source."
+  - "new_tenancy_rent_eur_per_m2 has a value only for funding_code '1' (2,298 of 2,380 rows) and is always NULL for '2' and 'SSS'. It includes asking rents from a listing service."
+  - "NULL means confidential, fewer than 20 observations. This also hides all subsidised homes with three or more rooms in 'Pori 1' and 'Hämeenlinna 1'."
+  - "Government-subsidised rents are set by cost, not by the market. Use funding_code '1' for market rents."
+  - "The figures come from the housing allowance register, large rental companies and a rental listing service. Private rents at the highest levels are under-covered. Only flats and terraced houses are included, and rents include separately paid water and heating."
+  - "The whole country is mainland Finland without Åland."
+  - "'049' is Espoo and Kauniainen together. The regions, cities and parts of cities overlap."
+  - "The parts of a city ('Helsinki 1' to 'Helsinki 4') are groups of postal codes made by price level and location, not official districts. The table does not list the postal codes; see https://stat.fi/fi/luokitukset/alue/alue_44_20260101."
+  - "Area codes differ between the tables. Municipalities are '091' in the two rent tables and 'KU091' in households_by_tenure; regions are 'MK01' in rents_quarterly and homebuilding_monthly. Join on codes, not names: the published region names differ ('MK02 Varsinais-Suomi' and 'MK02 Southwest Finland')."
+  - "Overlap: statfin.ashi has sale prices of homes for the same cities."
+  - "Each read sends two metadata requests and 3 POSTs (one per funding type), about 2 to 5 s. Filters apply after the download, so copy the table into a local table for repeated queries. The API allows 120,000 cells per POST (more returns HTTP 403) and 30 calls per 60 s."
+  - "Smoke sample on 2026-12-30: non-subsidised homes cost 15.99 EUR per m2 in the whole country and 20.12 in Greater Helsinki in 2026Q3; one-room flats 20.49 and 25.51."
+  validations:
+  - id: odd.statfin_rents_dwellings.latest.rents_quarterly
+    description: "Compare the rent index, average rents and observations for the whole country and Greater Helsinki, by funding, for all homes and one-room flats, in 2025Q1 and 2026Q3, through a small direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT d."alue_44_20260101" AS area_code,
+             d."rahoitus_2_20260101" AS funding_code,
+             d."huoneluku_5_20260101" AS rooms_code,
+             d."timeperiod_q" AS quarter,
+             d."asvu2025" AS rent_index,
+             d."asvu2025_nm" AS rent_index_qoq_pct,
+             d."asvu2025_vm" AS rent_index_yoy_pct,
+             d."asvu_keskineliovuokra" AS rent_eur_per_m2,
+             d."asvu_keskineliovuokra_lkm" AS rent_observations,
+             d."asvu_keskineliovuokra_u" AS new_tenancy_rent_eur_per_m2,
+             d."asvu_keskineliovuokra_u_lkm" AS new_tenancy_observations
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/asvu/15fa.px',
+        '{"query":[{"code":"alue_44_20260101","selection":{"filter":"item","values":["SSS","pks"]}},{"code":"rahoitus_2_20260101","selection":{"filter":"item","values":["1","2"]}},{"code":"huoneluku_5_20260101","selection":{"filter":"item","values":["SSS","1"]}},{"code":"timeperiod_q","selection":{"filter":"item","values":["2025Q1","2026Q3"]}},{"code":"contentscode","selection":{"filter":"item","values":["asvu2025","asvu2025_nm","asvu2025_vm","asvu_keskineliovuokra","asvu_keskineliovuokra_lkm","asvu_keskineliovuokra_u","asvu_keskineliovuokra_u_lkm"]}}]}'
+      ) AS d
+      ORDER BY area_code, funding_code, rooms_code, quarter
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area_code, funding_code, rooms_code, quarter, rent_index, rent_index_qoq_pct, rent_index_yoy_pct, rent_eur_per_m2, rent_observations, new_tenancy_rent_eur_per_m2, new_tenancy_observations
+      FROM odd.statfin_rents_dwellings.latest.rents_quarterly
+      WHERE area_code IN ('SSS', 'pks') AND funding_code IN ('1', '2') AND rooms_code IN ('SSS', '1') AND quarter IN ('2025Q1', '2026Q3')
+      ORDER BY area_code, funding_code, rooms_code, quarter
+      LIMIT 16;
+    compare: exact
+    order_by:
+    - area_code
+    - funding_code
+    - rooms_code
+    - quarter
+    limit: 16
+- id: rent_distribution_large_cities
+  ref: odd.statfin_rents_dwellings.latest.rent_distribution_large_cities
+  rows_estimate: 1029
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Lower quartile, median and upper quartile of the total monthly rent of non-subsidised rental homes in 15 large Finnish cities and their parts, by number of rooms and quarter, from 2025Q1, StatFin table 15fc. One row is one area, number of rooms and quarter. 49 x 3 x 7 = 1,029 rows, 1,028 of them with values."
+  columns_hint:
+    area_code: "StatFin area code (VARCHAR): three digits = municipality ('091' Helsinki, '837' Tampere), '091_1' = part of a municipality."
+    area: "Area as published (VARCHAR), e.g. 'Helsinki', 'Helsinki 1'."
+    area_level: "Added by ODD from the code (VARCHAR): 'municipality' or 'part of a municipality'."
+    rooms_code: "'1' one room, '2' two rooms, '3' three rooms or more (VARCHAR). There is no total."
+    rooms: "Number of rooms as published (VARCHAR), e.g. 'Two-room flat'."
+    quarter: "Quarter (VARCHAR), '2025Q1' to '2026Q3'. Sorts correctly as text."
+    rent_lower_quartile_eur: "A quarter of the homes cost this much or less, EUR per month for the whole home (DOUBLE)."
+    rent_median_eur: "Median rent, EUR per month for the whole home (DOUBLE)."
+    rent_upper_quartile_eur: "A quarter of the homes cost this much or more, EUR per month for the whole home (DOUBLE)."
+    rent_observations: "Number of observations (DOUBLE, whole numbers)."
+  ask_for:
+  - "city or part of a city"
+  - "number of rooms"
+  - "quarter (from 2025Q1)"
+  - "median or quartiles"
+  warnings:
+  - "These are rents of a whole home per month. rents_quarterly has rents per m2. Do not mix them."
+  - "Non-subsidised homes only, with old and new tenancies together. A home that is free to rent today can cost more."
+  - "Quartiles and medians cannot be summed or averaged. There is no row for all numbers of rooms and none for the whole country."
+  - "One row is NULL (confidential): 'Vaasa 1', three rooms or more, 2025Q3."
+  - "A change of the median also reflects which homes are in the data. Use rent_index in rents_quarterly for rent growth."
+  - "The figures come from the housing allowance register, large rental companies and a rental listing service. Private rents at the highest levels are under-covered. Only flats and terraced houses are included, and rents include separately paid water and heating."
+  - "'049' is Espoo and Kauniainen together. A city and its parts overlap, so filter area_level."
+  - "The parts of a city ('Helsinki 1' to 'Helsinki 4') are groups of postal codes made by price level and location, not official districts. The table does not list the postal codes; see https://stat.fi/fi/luokitukset/alue/alue_44_20260101."
+  - "Area codes differ between the tables. Municipalities are '091' in the two rent tables and 'KU091' in households_by_tenure; regions are 'MK01' in rents_quarterly and homebuilding_monthly. Join on codes, not names: the published region names differ ('MK02 Varsinais-Suomi' and 'MK02 Southwest Finland')."
+  - "Each read sends two metadata requests and 1 POST, about 1 to 3 s. Filters apply after the download, so copy the table into a local table for repeated queries. The API allows 120,000 cells per POST (more returns HTTP 403) and 30 calls per 60 s."
+  - "Smoke sample on 2026-12-30: median rent of a two-room flat in 2026Q3 is 950 EUR in Helsinki and 780 EUR in Tampere."
+  validations:
+  - id: odd.statfin_rents_dwellings.latest.rent_distribution_large_cities
+    description: "Compare quartiles, medians and observations for Helsinki and Tampere, all three room groups, in 2025Q1 and 2026Q3, through a small direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT d."alue_44_20260101" AS area_code,
+             d."huoneluku_5_20260101" AS rooms_code,
+             d."timeperiod_q" AS quarter,
+             d."asvu_q1" AS rent_lower_quartile_eur,
+             d."asvu_mediaani" AS rent_median_eur,
+             d."asvu_q3" AS rent_upper_quartile_eur,
+             d."asvu_jakauma_lkm" AS rent_observations
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/asvu/15fc.px',
+        '{"query":[{"code":"alue_44_20260101","selection":{"filter":"item","values":["091","837"]}},{"code":"huoneluku_5_20260101","selection":{"filter":"item","values":["1","2","3"]}},{"code":"timeperiod_q","selection":{"filter":"item","values":["2025Q1","2026Q3"]}},{"code":"contentscode","selection":{"filter":"item","values":["asvu_q1","asvu_mediaani","asvu_q3","asvu_jakauma_lkm"]}}]}'
+      ) AS d
+      ORDER BY area_code, rooms_code, quarter
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area_code, rooms_code, quarter, rent_lower_quartile_eur, rent_median_eur, rent_upper_quartile_eur, rent_observations
+      FROM odd.statfin_rents_dwellings.latest.rent_distribution_large_cities
+      WHERE area_code IN ('091', '837') AND rooms_code IN ('1', '2', '3') AND quarter IN ('2025Q1', '2026Q3')
+      ORDER BY area_code, rooms_code, quarter
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - area_code
+    - rooms_code
+    - quarter
+    limit: 12
+- id: households_by_tenure
+  ref: odd.statfin_rents_dwellings.latest.households_by_tenure
+  rows_estimate: 45423
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Households and their residents in Finland by municipality and tenure (owner-occupied, rented, right of occupancy), 2005-2025, StatFin table 15gn. One row is one area, tenure status and year, for all building types and numbers of rooms. 309 x 7 x 21 = 45,423 rows, 39,704 of them above 0."
+  columns_hint:
+    area_code: "'SSS' the whole country, or 'KU' + municipality number ('KU091' Helsinki, 'KU049' Espoo) (VARCHAR)."
+    area: "Area as published (VARCHAR), e.g. 'WHOLE COUNTRY', 'Helsinki'."
+    area_level: "Added by ODD from the code (VARCHAR): 'country' or 'municipality'."
+    tenure_code: "'SSS' total, '1-2' owner-occupied, '3-5' all rented, '3-4' government-subsidised rented, '5' other rented, '6' right of occupancy, '7-9' other or unknown (VARCHAR)."
+    tenure: "Tenure status as published (VARCHAR), e.g. 'All rented dwellings'."
+    year: "Year (INTEGER), 2005 to 2025. The figures are for 31 December."
+    households: "Household-dwelling units (DOUBLE, whole numbers): all people who live in the same dwelling."
+    residents: "People living in these dwellings (DOUBLE, whole numbers)."
+  ask_for:
+  - "municipality or the whole country"
+  - "tenure: owned, rented, subsidised rented or right of occupancy"
+  - "year or period (2005-2025)"
+  - "households or people"
+  warnings:
+  - "Tenure codes overlap: '3-5' is the sum of '3-4' and '5'. The total 'SSS' is '1-2' + '3-5' + '6' + '7-9'. Pick those four for a split without double counting."
+  - "Rows mix the country and 308 municipalities. Filter area_level before you sum. The municipalities add up to the country in every year."
+  - "Breaks in the series: tenure was revised in 2014 (unknown tenure) and in 2020 (homes owned by rental companies), and the whole statistical system changed in 2025. Be careful with changes over 2013-2014, 2019-2020 and 2024-2025."
+  - "'7-9' (other or unknown) fell from 71,650 households in 2005 to 32,309 in 2025, so part of the change in the other groups is better data."
+  - "Municipalities are those of 1 January 2026 for all years; merged ones are combined. Helsinki and Sipoo (border change in 2009) and Jämsä and Orivesi are not fully comparable over time."
+  - "Only occupied dwellings count. Empty homes, people in institutions and homeless people are not included, so this is not the housing stock or the population."
+  - "The share of renters differs between households and people: 36.3 percent of households but 29.8 percent of people in 2025."
+  - "The table also has building type and number of rooms. The facade has only their totals; the rest needs a direct open_data_pxweb_v1_post call with a filter."
+  - "Area codes differ between the tables. Municipalities are '091' in the two rent tables and 'KU091' in households_by_tenure; regions are 'MK01' in rents_quarterly and homebuilding_monthly. Join on codes, not names: the published region names differ ('MK02 Varsinais-Suomi' and 'MK02 Southwest Finland')."
+  - "Each read sends two metadata requests and 1 POST, about 2 to 5 s. Filters apply after the download, so copy the table into a local table for repeated queries. The API allows 120,000 cells per POST (more returns HTTP 403) and 30 calls per 60 s."
+  - "Smoke sample on 2026-12-30: 2,869,879 households in 2025, 1,742,541 owner-occupied and 1,041,030 rented; in Helsinki 184,895 of 363,482 rent."
+  validations:
+  - id: odd.statfin_rents_dwellings.latest.households_by_tenure
+    description: "Compare households and residents in total, in owner-occupied and in rented homes, for the whole country and Helsinki, in 2005 and 2025, through a small direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT d."alue_23_20260101" AS area_code,
+             d."hallintaperuste_14_20120101" AS tenure_code,
+             CAST(d."timeperiod_y" AS INTEGER) AS year,
+             d."asku-Lkm" AS households,
+             d."asku-asuntovaestoa" AS residents
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/asku/15gn.px',
+        '{"query":[{"code":"alue_23_20260101","selection":{"filter":"item","values":["SSS","KU091"]}},{"code":"hallintaperuste_14_20120101","selection":{"filter":"item","values":["SSS","1-2","3-5"]}},{"code":"talotyyppi_4_20210101","selection":{"filter":"item","values":["SSS"]}},{"code":"huoneiden_lkm_4_20161108","selection":{"filter":"item","values":["SSS"]}},{"code":"timeperiod_y","selection":{"filter":"item","values":["2005","2025"]}},{"code":"contentscode","selection":{"filter":"item","values":["asku-Lkm","asku-asuntovaestoa"]}}]}'
+      ) AS d
+      ORDER BY area_code, tenure_code, year
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area_code, tenure_code, year, households, residents
+      FROM odd.statfin_rents_dwellings.latest.households_by_tenure
+      WHERE area_code IN ('SSS', 'KU091') AND tenure_code IN ('SSS', '1-2', '3-5') AND year IN (2005, 2025)
+      ORDER BY area_code, tenure_code, year
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - area_code
+    - tenure_code
+    - year
+    limit: 12
+- id: homebuilding_monthly
+  ref: odd.statfin_rents_dwellings.latest.homebuilding_monthly
+  rows_estimate: 137520
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "New dwellings in Finland by construction stage (permit, start, completion), region, class of building and month, from January 1995, StatFin table 156f. One row is one stage, area, building class and month, including the totals. 3 x 20 x 6 x 382 = 137,520 rows, 84,823 of them above 0."
+  columns_hint:
+    stage_code: "'1' building permit, '2' start, '3' completion (VARCHAR)."
+    stage: "Construction stage as published (VARCHAR): 'Construction actions with building permit', 'Building starts' or 'Building completions'."
+    area_code: "'SSS' the whole country, or a region 'MK01' (Uusimaa) to 'MK21' (Åland) (VARCHAR)."
+    area: "Area as published (VARCHAR), e.g. 'MK01 Uusimaa'."
+    area_level: "Added by ODD from the code (VARCHAR): 'country' or 'region'."
+    month: "First day of the month (DATE), from 1995-01-01."
+    building_class_code: "Classification of Buildings 2018 (VARCHAR): 'SSS' all buildings, '01' residential buildings, '011' detached and semi-detached houses, '012' blocks of flats, '013' residential buildings for communities, '014' dwellings for special groups."
+    building_class: "Class of building as published (VARCHAR), e.g. '012 Blocks of flats'."
+    new_dwellings: "Number of new dwellings in the month (DOUBLE, whole numbers)."
+  ask_for:
+  - "permits, starts or completions"
+  - "region or the whole country"
+  - "class of building, or the total"
+  - "month or period (from January 1995)"
+  warnings:
+  - "The three stages count the same homes at different times. Filter one stage_code and never add them."
+  - "Totals are rows too: area_code 'SSS', building_class_code 'SSS' and '01'. '01' is the sum of '011' to '014'. Fix each one before you sum."
+  - "'SSS' is slightly more than '01', because some new homes are in non-residential buildings."
+  - "Starts of the latest 24 months are estimates and are revised every month. Permits and completions of recent months also change as municipalities send late data."
+  - "Do not compare the newest months with older ones as if both were final."
+  - "Figures are not seasonally adjusted. Compare the same month of two years, or use 12-month sums."
+  - "Buildings demolished before autumn 2024 are missing from the whole series."
+  - "The figures include new homes from extensions and conversions, not only new buildings. They are not the change of the housing stock, because demolitions are not subtracted."
+  - "Regions are those of 2026 for all years. There are no municipalities in this table."
+  - "The facade has only the number of new dwellings, for all buildings and the residential classes. Floor area, volume, number of projects and the 18 non-residential classes need a direct open_data_pxweb_v1_post call. The published 12-month sums are left out: they are 0, not NULL, at the start of the series."
+  - "Area codes differ between the tables. Municipalities are '091' in the two rent tables and 'KU091' in households_by_tenure; regions are 'MK01' in rents_quarterly and homebuilding_monthly. Join on codes, not names: the published region names differ ('MK02 Varsinais-Suomi' and 'MK02 Southwest Finland')."
+  - "Overlap: eurostat.sts.building-permits has national permits for many countries."
+  - "Each read sends two metadata requests and 3 POSTs (one per stage), about 3 to 10 s. Filters apply after the download, so copy the table into a local table for repeated queries. The API allows 120,000 cells per POST (more returns HTTP 403) and 30 calls per 60 s."
+  - "Smoke sample on 2026-12-30: 1,101 homes permitted, 1,026 started and 1,583 completed in Finland in October 2026."
+  validations:
+  - id: odd.statfin_rents_dwellings.latest.homebuilding_monthly
+    description: "Compare permits, starts and completions for the whole country and Uusimaa, for all buildings and blocks of flats, in January 1995 and June 2021, through a small direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT d."rakennusvaihe_1_20250101" AS stage_code,
+             d."alue_23_20260101" AS area_code,
+             CAST(strptime(d."timeperiod_m", '%YM%m') AS DATE) AS month,
+             d."rakennus_6_20180101" AS building_class_code,
+             d."raku-uusiAsuntoLkm" AS new_dwellings
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/raku/156f.px',
+        '{"query":[{"code":"rakennusvaihe_1_20250101","selection":{"filter":"item","values":["1","2","3"]}},{"code":"alue_23_20260101","selection":{"filter":"item","values":["SSS","MK01"]}},{"code":"timeperiod_m","selection":{"filter":"item","values":["1995M01","2021M06"]}},{"code":"rakennus_6_20180101","selection":{"filter":"item","values":["SSS","012"]}},{"code":"contentscode","selection":{"filter":"item","values":["raku-uusiAsuntoLkm"]}}]}'
+      ) AS d
+      ORDER BY stage_code, area_code, month, building_class_code
+      LIMIT 24;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT stage_code, area_code, month, building_class_code, new_dwellings
+      FROM odd.statfin_rents_dwellings.latest.homebuilding_monthly
+      WHERE stage_code IN ('1', '2', '3') AND area_code IN ('SSS', 'MK01') AND month IN (DATE '1995-01-01', DATE '2021-06-01') AND building_class_code IN ('SSS', '012')
+      ORDER BY stage_code, area_code, month, building_class_code
+      LIMIT 24;
+    compare: exact
+    order_by:
+    - stage_code
+    - area_code
+    - month
+    - building_class_code
+    limit: 24
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/
+discovery:
+  namespace: odd.statfin_rents_dwellings.latest
+  # The POST returns codes only, so each facade joins the labels from the table
+  # metadata (a GET of the same URL) and names the POST columns by position. PxWeb
+  # returns the measures in the order of the cube, not in the order of the query.
+  # Every period is requested, so new quarters, months and years arrive without a change
+  # here. The API caps a POST at 120,000 cells: 15fa is split by funding type (room until
+  # 2037Q2) and 156f by stage (1,000 months); 15gn is one POST with room until 2031.
+  discover_sql: |
+    SELECT 'rents_quarterly' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/asvu/15fa.px'')
+            ), areas AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''alue_44_20260101''
+            ), fundings AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''rahoitus_2_20260101''
+            ), room_numbers AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''huoneluku_5_20260101''
+            ), d(area_code, funding_code, rooms_code, quarter, rent_index, rent_index_qoq_pct, rent_index_yoy_pct, rent_eur_per_m2, rent_observations, new_tenancy_rent_eur_per_m2, new_tenancy_observations) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/asvu/15fa.px'',
+                ''{"query":[{"code":"alue_44_20260101","selection":{"filter":"all","values":["*"]}},{"code":"rahoitus_2_20260101","selection":{"filter":"item","values":["SSS"]}},{"code":"huoneluku_5_20260101","selection":{"filter":"all","values":["*"]}},{"code":"timeperiod_q","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["asvu2025","asvu2025_nm","asvu2025_vm","asvu_keskineliovuokra","asvu_keskineliovuokra_lkm","asvu_keskineliovuokra_u","asvu_keskineliovuokra_u_lkm"]}}]}''
+              )
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/asvu/15fa.px'',
+                ''{"query":[{"code":"alue_44_20260101","selection":{"filter":"all","values":["*"]}},{"code":"rahoitus_2_20260101","selection":{"filter":"item","values":["1"]}},{"code":"huoneluku_5_20260101","selection":{"filter":"all","values":["*"]}},{"code":"timeperiod_q","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["asvu2025","asvu2025_nm","asvu2025_vm","asvu_keskineliovuokra","asvu_keskineliovuokra_lkm","asvu_keskineliovuokra_u","asvu_keskineliovuokra_u_lkm"]}}]}''
+              )
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/asvu/15fa.px'',
+                ''{"query":[{"code":"alue_44_20260101","selection":{"filter":"all","values":["*"]}},{"code":"rahoitus_2_20260101","selection":{"filter":"item","values":["2"]}},{"code":"huoneluku_5_20260101","selection":{"filter":"all","values":["*"]}},{"code":"timeperiod_q","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["asvu2025","asvu2025_nm","asvu2025_vm","asvu_keskineliovuokra","asvu_keskineliovuokra_lkm","asvu_keskineliovuokra_u","asvu_keskineliovuokra_u_lkm"]}}]}''
+              )
+            )
+            SELECT d.area_code,
+                   areas.label AS area,
+                   CASE WHEN d.area_code = ''SSS'' THEN ''country'' WHEN d.area_code LIKE ''MK%'' THEN ''region'' WHEN contains(d.area_code, ''_'') THEN ''part of a municipality'' WHEN regexp_full_match(d.area_code, ''[0-9]+'') THEN ''municipality'' ELSE ''combined area'' END AS area_level,
+                   d.funding_code,
+                   fundings.label AS funding,
+                   d.rooms_code,
+                   room_numbers.label AS rooms,
+                   d.quarter,
+                   d.rent_index,
+                   d.rent_index_qoq_pct,
+                   d.rent_index_yoy_pct,
+                   d.rent_eur_per_m2,
+                   d.rent_observations,
+                   d.new_tenancy_rent_eur_per_m2,
+                   d.new_tenancy_observations
+            FROM d
+            LEFT JOIN areas ON areas.code = d.area_code
+            LEFT JOIN fundings ON fundings.code = d.funding_code
+            LEFT JOIN room_numbers ON room_numbers.code = d.rooms_code' AS path
+    UNION ALL
+    SELECT 'rent_distribution_large_cities',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/asvu/15fc.px'')
+            ), areas AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''alue_44_20260101''
+            ), room_numbers AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''huoneluku_5_20260101''
+            ), d(area_code, rooms_code, quarter, rent_lower_quartile_eur, rent_median_eur, rent_upper_quartile_eur, rent_observations) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/asvu/15fc.px'',
+                ''{"query":[{"code":"alue_44_20260101","selection":{"filter":"all","values":["*"]}},{"code":"huoneluku_5_20260101","selection":{"filter":"all","values":["*"]}},{"code":"timeperiod_q","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["asvu_q1","asvu_mediaani","asvu_q3","asvu_jakauma_lkm"]}}]}''
+              )
+            )
+            SELECT d.area_code,
+                   areas.label AS area,
+                   CASE WHEN d.area_code = ''SSS'' THEN ''country'' WHEN d.area_code LIKE ''MK%'' THEN ''region'' WHEN contains(d.area_code, ''_'') THEN ''part of a municipality'' WHEN regexp_full_match(d.area_code, ''[0-9]+'') THEN ''municipality'' ELSE ''combined area'' END AS area_level,
+                   d.rooms_code,
+                   room_numbers.label AS rooms,
+                   d.quarter,
+                   d.rent_lower_quartile_eur,
+                   d.rent_median_eur,
+                   d.rent_upper_quartile_eur,
+                   d.rent_observations
+            FROM d
+            LEFT JOIN areas ON areas.code = d.area_code
+            LEFT JOIN room_numbers ON room_numbers.code = d.rooms_code'
+    UNION ALL
+    SELECT 'households_by_tenure',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/asku/15gn.px'')
+            ), areas AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''alue_23_20260101''
+            ), tenures AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''hallintaperuste_14_20120101''
+            ), d(area_code, tenure_code, building_type_code, rooms_code, year, households, residents) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/asku/15gn.px'',
+                ''{"query":[{"code":"alue_23_20260101","selection":{"filter":"all","values":["*"]}},{"code":"hallintaperuste_14_20120101","selection":{"filter":"all","values":["*"]}},{"code":"talotyyppi_4_20210101","selection":{"filter":"item","values":["SSS"]}},{"code":"huoneiden_lkm_4_20161108","selection":{"filter":"item","values":["SSS"]}},{"code":"timeperiod_y","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["asku-Lkm","asku-asuntovaestoa"]}}]}''
+              )
+            )
+            SELECT d.area_code,
+                   areas.label AS area,
+                   CASE WHEN d.area_code = ''SSS'' THEN ''country'' ELSE ''municipality'' END AS area_level,
+                   d.tenure_code,
+                   tenures.label AS tenure,
+                   CAST(d.year AS INTEGER) AS year,
+                   d.households,
+                   d.residents
+            FROM d
+            LEFT JOIN areas ON areas.code = d.area_code
+            LEFT JOIN tenures ON tenures.code = d.tenure_code'
+    UNION ALL
+    SELECT 'homebuilding_monthly',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+              SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+              FROM read_text(''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/raku/156f.px'')
+            ), stages AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''rakennusvaihe_1_20250101''
+            ), areas AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''alue_23_20260101''
+            ), building_classes AS (
+              SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''rakennus_6_20180101''
+            ), d(stage_code, area_code, month, building_class_code, new_dwellings) AS (
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/raku/156f.px'',
+                ''{"query":[{"code":"rakennusvaihe_1_20250101","selection":{"filter":"item","values":["1"]}},{"code":"alue_23_20260101","selection":{"filter":"all","values":["*"]}},{"code":"timeperiod_m","selection":{"filter":"all","values":["*"]}},{"code":"rakennus_6_20180101","selection":{"filter":"item","values":["SSS","01","011","012","013","014"]}},{"code":"contentscode","selection":{"filter":"item","values":["raku-uusiAsuntoLkm"]}}]}''
+              )
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/raku/156f.px'',
+                ''{"query":[{"code":"rakennusvaihe_1_20250101","selection":{"filter":"item","values":["2"]}},{"code":"alue_23_20260101","selection":{"filter":"all","values":["*"]}},{"code":"timeperiod_m","selection":{"filter":"all","values":["*"]}},{"code":"rakennus_6_20180101","selection":{"filter":"item","values":["SSS","01","011","012","013","014"]}},{"code":"contentscode","selection":{"filter":"item","values":["raku-uusiAsuntoLkm"]}}]}''
+              )
+              UNION ALL
+              SELECT * FROM open_data_pxweb_v1_post(
+                ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/raku/156f.px'',
+                ''{"query":[{"code":"rakennusvaihe_1_20250101","selection":{"filter":"item","values":["3"]}},{"code":"alue_23_20260101","selection":{"filter":"all","values":["*"]}},{"code":"timeperiod_m","selection":{"filter":"all","values":["*"]}},{"code":"rakennus_6_20180101","selection":{"filter":"item","values":["SSS","01","011","012","013","014"]}},{"code":"contentscode","selection":{"filter":"item","values":["raku-uusiAsuntoLkm"]}}]}''
+              )
+            )
+            SELECT d.stage_code,
+                   stages.label AS stage,
+                   d.area_code,
+                   areas.label AS area,
+                   CASE WHEN d.area_code = ''SSS'' THEN ''country'' ELSE ''region'' END AS area_level,
+                   CAST(strptime(d.month, ''%YM%m'') AS DATE) AS month,
+                   d.building_class_code,
+                   building_classes.label AS building_class,
+                   d.new_dwellings
+            FROM d
+            LEFT JOIN stages ON stages.code = d.stage_code
+            LEFT JOIN areas ON areas.code = d.area_code
+            LEFT JOIN building_classes ON building_classes.code = d.building_class_code';

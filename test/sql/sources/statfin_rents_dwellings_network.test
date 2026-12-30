@@ -1,0 +1,117 @@
+# name: test/sql/sources/statfin_rents_dwellings_network.test
+# description: statfin.rents-dwellings source-specific network facade smoke (PxWeb API v1 POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The API allows 30 calls per 60 s, so read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE fi_rents AS FROM odd.statfin_rents_dwellings.latest.rents_quarterly;
+
+statement ok
+CREATE TEMP TABLE fi_quartiles AS FROM odd.statfin_rents_dwellings.latest.rent_distribution_large_cities;
+
+statement ok
+CREATE TEMP TABLE fi_tenure AS FROM odd.statfin_rents_dwellings.latest.households_by_tenure;
+
+statement ok
+CREATE TEMP TABLE fi_building AS FROM odd.statfin_rents_dwellings.latest.homebuilding_monthly;
+
+# Full cubes, one row per key, every code labelled.
+query TIIII
+SELECT 'rents', count(*) >= 7140,
+       count(*) = count(DISTINCT (area_code, funding_code, rooms_code, quarter)),
+       count(*) = count(DISTINCT area_code) * count(DISTINCT funding_code) * count(DISTINCT rooms_code) * count(DISTINCT quarter),
+       count(*) FILTER (WHERE area IS NULL OR funding IS NULL OR rooms IS NULL)
+FROM fi_rents
+UNION ALL
+SELECT 'quartiles', count(*) >= 1029,
+       count(*) = count(DISTINCT (area_code, rooms_code, quarter)),
+       count(*) = count(DISTINCT area_code) * count(DISTINCT rooms_code) * count(DISTINCT quarter),
+       count(*) FILTER (WHERE area IS NULL OR rooms IS NULL)
+FROM fi_quartiles
+UNION ALL
+SELECT 'tenure', count(*) >= 45423,
+       count(*) = count(DISTINCT (area_code, tenure_code, year)),
+       count(*) = count(DISTINCT area_code) * count(DISTINCT tenure_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE area IS NULL OR tenure IS NULL OR households IS NULL)
+FROM fi_tenure
+UNION ALL
+SELECT 'building', count(*) >= 137520,
+       count(*) = count(DISTINCT (stage_code, area_code, month, building_class_code)),
+       count(*) = 3 * 6 * count(DISTINCT area_code) * count(DISTINCT month),
+       count(*) FILTER (WHERE stage IS NULL OR area IS NULL OR building_class IS NULL OR new_dwellings IS NULL)
+FROM fi_building;
+----
+rents	true	true	true	0
+quartiles	true	true	true	0
+tenure	true	true	true	0
+building	true	true	true	0
+
+# The measures are named by position: quartiles are in order and both rent tables count the same homes.
+query II
+SELECT count(*) FILTER (WHERE rent_lower_quartile_eur > rent_median_eur OR rent_median_eur > rent_upper_quartile_eur),
+       count(*) FILTER (WHERE q.rent_observations <> r.rent_observations)
+FROM fi_quartiles AS q
+JOIN fi_rents AS r USING (area_code, rooms_code, quarter)
+WHERE r.funding_code = '1';
+----
+0	0
+
+# Rents of new tenancies exist for non-subsidised homes only.
+query I
+SELECT count(*) FROM fi_rents WHERE funding_code <> '1' AND new_tenancy_rent_eur_per_m2 IS NOT NULL;
+----
+0
+
+# Tenure groups add up to the total and municipalities to the country.
+query II
+SELECT count(*) FILTER (WHERE total <> parts), count(*) FILTER (WHERE rented <> rented_parts)
+FROM (
+    SELECT area_code, year,
+           max(households) FILTER (WHERE tenure_code = 'SSS') AS total,
+           sum(households) FILTER (WHERE tenure_code IN ('1-2', '3-5', '6', '7-9')) AS parts,
+           max(households) FILTER (WHERE tenure_code = '3-5') AS rented,
+           sum(households) FILTER (WHERE tenure_code IN ('3-4', '5')) AS rented_parts
+    FROM fi_tenure GROUP BY ALL
+);
+----
+0	0
+
+query I
+SELECT count(*)
+FROM (
+    SELECT year, tenure_code FROM fi_tenure GROUP BY ALL
+    HAVING sum(residents) FILTER (WHERE area_level = 'country') <> sum(residents) FILTER (WHERE area_level = 'municipality')
+);
+----
+0
+
+# Regions add up to the country, and the residential classes to '01'.
+query II
+SELECT count(*) FILTER (WHERE country <> regions), count(*) FILTER (WHERE residential <> classes)
+FROM (
+    SELECT stage_code, month,
+           sum(new_dwellings) FILTER (WHERE area_level = 'country') AS country,
+           sum(new_dwellings) FILTER (WHERE area_level = 'region') AS regions,
+           sum(new_dwellings) FILTER (WHERE building_class_code = '01') AS residential,
+           sum(new_dwellings) FILTER (WHERE building_class_code IN ('011', '012', '013', '014')) AS classes
+    FROM fi_building GROUP BY ALL
+);
+----
+0	0
+
+query TTR
+SELECT area, rooms, rent_eur_per_m2
+FROM fi_rents
+WHERE area_code IN ('SSS', 'pks') AND funding_code = '1' AND rooms_code IN ('SSS', '1') AND quarter = '2026Q3'
+ORDER BY rent_eur_per_m2;
+----
+Whole country	Total	15.99
+Whole country	One-room flat	20.49
+Greater Helsinki	Total	20.12
+Greater Helsinki	One-room flat	25.51
