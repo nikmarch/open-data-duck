@@ -354,7 +354,7 @@ def render_site_index_html(sources: list[Source]) -> str:
   <meta name=\"twitter:image\" content=\"https://nikmarch.github.io/open-data-duck/assets/brand/odd-wordmark.svg\">
   <meta name=\"twitter:image:alt\" content=\"Open Data Duck logo\">
   <link rel=\"icon\" href=\"assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"styles.css?v=source-stats\">
+  <link rel=\"stylesheet\" href=\"styles.css?v=built-with\">
   <script type="application/ld+json">{_json_ld(_site_index_json_ld(sources))}</script>
   <script src="copy-code.js?v=sql-tabs-2" defer></script>
 </head>
@@ -398,6 +398,22 @@ def render_site_index_html(sources: list[Source]) -> str:
           <source src="assets/demo/odd-noaa-join.webm?v=main-page-sql-7" type="video/webm">
           <a href="assets/demo/odd-noaa-join-transcript.txt">Read the Open Data Duck NOAA join transcript.</a>
         </video>
+      </div>
+    </section>
+
+    <section class="demo" id="built-with" aria-labelledby="built-with-title">
+      <div class="demo-copy">
+        <p class="eyebrow">Built with Open Data Duck</p>
+        <h2 id="built-with-title">Ask in plain English. Get the SQL.</h2>
+        <p><a href="https://factdiver.com/">FactDiver</a> takes a question or an article, looks for the answer in public data, and shows the source, the SQL and the rows. It runs its queries through Open Data Duck.</p>
+        <p>FactDiver is made by the same developer. AI picks the data and writes the SQL, so check the query before you rely on the answer.</p>
+      </div>
+      <div class="usage-card">
+        <p class="usage-label">Example question</p>
+        <p class="usage-question">How many buildings in Anchorage, AK?</p>
+        <p class="usage-answer"><strong>97,369</strong> mapped buildings, checked December 26, 2026</p>
+        <p>Table: <code>odd.overturemaps.latest.building</code></p>
+        <p><a href="https://factdiver.com/c/buildings-anchorage-ak">See the query and result on FactDiver</a></p>
       </div>
     </section>
 
@@ -682,7 +698,7 @@ def _render_seo_head(*, title: str, description: str, url: str, asset_prefix: st
   <meta name=\"twitter:description\" content=\"{description_html}\">
   <meta name=\"twitter:image\" content=\"{_html(SITE_IMAGE)}\">
   <link rel=\"icon\" href=\"{asset_prefix}assets/brand/odd-icon.svg\" type=\"image/svg+xml\">
-  <link rel=\"stylesheet\" href=\"{asset_prefix}styles.css?v=source-stats\">
+  <link rel=\"stylesheet\" href=\"{asset_prefix}styles.css?v=built-with\">
 {json_ld_html}"""
 
 
