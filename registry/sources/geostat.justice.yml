@@ -1,0 +1,435 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: geostat.justice
+name: National Statistics Office of Georgia (Geostat) crime and justice - recorded crimes 2015-2025, convicts by crime and by penalty 2001-2025, prison population 2001-2025 and domestic violence by region 2021-2025, keyless PxWeb API v1 POST
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: GE
+authority: National Statistics Office of Georgia (Geostat), the national statistical office, through its PC-Axis database (pc-axis.geostat.ge, folder Social Statistics / Justice), with data from the Ministry of Internal Affairs, the Supreme Court and the Ministry of Justice
+license_url: https://geostat.ge/en/page/monacemta-gamoyenebis-pirobebi
+attribution: "Source: National Statistics Office of Georgia (Geostat), PC-Axis database. Geostat's terms of use allow any use, including commercial, if Geostat is named as the source."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: recorded_crimes
+  ref: odd.geostat_justice.latest.recorded_crimes
+  rows_estimate: 132
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Recorded crimes in Georgia by type of crime. One row is one type of crime in one year. 12 types (total included) x 11 years (2015-2025) = 132 rows. Collected by the Ministry of Internal Affairs from all investigative agencies."
+  key_columns:
+  - crime
+  - year
+  - crimes
+  columns_hint:
+    crime_code: "Position of the type of crime as VARCHAR ('0' = total). Filter on crime instead."
+    crime: "Type of crime in English as published (VARCHAR): 'Total crimes recorded', 'Crimes against life', 'Crimes against health', 'Crimes against human rights and freedoms', 'Crimes against the family and minor', 'Crimes against property', 'Crimes against public security and order', 'Drug-related offences', 'Transport crime', 'Malfeasance', 'Crime against normal functioning of government', 'Other Crimes'."
+    year_code: "Position of the year as VARCHAR ('0' = 2015). Filter on year instead."
+    year: "Calendar year (INTEGER, 2015-2025)."
+    crimes: "Number of recorded crimes (DOUBLE, whole numbers)."
+  ask_for:
+  - "type of crime, or 'Total crimes recorded' for all crimes"
+  - "year or range of years (2015-2025)"
+  warnings:
+  - "'Total crimes recorded' is the sum of the other 11 types. Exclude it when you sum over types, or the result doubles."
+  - "The level jumps between 2017 and 2018: 37,944 to 58,412 in total, 1,013 to 2,154 for crimes against life. Geostat puts no note on the table, so do not read the jump as a real rise in crime without checking how recording changed."
+  - "The table counts crimes, not people, and only crimes that were recorded. 'Crimes against life' is much wider than murder: use convicts_by_crime for people convicted of murder."
+  - "Types of crime differ from convicts_by_crime. Do not join the two tables on crime or crime_code, and do not divide convicts by crimes to get a conviction rate."
+  - "Codes are positions in this table, not identifiers. They differ between tables (year_code '10' is 2025 in recorded_crimes and 2011 in convicts_by_crime) and can move when Geostat changes the table. Filter on the label columns, which the facade reads from the table metadata on every query."
+  - "Each read sends one POST for the full table and one metadata request for the labels, about 2 s. Filters apply after the download."
+  - "Annual figures, updated in place. Geostat publishes part-year figures for the current year only in its Excel files."
+  - "Smoke sample on 2026-12-30: 54,134 recorded crimes in 2025 (49,976 in 2024), of which 17,251 against property and 10,475 drug-related. No NULLs."
+  validations:
+  - id: odd.geostat_justice.latest.recorded_crimes
+    description: "Compare all recorded crimes, crimes against life, crimes against property and drug-related offences in 2024 and 2025 between a direct POST by code and the ODD facade filtered by label."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT crime_code, year_code, crimes
+      FROM open_data_pxweb_v1_post(
+        'https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Number_of_Recorded_Crimes.px',
+        '{"query":[{"code":"types of crime","selection":{"filter":"item","values":["0","1","5","7"]}},{"code":"years","selection":{"filter":"item","values":["9","10"]}}]}'
+      ) AS d(crime_code, year_code, crimes)
+      ORDER BY crime_code, year_code
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT crime_code, year_code, crimes
+      FROM odd.geostat_justice.latest.recorded_crimes
+      WHERE crime IN ('Total crimes recorded', 'Crimes against life', 'Crimes against property', 'Drug-related offences') AND year IN (2024, 2025)
+      ORDER BY crime_code, year_code
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - crime_code
+    - year_code
+    limit: 20
+- id: convicts_by_crime
+  ref: odd.geostat_justice.latest.convicts_by_crime
+  rows_estimate: 300
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People convicted by the courts in Georgia by type of crime. One row is one type of crime in one year. 12 types (total included) x 25 years (2001-2025) = 300 rows. Collected by the Supreme Court of Georgia."
+  key_columns:
+  - crime
+  - year
+  - convicts
+  columns_hint:
+    crime_code: "Position of the type of crime as VARCHAR ('0' = total). Filter on crime instead."
+    crime: "Type of crime in English as published (VARCHAR): 'Total number of convicts', 'Intentional murder', 'Aggravated murder', 'Infliction of intentional injury', 'Rape', 'Larceny', 'Robbery', 'Theft', 'Illegal production, manufacturing, acquisition, storage, transportation and sale of drugs', 'Hooliganizm' (sic), 'Violation of rules of traffic safety and secure use of transport', 'Others'."
+    year_code: "Position of the year as VARCHAR ('0' = 2001). Filter on year instead."
+    year: "Calendar year (INTEGER, 2001-2025)."
+    convicts: "Number of convicted people (DOUBLE, whole numbers)."
+  ask_for:
+  - "type of crime, or 'Total number of convicts' for all convicts"
+  - "year or range of years (2001-2025)"
+  warnings:
+  - "'Total number of convicts' is the sum of the other 11 types. Exclude it when you sum over types, or the result doubles."
+  - "'Larceny' is a loose translation. The Georgian label is ძარცვა, the open taking of property, which is a form of robbery; 'Robbery' is ყაჩაღობა, robbery with an attack. Ordinary theft is 'Theft'."
+  - "'Intentional murder' and 'Aggravated murder' are separate rows. Add them for all murder convictions."
+  - "'Others' is the largest type (12,732 of 22,767 in 2025), so the named types do not describe most convictions."
+  - "Types of crime differ from recorded_crimes. Do not join the two tables on crime or crime_code."
+  - "Codes are positions in this table, not identifiers. They differ between tables (year_code '10' is 2025 in recorded_crimes and 2011 in convicts_by_crime) and can move when Geostat changes the table. Filter on the label columns, which the facade reads from the table metadata on every query."
+  - "Each read sends one POST for the full table and one metadata request for the labels, about 2 s. Filters apply after the download."
+  - "Annual figures, updated in place."
+  - "Smoke sample on 2026-12-30: 22,767 convicts in 2025 (16,961 in 2024), of which 3,208 for theft and 5,322 for drugs. No NULLs."
+  validations:
+  - id: odd.geostat_justice.latest.convicts_by_crime
+    description: "Compare all convicts and convicts for intentional murder, theft and drugs in 2024 and 2025 between a direct POST by code and the ODD facade filtered by label."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT crime_code, year_code, convicts
+      FROM open_data_pxweb_v1_post(
+        'https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Number_of_Conv.px',
+        '{"query":[{"code":"types of crime","selection":{"filter":"item","values":["0","1","7","8"]}},{"code":"years","selection":{"filter":"item","values":["23","24"]}}]}'
+      ) AS d(crime_code, year_code, convicts)
+      ORDER BY crime_code, year_code
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT crime_code, year_code, convicts
+      FROM odd.geostat_justice.latest.convicts_by_crime
+      WHERE crime IN ('Total number of convicts', 'Intentional murder', 'Theft', 'Illegal production, manufacturing, acquisition, storage, transportation and sale of drugs') AND year IN (2024, 2025)
+      ORDER BY crime_code, year_code
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - crime_code
+    - year_code
+    limit: 20
+- id: convicts_by_penalty
+  ref: odd.geostat_justice.latest.convicts_by_penalty
+  rows_estimate: 200
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People convicted by the courts in Georgia by the penalty they received. One row is one type of penalty in one year. 8 types (total included) x 25 years (2001-2025) = 200 rows. Collected by the Supreme Court of Georgia."
+  key_columns:
+  - penalty
+  - year
+  - convicts
+  columns_hint:
+    penalty_code: "Position of the type of penalty as VARCHAR ('0' = total). Filter on penalty instead."
+    penalty: "Type of penalty in English as published (VARCHAR): 'Total number of convicts', 'imprisonment', 'corrective labour', 'suspended conviction', 'fine', 'suspended sentence', 'public work', 'other penalties'."
+    year_code: "Position of the year as VARCHAR ('0' = 2001). Filter on year instead."
+    year: "Calendar year (INTEGER, 2001-2025)."
+    convicts: "Number of convicted people (DOUBLE, whole numbers). 0 is a published zero."
+  ask_for:
+  - "type of penalty, or 'Total number of convicts' for all convicts"
+  - "year or range of years (2001-2025)"
+  warnings:
+  - "'Total number of convicts' is the sum of the other 7 types. Exclude it when you sum over penalties, or the result doubles."
+  - "For what is usually called a suspended or conditional sentence use 'suspended conviction' (11,305 in 2025). 'suspended sentence' is a rare measure (2 in 2025): the Georgian label says that execution of the verdict was deferred."
+  - "The total is the same as in convicts_by_crime in every year, but Geostat does not publish penalty by type of crime, so the two tables cannot be combined into one."
+  - "Codes are positions in this table, not identifiers. They differ between tables (year_code '10' is 2025 in recorded_crimes and 2011 in convicts_by_crime) and can move when Geostat changes the table. Filter on the label columns, which the facade reads from the table metadata on every query."
+  - "Each read sends one POST for the full table and one metadata request for the labels, about 2 s. Filters apply after the download."
+  - "Annual figures, updated in place."
+  - "Smoke sample on 2026-12-30: of 22,767 convicts in 2025, 5,793 got imprisonment, 11,305 a suspended conviction, 4,665 a fine and 886 public work. No NULLs."
+  validations:
+  - id: odd.geostat_justice.latest.convicts_by_penalty
+    description: "Compare all convicts and convicts with imprisonment, a suspended conviction and a fine in 2024 and 2025 between a direct POST by code and the ODD facade filtered by label."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT penalty_code, year_code, convicts
+      FROM open_data_pxweb_v1_post(
+        'https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Number_of_convicts_penalties.px',
+        '{"query":[{"code":"type of penalties","selection":{"filter":"item","values":["0","1","3","4"]}},{"code":"years","selection":{"filter":"item","values":["23","24"]}}]}'
+      ) AS d(penalty_code, year_code, convicts)
+      ORDER BY penalty_code, year_code
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT penalty_code, year_code, convicts
+      FROM odd.geostat_justice.latest.convicts_by_penalty
+      WHERE penalty IN ('Total number of convicts', 'imprisonment', 'suspended conviction', 'fine') AND year IN (2024, 2025)
+      ORDER BY penalty_code, year_code
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - penalty_code
+    - year_code
+    limit: 20
+- id: prison_population
+  ref: odd.geostat_justice.latest.prison_population
+  rows_estimate: 150
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Prison population of Georgia by age group and sex, accused and convicted people together. One row is one age group in one year for one sex. 3 age groups (total included) x 25 years (2001-2025) x 2 sexes = 150 rows. Collected by the Ministry of Justice."
+  key_columns:
+  - age_group
+  - year
+  - sex
+  - prisoners
+  columns_hint:
+    age_code: "'0' = total, '1' = adults, '2' = juveniles (VARCHAR)."
+    age_group: "Age group as published (VARCHAR): 'Prison Population, total', 'Adults' or 'Juveniles'."
+    year_code: "Position of the year as VARCHAR ('0' = 2001). Filter on year instead."
+    year: "Calendar year (INTEGER, 2001-2025)."
+    sex_code: "'0' = women, '1' = men (VARCHAR)."
+    sex: "'Women' or 'Men' (VARCHAR)."
+    prisoners: "Number of prisoners (DOUBLE, whole numbers). NULL when Geostat shows no figure."
+  ask_for:
+  - "all prisoners, adults or juveniles"
+  - "year or range of years (2001-2025)"
+  - "women, men or both"
+  warnings:
+  - "There is no row for both sexes: add 'Women' and 'Men'. sex_code '0' is women here, not a total."
+  - "'Prison Population, total' is the sum of adults and juveniles. Choose one age_group before you sum, or people count twice."
+  - "The figure is a stock of prisoners, not the number of people sent to prison in the year. It includes accused people who are not convicted, so it does not match imprisonment in convicts_by_penalty."
+  - "10 of the 150 rows are NULL on 2026-12-30, all for juvenile women. In those years adult women equal all women, so NULL means none."
+  - "Codes are positions in this table, not identifiers. They differ between tables (year_code '10' is 2025 in recorded_crimes and 2011 in convicts_by_crime) and can move when Geostat changes the table. Filter on the label columns, which the facade reads from the table metadata on every query."
+  - "Each read sends one POST for the full table and one metadata request for the labels, about 2 s. Filters apply after the download."
+  - "Annual figures, updated in place."
+  - "Smoke sample on 2026-12-30: 516 women and 10,637 men in 2025, 11,153 together, of which 97 juveniles."
+  validations:
+  - id: odd.geostat_justice.latest.prison_population
+    description: "Compare all prisoners and juvenile prisoners by sex in 2024 and 2025 between a direct POST by code and the ODD facade filtered by label."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT age_code, year_code, sex_code, prisoners
+      FROM open_data_pxweb_v1_post(
+        'https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Prison_population.px',
+        '{"query":[{"code":"Age","selection":{"filter":"item","values":["0","2"]}},{"code":"Year","selection":{"filter":"item","values":["23","24"]}},{"code":"Gender","selection":{"filter":"item","values":["0","1"]}}]}'
+      ) AS d(age_code, year_code, sex_code, prisoners)
+      ORDER BY age_code, year_code, sex_code
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT age_code, year_code, sex_code, prisoners
+      FROM odd.geostat_justice.latest.prison_population
+      WHERE age_group IN ('Prison Population, total', 'Juveniles') AND year IN (2024, 2025)
+      ORDER BY age_code, year_code, sex_code
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - age_code
+    - year_code
+    - sex_code
+    limit: 20
+- id: domestic_violence
+  ref: odd.geostat_justice.latest.domestic_violence
+  rows_estimate: 3120
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Perpetrators and victims of domestic violence in Georgia by region, age group and sex. One row is one region, age group, year, role (perpetrator or victim) and sex. 13 regions (Georgia included) x 8 age groups x 5 years (2021-2025) x 2 roles x 3 sexes = 3,120 rows. Collected by the Ministry of Internal Affairs."
+  key_columns:
+  - region
+  - age_group
+  - year
+  - role
+  - sex
+  - persons
+  columns_hint:
+    region_code: "Position of the region as VARCHAR ('0' = Georgia). Filter on region instead."
+    region: "Region in English as published (VARCHAR): 'Georgia, total', 'Tbilisi', 'Mtskheta-mtianeti', 'Abkhazia AR', 'Adjara AR', 'Guria', 'Kakheti', 'Imereti', 'Racha-Lechkhumi and Kvemo Svaneti', 'Samegrelo-Zemo Svaneti', 'Samtskhe-Javakheti', 'Shida Kartli', 'Kvemo Kartli'."
+    age_code: "Position of the age group as VARCHAR ('0' = total). Filter on age_group instead."
+    age_group: "Age group as published (VARCHAR): 'Total', 'Children aged 13 and under', '14-17', '18-24', '25-44', '45-60', '>60', 'Nonspecified'."
+    year_code: "Position of the year as VARCHAR ('0' = 2021). Filter on year instead."
+    year: "Calendar year (INTEGER, 2021-2025)."
+    role_code: "'0' = perpetrator, '1' = victim (VARCHAR)."
+    role: "'Perpetrator' or 'Victim' (VARCHAR)."
+    sex_code: "'0' = both sexes, '1' = women, '2' = men (VARCHAR)."
+    sex: "'Total', 'Women' or 'Men' (VARCHAR)."
+    persons: "Number of people (DOUBLE, whole numbers). NULL when Geostat shows '-'."
+  ask_for:
+  - "perpetrators or victims"
+  - "region, or 'Georgia, total' for the whole country"
+  - "year (2021-2025)"
+  - "age group and sex, or 'Total' for both"
+  warnings:
+  - "Always filter role. Perpetrators and victims are different people and must not be added."
+  - "region, age_group and sex each have a total row next to the parts. Filter every one of them to its total or to its parts, or people count several times."
+  - "Parts and totals do not always agree in the source. Most gaps are 1 or 2 people; the largest are male victims by age in 2023, where 21 people of unspecified age in the regional rows are missing from the national row and the other age groups differ by up to 15. Use the published total rows for totals."
+  - "792 of the 3,120 rows are NULL on 2026-12-30: Geostat prints '-' and almost never 0. Abkhazia AR is NULL in 194 of its 240 rows, so do not read it as a region without domestic violence."
+  - "Counts are people registered by the authorities, not the real extent of domestic violence, and they are not rates. Divide by population before you compare regions."
+  - "Codes are positions in this table, not identifiers. They differ between tables (year_code '0' is 2021 here and 2015 in recorded_crimes) and can move when Geostat changes the table. Filter on the label columns, which the facade reads from the table metadata on every query. sex_code '1' is women here and men in prison_population."
+  - "Each read sends one POST for the full table and one metadata request for the labels, about 2 s. Filters apply after the download."
+  - "Annual figures, updated in place. Geostat keeps 2008-2020 in a separate table that is not in this source."
+  - "Smoke sample on 2026-12-30, Georgia in 2025: 7,304 victims (6,141 women, 1,163 men) and 6,987 perpetrators (1,080 women, 5,907 men)."
+  validations:
+  - id: odd.geostat_justice.latest.domestic_violence
+    description: "Compare perpetrators and victims by sex in 2025 for Georgia and Tbilisi, all ages between a direct POST by code and the ODD facade filtered by label."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT region_code, age_code, year_code, role_code, sex_code, persons
+      FROM open_data_pxweb_v1_post(
+        'https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Data_on_dv_by_age.px',
+        '{"query":[{"code":"Region","selection":{"filter":"item","values":["0","1"]}},{"code":"Age","selection":{"filter":"item","values":["0"]}},{"code":"Year","selection":{"filter":"item","values":["4"]}},{"code":"Perpetrator, Victim","selection":{"filter":"item","values":["0","1"]}},{"code":"Gender","selection":{"filter":"item","values":["0","1","2"]}}]}'
+      ) AS d(region_code, age_code, year_code, role_code, sex_code, persons)
+      ORDER BY region_code, role_code, sex_code
+      LIMIT 20;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, age_code, year_code, role_code, sex_code, persons
+      FROM odd.geostat_justice.latest.domestic_violence
+      WHERE region IN ('Georgia, total', 'Tbilisi') AND age_group = 'Total' AND year = 2025
+      ORDER BY region_code, role_code, sex_code
+      LIMIT 20;
+    compare: exact
+    order_by:
+    - region_code
+    - role_code
+    - sex_code
+    limit: 20
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/
+discovery:
+  namespace: odd.geostat_justice.latest
+  # PxWeb rows carry only positional codes, so each facade joins the labels from the
+  # table metadata (GET on the same URL) to the POSTed cube.
+  # The API answers HEAD with 404, which stops DuckDB's read_json before it sends the
+  # GET. force_download makes the facade skip the HEAD.
+  force_download: true
+  discover_sql: |
+    SELECT 'recorded_crimes' AS name,
+           'sql' AS reader,
+           'WITH variables AS (
+              SELECT unnest(variables) AS v
+              FROM read_json(''https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Number_of_Recorded_Crimes.px'',
+                             columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+            ), labels AS (
+              SELECT v.code AS variable, unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label
+              FROM variables
+            )
+            SELECT d.crime_code, l0.label AS crime,
+                   d.year_code, CAST(l1.label AS INTEGER) AS year,
+                   d.crimes
+            FROM open_data_pxweb_v1_post(
+              ''https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Number_of_Recorded_Crimes.px'',
+              ''{"query":[{"code":"types of crime","selection":{"filter":"all","values":["*"]}},{"code":"years","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(crime_code, year_code, crimes)
+            LEFT JOIN labels AS l0 ON l0.variable = ''types of crime'' AND l0.code = d.crime_code
+            LEFT JOIN labels AS l1 ON l1.variable = ''years'' AND l1.code = d.year_code' AS path
+    UNION ALL
+    SELECT 'convicts_by_crime',
+           'sql',
+           'WITH variables AS (
+              SELECT unnest(variables) AS v
+              FROM read_json(''https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Number_of_Conv.px'',
+                             columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+            ), labels AS (
+              SELECT v.code AS variable, unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label
+              FROM variables
+            )
+            SELECT d.crime_code, l0.label AS crime,
+                   d.year_code, CAST(l1.label AS INTEGER) AS year,
+                   d.convicts
+            FROM open_data_pxweb_v1_post(
+              ''https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Number_of_Conv.px'',
+              ''{"query":[{"code":"types of crime","selection":{"filter":"all","values":["*"]}},{"code":"years","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(crime_code, year_code, convicts)
+            LEFT JOIN labels AS l0 ON l0.variable = ''types of crime'' AND l0.code = d.crime_code
+            LEFT JOIN labels AS l1 ON l1.variable = ''years'' AND l1.code = d.year_code'
+    UNION ALL
+    SELECT 'convicts_by_penalty',
+           'sql',
+           'WITH variables AS (
+              SELECT unnest(variables) AS v
+              FROM read_json(''https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Number_of_convicts_penalties.px'',
+                             columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+            ), labels AS (
+              SELECT v.code AS variable, unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label
+              FROM variables
+            )
+            SELECT d.penalty_code, l0.label AS penalty,
+                   d.year_code, CAST(l1.label AS INTEGER) AS year,
+                   d.convicts
+            FROM open_data_pxweb_v1_post(
+              ''https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Number_of_convicts_penalties.px'',
+              ''{"query":[{"code":"type of penalties","selection":{"filter":"all","values":["*"]}},{"code":"years","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(penalty_code, year_code, convicts)
+            LEFT JOIN labels AS l0 ON l0.variable = ''type of penalties'' AND l0.code = d.penalty_code
+            LEFT JOIN labels AS l1 ON l1.variable = ''years'' AND l1.code = d.year_code'
+    UNION ALL
+    SELECT 'prison_population',
+           'sql',
+           'WITH variables AS (
+              SELECT unnest(variables) AS v
+              FROM read_json(''https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Prison_population.px'',
+                             columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+            ), labels AS (
+              SELECT v.code AS variable, unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label
+              FROM variables
+            )
+            SELECT d.age_code, l0.label AS age_group,
+                   d.year_code, CAST(l1.label AS INTEGER) AS year,
+                   d.sex_code, l2.label AS sex,
+                   d.prisoners
+            FROM open_data_pxweb_v1_post(
+              ''https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Prison_population.px'',
+              ''{"query":[{"code":"Age","selection":{"filter":"all","values":["*"]}},{"code":"Year","selection":{"filter":"all","values":["*"]}},{"code":"Gender","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(age_code, year_code, sex_code, prisoners)
+            LEFT JOIN labels AS l0 ON l0.variable = ''Age'' AND l0.code = d.age_code
+            LEFT JOIN labels AS l1 ON l1.variable = ''Year'' AND l1.code = d.year_code
+            LEFT JOIN labels AS l2 ON l2.variable = ''Gender'' AND l2.code = d.sex_code'
+    UNION ALL
+    SELECT 'domestic_violence',
+           'sql',
+           'WITH variables AS (
+              SELECT unnest(variables) AS v
+              FROM read_json(''https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Data_on_dv_by_age.px'',
+                             columns = {''variables'': ''STRUCT(code VARCHAR, "values" VARCHAR[], "valueTexts" VARCHAR[])[]''})
+            ), labels AS (
+              SELECT v.code AS variable, unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label
+              FROM variables
+            )
+            SELECT d.region_code, l0.label AS region,
+                   d.age_code, l1.label AS age_group,
+                   d.year_code, CAST(l2.label AS INTEGER) AS year,
+                   d.role_code, l3.label AS role,
+                   d.sex_code, l4.label AS sex,
+                   d.persons
+            FROM open_data_pxweb_v1_post(
+              ''https://pc-axis.geostat.ge/PXWeb/api/v1/en/Database/Social%20Statistics/Justice/Data_on_dv_by_age.px'',
+              ''{"query":[{"code":"Region","selection":{"filter":"all","values":["*"]}},{"code":"Age","selection":{"filter":"all","values":["*"]}},{"code":"Year","selection":{"filter":"all","values":["*"]}},{"code":"Perpetrator, Victim","selection":{"filter":"all","values":["*"]}},{"code":"Gender","selection":{"filter":"all","values":["*"]}}]}''
+            ) AS d(region_code, age_code, year_code, role_code, sex_code, persons)
+            LEFT JOIN labels AS l0 ON l0.variable = ''Region'' AND l0.code = d.region_code
+            LEFT JOIN labels AS l1 ON l1.variable = ''Age'' AND l1.code = d.age_code
+            LEFT JOIN labels AS l2 ON l2.variable = ''Year'' AND l2.code = d.year_code
+            LEFT JOIN labels AS l3 ON l3.variable = ''Perpetrator, Victim'' AND l3.code = d.role_code
+            LEFT JOIN labels AS l4 ON l4.variable = ''Gender'' AND l4.code = d.sex_code';
