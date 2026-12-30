@@ -1,0 +1,55 @@
+# name: test/sql/sources/homeoffice_resettlement_network.test
+# description: homeoffice.resettlement source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE people AS FROM odd.homeoffice_resettlement.latest.resettled_people;
+
+statement ok
+CREATE TEMP TABLE by_authority AS FROM odd.homeoffice_resettlement.latest.resettled_by_local_authority;
+
+statement ok
+CREATE TEMP TABLE visas AS FROM odd.homeoffice_resettlement.latest.family_reunion_visas;
+
+# The history is there, and no count is missing.
+query TTII
+SELECT 'people', min(quarter), max(quarter) >= '2026 Q3', count(*) - count(persons) FROM people
+UNION ALL
+SELECT 'authority', min(quarter), max(quarter) >= '2026 Q3', count(*) - count(persons) FROM by_authority
+UNION ALL
+SELECT 'visas', min(quarter), max(quarter) >= '2026 Q3', count(*) - count(visas_granted) FROM visas;
+----
+people	2010 Q1	true	0
+authority	2014 Q1	true	0
+visas	2010 Q1	true	0
+
+# Both resettlement tables count the same people, except the two documented gaps.
+query I
+SELECT count(*)
+FROM (SELECT quarter, scheme_subgroup, sum(persons) AS total
+      FROM people
+      WHERE scheme <> 'Gateway Protection Programme' AND NOT (scheme = 'Mandate Scheme' AND year < 2021)
+      GROUP BY ALL) AS p
+FULL JOIN (SELECT quarter, scheme_subgroup, sum(persons) AS total FROM by_authority GROUP BY ALL) AS a
+  USING (quarter, scheme_subgroup)
+WHERE p.total IS DISTINCT FROM a.total;
+----
+0
+
+# Every named local authority has a code.
+query I
+SELECT count(*)
+FROM by_authority
+WHERE (lad_code IS NULL) <> (local_authority = 'Unknown')
+   OR NOT regexp_full_match(lad_code, '[ENSW][0-9]{8}');
+----
+0

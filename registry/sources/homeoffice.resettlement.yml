@@ -1,0 +1,286 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: homeoffice.resettlement
+name: "UK refugee resettlement and family reunion - people resettled by scheme (Afghan, Syrian and others), nationality and local authority, and refugee family reunion visas granted, quarterly since 2010 (Home Office Immigration System Statistics, XLSX)"
+status: candidate
+source_type: other
+categories:
+- conflict-humanitarian
+- demographics
+geography:
+- level: country
+  code: GB
+authority: Home Office (UK Government), which runs the UK resettlement schemes and publishes these figures as its official Immigration System Statistics
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Home Office, Immigration System Statistics (https://www.gov.uk/government/statistical-data-sets/immigration-system-statistics-data-tables), Crown copyright, licensed under the Open Government Licence v3.0. Changes: ODD renames the columns, converts years and counts to integers, and returns NULL for local authority codes that say 'Unknown'."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - excel
+tables:
+- id: resettled_people
+  ref: odd.homeoffice_resettlement.latest.resettled_people
+  rows_estimate: 5071
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People who arrived in the UK through a resettlement or relocation scheme, since 2010. One row is one arrival quarter x nationality x scheme x accommodation type x sponsorship x age group x sex x host country, with the number of people."
+  columns_hint:
+    year: "Calendar year of arrival (INTEGER), 2010 onwards."
+    quarter: "Calendar quarter of arrival as published, for example '2025 Q3' (July to September)."
+    nationality: "Nationality in English as the Home Office prints it, for example 'Afghanistan', 'Syria', 'Congo (Democratic Republic)', 'Stateless', 'Other and unknown'. There is no country code."
+    region: "World region of the nationality, for example 'Middle East', 'Africa Sub-Saharan', 'Asia Central' (which includes Afghanistan)."
+    case_outcome_group: "'Grant of Protection' (refugee status or humanitarian protection) or 'Grant of Other leave' (most Afghan arrivals, who do not get refugee status)."
+    scheme: "One of 6 schemes: 'Afghan Resettlement Programme', 'UK Resettlement Scheme', 'Vulnerable Persons Resettlement Scheme' (the Syrian scheme, 2014 to 2021), 'Vulnerable Children Resettlement Scheme', 'Gateway Protection Programme' or 'Mandate Scheme'."
+    scheme_subgroup: "Splits the Afghan programme into 'ARAP & ARR', 'ACRS Pathway 1', 'ACRS Pathway 2' and 'ACRS Pathway 3'. A few people have only 'Afghan Resettlement Programme'. Same as scheme for the other schemes."
+    accommodation_type: "Afghan programme only: 'Settled accommodation', 'Transitional accommodation' (for example hotels and military housing) or 'Accommodation not recorded'. 'N/A' for the other schemes."
+    community_sponsorship: "'Community Sponsorship Scheme', 'Communities for Afghans', or 'N/A' where no sponsor is recorded."
+    age_group: "Age on arrival: 'Under 18', '18-29', '30-49', '50-69', '70+' or 'Unknown Age'."
+    sex: "'Female', 'Male' or 'Unknown Sex'."
+    host_country: "Country where UNHCR identified the person for resettlement, for example 'Lebanon'. It is not the nationality. Not available for the Afghan programme or for most arrivals before 2021 Q2."
+    persons: "Number of people resettled (BIGINT)."
+  ask_for:
+  - years or quarters
+  - scheme
+  - nationality or region
+  warnings:
+  - "Do not add this table to resettled_by_local_authority. Both count the same arrivals."
+  - "The last year can be incomplete: 2026 stops at Q3 in the September 2026 release. Check max(quarter) before you compare years."
+  - "A quarter without arrivals has no rows. Resettlement stopped in 2020 Q2 and Q3 because of the pandemic."
+  - "Afghan programme figures are provisional. They include some British nationals evacuated from Afghanistan."
+  - "Accommodation type is not fully updated when people move. The Home Office says transitional accommodation is probably too high and settled accommodation too low."
+  - "host_country has three labels for 'not available': 'Resettlement (Pre-2021 Q1) - N/A', 'Afghan resettlement case - N/A' and, in 2026 Q3, 'NA'. Leave out all three before you rank host countries."
+  - "Community sponsorship is separate only from 2021. The 523 people sponsored under the Vulnerable Persons and Vulnerable Children schemes are in 'N/A' rows."
+  - "Ukraine and Hong Kong (BN(O)) visa routes are not resettlement schemes and are not in this table."
+  - "Every release can revise older quarters. ODD reads the newest workbook linked on GOV.UK, so save your result if you need to repeat it later."
+  - "Every query downloads the whole 5 MB workbook. For repeated work, copy it into a local table first."
+  validations:
+  - id: odd.homeoffice_resettlement.latest.resettled_people
+    description: Compare people resettled by scheme in 2024 and 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE homeoffice_resettlement_xlsx = (
+        SELECT a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Resettlement detailed datasets')
+      );
+      SELECT CAST("Year" AS INTEGER) AS year, "Resettlement Scheme" AS scheme, sum(CAST("Persons" AS BIGINT)) AS persons
+      FROM read_xlsx(getvariable('homeoffice_resettlement_xlsx'), sheet = 'Data_Res_D02', range = 'A2:M1048576',
+                     header = true, all_varchar = true, stop_at_empty = true)
+      WHERE "Year" IN ('2024', '2025')
+      GROUP BY ALL
+      ORDER BY year, scheme
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, scheme, sum(persons) AS persons
+      FROM odd.homeoffice_resettlement.latest.resettled_people
+      WHERE year IN (2024, 2025)
+      GROUP BY ALL
+      ORDER BY year, scheme
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - year
+    - scheme
+    limit: 10
+- id: resettled_by_local_authority
+  ref: odd.homeoffice_resettlement.latest.resettled_by_local_authority
+  rows_estimate: 3041
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People who arrived in the UK through a resettlement or relocation scheme, by local authority, since 2014. One row is one arrival quarter x local authority x scheme x sponsorship, with the number of people. Afghan arrivals have no local authority."
+  columns_hint:
+    year: "Calendar year of arrival (INTEGER), 2014 onwards."
+    quarter: "Calendar quarter of arrival as published, for example '2025 Q3' (July to September)."
+    uk_region: "English region, 'Scotland', 'Wales' or 'Northern Ireland' of the local authority. 'Unknown' where there is no area."
+    lad_code: "ONS local authority district code, for example 'E08000032'. NULL where there is no area."
+    local_authority: "Local authority, for example 'Bradford', 'Bristol, City of', 'Glasgow City'. 'Unknown' where there is no area."
+    scheme_subgroup: "Scheme, with the same values as scheme_subgroup in resettled_people. The Afghan programme is split into 'ARAP & ARR' and 'ACRS Pathway 1' to 'ACRS Pathway 3'."
+    community_sponsorship: "'Community Sponsorship Scheme', 'Communities for Afghans', or 'N/A' where no sponsor is recorded."
+    persons: "Number of people resettled (BIGINT)."
+  ask_for:
+  - years or quarters
+  - local authority or UK region
+  - scheme
+  warnings:
+  - "Do not add this table to resettled_people. Both count the same arrivals."
+  - "All Afghan arrivals (40,319 people in the September 2026 release) have local_authority 'Unknown'. This table cannot show where Afghans live."
+  - "The Gateway Protection Programme is not included, and the Mandate Scheme only from 2021. Use resettled_people for national totals."
+  - "Until 2026 Q2 the local authority is the first address in the UK. From 2026 Q3 it is the latest recorded address. People who moved later are not tracked."
+  - "A local authority without arrivals in a quarter has no row. Resettlement stopped in 2020 Q2 and Q3 because of the pandemic."
+  - "Codes change over time. Glasgow City, Fife, North Lanarkshire, and Perth and Kinross each have two codes. Councils that merged, for example into Cumberland or North Yorkshire, stop and a new one starts. Check the codes for your dates before a join."
+  - "The names 'Shepway' and 'Folkestone and Hythe' are the same area, E07000112."
+  - "The last year can be incomplete: 2026 stops at Q3 in the September 2026 release. Check max(quarter) before you compare years."
+  - "Every release can revise older quarters. ODD reads the newest workbook linked on GOV.UK, so save your result if you need to repeat it later."
+  validations:
+  - id: odd.homeoffice_resettlement.latest.resettled_by_local_authority
+    description: Compare the ten local authorities with the most resettled people in 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE homeoffice_resettlement_xlsx = (
+        SELECT a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Resettlement by local authority detailed datasets')
+      );
+      SELECT "LAD Code" AS lad_code, "Local Authority" AS local_authority, sum(CAST("Persons" AS BIGINT)) AS persons
+      FROM read_xlsx(getvariable('homeoffice_resettlement_xlsx'), sheet = 'Data_Res_D01', range = 'A2:H1048576',
+                     header = true, all_varchar = true, stop_at_empty = true)
+      WHERE "Year" = '2025' AND "LAD Code" <> 'Unknown'
+      GROUP BY ALL
+      ORDER BY persons DESC, lad_code
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT lad_code, local_authority, sum(persons) AS persons
+      FROM odd.homeoffice_resettlement.latest.resettled_by_local_authority
+      WHERE year = 2025 AND lad_code IS NOT NULL
+      GROUP BY ALL
+      ORDER BY persons DESC, lad_code
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - persons DESC
+    - lad_code
+    limit: 10
+- id: family_reunion_visas
+  ref: odd.homeoffice_resettlement.latest.family_reunion_visas
+  rows_estimate: 11406
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Refugee family reunion visas granted to partners and children of people with refugee status or humanitarian protection in the UK, since 2010. One row is one quarter x nationality x sex x age group, with the number of visas."
+  columns_hint:
+    year: "Calendar year of the visa grant (INTEGER), 2010 onwards."
+    quarter: "Calendar quarter of the visa grant as published, for example '2025 Q3' (July to September)."
+    nationality: "Nationality of the family member who got the visa, as the Home Office prints it, for example 'Iran', 'Syria', 'Stateless'. There is no country code."
+    region: "World region of the nationality, for example 'Middle East', 'Africa Sub-Saharan', 'Asia Central' (which includes Afghanistan)."
+    sex: "'Female', 'Male' or 'Unknown Sex'."
+    age_group: "Age when the visa was granted: 'Under 18', '18-29', '30-49', '50-69', '70+' or 'Unknown Age'."
+    visas_granted: "Number of visas granted (BIGINT)."
+  ask_for:
+  - years or quarters
+  - nationality or region
+  - children, adults or all ages
+  warnings:
+  - "These are visas granted, not arrivals and not applications."
+  - "Applications made inside the UK and leave granted outside the rules are not included."
+  - "Family members do not get refugee status themselves. Do not count them as resettled refugees."
+  - "From 12 April 2023 the figures include visas granted for exceptional circumstances (Article 8, family life). Before that date such cases could be left out, so take care when you compare earlier and later years."
+  - "Grants after a successful appeal are included."
+  - "In 2021 and 2022, 'Other and unknown' can have two rows for the same quarter, sex and age group. Add them. Do not remove them as duplicates."
+  - "The last year can be incomplete: 2026 stops at Q3 in the September 2026 release. Check max(quarter) before you compare years."
+  - "Every release can revise older quarters. ODD reads the newest workbook linked on GOV.UK, so save your result if you need to repeat it later."
+  validations:
+  - id: odd.homeoffice_resettlement.latest.family_reunion_visas
+    description: Compare the ten nationalities with the most family reunion visas in 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE homeoffice_resettlement_xlsx = (
+        SELECT a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Refugee family reunion visa grants detailed datasets')
+      );
+      SELECT "Nationality" AS nationality, sum(CAST("Visas granted" AS BIGINT)) AS visas_granted
+      FROM read_xlsx(getvariable('homeoffice_resettlement_xlsx'), sheet = 'Data_Fam_D01', range = 'A2:G1048576',
+                     header = true, all_varchar = true, stop_at_empty = true)
+      WHERE "Year" = '2025'
+      GROUP BY ALL
+      ORDER BY visas_granted DESC, nationality
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT nationality, sum(visas_granted) AS visas_granted
+      FROM odd.homeoffice_resettlement.latest.family_reunion_visas
+      WHERE year = 2025
+      GROUP BY ALL
+      ORDER BY visas_granted DESC, nationality
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - visas_granted DESC
+    - nationality
+    limit: 10
+release:
+  latest:
+    method: static-api-sample
+    url: https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables
+discovery:
+  namespace: odd.homeoffice_resettlement.latest
+  force_download: true
+  # The workbook URLs carry a media hash and change every quarter, so discovery
+  # finds them by title in the GOV.UK Content API. The page links only the newest
+  # release. Row 1 of each data sheet is a title and row 2 the header. The range
+  # runs to the last possible sheet row, and the filter drops the empty rows. The
+  # counts use CAST, so a new text marker fails the query instead of losing people.
+  # The scheme column of the local authority sheet holds the subgroup values of
+  # the other sheet, so both tables call it scheme_subgroup.
+  discover_sql: |
+    WITH files AS (
+      SELECT a.title AS title, a.url AS url
+      FROM (SELECT unnest(details.attachments) AS a
+            FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables',
+                           columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+    ),
+    sheets(name, title, sheet, last_column, select_list) AS (
+      VALUES ('resettled_people', 'Resettlement detailed datasets', 'Data_Res_D02', 'M',
+              'CAST("Year" AS INTEGER) AS year,
+               "Quarter" AS quarter,
+               "Nationality" AS nationality,
+               "Region" AS region,
+               "Case outcome group" AS case_outcome_group,
+               "Resettlement Scheme" AS scheme,
+               "Resettlement Scheme Subgroup" AS scheme_subgroup,
+               "Accommodation Type" AS accommodation_type,
+               "Community Sponsorship" AS community_sponsorship,
+               "Age" AS age_group,
+               "Sex" AS sex,
+               "Host Country" AS host_country,
+               CAST("Persons" AS BIGINT) AS persons'),
+             ('resettled_by_local_authority', 'Resettlement by local authority detailed datasets', 'Data_Res_D01', 'H',
+              'CAST("Year" AS INTEGER) AS year,
+               "Quarter" AS quarter,
+               "UK Region" AS uk_region,
+               nullif("LAD Code", ''Unknown'') AS lad_code,
+               "Local Authority" AS local_authority,
+               "Resettlement Scheme" AS scheme_subgroup,
+               "Community Sponsorship" AS community_sponsorship,
+               CAST("Persons" AS BIGINT) AS persons'),
+             ('family_reunion_visas', 'Refugee family reunion visa grants detailed datasets', 'Data_Fam_D01', 'G',
+              'CAST("Year" AS INTEGER) AS year,
+               "Quarter" AS quarter,
+               "Nationality" AS nationality,
+               "Region" AS region,
+               "Sex" AS sex,
+               "Age" AS age_group,
+               CAST("Visas granted" AS BIGINT) AS visas_granted')
+    )
+    SELECT sheets.name AS name,
+           'sql' AS reader,
+           'SELECT ' || sheets.select_list || ' FROM read_xlsx(''' || files.url || ''', sheet = ''' || sheets.sheet
+           || ''', range = ''A2:' || sheets.last_column || '1048576'', header = true, all_varchar = true) WHERE "Year" IS NOT NULL' AS path
+    FROM sheets
+    JOIN files ON starts_with(files.title, sheets.title)
+    ORDER BY name;
