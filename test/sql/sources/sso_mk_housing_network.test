@@ -1,0 +1,143 @@
+# name: test/sql/sources/sso_mk_housing_network.test
+# description: sso_mk.housing source-specific network facade smoke (PxWeb API v1 POST + metadata labels)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.sso_mk_housing.%'
+ORDER BY table_reference;
+----
+odd.sso_mk_housing.latest.building_permits_monthly	sql
+odd.sso_mk_housing.latest.completed_dwellings	sql
+odd.sso_mk_housing.latest.illegal_structures	sql
+odd.sso_mk_housing.latest.planned_dwellings_monthly	sql
+
+statement ok
+CREATE TEMP TABLE completed AS SELECT * FROM odd.sso_mk_housing.latest.completed_dwellings;
+
+statement ok
+CREATE TEMP TABLE permits AS SELECT * FROM odd.sso_mk_housing.latest.building_permits_monthly;
+
+statement ok
+CREATE TEMP TABLE planned AS SELECT * FROM odd.sso_mk_housing.latest.planned_dwellings_monthly;
+
+statement ok
+CREATE TEMP TABLE illegal AS SELECT * FROM odd.sso_mk_housing.latest.illegal_structures;
+
+# Full cubes, one row per key, every code labelled.
+query IIII
+SELECT count(*) >= 17850,
+       count(*) = count(DISTINCT (year, municipality_code, measure_code)),
+       count(*) = count(DISTINCT year) * count(DISTINCT municipality_code) * 10,
+       count(*) FILTER (WHERE municipality IS NULL OR measure IS NULL)
+FROM completed;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 71912,
+       count(*) = count(DISTINCT (month, measure_code, area_code)),
+       count(*) = count(DISTINCT month) * 4 * count(DISTINCT area_code),
+       count(*) FILTER (WHERE area IS NULL OR measure IS NULL OR area <> trim(area))
+FROM permits;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 179780,
+       count(*) = count(DISTINCT (month, measure_code, area_code)),
+       count(*) = count(DISTINCT month) * 10 * count(DISTINCT area_code),
+       count(*) FILTER (WHERE area IS NULL OR measure IS NULL OR area <> trim(area))
+FROM planned;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 9720,
+       count(*) = count(DISTINCT (municipality_code, year, structure_type_code)),
+       count(*) = count(DISTINCT municipality_code) * count(DISTINCT year) * 12,
+       count(*) FILTER (WHERE municipality IS NULL OR structure_type IS NULL)
+FROM illegal;
+----
+true	true	true	0
+
+# Every month has a Latin M, so text filters and joins work across the two monthly tables.
+query II
+SELECT count(*) FILTER (WHERE NOT regexp_full_match(month, '[0-9]{4}M(0[1-9]|1[0-2])')),
+       count(DISTINCT month) FILTER (WHERE month LIKE '2025M%')
+FROM (SELECT month FROM permits UNION ALL SELECT month FROM planned);
+----
+0	12
+
+query TI
+SELECT area_level, count(DISTINCT area_code)
+FROM permits
+GROUP BY area_level
+ORDER BY area_level;
+----
+country	1
+municipality	80
+region	8
+
+# Municipalities add up to the country, and the room sizes add up to all dwellings.
+query I
+SELECT count(*)
+FROM (
+    SELECT year, measure_code
+    FROM completed
+    GROUP BY year, measure_code
+    HAVING sum(value) FILTER (WHERE area_level = 'municipality') <> max(value) FILTER (WHERE area_level = 'country')
+);
+----
+0
+
+query I
+SELECT count(*)
+FROM (
+    SELECT year
+    FROM completed
+    WHERE area_level = 'country'
+    GROUP BY year
+    HAVING sum(value) FILTER (WHERE measure_code NOT IN ('0', '1')) <> max(value) FILTER (WHERE measure_code = '0')
+);
+----
+0
+
+# Regions add up to the country. Fixed years: SSO publishes small errors in some months.
+query II
+SELECT (SELECT sum(value) FROM permits WHERE area_level = 'region' AND measure_code = '0' AND month LIKE '2024M%')
+     = (SELECT sum(value) FROM permits WHERE area_level = 'country' AND measure_code = '0' AND month LIKE '2024M%'),
+       (SELECT sum(value) FROM planned WHERE area_level = 'region' AND measure_code = '0' AND month LIKE '2024M%')
+     = (SELECT sum(value) FROM planned WHERE area_level = 'country' AND measure_code = '0' AND month LIKE '2024M%');
+----
+true	true
+
+# Structure types and municipalities both add up to the country total.
+query I
+SELECT count(*)
+FROM (
+    SELECT year
+    FROM illegal
+    GROUP BY year
+    HAVING sum(structures) FILTER (WHERE area_level = 'country' AND structure_type_code <> '0')
+           <> max(structures) FILTER (WHERE area_level = 'country' AND structure_type_code = '0')
+        OR sum(structures) FILTER (WHERE area_level = 'municipality' AND structure_type_code = '0')
+           <> max(structures) FILTER (WHERE area_level = 'country' AND structure_type_code = '0')
+);
+----
+0
+
+# The same municipality has a different code in each table.
+query TTT
+SELECT (SELECT DISTINCT municipality_code FROM completed WHERE municipality = 'Ohrid'),
+       (SELECT DISTINCT area_code FROM permits WHERE area = 'Ohrid'),
+       (SELECT DISTINCT municipality_code FROM illegal WHERE municipality = 'Ohrid');
+----
+62	29	58
