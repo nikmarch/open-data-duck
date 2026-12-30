@@ -1,0 +1,438 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: homeoffice.returns
+name: "UK immigration returns and removals — enforced, voluntary and refused-entry returns by nationality, age, sex and destination, quarterly from 2004, with foreign national offender and asylum-related returns from 2010 (Home Office)"
+status: candidate
+source_type: other
+categories:
+- conflict-humanitarian
+geography:
+- level: country
+  code: GB
+authority: "Home Office (UK Government), Immigration System Statistics — the department that runs the UK immigration and asylum system; official statistics published on GOV.UK (https://www.gov.uk/government/statistical-data-sets/immigration-system-statistics-data-tables)"
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Home Office, Immigration System Statistics, Returns detailed datasets, year ending <month year>, https://www.gov.uk/government/statistical-data-sets/immigration-system-statistics-data-tables, Crown copyright, licensed under the Open Government Licence v3.0. Changes: ODD renames the headers to snake_case, casts the year and the count to integers, and uses one spelling for 'Home country' and 'Non-detained enforced removals'."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - excel
+tables:
+- id: returns_by_nationality
+  ref: odd.homeoffice_returns.latest.returns_by_nationality
+  rows_estimate: 269742
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People returned from the UK by nationality: enforced returns, voluntary returns and people refused entry at the border who then left. One row is a count for one quarter, nationality, return type, age group, sex and destination group. The September 2026 release covers 2004 Q1 to 2026 Q3."
+  columns_hint:
+    year: "INTEGER calendar year of the return, 2004 onwards."
+    quarter: "VARCHAR calendar quarter of the return as published, for example '2025 Q3' (July to September)."
+    nationality: "VARCHAR nationality in Home Office spelling, for example 'Albania', 'India', 'Stateless', 'Refugee', 'Other and unknown'. There is no country code."
+    region: "VARCHAR Home Office world region of the nationality, for example 'Middle East', 'Asia South', 'Europe Other'. EU countries are split by accession date: 'EU 14', 'EU 8', 'EU 2' (Bulgaria and Romania), 'EU Other'."
+    return_type_group: "VARCHAR 'Enforced return', 'Voluntary return' or 'Refused entry at port and subsequently departed'."
+    return_type: "VARCHAR detailed type, for example 'Enforced removals from detention', 'Non-detained enforced removals', 'Other returns from detention', 'Assisted returns', 'Controlled returns', 'Other verified returns'. The types in use change over time."
+    age_group: "VARCHAR age at departure: 17 and under, 18 to 29, 30 to 49, 50 to 69, 70 and over, or Unknown."
+    sex: "VARCHAR Male, Female or Unknown."
+    return_destination_group: "VARCHAR 'Home country', 'EU Member State' or 'Other country'. 'Other country' includes unknown destinations."
+    returns: "BIGINT number of returns, including dependants."
+  ask_for:
+  - years or quarters
+  - nationality or region
+  - return type group, and if refused entry counts
+  warnings:
+  - "Do not add this table to returns_by_destination. Both count the same returns."
+  - "People refused entry at the border are a separate return_type_group, not a removal from inside the UK. Say if your total includes them. To leave them out, use return_type_group IN ('Enforced return', 'Voluntary return')."
+  - "Always use sum(returns). In 2022 Q4 some refused entry combinations have two rows."
+  - "Do not compare enforced and voluntary returns before 2010 with later years. 'Other returns from detention' count as enforced from 2010 and as voluntary before."
+  - "Do not compare 'Enforced removals from detention' with 'Non-detained enforced removals' across October 2020. The Home Office changed how it classifies returns from custody."
+  - "Recent voluntary returns are too low at first. 'Other verified returns' are often found later by data matching, and the Home Office expects large upward revisions."
+  - "The split of refused entry into UK ports and juxtaposed controls exists only from 2007 Q1 to 2022 Q3."
+  - "The number of people aged 17 and under may be too high, because some adults may claim to be younger."
+  - "The latest 7 quarters are provisional, and each quarterly release can revise older quarters too."
+  - "The last year can be incomplete: 2026 stops at Q3 in the September 2026 release. Check max(quarter) before you compare years."
+  - "latest is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE homeoffice_returns_release = '6afd7f5160771543f4a44e5f/returns-datasets-sep-2026'."
+  - "Every query downloads the whole 16 MB workbook. For repeated work, copy the table into a local table first."
+  validations:
+  - id: odd.homeoffice_returns.latest.returns_by_nationality
+    description: "Compare returns by type group for 2024 and 2025, through a direct read_xlsx of the newest workbook and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - year
+    - return_type_group
+    limit: 6
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE returns_release = (
+        SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y'))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/returns-datasets-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+        )
+      );
+      SELECT CAST("Year" AS INTEGER) AS year, "Return type group" AS return_type_group, sum(CAST("Number of returns" AS BIGINT)) AS returns
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/' || getvariable('returns_release') || '.xlsx',
+                     sheet = 'Data_Ret_D01', range = 'A2:J1048576', header = true, all_varchar = true, stop_at_empty = true)
+      WHERE CAST("Year" AS INTEGER) IN (2024, 2025)
+      GROUP BY ALL
+      ORDER BY year, return_type_group
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, return_type_group, sum(returns) AS returns
+      FROM odd.homeoffice_returns.latest.returns_by_nationality
+      WHERE year IN (2024, 2025)
+      GROUP BY ALL
+      ORDER BY year, return_type_group
+      LIMIT 6;
+- id: returns_by_destination
+  ref: odd.homeoffice_returns.latest.returns_by_destination
+  rows_estimate: 50057
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People returned from the UK by destination country: enforced returns, voluntary returns and people refused entry at the border who then left. One row is a count for one quarter, destination and return type. The September 2026 release covers 2004 Q1 to 2026 Q3."
+  columns_hint:
+    year: "INTEGER calendar year of the return, 2004 onwards."
+    quarter: "VARCHAR calendar quarter of the return as published, for example '2025 Q3' (July to September)."
+    return_destination: "VARCHAR first country on the journey from the UK, in Home Office spelling, for example 'Albania', 'France', 'Other and unknown'. There is no country code."
+    return_destination_region: "VARCHAR Home Office world region of the destination, for example 'Middle East', 'Asia South', 'Europe Other'. EU countries are split by accession date: 'EU 14', 'EU 8', 'EU 2' (Bulgaria and Romania), 'EU Other'."
+    return_type_group: "VARCHAR 'Enforced return', 'Voluntary return' or 'Refused entry at port and subsequently departed'."
+    return_type: "VARCHAR detailed type, for example 'Enforced removals from detention', 'Non-detained enforced removals', 'Other returns from detention', 'Assisted returns', 'Controlled returns', 'Other verified returns'. The types in use change over time."
+    returns: "BIGINT number of returns, including dependants."
+  ask_for:
+  - years or quarters
+  - destination country or region
+  - return type group, and if refused entry counts
+  warnings:
+  - "Do not add this table to returns_by_nationality. Both count the same returns."
+  - "People refused entry at the border are a separate return_type_group, not a removal from inside the UK. Say if your total includes them. To leave them out, use return_type_group IN ('Enforced return', 'Voluntary return')."
+  - "The destination is the first country on the journey. It may not be the final one."
+  - "Do not compare enforced and voluntary returns before 2010 with later years. 'Other returns from detention' count as enforced from 2010 and as voluntary before."
+  - "Do not compare 'Enforced removals from detention' with 'Non-detained enforced removals' across October 2020. The Home Office changed how it classifies returns from custody."
+  - "Recent voluntary returns are too low at first. 'Other verified returns' are often found later by data matching, and the Home Office expects large upward revisions."
+  - "The split of refused entry into UK ports and juxtaposed controls exists only from 2007 Q1 to 2022 Q3."
+  - "From 2022 Q4 to 2023 Q3 the return_type of refused entry rows is 'Not available'. Use return_type_group to select refused entry."
+  - "The latest 7 quarters are provisional, and each quarterly release can revise older quarters too."
+  - "The last year can be incomplete: 2026 stops at Q3 in the September 2026 release. Check max(quarter) before you compare years."
+  - "latest is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE homeoffice_returns_release = '6afd7f5160771543f4a44e5f/returns-datasets-sep-2026'."
+  - "Every query downloads the whole 16 MB workbook. For repeated work, copy the table into a local table first."
+  validations:
+  - id: odd.homeoffice_returns.latest.returns_by_destination
+    description: "Compare the ten destinations with the most enforced returns in 2025, through a direct read_xlsx of the newest workbook and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - returns DESC
+    - return_destination
+    limit: 10
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE returns_release = (
+        SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y'))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/returns-datasets-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+        )
+      );
+      SELECT "Return destination" AS return_destination, sum(CAST("Number of returns" AS BIGINT)) AS returns
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/' || getvariable('returns_release') || '.xlsx',
+                     sheet = 'Data_Ret_D02', range = 'A2:G1048576', header = true, all_varchar = true, stop_at_empty = true)
+      WHERE CAST("Year" AS INTEGER) = 2025 AND "Return type group" = 'Enforced return'
+      GROUP BY ALL
+      ORDER BY returns DESC, return_destination
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT return_destination, sum(returns) AS returns
+      FROM odd.homeoffice_returns.latest.returns_by_destination
+      WHERE year = 2025 AND return_type_group = 'Enforced return'
+      GROUP BY ALL
+      ORDER BY returns DESC, return_destination
+      LIMIT 10;
+- id: offender_returns_by_nationality
+  ref: odd.homeoffice_returns.latest.offender_returns_by_nationality
+  rows_estimate: 7878
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Foreign national offenders returned from the UK, by nationality. One row is a count for one quarter, nationality and destination group. The September 2026 release covers 2010 Q1 to 2026 Q3."
+  columns_hint:
+    year: "INTEGER calendar year of the return, 2010 onwards."
+    quarter: "VARCHAR calendar quarter of the return as published, for example '2025 Q3' (July to September)."
+    nationality: "VARCHAR nationality in Home Office spelling, for example 'Albania', 'India', 'Stateless', 'Refugee', 'Other and unknown'. There is no country code."
+    region: "VARCHAR Home Office world region of the nationality, for example 'Middle East', 'Asia South', 'Europe Other'. EU countries are split by accession date: 'EU 14', 'EU 8', 'EU 2' (Bulgaria and Romania), 'EU Other'."
+    return_destination_group: "VARCHAR 'Home country', 'EU Member State' or 'Other country'. 'Other country' includes unknown destinations."
+    returns: "BIGINT number of returns of foreign national offenders."
+  ask_for:
+  - years or quarters
+  - nationality or region
+  warnings:
+  - "These returns are also in returns_by_nationality and returns_by_destination. Do not add them to those tables."
+  - "Do not add this table to offender_returns_by_destination. Both count the same returns."
+  - "An offender here is a person who is not a British citizen and was convicted in the UK of any offence, or abroad of a serious one. They did not all go to prison."
+  - "Do not read differences between countries as differences in offending. The table counts only offenders who left the UK."
+  - "The latest 7 quarters are provisional, and each quarterly release can revise older quarters too."
+  - "The last year can be incomplete: 2026 stops at Q3 in the September 2026 release. Check max(quarter) before you compare years."
+  - "latest is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE homeoffice_returns_release = '6afd7f5160771543f4a44e5f/returns-datasets-sep-2026'."
+  - "Every query downloads the whole 16 MB workbook. For repeated work, copy the table into a local table first."
+  validations:
+  - id: odd.homeoffice_returns.latest.offender_returns_by_nationality
+    description: "Compare the ten nationalities with the most offender returns in 2025, through a direct read_xlsx of the newest workbook and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - returns DESC
+    - nationality
+    limit: 10
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE returns_release = (
+        SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y'))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/returns-datasets-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+        )
+      );
+      SELECT "Nationality" AS nationality, sum(CAST("Number of foreign national offender returns" AS BIGINT)) AS returns
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/' || getvariable('returns_release') || '.xlsx',
+                     sheet = 'Data_Ret_D03', range = 'A2:F1048576', header = true, all_varchar = true, stop_at_empty = true)
+      WHERE CAST("Year" AS INTEGER) = 2025
+      GROUP BY ALL
+      ORDER BY returns DESC, nationality
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT nationality, sum(returns) AS returns
+      FROM odd.homeoffice_returns.latest.offender_returns_by_nationality
+      WHERE year = 2025
+      GROUP BY ALL
+      ORDER BY returns DESC, nationality
+      LIMIT 10;
+- id: offender_returns_by_destination
+  ref: odd.homeoffice_returns.latest.offender_returns_by_destination
+  rows_estimate: 5721
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Foreign national offenders returned from the UK, by destination country. One row is a count for one quarter and destination. The September 2026 release covers 2010 Q1 to 2026 Q3."
+  columns_hint:
+    year: "INTEGER calendar year of the return, 2010 onwards."
+    quarter: "VARCHAR calendar quarter of the return as published, for example '2025 Q3' (July to September)."
+    return_destination: "VARCHAR first country on the journey from the UK, in Home Office spelling, for example 'Albania', 'France', 'Other and unknown'. There is no country code."
+    return_destination_region: "VARCHAR Home Office world region of the destination, for example 'Middle East', 'Asia South', 'Europe Other'. EU countries are split by accession date: 'EU 14', 'EU 8', 'EU 2' (Bulgaria and Romania), 'EU Other'."
+    returns: "BIGINT number of returns of foreign national offenders."
+  ask_for:
+  - years or quarters
+  - destination country or region
+  warnings:
+  - "These returns are also in returns_by_nationality and returns_by_destination. Do not add them to those tables."
+  - "Do not add this table to offender_returns_by_nationality. Both count the same returns."
+  - "The destination is the first country on the journey. It may not be the final one."
+  - "An offender here is a person who is not a British citizen and was convicted in the UK of any offence, or abroad of a serious one. They did not all go to prison."
+  - "Do not read differences between countries as differences in offending. The table counts only offenders who left the UK."
+  - "The latest 7 quarters are provisional, and each quarterly release can revise older quarters too."
+  - "The last year can be incomplete: 2026 stops at Q3 in the September 2026 release. Check max(quarter) before you compare years."
+  - "latest is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE homeoffice_returns_release = '6afd7f5160771543f4a44e5f/returns-datasets-sep-2026'."
+  - "Every query downloads the whole 16 MB workbook. For repeated work, copy the table into a local table first."
+  validations:
+  - id: odd.homeoffice_returns.latest.offender_returns_by_destination
+    description: "Compare the ten destinations with the most offender returns in 2025, through a direct read_xlsx of the newest workbook and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - returns DESC
+    - return_destination
+    limit: 10
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE returns_release = (
+        SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y'))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/returns-datasets-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+        )
+      );
+      SELECT "Return destination" AS return_destination, sum(CAST("Number of foreign national offender returns" AS BIGINT)) AS returns
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/' || getvariable('returns_release') || '.xlsx',
+                     sheet = 'Data_Ret_D04', range = 'A2:E1048576', header = true, all_varchar = true, stop_at_empty = true)
+      WHERE CAST("Year" AS INTEGER) = 2025
+      GROUP BY ALL
+      ORDER BY returns DESC, return_destination
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT return_destination, sum(returns) AS returns
+      FROM odd.homeoffice_returns.latest.offender_returns_by_destination
+      WHERE year = 2025
+      GROUP BY ALL
+      ORDER BY returns DESC, return_destination
+      LIMIT 10;
+- id: asylum_related_returns
+  ref: odd.homeoffice_returns.latest.asylum_related_returns
+  rows_estimate: 10312
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Returns of people who had claimed asylum in the UK at some stage before they left, by nationality. One row is a count for one quarter, nationality and return type group. The September 2026 release covers 2010 Q1 to 2026 Q3."
+  columns_hint:
+    year: "INTEGER calendar year of the return, 2010 onwards."
+    quarter: "VARCHAR calendar quarter of the return as published, for example '2025 Q3' (July to September)."
+    nationality: "VARCHAR nationality in Home Office spelling, for example 'Albania', 'India', 'Stateless', 'Refugee', 'Other and unknown'. There is no country code."
+    region: "VARCHAR Home Office world region of the nationality, for example 'Middle East', 'Asia South', 'Europe Other'. EU countries are split by accession date: 'EU 14', 'EU 8', 'EU 2' (Bulgaria and Romania), 'EU Other'."
+    return_type_group: "VARCHAR 'Enforced return', 'Voluntary return' or 'Refused entry at port and subsequently departed'."
+    returns: "BIGINT number of asylum-related returns, including dependants."
+  ask_for:
+  - years or quarters
+  - nationality or region
+  - return type group, and if refused entry counts
+  warnings:
+  - "These returns are also in returns_by_nationality and returns_by_destination. Do not add them to those tables."
+  - "Not all of these people were refused asylum. The table includes withdrawn claims, returns to a third country, and people with protection who were removed for another reason, such as a crime."
+  - "People refused entry at the border are a separate return_type_group, not a removal from inside the UK. Say if your total includes them. To leave them out, use return_type_group IN ('Enforced return', 'Voluntary return')."
+  - "Recent voluntary returns are too low at first. 'Other verified returns' are often found later by data matching, and the Home Office expects large upward revisions."
+  - "The Home Office does not label this table as accredited official statistics, unlike the other four."
+  - "The latest 7 quarters are provisional, and each quarterly release can revise older quarters too."
+  - "The last year can be incomplete: 2026 stops at Q3 in the September 2026 release. Check max(quarter) before you compare years."
+  - "latest is resolved from the GOV.UK Content API. To pin a file use SET VARIABLE homeoffice_returns_release = '6afd7f5160771543f4a44e5f/returns-datasets-sep-2026'."
+  - "Every query downloads the whole 16 MB workbook. For repeated work, copy the table into a local table first."
+  validations:
+  - id: odd.homeoffice_returns.latest.asylum_related_returns
+    description: "Compare asylum-related returns by type group for 2024 and 2025, through a direct read_xlsx of the newest workbook and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - year
+    - return_type_group
+    limit: 6
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE returns_release = (
+        SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y'))
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/returns-datasets-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+          FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+        )
+      );
+      SELECT CAST("Year" AS INTEGER) AS year, "Return type group" AS return_type_group, sum(CAST("Number of asylum-related returns" AS BIGINT)) AS returns
+      FROM read_xlsx('https://assets.publishing.service.gov.uk/media/' || getvariable('returns_release') || '.xlsx',
+                     sheet = 'Data_Ret_D05', range = 'A2:F1048576', header = true, all_varchar = true, stop_at_empty = true)
+      WHERE CAST("Year" AS INTEGER) IN (2024, 2025)
+      GROUP BY ALL
+      ORDER BY year, return_type_group
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, return_type_group, sum(returns) AS returns
+      FROM odd.homeoffice_returns.latest.asylum_related_returns
+      WHERE year IN (2024, 2025)
+      GROUP BY ALL
+      ORDER BY year, return_type_group
+      LIMIT 6;
+release:
+  latest:
+    method: html-listing
+    url: https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables
+    # The release is the GOV.UK media path of the quarterly workbook without its
+    # extension. The media id is random, so the newest file is the one with the
+    # latest month and year in its name, not max() of the path.
+    resolve_sql: |
+      SELECT arg_max(m, strptime(regexp_extract(m, '([a-z]{3}-[0-9]{4})$', 1), '%b-%Y')) AS release
+      FROM (
+        SELECT unnest(regexp_extract_all(content, 'media/([0-9a-f]+/returns-datasets-[a-z]{3}-[0-9]{4})\.xlsx', 1)) AS m
+        FROM read_text('https://www.gov.uk/api/content/government/statistical-data-sets/immigration-system-statistics-data-tables')
+      );
+  pinned:
+    duckdb_setting: homeoffice_returns_release
+    example: '6afd7f5160771543f4a44e5f/returns-datasets-sep-2026'
+discovery:
+  namespace: odd.homeoffice_returns.latest
+  force_download: true
+  # Row 1 of each data sheet is a title, so the header is in row 2. The casts are
+  # strict: a new text marker in a count must fail, not turn into NULL. The range
+  # runs to the last possible sheet row, and the filter drops the empty rows.
+  # Two labels change their capitals over time, so replace() gives them one spelling.
+  discover_sql: |
+    SELECT 'returns_by_nationality' AS name,
+           'sql' AS reader,
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "Quarter" AS quarter,
+                   "Nationality" AS nationality,
+                   "Region" AS region,
+                   "Return type group" AS return_type_group,
+                   replace("Return type", ''Non-detained Enforced removals'', ''Non-detained enforced removals'') AS return_type,
+                   "Age" AS age_group,
+                   "Sex" AS sex,
+                   replace("Return destination group", ''Home Country'', ''Home country'') AS return_destination_group,
+                   CAST("Number of returns" AS BIGINT) AS returns
+            FROM read_xlsx(''https://assets.publishing.service.gov.uk/media/{release}.xlsx'', sheet = ''Data_Ret_D01'', range = ''A2:J1048576'', header = true, all_varchar = true)
+            WHERE "Year" IS NOT NULL' AS path
+    UNION ALL
+    SELECT 'returns_by_destination',
+           'sql',
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "Quarter" AS quarter,
+                   "Return destination" AS return_destination,
+                   "Return destination region" AS return_destination_region,
+                   "Return type group" AS return_type_group,
+                   replace("Return type", ''Non-detained Enforced removals'', ''Non-detained enforced removals'') AS return_type,
+                   CAST("Number of returns" AS BIGINT) AS returns
+            FROM read_xlsx(''https://assets.publishing.service.gov.uk/media/{release}.xlsx'', sheet = ''Data_Ret_D02'', range = ''A2:G1048576'', header = true, all_varchar = true)
+            WHERE "Year" IS NOT NULL'
+    UNION ALL
+    SELECT 'offender_returns_by_nationality',
+           'sql',
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "Quarter" AS quarter,
+                   "Nationality" AS nationality,
+                   "Region" AS region,
+                   replace("Return destination group", ''Home Country'', ''Home country'') AS return_destination_group,
+                   CAST("Number of foreign national offender returns" AS BIGINT) AS returns
+            FROM read_xlsx(''https://assets.publishing.service.gov.uk/media/{release}.xlsx'', sheet = ''Data_Ret_D03'', range = ''A2:F1048576'', header = true, all_varchar = true)
+            WHERE "Year" IS NOT NULL'
+    UNION ALL
+    SELECT 'offender_returns_by_destination',
+           'sql',
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "Quarter" AS quarter,
+                   "Return destination" AS return_destination,
+                   "Return destination region" AS return_destination_region,
+                   CAST("Number of foreign national offender returns" AS BIGINT) AS returns
+            FROM read_xlsx(''https://assets.publishing.service.gov.uk/media/{release}.xlsx'', sheet = ''Data_Ret_D04'', range = ''A2:E1048576'', header = true, all_varchar = true)
+            WHERE "Year" IS NOT NULL'
+    UNION ALL
+    SELECT 'asylum_related_returns',
+           'sql',
+           'SELECT CAST("Year" AS INTEGER) AS year,
+                   "Quarter" AS quarter,
+                   "Nationality" AS nationality,
+                   "Region" AS region,
+                   "Return type group" AS return_type_group,
+                   CAST("Number of asylum-related returns" AS BIGINT) AS returns
+            FROM read_xlsx(''https://assets.publishing.service.gov.uk/media/{release}.xlsx'', sheet = ''Data_Ret_D05'', range = ''A2:F1048576'', header = true, all_varchar = true)
+            WHERE "Year" IS NOT NULL';

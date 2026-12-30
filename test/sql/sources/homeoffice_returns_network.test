@@ -1,0 +1,84 @@
+# name: test/sql/sources/homeoffice_returns_network.test
+# description: homeoffice.returns network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT regexp_matches(open_data_release('homeoffice.returns'), '^[0-9a-f]+/returns-datasets-[a-z]{3}-[0-9]{4}$');
+----
+true
+
+# Pin the September 2026 file so the values below stay exact after revisions.
+statement ok
+SET VARIABLE homeoffice_returns_release = '6afd7f5160771543f4a44e5f/returns-datasets-sep-2026';
+
+# Read each large table once and check the local copy.
+statement ok
+CREATE TEMP TABLE by_nationality AS FROM odd.homeoffice_returns.latest.returns_by_nationality;
+
+statement ok
+CREATE TEMP TABLE by_destination AS FROM odd.homeoffice_returns.latest.returns_by_destination;
+
+# Both tables count the same returns.
+query TIITT
+SELECT 'nationality', count(*), sum(returns), min(quarter), max(quarter) FROM by_nationality
+UNION ALL
+SELECT 'destination', count(*), sum(returns), min(quarter), max(quarter) FROM by_destination;
+----
+nationality	269742	1247152	2004 Q1	2026 Q3
+destination	50057	1247152	2004 Q1	2026 Q3
+
+query ITI
+SELECT year, return_type_group, sum(returns)
+FROM by_nationality
+WHERE year IN (2024, 2025)
+GROUP BY ALL
+ORDER BY year, return_type_group;
+----
+2024	Enforced return	8166
+2024	Refused entry at port and subsequently departed	23192
+2024	Voluntary return	26931
+2025	Enforced return	9911
+2025	Refused entry at port and subsequently departed	18357
+2025	Voluntary return	30097
+
+# One spelling per label.
+query T
+SELECT DISTINCT return_destination_group FROM by_nationality ORDER BY ALL;
+----
+EU Member State
+Home country
+Other country
+
+query I
+SELECT count(*)
+FROM (SELECT return_type FROM by_nationality UNION SELECT return_type FROM by_destination) AS types
+WHERE return_type ILIKE 'non-detained enforced removals';
+----
+1
+
+query IIT
+SELECT count(*), sum(returns), max(quarter)
+FROM odd.homeoffice_returns.latest.offender_returns_by_nationality;
+----
+7878	82696	2026 Q3
+
+query IIT
+SELECT count(*), sum(returns), max(quarter)
+FROM odd.homeoffice_returns.latest.offender_returns_by_destination;
+----
+5721	82696	2026 Q3
+
+query IIT
+SELECT count(*), sum(returns), max(quarter)
+FROM odd.homeoffice_returns.latest.asylum_related_returns;
+----
+10312	115574	2026 Q3
+
+statement ok
+RESET VARIABLE homeoffice_returns_release;
