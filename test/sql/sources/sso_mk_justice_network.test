@@ -1,0 +1,116 @@
+# name: test/sql/sources/sso_mk_justice_network.test
+# description: sso_mk.justice source-specific network facade smoke (PxWeb API v1 POST + metadata labels)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.sso_mk_justice.%'
+ORDER BY table_reference;
+----
+odd.sso_mk_justice.latest.adults_by_offence_group_stage	sql
+odd.sso_mk_justice.latest.convicted_adults_by_offence_sentence	sql
+odd.sso_mk_justice.latest.reported_adults_by_prosecutor_office	sql
+
+statement ok
+CREATE TEMP TABLE stages AS SELECT * FROM odd.sso_mk_justice.latest.adults_by_offence_group_stage;
+
+statement ok
+CREATE TEMP TABLE sentences AS SELECT * FROM odd.sso_mk_justice.latest.convicted_adults_by_offence_sentence;
+
+statement ok
+CREATE TEMP TABLE offices AS SELECT * FROM odd.sso_mk_justice.latest.reported_adults_by_prosecutor_office;
+
+# Full cubes, one row per key, every code labelled.
+query IIII
+SELECT count(*) >= 1188,
+       count(*) = count(DISTINCT (offence_code, year, stage_code)),
+       count(*) = count(DISTINCT offence_code) * count(DISTINCT year) * 3,
+       count(*) FILTER (WHERE offence IS NULL OR stage IS NULL)
+FROM stages;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 8694,
+       count(*) = count(DISTINCT (offence_code, year, measure_code)),
+       count(*) = count(DISTINCT offence_code) * count(DISTINCT year) * 7,
+       count(*) FILTER (WHERE offence IS NULL OR measure IS NULL OR regexp_matches(offence, '^[.… ]'))
+FROM sentences;
+----
+true	true	true	0
+
+query IIII
+SELECT count(*) >= 936,
+       count(*) = count(DISTINCT (office_code, year, offence_code)),
+       count(*) = count(DISTINCT office_code) * count(DISTINCT year) * count(DISTINCT offence_code),
+       count(*) FILTER (WHERE office IS NULL OR offence IS NULL)
+FROM offices;
+----
+true	true	true	0
+
+# Code '1' is the total of the other groups at every stage.
+query I
+SELECT count(*)
+FROM (
+    SELECT year, stage_code
+    FROM stages
+    GROUP BY year, stage_code
+    HAVING sum(persons) FILTER (WHERE offence_code <> '1') <> max(persons) FILTER (WHERE offence_code = '1')
+);
+----
+0
+
+# offence_level = 'group' adds up to the total, so 'Criminal association' is not counted twice.
+query I
+SELECT count(*)
+FROM (
+    SELECT year
+    FROM sentences
+    WHERE measure_code = '1'
+    GROUP BY year
+    HAVING sum(persons) FILTER (WHERE offence_level = 'group') <> max(persons) FILTER (WHERE offence_level = 'total')
+);
+----
+0
+
+# Women + men, and the four sentence types, both add up to all convicted adults.
+query I
+SELECT count(*)
+FROM (
+    SELECT year
+    FROM sentences
+    WHERE offence_code = '1'
+    GROUP BY year
+    HAVING sum(persons) FILTER (WHERE measure_code IN ('2', '6')) <> max(persons) FILTER (WHERE measure_code = '1')
+        OR sum(persons) FILTER (WHERE measure_code IN ('3', '4', '5', '7')) <> max(persons) FILTER (WHERE measure_code = '1')
+);
+----
+0
+
+# Offices and offence groups both add up to the national figure.
+query I
+SELECT count(*)
+FROM (
+    SELECT year
+    FROM offices
+    GROUP BY year
+    HAVING sum(persons) FILTER (WHERE office_code <> '1' AND offence_code = '1') <> max(persons) FILTER (WHERE office_code = '1' AND offence_code = '1')
+        OR sum(persons) FILTER (WHERE office_code = '1' AND offence_code <> '1') <> max(persons) FILTER (WHERE office_code = '1' AND offence_code = '1')
+);
+----
+0
+
+# The same offence group has a different code in each table.
+query TTT
+SELECT (SELECT DISTINCT offence_code FROM stages WHERE offence = 'Crimes against property'),
+       (SELECT DISTINCT offence_code FROM sentences WHERE offence = 'Crimes against property'),
+       (SELECT DISTINCT offence_code FROM offices WHERE offence = 'Crimes against property');
+----
+8	47	6
