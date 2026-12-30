@@ -1,0 +1,115 @@
+# name: test/sql/sources/hagstofa_presidential_municipal_elections_network.test
+# description: hagstofa.presidential-municipal-elections source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Every code has a label, names are split from years, and both PxWeb tables are present.
+query IIIII
+SELECT count(*) >= 878 AS all_rows,
+       count(*) = count(DISTINCT (candidate, year, measure, constituency)) AS unique_key,
+       count(*) FILTER (WHERE candidate IS NULL OR year IS NULL OR measure IS NULL OR constituency IS NULL) AS unlabelled,
+       count(*) FILTER (WHERE regexp_matches(candidate, '[0-9]|^ | $|Alls')) AS unclean_names,
+       count(DISTINCT measure) AS measures
+FROM odd.hagstofa_presidential_municipal_elections.latest.presidential_results;
+----
+true	true	0	0	2
+
+# Candidates add up to Total, and constituencies to the whole country, in every election.
+query II
+SELECT count(*) >= 10 AS all_elections,
+       bool_and(total = candidates AND total = constituencies) AS adds_up
+FROM (
+    SELECT year,
+           sum(value) FILTER (WHERE candidate = 'Total' AND constituency = 'Whole country') AS total,
+           sum(value) FILTER (WHERE candidate <> 'Total' AND constituency = 'Whole country') AS candidates,
+           sum(value) FILTER (WHERE candidate <> 'Total' AND constituency <> 'Whole country') AS constituencies
+    FROM odd.hagstofa_presidential_municipal_elections.latest.presidential_results
+    WHERE measure = 'Valid votes'
+    GROUP BY year
+);
+----
+true	true
+
+# The winners, which proves that labels sit on the right codes in both PxWeb tables.
+query ITI
+SELECT year, arg_max(candidate, value), max(value)::INTEGER
+FROM odd.hagstofa_presidential_municipal_elections.latest.presidential_results
+WHERE measure = 'Valid votes' AND constituency = 'Whole country' AND candidate <> 'Total' AND year IN (1952, 1980, 2024)
+GROUP BY year
+ORDER BY year;
+----
+1952	Ásgeir Ásgeirsson	32924
+1980	Vigdís Finnbogadóttir	43611
+2024	Halla Tómasdóttir	73184
+
+# Six constituencies and the whole country, and they add up.
+query IIII
+SELECT year,
+       count(*) FILTER (WHERE area_level = 'constituency') AS constituencies,
+       sum(value) FILTER (WHERE area_level = 'country')::INTEGER AS country,
+       sum(value) FILTER (WHERE area_level = 'constituency')::INTEGER AS constituency_sum
+FROM odd.hagstofa_presidential_municipal_elections.latest.presidential_turnout_by_municipality
+WHERE measure = 'Votes cast' AND sex = 'Total' AND year IN (2012, 2024)
+GROUP BY year
+ORDER BY year;
+----
+2012	6	163294	163294
+2024	6	215644	215644
+
+# Parties add up to Total in every election, for votes and representatives.
+query II
+SELECT count(*) >= 28 AS all_elections, bool_and(total = parties) AS adds_up
+FROM (
+    SELECT year, measure,
+           sum(value) FILTER (WHERE party = 'Total') AS total,
+           sum(value) FILTER (WHERE party <> 'Total') AS parties
+    FROM odd.hagstofa_presidential_municipal_elections.latest.municipal_results_by_party
+    WHERE measure IN ('Valid votes', 'Representatives elected') AND municipality_size = 'Whole country'
+    GROUP BY ALL
+);
+----
+true	true
+
+# Municipality and list are split from one label, and lists add up to the municipality total.
+query IIII
+SELECT count(*) AS municipalities,
+       sum(lists)::INTEGER AS lists,
+       bool_and(total = list_sum) AS adds_up,
+       count(*) FILTER (WHERE municipality LIKE '%listi%') AS unsplit
+FROM (
+    SELECT municipality,
+           count(list_letter) AS lists,
+           sum(value) FILTER (WHERE list_name = 'Total') AS total,
+           sum(value) FILTER (WHERE list_name <> 'Total') AS list_sum
+    FROM odd.hagstofa_presidential_municipal_elections.latest.municipal_results_by_list_2026
+    WHERE measure = 'Valid votes'
+    GROUP BY municipality
+);
+----
+50	178	true	0
+
+query TTI
+SELECT list_letter, list_name, value::INTEGER
+FROM odd.hagstofa_presidential_municipal_elections.latest.municipal_results_by_list_2026
+WHERE municipality = 'Árneshreppur' AND measure = 'Valid votes'
+ORDER BY value;
+----
+S	Sólstöður	22
+Á	Framtíð Árneshrepps	31
+NULL	Total	53
+
+# Every election gets a type and a year.
+query III
+SELECT count(*) >= 540 AS all_rows,
+       count(*) = count(DISTINCT (sex, age_group, election_type, year)) AS unique_key,
+       count(*) FILTER (WHERE sex IS NULL OR age_group IS NULL OR election_type IS NULL OR year IS NULL) AS unlabelled
+FROM odd.hagstofa_presidential_municipal_elections.latest.turnout_by_sex_age;
+----
+true	true	0
