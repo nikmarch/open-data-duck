@@ -1,0 +1,68 @@
+# name: test/sql/sources/ircc_asylum_claimants_network.test
+# description: ircc.asylum-claimants source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE office AS FROM odd.ircc_asylum_claimants.latest.by_office_type;
+
+statement ok
+CREATE TEMP TABLE age AS FROM odd.ircc_asylum_claimants.latest.by_age;
+
+statement ok
+CREATE TEMP TABLE gender AS FROM odd.ircc_asylum_claimants.latest.by_gender;
+
+statement ok
+CREATE TEMP TABLE citizenship_office AS FROM odd.ircc_asylum_claimants.latest.by_citizenship_office;
+
+statement ok
+CREATE TEMP TABLE citizenship_province AS FROM odd.ircc_asylum_claimants.latest.by_citizenship_province;
+
+statement ok
+CREATE TEMP TABLE moves AS FROM odd.ircc_asylum_claimants.latest.claim_vs_current_province;
+
+# Every month since January 2015 is there, and a count is NULL only when suppressed.
+query TTTTT
+SELECT name, min(month_start), count(DISTINCT month_start) >= 142,
+       count(DISTINCT month_start) = date_diff('month', min(month_start), max(month_start)) + 1,
+       bool_and((claimants IS NULL) = suppressed)
+FROM (SELECT 'age' AS name, month_start, claimants, suppressed FROM age
+      UNION ALL SELECT 'citizenship_office', month_start, claimants, suppressed FROM citizenship_office
+      UNION ALL SELECT 'citizenship_province', month_start, claimants, suppressed FROM citizenship_province
+      UNION ALL SELECT 'gender', month_start, claimants, suppressed FROM gender
+      UNION ALL SELECT 'office', month_start, claimants, suppressed FROM office)
+GROUP BY name
+ORDER BY name;
+----
+age	2015-01-01	true	true	true
+citizenship_office	2015-01-01	true	true	true
+citizenship_province	2015-01-01	true	true	true
+gender	2015-01-01	true	true	true
+office	2015-01-01	true	true	true
+
+query TTT
+SELECT min(year), count(DISTINCT year) >= 12, bool_and((claimants IS NULL) = suppressed) FROM moves;
+----
+2015	true	true
+
+# The top 25 countries have one rank each, and only the rest has none.
+query TTT
+SELECT count(DISTINCT country_rank), count(DISTINCT country), bool_and((country_rank IS NULL) = (country = 'Other Countries'))
+FROM citizenship_office;
+----
+25	26	true
+
+# The tables count the same claimants, so yearly sums are close to each other.
+query I
+SELECT count(*)
+FROM (SELECT year, sum(claimants) AS total FROM office GROUP BY year) AS o
+JOIN (SELECT year, sum(claimants) AS total FROM moves GROUP BY year) AS m USING (year)
+WHERE abs(o.total - m.total) > 0.05 * m.total;
+----
+0
