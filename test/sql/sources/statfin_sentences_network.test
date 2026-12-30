@@ -1,0 +1,105 @@
+# name: test/sql/sources/statfin_sentences_network.test
+# description: statfin.sentences source-specific network facade smoke (PxWeb API v1 POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The API allows 30 calls per 60 s, so read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE fi_recidivism AS FROM odd.statfin_sentences.latest.recidivism_annual;
+
+statement ok
+CREATE TEMP TABLE fi_court AS FROM odd.statfin_sentences.latest.sentences_by_court_annual;
+
+statement ok
+CREATE TEMP TABLE fi_citizenship AS FROM odd.statfin_sentences.latest.sentences_by_citizenship_annual;
+
+# Every year arrives once and every code has a label.
+query TIIII
+SELECT 'recidivism', count(DISTINCT year), count(*) = 36 * 4 * 11 * 23 * 7,
+       count(*) = count(DISTINCT (year, sex_code, age_code, offence_code, sanction_code)),
+       count(*) FILTER (WHERE sex IS NULL OR age IS NULL OR offence IS NULL OR sanction IS NULL)
+FROM fi_recidivism
+UNION ALL
+SELECT 'court', count(DISTINCT year), count(*) = 10 * 40 * 39 * 15,
+       count(*) = count(DISTINCT (year, court_code, offence_code, sentence_code)),
+       count(*) FILTER (WHERE court IS NULL OR offence IS NULL OR sentence IS NULL)
+FROM fi_court
+UNION ALL
+SELECT 'citizenship', count(DISTINCT year), count(*) = 17 * 3 * 26 * 59,
+       count(*) = count(DISTINCT (year, residence_code, citizenship_code, offence_code)),
+       count(*) FILTER (WHERE residence IS NULL OR citizenship IS NULL OR offence IS NULL)
+FROM fi_citizenship;
+----
+recidivism	36	true	true	0
+court	10	true	true	0
+citizenship	17	true	true	0
+
+# The measures are named by position: the parts add up and the percentage fits.
+query I
+SELECT count(*)
+FROM fi_recidivism
+WHERE convicted <> recidivists + non_recidivists
+   OR (convicted > 0 AND abs(recidivism_pct - 100 * recidivists / convicted) > 0.051);
+----
+0
+
+# Both court levels add up to the country, so court_level puts each court on the right level.
+query I
+WITH sums AS (
+    SELECT year, court_level, sum(sentences) AS sentences
+    FROM fi_court WHERE offence_code = 'SSS' AND sentence_code = '02' GROUP BY ALL
+), years AS (
+    SELECT year, count(*) = 3 AND min(sentences) = max(sentences) AS equal FROM sums GROUP BY year
+)
+SELECT bool_and(equal) FROM years;
+----
+true
+
+# The court and the citizenship table agree on each shared type of sentence.
+query I
+WITH court AS (
+    SELECT year,
+           max(sentences) FILTER (WHERE sentence_code = '02') AS sentenced,
+           max(sentences) FILTER (WHERE sentence_code = '03') AS life,
+           max(sentences) FILTER (WHERE sentence_code = '10') AS prison,
+           max(sentences) FILTER (WHERE sentence_code = '15') AS community,
+           max(sentences) FILTER (WHERE sentence_code = '19') AS conditional,
+           max(sentences) FILTER (WHERE sentence_code = '38') AS fined,
+           max(sentences) FILTER (WHERE sentence_code = '75') AS dismissed
+    FROM fi_court WHERE court_code = 'SSS' AND offence_code = 'SSS' GROUP BY year
+)
+SELECT count(*)
+FROM court
+JOIN fi_citizenship AS c USING (year)
+WHERE c.residence_code = 'SSS' AND c.citizenship_code = 'SSS' AND c.offence_code = 'SSS'
+  AND (sentenced, life, prison, community, conditional, fined, dismissed)
+    = (sentenced_in_court, life_imprisonment, unconditional_imprisonment, community_service,
+       conditional_imprisonment, fined_in_court, charges_dismissed);
+----
+10
+
+# 'Foreign countries total' includes people without or with unknown citizenship.
+query I
+WITH years AS (
+    SELECT year,
+           sum(sentenced_in_court) FILTER (WHERE citizenship_code IN ('EUR', 'AFR', 'PAM', 'EAM', 'AAS', 'OSE', '991', 'X')) AS parts,
+           max(sentenced_in_court) FILTER (WHERE citizenship_code = 'ULK') AS foreign_total
+    FROM fi_citizenship WHERE residence_code = 'SSS' AND offence_code = 'SSS' GROUP BY year
+)
+SELECT bool_and(parts = foreign_total) FROM years;
+----
+true
+
+query ITRRR
+SELECT year, offence, convicted, recidivists, recidivism_pct
+FROM fi_recidivism
+WHERE year IN (1990, 2025) AND offence_code = '1' AND sex_code = 'SSS' AND age_code = 'SSS' AND sanction_code = 'SSS'
+ORDER BY year;
+----
+1990	Thefts	10588.0	7322.0	69.2
+2025	Thefts	8999.0	7111.0	79.0

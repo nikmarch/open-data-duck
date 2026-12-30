@@ -1,0 +1,433 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statfin.sentences
+name: "Statistics Finland (StatFin) sentences and recidivism - convicted people and recidivists by offence, age, sex and sanction 1990-2025, sentences by district court and Criminal Code chapter 2016-2025, and sentences by citizenship and offence 2009-2025 (tables 12d2 / 15dh / 15hh), CC BY 4.0, keyless PxWeb API v1 POST"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: FI
+authority: "Statistics Finland (Tilastokeskus), the national statistical institute, which publishes the official statistics on prosecutions, sentences and punishments from the registers of the Legal Register Centre and the police in its StatFin PxWeb database (pxdata.stat.fi)"
+license_url: https://stat.fi/org/lainsaadanto/copyright_en.html
+attribution: "Source: Statistics Finland, Prosecutions, sentences and punishments, StatFin tables 12d2, 15dh and 15hh, CC BY 4.0. Changes: ODD renames the columns to English, adds the published labels and a court_level column."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: recidivism_annual
+  ref: odd.statfin_sentences.latest.recidivism_annual
+  rows_estimate: 255024
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "People convicted in Finland and how many of them were recidivists, by sex, age group, principal offence and sanction, 1990-2025, StatFin table 12d2. One row is one year, sex, age group, offence group and sanction, including the totals. 36 years x 4 x 11 x 23 x 7 = 255,024 rows, 119,670 of them with at least one convicted person."
+  columns_hint:
+    year: "Calendar year of the conviction (INTEGER), 1990 to 2025."
+    sex_code: "'SSS' total, '1' males, '2' females, 'X' unknown (VARCHAR)."
+    sex: "Sex as published (VARCHAR): 'Total', 'Males', 'Females', 'Unknown'."
+    age_code: "Age group (VARCHAR): 'SSS' total, '15-17', '18-20', '21-24', '25-29', '30-39', '40-49', '50-59', '60-69', '70-79', '80-'."
+    age: "Age group as published (VARCHAR), e.g. 'Total', '15 - 17', '80 -'."
+    offence_code: "Principal offence group of this table (VARCHAR): 'SSS' total, '1' thefts, '3' fraud and embezzlement, '4' robbery, '7' offences against life, '8' assault, '10' rape, '12' drunk driving, '17' narcotics, 22 groups in all."
+    offence: "Offence group as published (VARCHAR), e.g. 'Thefts', 'Assault offences'."
+    sanction_code: "'SSS' all sanctions, '1' fine, '2' conditional imprisonment and supplementary fine, '3' conditional imprisonment without a fine, '4' community service, '5' unconditional imprisonment, '6' other (VARCHAR)."
+    sanction: "Sanction as published (VARCHAR), e.g. 'Sanctions, total', 'Unconditional imprisonment'."
+    convicted: "People convicted (DOUBLE, whole numbers), counted once per court decision."
+    recidivists: "Convicted people who were recidivists (DOUBLE, whole numbers)."
+    non_recidivists: "Convicted people who were not recidivists (DOUBLE, whole numbers)."
+    recidivism_pct: "Recidivists as a percentage of the convicted, one decimal (DOUBLE). 0 when nobody was convicted."
+  ask_for:
+  - "year or period"
+  - "offence group"
+  - "sex, age group or sanction, or the total"
+  warnings:
+  - "Every dimension has a total row with code 'SSS'. Fix sex_code, age_code, offence_code and sanction_code to 'SSS' unless you want to split by that dimension, or you count people several times."
+  - "Source error in 2024, kept as published: the age groups add up to 37,551 convicted people, but the total row has 48,054. All sexes, offences and sanctions are affected. Do not use age groups for 2024. The rows with age_code 'SSS' are complete."
+  - "In 2000 and from 2016 on, the age groups are also a little below the total (1 to 89 people, 2024 aside)."
+  - "recidivism_pct is 0, not NULL, in the 135,354 rows where nobody was convicted. Filter convicted > 0 before you rank or average. Never sum or average recidivism_pct; divide the sum of recidivists by the sum of convicted."
+  - "Statistics Finland counts offences committed less than three years after the previous conviction as recidivism. Other countries use other periods and definitions, so do not compare the percentages directly."
+  - "This is the share of convicted people who had been convicted before. It is not the chance that a convicted or released person will reoffend."
+  - "A person is counted once for each court decision in the year, not once per year, and only under the most serious offence of that decision (principal offence)."
+  - "The totals are lower than sentenced_in_court in the other two tables (49,068 against 50,819 in 2025). Do not mix the tables in one rate."
+  - "Offence codes differ between the three tables of this source. Never join them on offence_code."
+  - "Each read sends two metadata requests and 9 POSTs (four years each), about 10 to 20 s. Filters apply after the download, so copy the table into a local table for repeated queries. The API allows 120,000 cells per POST (more returns HTTP 403) and 30 calls per 60 s."
+  - "The years are listed in the facade. A new year appears here only after the source definition is updated."
+  - "Smoke sample on 2026-12-30: 49,068 convicted in 2025, 24,550 recidivists (50.0 percent); thefts 79.0 percent in 2025 and 69.2 in 1990."
+  validations:
+  - id: odd.statfin_sentences.latest.recidivism_annual
+    description: "Compare convicted people, recidivists and the recidivism percentage for all offences, thefts, robbery and assault in 1990 and 2025, through a bounded direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT CAST(d."timeperiod_y" AS INTEGER) AS year,
+             d."sukupuoli_9_20180101" AS sex_code,
+             d."ikaryhma_10_20180101" AS age_code,
+             d."rikokset_57_20190101" AS offence_code,
+             d."rikokset_55_20190101" AS sanction_code,
+             d."tuomitut" AS convicted,
+             d."uusijat" AS recidivists,
+             d."ei_uusijat" AS non_recidivists,
+             d."uusimisprosentti" AS recidivism_pct
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/12d2.px',
+        '{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["1990","2025"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"item","values":["SSS"]}},{"code":"ikaryhma_10_20180101","selection":{"filter":"item","values":["SSS"]}},{"code":"rikokset_57_20190101","selection":{"filter":"item","values":["SSS","1","4","8"]}},{"code":"rikokset_55_20190101","selection":{"filter":"item","values":["SSS"]}},{"code":"contentscode","selection":{"filter":"item","values":["tuomitut","uusijat","ei_uusijat","uusimisprosentti"]}}]}'
+      ) AS d
+      ORDER BY year, sex_code, age_code, offence_code, sanction_code
+      LIMIT 18;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, sex_code, age_code, offence_code, sanction_code, convicted, recidivists, non_recidivists, recidivism_pct
+      FROM odd.statfin_sentences.latest.recidivism_annual
+      WHERE year IN (1990, 2025) AND sex_code IN ('SSS') AND age_code IN ('SSS') AND offence_code IN ('SSS', '1', '4', '8') AND sanction_code IN ('SSS')
+      ORDER BY year, sex_code, age_code, offence_code, sanction_code
+      LIMIT 18;
+    compare: exact
+    order_by:
+    - year
+    - sex_code
+    - age_code
+    - offence_code
+    - sanction_code
+    limit: 18
+- id: sentences_by_court_annual
+  ref: odd.statfin_sentences.latest.sentences_by_court_annual
+  rows_estimate: 234000
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Sentences in criminal cases by court, chapter of the Criminal Code and type of sentence in Finland, 2016-2025, StatFin table 15dh (district courts, and courts of appeal as first instance). One row is one year, court, offence chapter and sentence type, including the totals. 10 years x 40 courts and areas x 39 offence codes x 15 sentence types = 234,000 rows, 153,060 of them with a value."
+  columns_hint:
+    year: "Calendar year of the decision (INTEGER), 2016 to 2025."
+    court_code: "StatFin court code (VARCHAR): 'SSS' the whole country, 'YHE', 'YIT', 'YTU', 'YVA', 'YKO', 'YRO' court of appeal areas, '7xx' district courts ('706' Helsinki), '016' to '021' courts of appeal as first instance."
+    court: "Court as published (VARCHAR), e.g. 'District Court of Helsinki', 'Territory of the Turku Court of Appeal'."
+    court_level: "Added by ODD from the court code (VARCHAR): 'country', 'court of appeal area' or 'court'."
+    offence_code: "'SSS' all crime, '5RLRIKO' the Criminal Code, or a chapter of it: '4' + chapter number + 'LUKU', e.g. '428LUKU' theft and embezzlement, '421LUKU' homicide and bodily injury (VARCHAR)."
+    offence: "Offence as published (VARCHAR), e.g. 'ALL CRIME', 'Chapter 50. Narcotics offences'."
+    sentence_code: "Sentence type (VARCHAR): '02' all sentenced in court, '03' life, '06' unconditional prison and its alternatives, '10' unconditional imprisonment, '15' community service, '19' conditional imprisonment, '38' fine, '75' charge dismissed, 15 types in all."
+    sentence: "Sentence type as published (VARCHAR), e.g. 'Persons sentenced to life imprisonment (number)'."
+    sentences: "Persons with this decision (DOUBLE, whole numbers), counted once per court decision. NULL from 2018 on when there is none."
+  ask_for:
+  - "year"
+  - "court, court of appeal area or the whole country"
+  - "chapter of the Criminal Code, or all crime"
+  - "type of sentence"
+  warnings:
+  - "Rows mix the country, 6 court of appeal areas and 33 courts. Filter court_level to one value before you sum. Each level adds up to the country for all crime."
+  - "Sentence types overlap, so filter one sentence_code. '02' is the total of the sentenced. '06' is the sum of '08', '10', '12' and '15'. '75' (charge dismissed) and '76' (matter lapsed) are not sentences and not in '02'."
+  - "Offence codes overlap: 'SSS' contains '5RLRIKO', which contains the chapters. The chapters add up to slightly less than '5RLRIKO' (49,257 against 49,360 in 2025)."
+  - "The number of district courts was cut in 2019. Espoo, Hyvinkää, Kemi-Tornio, Central Ostrobothnia, Tuusula, Vantaa and Ylivieska-Raahe fall to a few cases after that, and East Uusimaa, Western Uusimaa, Lapland and others grow. This is a move of cases, not of crime."
+  - "From 2018 on, NULL means that there was no such decision. 2016 and 2017 have 0 instead. Treat both as none."
+  - "A court covers its district, so a high number mostly means a large population or a special role of the court. These are counts, not rates."
+  - "A person is counted once for each court decision in the year, not once per year, and only under the most serious offence of that decision (principal offence)."
+  - "The facade has the chapters of the Criminal Code and 15 of the 40 sentence types. The source has 1,232 single offences, driving bans, corporate fines and counts of charges. The whole cube has 19.7 million cells, so those need a direct open_data_pxweb_v1_post call with a filter."
+  - "Offence codes differ between the three tables of this source. Never join them on offence_code."
+  - "Each read sends two metadata requests and 2 POSTs (five years each), about 15 to 40 s. Filters apply after the download, so copy the table into a local table for repeated queries. The API allows 120,000 cells per POST (more returns HTTP 403) and 30 calls per 60 s."
+  - "The years are listed in the facade. A new year appears here only after the source definition is updated."
+  - "Smoke sample on 2026-12-30: 50,819 sentenced in 2025, 5,501 to unconditional imprisonment, 10 to life; Helsinki District Court 8,867."
+  validations:
+  - id: odd.statfin_sentences.latest.sentences_by_court_annual
+    description: "Compare all sentenced people and unconditional imprisonment for all crime and chapter 28 (theft) in 2016 and 2025, for the country and Helsinki District Court, through a bounded direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT CAST(d."timeperiod_y" AS INTEGER) AS year,
+             d."rikokset_67_20190101" AS court_code,
+             d."rikokset_45_20190101" AS offence_code,
+             d."rikokset_41_20190101" AS sentence_code,
+             d."sar1" AS sentences
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/15dh.px',
+        '{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2016","2025"]}},{"code":"rikokset_67_20190101","selection":{"filter":"item","values":["SSS","706"]}},{"code":"rikokset_45_20190101","selection":{"filter":"item","values":["SSS","428LUKU"]}},{"code":"rikokset_41_20190101","selection":{"filter":"item","values":["02","10"]}},{"code":"contentscode","selection":{"filter":"item","values":["sar1"]}}]}'
+      ) AS d
+      ORDER BY year, court_code, offence_code, sentence_code
+      LIMIT 26;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, court_code, offence_code, sentence_code, sentences
+      FROM odd.statfin_sentences.latest.sentences_by_court_annual
+      WHERE year IN (2016, 2025) AND court_code IN ('SSS', '706') AND offence_code IN ('SSS', '428LUKU') AND sentence_code IN ('02', '10')
+      ORDER BY year, court_code, offence_code, sentence_code
+      LIMIT 26;
+    compare: exact
+    order_by:
+    - year
+    - court_code
+    - offence_code
+    - sentence_code
+    limit: 26
+- id: sentences_by_citizenship_annual
+  ref: odd.statfin_sentences.latest.sentences_by_citizenship_annual
+  rows_estimate: 78234
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: "Sentences, fines and petty fines in Finland by citizenship, permanent residence and offence group, 2009-2025, StatFin table 15hh. One row is one year, residence status, citizenship and offence group, including the totals. 17 years x 3 x 26 x 59 = 78,234 rows, 73,164 of them with values."
+  columns_hint:
+    year: "Calendar year (INTEGER), 2009 to 2025."
+    residence_code: "'SSS' total, '1' permanent residence in Finland, '2' no permanent residence in Finland (VARCHAR)."
+    residence: "Residence status as published (VARCHAR)."
+    citizenship_code: "Citizenship or group (VARCHAR): 'SSS' total, '246' Finland, 'ULK' foreign countries total, 'EUR' Europe, 'E27' EU28 without Finland, 'AFR' Africa, 'AAS' Asia, ISO numeric codes for 9 other countries ('233' Estonia, '752' Sweden), '991' without citizenship, 'X' unknown."
+    citizenship: "Citizenship as published (VARCHAR), e.g. 'Finland', 'Estonian', 'Foreign countries total'."
+    offence_code: "'SSS' total, double letters for the 7 main groups ('AA' property, 'BB' life and health, 'CC' sexual, 'EE' traffic), two characters for the groups inside them ('01' petty theft, '74' narcotics), 'X' unknown (VARCHAR)."
+    offence: "Offence group as published, with sections of the law (VARCHAR), e.g. 'Petty theft 28:3'."
+    all_sanctions: "Persons sentenced in court plus fines and petty fines given without a court (DOUBLE, whole numbers)."
+    sentenced_in_court: "Persons sentenced in court (DOUBLE, whole numbers)."
+    life_imprisonment: "Persons sentenced to life imprisonment (DOUBLE, whole numbers)."
+    unconditional_imprisonment: "Persons sentenced to unconditional imprisonment (DOUBLE, whole numbers), without life, combination and monitoring sentences."
+    community_service: "Persons sentenced to community service (DOUBLE, whole numbers)."
+    conditional_imprisonment: "Persons sentenced to conditional imprisonment (DOUBLE, whole numbers)."
+    fined_in_court: "Persons sentenced to a fine in court (DOUBLE, whole numbers)."
+    charges_dismissed: "Persons whose charge was dismissed (DOUBLE, whole numbers). Not part of sentenced_in_court."
+  ask_for:
+  - "year"
+  - "citizenship or group"
+  - "offence group"
+  - "with or without permanent residence in Finland"
+  - "sentenced in court, a type of sentence, or all sanctions with fines"
+  warnings:
+  - "These are counts, not rates. They include people who do not live in Finland. Use residence_code and a population figure of the same group, and mind differences in age and sex, before you compare groups."
+  - "'ULK' (foreign countries total) also contains '991' without citizenship and 'X' unknown citizenship. Unknown rose from 341 in 2024 to 605 in 2025 (sentenced in court), so part of the rise of 'ULK' is missing data."
+  - "Citizenship rows overlap: 'SSS' = '246' + 'ULK', 'ULK' contains the continents, 'EUR' contains 'E27' and 'MEU', and those contain countries. Pick single codes, never sum the column."
+  - "Offence rows overlap in the same way: the main groups 'AA' to 'GG' contain the two-character groups. In 2024 and 2025 the groups add up to 53 and 190 fewer people than the total."
+  - "Sexual offences changed with the law of 2023: '20', '21' and '22' are the old groups, '23' to '27' the new ones (NULL up to 2021, 0 in 2022). Use 'CC' for a series over 2023."
+  - "all_sanctions fell from 479,951 in 2019 to 167,581 in 2021, because petty fines fell from 307,622 to 1,870. Use sentenced_in_court for trends."
+  - "sentenced_in_court also contains sentence types without a column here, such as waived punishments and penalty payments, so the columns do not add up to it."
+  - "Citizenship is not origin or ethnicity."
+  - "A person is counted once for each court decision in the year, not once per year, and only under the most serious offence of that decision (principal offence)."
+  - "The facade has 8 of the 26 measures. The others (fine types, combination and monitoring sentences, counts of charges) need a direct open_data_pxweb_v1_post call."
+  - "Offence codes differ between the three tables of this source. Never join them on offence_code."
+  - "Each read sends two metadata requests and 6 POSTs (three years each), about 5 to 15 s. Filters apply after the download, so copy the table into a local table for repeated queries. The API allows 120,000 cells per POST (more returns HTTP 403) and 30 calls per 60 s."
+  - "The years are listed in the facade. A new year appears here only after the source definition is updated."
+  - "Smoke sample on 2026-12-30: 50,819 sentenced in court in 2025, of them 44,972 citizens of Finland, 5,847 foreign (605 unknown), 1,319 of Estonia."
+  validations:
+  - id: odd.statfin_sentences.latest.sentences_by_citizenship_annual
+    description: "Compare all measures for all offences and property offences in 2009 and 2025, for all people, citizens of Finland and foreign citizens, through a bounded direct PxWeb v1 POST and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      LOAD open_data_duck;
+      SELECT CAST(d."timeperiod_y" AS INTEGER) AS year,
+             d."rikokset_109_20190101" AS residence_code,
+             d."kansalaisuus_14_20260401" AS citizenship_code,
+             d."rikokset_58_20180101" AS offence_code,
+             d."syyttr-yht" AS all_sanctions,
+             d."oiktuom_yht" AS sentenced_in_court,
+             d."elink" AS life_imprisonment,
+             d."ehdoton" AS unconditional_imprisonment,
+             d."syyttr-yhdysk" AS community_service,
+             d."ehdollin" AS conditional_imprisonment,
+             d."sakko_tuo" AS fined_in_court,
+             d."hyl_syy" AS charges_dismissed
+      FROM open_data_pxweb_v1_post(
+        'https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/15hh.px',
+        '{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2009","2025"]}},{"code":"rikokset_109_20190101","selection":{"filter":"item","values":["SSS"]}},{"code":"kansalaisuus_14_20260401","selection":{"filter":"item","values":["SSS","246","ULK"]}},{"code":"rikokset_58_20180101","selection":{"filter":"item","values":["SSS","AA"]}},{"code":"rikokset_206_20200101","selection":{"filter":"item","values":["01"]}},{"code":"contentscode","selection":{"filter":"item","values":["syyttr-yht","oiktuom_yht","elink","ehdoton","syyttr-yhdysk","ehdollin","sakko_tuo","hyl_syy"]}}]}'
+      ) AS d
+      ORDER BY year, residence_code, citizenship_code, offence_code
+      LIMIT 22;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, residence_code, citizenship_code, offence_code, all_sanctions, sentenced_in_court, life_imprisonment, unconditional_imprisonment, community_service, conditional_imprisonment, fined_in_court, charges_dismissed
+      FROM odd.statfin_sentences.latest.sentences_by_citizenship_annual
+      WHERE year IN (2009, 2025) AND residence_code IN ('SSS') AND citizenship_code IN ('SSS', '246', 'ULK') AND offence_code IN ('SSS', 'AA')
+      ORDER BY year, residence_code, citizenship_code, offence_code
+      LIMIT 22;
+    compare: exact
+    order_by:
+    - year
+    - residence_code
+    - citizenship_code
+    - offence_code
+    limit: 22
+release:
+  latest:
+    method: static-pxweb-v1-post-query
+    url: https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/
+discovery:
+  namespace: odd.statfin_sentences.latest
+  # The POST returns codes only, so each facade joins the labels from the table
+  # metadata (a GET of the same URL) and names the POST columns by position. PxWeb
+  # returns the measures in the order of the cube, not in the order of the query.
+  # The API caps a POST at 120,000 cells and allows 30 requests per 60 s, so the years
+  # are listed and split: 12d2 four, 15dh five and 15hh three years per POST.
+  discover_sql: |
+    SELECT 'recidivism_annual' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+               SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+               FROM read_text(''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/12d2.px'')
+             ), sexes AS (
+               SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''sukupuoli_9_20180101''
+             ), ages AS (
+               SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''ikaryhma_10_20180101''
+             ), offences AS (
+               SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''rikokset_57_20190101''
+             ), sanctions AS (
+               SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''rikokset_55_20190101''
+             ), d(year, sex_code, age_code, offence_code, sanction_code, convicted, recidivists, non_recidivists, recidivism_pct) AS (
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/12d2.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["1990","1991","1992","1993"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"all","values":["*"]}},{"code":"ikaryhma_10_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_57_20190101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_55_20190101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["tuomitut","uusijat","ei_uusijat","uusimisprosentti"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/12d2.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["1994","1995","1996","1997"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"all","values":["*"]}},{"code":"ikaryhma_10_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_57_20190101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_55_20190101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["tuomitut","uusijat","ei_uusijat","uusimisprosentti"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/12d2.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["1998","1999","2000","2001"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"all","values":["*"]}},{"code":"ikaryhma_10_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_57_20190101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_55_20190101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["tuomitut","uusijat","ei_uusijat","uusimisprosentti"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/12d2.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2002","2003","2004","2005"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"all","values":["*"]}},{"code":"ikaryhma_10_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_57_20190101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_55_20190101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["tuomitut","uusijat","ei_uusijat","uusimisprosentti"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/12d2.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2006","2007","2008","2009"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"all","values":["*"]}},{"code":"ikaryhma_10_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_57_20190101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_55_20190101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["tuomitut","uusijat","ei_uusijat","uusimisprosentti"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/12d2.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2010","2011","2012","2013"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"all","values":["*"]}},{"code":"ikaryhma_10_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_57_20190101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_55_20190101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["tuomitut","uusijat","ei_uusijat","uusimisprosentti"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/12d2.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2014","2015","2016","2017"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"all","values":["*"]}},{"code":"ikaryhma_10_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_57_20190101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_55_20190101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["tuomitut","uusijat","ei_uusijat","uusimisprosentti"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/12d2.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2018","2019","2020","2021"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"all","values":["*"]}},{"code":"ikaryhma_10_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_57_20190101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_55_20190101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["tuomitut","uusijat","ei_uusijat","uusimisprosentti"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/12d2.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2022","2023","2024","2025"]}},{"code":"sukupuoli_9_20180101","selection":{"filter":"all","values":["*"]}},{"code":"ikaryhma_10_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_57_20190101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_55_20190101","selection":{"filter":"all","values":["*"]}},{"code":"contentscode","selection":{"filter":"item","values":["tuomitut","uusijat","ei_uusijat","uusimisprosentti"]}}]}''
+               )
+             )
+             SELECT CAST(d.year AS INTEGER) AS year,
+                    d.sex_code,
+                    sexes.label AS sex,
+                    d.age_code,
+                    ages.label AS age,
+                    d.offence_code,
+                    offences.label AS offence,
+                    d.sanction_code,
+                    sanctions.label AS sanction,
+                    d.convicted,
+                    d.recidivists,
+                    d.non_recidivists,
+                    d.recidivism_pct
+             FROM d
+             LEFT JOIN sexes ON sexes.code = d.sex_code
+             LEFT JOIN ages ON ages.code = d.age_code
+             LEFT JOIN offences ON offences.code = d.offence_code
+             LEFT JOIN sanctions ON sanctions.code = d.sanction_code' AS path
+    UNION ALL
+    SELECT 'sentences_by_court_annual',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+               SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+               FROM read_text(''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/15dh.px'')
+             ), courts AS (
+               SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''rikokset_67_20190101''
+             ), offences AS (
+               SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''rikokset_45_20190101''
+             ), sentence_types AS (
+               SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''rikokset_41_20190101''
+             ), d(year, court_code, offence_code, sentence_code, sentences) AS (
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/15dh.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2016","2017","2018","2019","2020"]}},{"code":"rikokset_67_20190101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_45_20190101","selection":{"filter":"item","values":["SSS","5RLRIKO","411LUKU","412LUKU","413LUKU","414LUKU","415LUKU","416LUKU","417LUKU","418LUKU","420LUKU","421LUKU","422LUKU","423LUKU","424LUKU","425LUKU","428LUKU","429LUKU","430LUKU","431LUKU","432LUKU","433LUKU","434LUKU","435LUKU","436LUKU","437LUKU","438LUKU","439LUKU","440LUKU","441LUKU","443LUKU","444LUKU","445LUKU","446LUKU","447LUKU","448LUKU","449LUKU","450LUKU","451LUKU"]}},{"code":"rikokset_41_20190101","selection":{"filter":"item","values":["02","03","06","08","10","12","15","18","19","38","54","69","70","75","76"]}},{"code":"contentscode","selection":{"filter":"item","values":["sar1"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/15dh.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2021","2022","2023","2024","2025"]}},{"code":"rikokset_67_20190101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_45_20190101","selection":{"filter":"item","values":["SSS","5RLRIKO","411LUKU","412LUKU","413LUKU","414LUKU","415LUKU","416LUKU","417LUKU","418LUKU","420LUKU","421LUKU","422LUKU","423LUKU","424LUKU","425LUKU","428LUKU","429LUKU","430LUKU","431LUKU","432LUKU","433LUKU","434LUKU","435LUKU","436LUKU","437LUKU","438LUKU","439LUKU","440LUKU","441LUKU","443LUKU","444LUKU","445LUKU","446LUKU","447LUKU","448LUKU","449LUKU","450LUKU","451LUKU"]}},{"code":"rikokset_41_20190101","selection":{"filter":"item","values":["02","03","06","08","10","12","15","18","19","38","54","69","70","75","76"]}},{"code":"contentscode","selection":{"filter":"item","values":["sar1"]}}]}''
+               )
+             )
+             SELECT CAST(d.year AS INTEGER) AS year,
+                    d.court_code,
+                    courts.label AS court,
+                    CASE WHEN d.court_code = ''SSS'' THEN ''country'' WHEN d.court_code LIKE ''Y%'' THEN ''court of appeal area'' ELSE ''court'' END AS court_level,
+                    d.offence_code,
+                    offences.label AS offence,
+                    d.sentence_code,
+                    sentence_types.label AS sentence,
+                    d.sentences
+             FROM d
+             LEFT JOIN courts ON courts.code = d.court_code
+             LEFT JOIN offences ON offences.code = d.offence_code
+             LEFT JOIN sentence_types ON sentence_types.code = d.sentence_code'
+    UNION ALL
+    SELECT 'sentences_by_citizenship_annual',
+           'sql',
+           'WITH meta AS MATERIALIZED (
+               SELECT unnest(from_json(content, ''{"variables":[{"code":"VARCHAR","values":["VARCHAR"],"valueTexts":["VARCHAR"]}]}'').variables) AS v
+               FROM read_text(''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/15hh.px'')
+             ), residences AS (
+               SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''rikokset_109_20190101''
+             ), citizenships AS (
+               SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''kansalaisuus_14_20260401''
+             ), offences AS (
+               SELECT unnest(v."values") AS code, trim(unnest(v."valueTexts")) AS label FROM meta WHERE v.code = ''rikokset_58_20180101''
+             ), d(year, residence_code, citizenship_code, offence_code, statistic_code, all_sanctions, sentenced_in_court, life_imprisonment, unconditional_imprisonment, community_service, conditional_imprisonment, fined_in_court, charges_dismissed) AS (
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/15hh.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2009","2010","2011"]}},{"code":"rikokset_109_20190101","selection":{"filter":"all","values":["*"]}},{"code":"kansalaisuus_14_20260401","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_58_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_206_20200101","selection":{"filter":"item","values":["01"]}},{"code":"contentscode","selection":{"filter":"item","values":["syyttr-yht","oiktuom_yht","elink","ehdoton","syyttr-yhdysk","ehdollin","sakko_tuo","hyl_syy"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/15hh.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2012","2013","2014"]}},{"code":"rikokset_109_20190101","selection":{"filter":"all","values":["*"]}},{"code":"kansalaisuus_14_20260401","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_58_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_206_20200101","selection":{"filter":"item","values":["01"]}},{"code":"contentscode","selection":{"filter":"item","values":["syyttr-yht","oiktuom_yht","elink","ehdoton","syyttr-yhdysk","ehdollin","sakko_tuo","hyl_syy"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/15hh.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2015","2016","2017"]}},{"code":"rikokset_109_20190101","selection":{"filter":"all","values":["*"]}},{"code":"kansalaisuus_14_20260401","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_58_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_206_20200101","selection":{"filter":"item","values":["01"]}},{"code":"contentscode","selection":{"filter":"item","values":["syyttr-yht","oiktuom_yht","elink","ehdoton","syyttr-yhdysk","ehdollin","sakko_tuo","hyl_syy"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/15hh.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2018","2019","2020"]}},{"code":"rikokset_109_20190101","selection":{"filter":"all","values":["*"]}},{"code":"kansalaisuus_14_20260401","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_58_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_206_20200101","selection":{"filter":"item","values":["01"]}},{"code":"contentscode","selection":{"filter":"item","values":["syyttr-yht","oiktuom_yht","elink","ehdoton","syyttr-yhdysk","ehdollin","sakko_tuo","hyl_syy"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/15hh.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2021","2022","2023"]}},{"code":"rikokset_109_20190101","selection":{"filter":"all","values":["*"]}},{"code":"kansalaisuus_14_20260401","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_58_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_206_20200101","selection":{"filter":"item","values":["01"]}},{"code":"contentscode","selection":{"filter":"item","values":["syyttr-yht","oiktuom_yht","elink","ehdoton","syyttr-yhdysk","ehdollin","sakko_tuo","hyl_syy"]}}]}''
+               )
+               UNION ALL
+               SELECT * FROM open_data_pxweb_v1_post(
+                 ''https://pxdata.stat.fi/PxWeb/api/v1/en/StatFin/syyttr/15hh.px'',
+                 ''{"query":[{"code":"timeperiod_y","selection":{"filter":"item","values":["2024","2025"]}},{"code":"rikokset_109_20190101","selection":{"filter":"all","values":["*"]}},{"code":"kansalaisuus_14_20260401","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_58_20180101","selection":{"filter":"all","values":["*"]}},{"code":"rikokset_206_20200101","selection":{"filter":"item","values":["01"]}},{"code":"contentscode","selection":{"filter":"item","values":["syyttr-yht","oiktuom_yht","elink","ehdoton","syyttr-yhdysk","ehdollin","sakko_tuo","hyl_syy"]}}]}''
+               )
+             )
+             SELECT CAST(d.year AS INTEGER) AS year,
+                    d.residence_code,
+                    residences.label AS residence,
+                    d.citizenship_code,
+                    citizenships.label AS citizenship,
+                    d.offence_code,
+                    offences.label AS offence,
+                    d.all_sanctions,
+                    d.sentenced_in_court,
+                    d.life_imprisonment,
+                    d.unconditional_imprisonment,
+                    d.community_service,
+                    d.conditional_imprisonment,
+                    d.fined_in_court,
+                    d.charges_dismissed
+             FROM d
+             LEFT JOIN residences ON residences.code = d.residence_code
+             LEFT JOIN citizenships ON citizenships.code = d.citizenship_code
+             LEFT JOIN offences ON offences.code = d.offence_code';
