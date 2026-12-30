@@ -1,0 +1,97 @@
+# name: test/sql/sources/cystat_building_permits_network.test
+# description: cystat.building-permits source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The host allows 10 calls per 10 seconds, so each facade is read once into a temp table.
+statement ok
+CREATE TEMP TABLE cy_type_month AS SELECT * FROM odd.cystat_building_permits.latest.permits_by_type_monthly;
+
+statement ok
+CREATE TEMP TABLE cy_type_year AS SELECT * FROM odd.cystat_building_permits.latest.permits_by_type_annual;
+
+statement ok
+CREATE TEMP TABLE cy_district_month AS SELECT * FROM odd.cystat_building_permits.latest.permits_by_district_monthly;
+
+statement ok
+CREATE TEMP TABLE cy_district_year AS SELECT * FROM odd.cystat_building_permits.latest.permits_by_district_annual;
+
+# Full tables, one row per key, every code labelled.
+query TIII
+SELECT 'type_month', count(*) = 26 * count(DISTINCT period) AND count(*) = count(DISTINCT (year, month, project_type)),
+       count(*) FILTER (WHERE period IS NULL OR project_type IS NULL), min(period) = '2003M01' AND max(period) >= '2026M09'
+FROM cy_type_month
+UNION ALL
+SELECT 'type_year', count(*) = 26 * count(DISTINCT year) AND count(*) = count(DISTINCT (year, project_type)),
+       count(*) FILTER (WHERE year IS NULL OR project_type IS NULL), min(year) = 2003 AND max(year) >= 2025
+FROM cy_type_year
+UNION ALL
+SELECT 'district_month', count(*) = 18 * count(DISTINCT period) AND count(*) = count(DISTINCT (year, month, district, area_type)),
+       count(*) FILTER (WHERE period IS NULL OR district IS NULL OR area_type IS NULL), min(period) = '2003M01' AND max(period) >= '2026M09'
+FROM cy_district_month
+UNION ALL
+SELECT 'district_year', count(*) = 18 * count(DISTINCT year) AND count(*) = count(DISTINCT (year, district, area_type)),
+       count(*) FILTER (WHERE year IS NULL OR district IS NULL OR area_type IS NULL), min(year) = 2003 AND max(year) >= 2025
+FROM cy_district_year;
+----
+type_month	true	0	true
+type_year	true	0	true
+district_month	true	0	true
+district_year	true	0	true
+
+# The main groups and the two sizes both add up to the total.
+query I
+SELECT count(*) FROM (
+  SELECT period
+  FROM cy_type_month
+  GROUP BY period
+  HAVING sum(permits) FILTER (WHERE project_type IN ('RESIDENTIAL BUILDINGS', 'NON- RESIDENTIAL BUILDINGS', 'CIVIL ENGINEERING PROJECTS', 'DIVISION OF PLOTS', 'ROAD CONSTRUCTION'))
+         IS DISTINCT FROM sum(permits) FILTER (WHERE project_type = 'TOTAL')
+      OR sum(permits) FILTER (WHERE project_type IN ('BIG PROJECTS', 'SMALL PROJECTS'))
+         IS DISTINCT FROM sum(permits) FILTER (WHERE project_type = 'TOTAL')
+);
+----
+0
+
+# Districts add up, and both monthly tables have the same total.
+query II
+SELECT count(*) FILTER (WHERE parts IS DISTINCT FROM total), count(*) FILTER (WHERE total IS DISTINCT FROM type_total)
+FROM (
+  SELECT period,
+         sum(dwelling_units) FILTER (WHERE district <> 'District Total') AS parts,
+         sum(dwelling_units) FILTER (WHERE district = 'District Total') AS total
+  FROM cy_district_month
+  WHERE area_type = 'Total'
+  GROUP BY period
+) JOIN (
+  SELECT period, dwelling_units AS type_total FROM cy_type_month WHERE project_type = 'TOTAL'
+) USING (period);
+----
+0	0
+
+# Single months, not January-to-month totals: 12 months give the published year.
+query II
+SELECT m.permits = y.permits, m.homes = y.dwelling_units
+FROM (SELECT sum(permits) AS permits, sum(dwelling_units) AS homes FROM cy_type_month WHERE year = 2023 AND project_type = 'TOTAL') AS m
+CROSS JOIN (SELECT * FROM cy_type_year WHERE year = 2023 AND project_type = 'TOTAL') AS y;
+----
+true	true
+
+# Ammochostos is all rural.
+query III
+SELECT area_type, count(permits) > 0, count(permits) = count(*)
+FROM cy_district_year
+WHERE district = 'Ammochostos'
+GROUP BY area_type
+ORDER BY area_type;
+----
+Rural	true	true
+Total	true	true
+Urban	false	false
