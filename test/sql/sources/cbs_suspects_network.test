@@ -1,0 +1,97 @@
+# name: test/sql/sources/cbs_suspects_network.test
+# description: cbs.suspects source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE municipality AS FROM odd.cbs_suspects.latest.suspects_municipality;
+
+statement ok
+CREATE TEMP TABLE nationality AS FROM odd.cbs_suspects.latest.suspect_registrations_nationality;
+
+statement ok
+CREATE TEMP TABLE repeats AS FROM odd.cbs_suspects.latest.suspects_repeat;
+
+statement ok
+CREATE TEMP TABLE codes AS FROM odd.cbs_suspects.latest.suspects_codes;
+
+# Full cubes: no missing slice and no duplicate key.
+query TIII
+SELECT 'municipality', min(year) = 2010 AND max(year) >= 2025,
+       count(*) = count(DISTINCT year) * count(DISTINCT region_code) * 7 * 4,
+       count(*) - count(DISTINCT (year, region_code, age_code, sex_code))
+FROM municipality
+UNION ALL
+SELECT 'nationality', min(year) = 2010 AND max(year) >= 2025,
+       count(*) = count(DISTINCT year) * count(DISTINCT nationality_code) * 26 * 4 * 3,
+       count(*) - count(DISTINCT (year, offence_code, nationality_code, sex_code, address_code))
+FROM nationality
+UNION ALL
+SELECT 'repeats', min(year) = 2014 AND max(year) >= 2025,
+       count(*) = count(DISTINCT year) * 8 * 7 * 4,
+       count(*) - count(DISTINCT (year, record_code, age_code, sex_code))
+FROM repeats;
+----
+municipality	true	true	0
+nationality	true	true	0
+repeats	true	true	0
+
+# The facts and the CBS code lists have the same codes, so no slice is missing.
+query I
+WITH used AS (
+  SELECT 'region' AS dimension, region_code AS code FROM municipality
+  UNION SELECT 'age', age_code FROM municipality
+  UNION SELECT 'age', age_code FROM repeats
+  UNION SELECT 'sex', sex_code FROM municipality
+  UNION SELECT 'offence', offence_code FROM nationality
+  UNION SELECT 'nationality', nationality_code FROM nationality
+  UNION SELECT 'address', address_code FROM nationality
+  UNION SELECT 'record', record_code FROM repeats
+)
+SELECT count(*)
+FROM used
+FULL JOIN codes USING (dimension, code)
+WHERE used.code IS NULL OR codes.title IS NULL;
+----
+0
+
+query I
+SELECT count(*) - count(DISTINCT (dimension, code)) FROM codes;
+----
+0
+
+query I
+SELECT count(*) FROM municipality WHERE region_type IS NULL;
+----
+0
+
+# Both people tables have the same national totals.
+query II
+SELECT count(*) >= 12, count(*) FILTER (WHERE m.suspects <> r.suspects)
+FROM municipality m
+JOIN repeats r USING (year, age_code, sex_code)
+WHERE m.region_code = 'NL01' AND r.record_code = 'T001278' AND age_code = '10000' AND sex_code = 'T001038';
+----
+true	0
+
+# Municipalities add up to the country, except for rounding.
+query I
+SELECT bool_and(abs(parts - total) <= 0.005 * total)
+FROM (
+  SELECT year,
+         sum(suspects) FILTER (WHERE region_type = 'municipality') AS parts,
+         sum(suspects) FILTER (WHERE region_type = 'country') AS total
+  FROM municipality
+  WHERE age_code = '10000' AND sex_code = 'T001038'
+  GROUP BY year
+);
+----
+true

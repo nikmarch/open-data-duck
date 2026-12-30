@@ -1,0 +1,372 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cbs.suspects
+name: Netherlands crime suspects - by municipality, age and sex, by offence and nationality since 2010, and first-time vs repeat suspects since 2014 (CBS OData 85655NED, 85656NED, 85657NED)
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: NL
+authority: Centraal Bureau voor de Statistiek (CBS, Statistics Netherlands), compiled from the Dutch police incident register (BVH) and the population register (BRP)
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Source: CBS StatLine 85655NED, 85656NED and 85657NED, https://opendata.cbs.nl/, CC BY 4.0."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: suspects_municipality
+  ref: odd.cbs_suspects.latest.suspects_municipality
+  rows_estimate: 216384
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: People registered by the police as crime suspects in the Netherlands, by place of residence, age and sex, as counts and per 10,000 residents, per year since 2010 (CBS 85655NED). Counts unique people, not registrations. One row is one year x region x age group x sex, including the totals.
+  columns_hint:
+    year: "Year of registration as INTEGER."
+    region_type: "'country', 'part' (4 parts of the country), 'province' or 'municipality'. Filter to one of them."
+    region_code: "Region of residence, trimmed: 'NL01' Netherlands, 'PV27' Noord-Holland, 'GM0363' Amsterdam, 'GM0599' Rotterdam. 'LD99', 'PV99' and 'GM0000' are suspects without a known region. Labels are in suspects_codes."
+    age_code: "Age group: '10000' all ages, '52020' 12 to 18, '53103' 18 to 23, 'A052643' 23 to 45, '53715' 45 to 65, '80200' 65 and older, '99999' other or unknown, including under 12. The upper age is not included."
+    sex_code: "'T001038' everyone including unknown sex, '3000' men, '4000' women, '9000' unknown."
+    suspects: "Unique suspects of any crime (BIGINT), rounded to tens. NULL when the municipality did not exist in that year."
+    property_suspects: "Suspects of property crime: theft, burglary, fraud, forgery, extortion, money laundering."
+    vandalism_public_order_suspects: "Suspects of vandalism, arson and crimes against public order and authority."
+    violent_sexual_suspects: "Suspects of violent and sexual crime, including threats."
+    traffic_suspects: "Suspects of traffic crime, mostly drink driving and leaving the scene of an accident."
+    drugs_suspects: "Suspects of drug crime (Opium Act)."
+    weapons_suspects: "Suspects of weapons crime."
+    suspects_per_10000: "Suspects of any crime per 10,000 residents of the same region, age and sex. Only registered residents are counted."
+    property_per_10000: "Property crime suspects per 10,000 residents."
+    vandalism_public_order_per_10000: "Vandalism and public order suspects per 10,000 residents."
+    violent_sexual_per_10000: "Violent and sexual crime suspects per 10,000 residents."
+    traffic_per_10000: "Traffic crime suspects per 10,000 residents."
+    drugs_per_10000: "Drug crime suspects per 10,000 residents."
+    weapons_per_10000: "Weapons crime suspects per 10,000 residents."
+  ask_for:
+  - year
+  - municipality or province
+  - offence group
+  - age group or sex
+  warnings:
+  - "A suspect is not a convicted person. The police register someone when there is a reasonable suspicion of guilt."
+  - "This table counts people. suspect_registrations_nationality counts registrations (139,960 people and 250,010 registrations in 2025). Do not combine the two."
+  - "A person suspected of several kinds of crime is counted once in each offence group and once in suspects, so the groups add up to more than the total."
+  - "The region is where the suspect lives, not where the crime took place. For crimes by location use politie.misdrijven."
+  - "Country, parts, provinces and municipalities are in one table. Filter region_type to one of them, and use age_code = '10000' and sex_code = 'T001038' unless you break those down."
+  - "Municipality borders change. The list has 463 municipalities, of which 342 existed in 2025. The others are NULL after they merged, so a long series for one municipality can cover different areas."
+  - "About 16 percent of the suspects in 2025 (22,130) have no known region. They are in the national count, but not in the rates."
+  - "Counts are rounded to tens, so a count of 0 can mean up to 4 people. Rates are not based on the rounded counts. A NULL rate means that there is no rate, for example because nobody was counted or the region is unknown."
+  - "Figures for 2024 and 2025 are provisional. CBS says the latest year ends up a few percent higher, so do not read a small drop in the last year as a trend."
+  - "Every query downloads the whole table in 28 requests, about 25 seconds and 145 MB. For repeated work, copy it into a local table first."
+  validations:
+  - id: odd.cbs_suspects.latest.suspects_municipality
+    description: Compare all suspects and suspects aged 12 to 18 in the Netherlands, Amsterdam and Rotterdam in 2025 through a direct one-year OData read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Woongemeente) AS region_code,
+             trim(v.Leeftijd) AS age_code,
+             v.TotaalVerdachtenVanMisdrijven_1 AS suspects,
+             v.VerdachtenVanVermogensmisdrijven_2 AS property_suspects,
+             v.TotaalVerdachtenVanMisdrijven_8 AS suspects_per_10000
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85655NED/TypedDataSet?$format=json&$filter=Perioden%20eq%20%272025JJ00%27%20and%20Geslacht%20eq%20%27T001038%20%27')
+      )
+      WHERE region_code IN ('NL01', 'GM0363', 'GM0599')
+        AND age_code IN ('10000', '52020')
+      ORDER BY region_code, age_code
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, age_code, suspects, property_suspects, suspects_per_10000
+      FROM odd.cbs_suspects.latest.suspects_municipality
+      WHERE year = 2025
+        AND sex_code = 'T001038'
+        AND region_code IN ('NL01', 'GM0363', 'GM0599')
+        AND age_code IN ('10000', '52020')
+      ORDER BY region_code, age_code
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - region_code
+    - age_code
+    limit: 6
+- id: suspect_registrations_nationality
+  ref: odd.cbs_suspects.latest.suspect_registrations_nationality
+  rows_estimate: 474240
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: Police registrations of crime suspects in the Netherlands by type of offence, nationality, sex and whether the person has a Dutch address, per year since 2010 (CBS 85656NED). Counts registrations, not people. One row is one year x offence x nationality x sex x address status, including the totals.
+  columns_hint:
+    year: "Year of registration as INTEGER."
+    offence_code: "Offence code: 'T001161' all crime. Main groups: 'CRI1000' property, 'CRI2000' vandalism and public order, 'CRI3000' violent and sexual, 'CRI5000' traffic, 'CRI6000' drugs, 'CRI7000' weapons. The other 19 codes are parts of these groups, for example 'CRI1.15' shoplifting. Labels are in suspects_codes."
+    nationality_code: "Nationality code: 'T001059' all, 'NAT9267' Dutch, 'NAT9415' Polish, 'NAT9999' other nationalities, 'NAT9480' stateless or unknown. Labels are in suspects_codes."
+    sex_code: "'T001038' everyone including unknown sex, '3000' men, '4000' women, '9000' unknown."
+    address_code: "'T001479' all, 'A047155' registered at a Dutch address on the last Friday of September, 'A047154' not registered at a Dutch address."
+    registrations: "Registrations of suspects (BIGINT), rounded to tens."
+  ask_for:
+  - year
+  - offence
+  - nationality
+  - whether to include people without a Dutch address
+  warnings:
+  - "A suspect is not a convicted person."
+  - "This table counts registrations: one person suspected of three crimes counts three times, and three suspects of one crime also count three times. Do not compare it with the other tables, which count people."
+  - "There is no population in this table. Many registrations are of people without a Dutch address (8,610 of 13,180 for Polish nationals in 2025), so do not divide the total by residents. CBS notes that age, sex and income explain part of the differences between groups."
+  - "Each person has one nationality here. Anyone with Dutch nationality counts as Dutch, also with a second nationality. Nationality is not migration background."
+  - "Totals sit next to their parts in four columns. Use offence_code = 'T001161', nationality_code = 'T001059', sex_code = 'T001038' and address_code = 'T001479' unless you break that column down."
+  - "Offence codes are nested: main groups, subgroups and single offences. Pick one level. The six main groups add up to less than the total (239,830 of 250,010 in 2025), because other offences have no row."
+  - "Nationalities with fewer than 1,000 registered residents on 1 January 2022 are together in 'NAT9999'."
+  - "Counts are rounded to tens, so a count of 0 can mean up to 4 registrations, and parts may not add up exactly to a total."
+  - "Figures for 2024 and 2025 are provisional, and CBS says the latest year ends up a few percent higher."
+  - "Every query downloads the whole table in 78 requests, about 20 seconds. For repeated work, copy it into a local table first."
+  - "Overlap: eurostat.crim.justice-process has suspects by citizenship for European countries, as national totals with other definitions."
+  validations:
+  - id: odd.cbs_suspects.latest.suspect_registrations_nationality
+    description: Compare 2025 registrations for all crime and shoplifting, for all, Dutch and Polish nationals, by address status, through direct OData reads and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT v.TypeMisdrijf AS offence_code,
+             trim(v.Nationaliteit) AS nationality_code,
+             v.WelGeenWoonadresInNederland AS address_code,
+             v.RegistratiesVanVerdachten_1 AS registrations
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto([
+          'https://opendata.cbs.nl/ODataApi/odata/85656NED/TypedDataSet?$format=json&$filter=Perioden%20eq%20%272025JJ00%27%20and%20TypeMisdrijf%20eq%20%27T001161%27',
+          'https://opendata.cbs.nl/ODataApi/odata/85656NED/TypedDataSet?$format=json&$filter=Perioden%20eq%20%272025JJ00%27%20and%20TypeMisdrijf%20eq%20%27CRI1.15%27'
+        ])
+      )
+      WHERE nationality_code IN ('T001059', 'NAT9267', 'NAT9415')
+        AND trim(v.Geslacht) = 'T001038'
+      ORDER BY offence_code, nationality_code, address_code
+      LIMIT 18;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT offence_code, nationality_code, address_code, registrations
+      FROM odd.cbs_suspects.latest.suspect_registrations_nationality
+      WHERE year = 2025
+        AND sex_code = 'T001038'
+        AND offence_code IN ('T001161', 'CRI1.15')
+        AND nationality_code IN ('T001059', 'NAT9267', 'NAT9415')
+      ORDER BY offence_code, nationality_code, address_code
+      LIMIT 18;
+    compare: exact
+    order_by:
+    - offence_code
+    - nationality_code
+    - address_code
+    limit: 18
+- id: suspects_repeat
+  ref: odd.cbs_suspects.latest.suspects_repeat
+  rows_estimate: 2688
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: People registered by the police as crime suspects in the Netherlands, by earlier record (first-time, repeat or frequent), age and sex, per year since 2014 (CBS 85657NED). Counts unique people. One row is one year x record x age group x sex, including the totals.
+  columns_hint:
+    year: "Year of registration as INTEGER."
+    record_code: "'T001278' all, 'A041521' first-time suspect, 'A041522' repeat suspect (2 to 5 registrations so far), 'A052633' frequent suspect (6 or more so far), 'A052637' unknown. Frequent suspects are split by crimes in the year: 'A052634' one, 'A052635' two to five, 'A052636' six or more."
+    age_code: "Age group: '10000' all ages, '52020' 12 to 18, '53103' 18 to 23, '53310' 23 to 45, '53715' 45 to 65, '80200' 65 and older, '99999' unknown. The upper age is not included."
+    sex_code: "'T001038' everyone including unknown sex, '3000' men, '4000' women, '9000' unknown."
+    suspects: "Unique suspects (BIGINT), rounded to tens."
+  ask_for:
+  - years
+  - first-time, repeat or frequent suspects
+  - age group or sex
+  warnings:
+  - "The record counts earlier suspicions, not convictions. This is not a reoffending rate."
+  - "Someone suspected of more than one crime in their first year is a repeat or frequent suspect, not a first-time suspect."
+  - "'A052634', 'A052635' and 'A052636' are parts of 'A052633'. For shares use 'A041521', 'A041522', 'A052633' and 'A052637', which add up to 'T001278' except for rounding."
+  - "Age 23 to 45 has code '53310' here and 'A052643' in suspects_municipality. The other age codes are the same."
+  - "The totals equal the national totals in suspects_municipality. Do not combine them with suspect_registrations_nationality, which counts registrations."
+  - "Counts are rounded to tens. Figures for 2024 and 2025 are provisional, and CBS says the latest year ends up a few percent higher."
+  validations:
+  - id: odd.cbs_suspects.latest.suspects_repeat
+    description: Compare the eight record entries for 2014 and 2025 through the direct OData read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT CAST(left(v.Perioden, 4) AS INTEGER) AS year,
+             v.Recidive AS record_code,
+             v.VerdachtenVanMisdrijven_1 AS suspects
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85657NED/TypedDataSet?$format=json')
+      )
+      WHERE year IN (2014, 2025)
+        AND trim(v.Geslacht) = 'T001038'
+        AND trim(v.Leeftijd) = '10000'
+      ORDER BY year, record_code
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, record_code, suspects
+      FROM odd.cbs_suspects.latest.suspects_repeat
+      WHERE year IN (2014, 2025)
+        AND sex_code = 'T001038'
+        AND age_code = '10000'
+      ORDER BY year, record_code
+      LIMIT 16;
+    compare: exact
+    order_by:
+    - year
+    - record_code
+    limit: 16
+- id: suspects_codes
+  ref: odd.cbs_suspects.latest.suspects_codes
+  rows_estimate: 627
+  rows_as_of: '2026-12-30'
+  rows_basis: full
+  description: Labels for the codes in the three suspects tables, from the CBS dimension lists. One row is one code of one dimension.
+  columns_hint:
+    dimension: "'region', 'age', 'sex', 'offence', 'nationality', 'address' or 'record'. Each matches the column with that name plus _code."
+    code: "Code, trimmed, as used in the other tables."
+    title: "Dutch label, for example 'Amsterdam', 'Pools' (Polish) or '1.1.15 Winkeldiefstal' (shoplifting)."
+    description: "Dutch note from CBS. NULL for many codes."
+  ask_for:
+  - dimension
+  warnings:
+  - "Filter on dimension when joining, for example dimension = 'region' for region_code."
+  - "Labels are in Dutch. English meanings of the main codes are in the column hints of the other tables."
+  - "Some names are used by more than one region, for example 'Utrecht' the municipality and 'Utrecht (PV)' the province. Join on the code, not on the name."
+  validations:
+  - id: odd.cbs_suspects.latest.suspects_codes
+    description: Compare the 26 offence labels through the direct OData read and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Key) AS code,
+             trim(v.Title) AS title
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/85656NED/TypeMisdrijf?$format=json')
+      )
+      ORDER BY code
+      LIMIT 30;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT code, title
+      FROM odd.cbs_suspects.latest.suspects_codes
+      WHERE dimension = 'offence'
+      ORDER BY code
+      LIMIT 30;
+    compare: exact
+    order_by:
+    - code
+    limit: 30
+release:
+  latest:
+    method: static-api-sample
+    url: https://opendata.cbs.nl/ODataApi/odata/85655NED
+discovery:
+  namespace: odd.cbs_suspects.latest
+  force_download: true
+  # GET-only CBS OData v3 API, capped at 10,000 records per response, so the two
+  # large tables are read in slices. Keys are space-padded in $filter.
+  # - suspects_municipality: 4 sexes x 7 ages (483 rows per year, 7,728 now). It
+  #   reaches the cap with the 21st year (2030, published in 2031).
+  # - suspect_registrations_nationality: 26 offences x 3 address statuses (380
+  #   rows per year, 6,080 now). It reaches the cap with the 27th year (2036).
+  # A slice above the cap fails the query. A new age or offence code needs a new
+  # slice here; the network test compares the codes with the CBS lists.
+  discover_sql: |
+    SELECT 'suspects_municipality' AS name,
+           'sql' AS reader,
+           'SELECT CAST(left(v.Perioden, 4) AS INTEGER) AS year,
+                   CASE left(v.Woongemeente, 2) WHEN ''NL'' THEN ''country'' WHEN ''LD'' THEN ''part'' WHEN ''PV'' THEN ''province'' WHEN ''GM'' THEN ''municipality'' END AS region_type,
+                   trim(v.Woongemeente) AS region_code,
+                   trim(v.Leeftijd) AS age_code,
+                   trim(v.Geslacht) AS sex_code,
+                   v.TotaalVerdachtenVanMisdrijven_1 AS suspects,
+                   v.VerdachtenVanVermogensmisdrijven_2 AS property_suspects,
+                   v.VerdachtenVanVernielingEnOpenbOrde_3 AS vandalism_public_order_suspects,
+                   v.VerdachtenVanGeweldsmisdrijven_4 AS violent_sexual_suspects,
+                   v.VerdachtenVanVerkeersmisdrijven_5 AS traffic_suspects,
+                   v.VerdachtenVanDrugsmisdrijven_6 AS drugs_suspects,
+                   v.VerdachtenVanVuurWapenmisdrijven_7 AS weapons_suspects,
+                   v.TotaalVerdachtenVanMisdrijven_8 AS suspects_per_10000,
+                   v.VerdachtenVanVermogensmisdrijven_9 AS property_per_10000,
+                   v.VerdachtenVanVernielingEnOpenbOrde_10 AS vandalism_public_order_per_10000,
+                   v.VerdachtenVanGeweldsmisdrijven_11 AS violent_sexual_per_10000,
+                   v.VerdachtenVanVerkeersmisdrijven_12 AS traffic_per_10000,
+                   v.VerdachtenVanDrugsmisdrijven_13 AS drugs_per_10000,
+                   v.VerdachtenVanVuurWapenmisdrijven_14 AS weapons_per_10000
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto([' ||
+           string_agg('''https://opendata.cbs.nl/ODataApi/odata/85655NED/TypedDataSet?$format=json&$filter=Geslacht%20eq%20%27' || sex || '%27%20and%20Leeftijd%20eq%20%27' || age || '%27''', ', ' ORDER BY sex, age) ||
+           '])
+            )' AS path
+    FROM (VALUES ('T001038%20'), ('3000%20%20%20%20'), ('4000%20%20%20%20'), ('9000%20%20%20%20')) AS sexes(sex)
+    CROSS JOIN (VALUES ('10000%20%20'), ('52020%20%20'), ('53103%20%20'), ('A052643'), ('53715%20%20'), ('80200%20%20'), ('99999%20%20')) AS ages(age)
+    UNION ALL
+    SELECT 'suspect_registrations_nationality' AS name,
+           'sql' AS reader,
+           'SELECT CAST(left(v.Perioden, 4) AS INTEGER) AS year,
+                   trim(v.TypeMisdrijf) AS offence_code,
+                   trim(v.Nationaliteit) AS nationality_code,
+                   trim(v.Geslacht) AS sex_code,
+                   trim(v.WelGeenWoonadresInNederland) AS address_code,
+                   v.RegistratiesVanVerdachten_1 AS registrations
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto([' ||
+           string_agg('''https://opendata.cbs.nl/ODataApi/odata/85656NED/TypedDataSet?$format=json&$filter=TypeMisdrijf%20eq%20%27' || offence || '%27%20and%20WelGeenWoonadresInNederland%20eq%20%27' || address || '%27''', ', ' ORDER BY offence, address) ||
+           '])
+            )' AS path
+    FROM (VALUES ('T001161'),
+                 ('CRI1000'), ('CRI1100'), ('CRI1111'), ('CRI1112'), ('CRI1117'), ('CRI1.12'), ('CRI1.13'), ('CRI1.14'), ('CRI1.15'), ('CRI1200'), ('CRI1300'),
+                 ('CRI2000'), ('CRI2100'), ('CRI2110'), ('CRI2200'), ('CRI2.24'),
+                 ('CRI3000'), ('CRI3100'), ('CRI3200'), ('CRI3300'),
+                 ('CRI5000'), ('CRI5100'), ('CRI5200'),
+                 ('CRI6000'), ('CRI7000')) AS offences(offence)
+    CROSS JOIN (VALUES ('T001479'), ('A047155'), ('A047154')) AS addresses(address)
+    UNION ALL
+    SELECT 'suspects_repeat' AS name,
+           'sql' AS reader,
+           'SELECT CAST(left(v.Perioden, 4) AS INTEGER) AS year,
+                   trim(v.Recidive) AS record_code,
+                   trim(v.Leeftijd) AS age_code,
+                   trim(v.Geslacht) AS sex_code,
+                   v.VerdachtenVanMisdrijven_1 AS suspects
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/85657NED/TypedDataSet?$format=json'')
+            )' AS path
+    UNION ALL
+    SELECT 'suspects_codes' AS name,
+           'sql' AS reader,
+           'SELECT dimension,
+                   trim(v.Key) AS code,
+                   trim(any_value(v.Title ORDER BY priority)) AS title,
+                   nullif(trim(any_value(v.Description ORDER BY priority)), '''') AS description
+            FROM (' ||
+           string_agg('SELECT ''' || dimension || ''' AS dimension, ' || priority || ' AS priority, unnest(value) AS v FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/' || list || '?$format=json'')', ' UNION ALL ' ORDER BY dimension, priority) ||
+           ')
+            GROUP BY ALL' AS path
+    FROM (VALUES ('region', 1, '85655NED/Woongemeente'),
+                 ('age', 1, '85655NED/Leeftijd'),
+                 ('age', 2, '85657NED/Leeftijd'),
+                 ('sex', 1, '85655NED/Geslacht'),
+                 ('offence', 1, '85656NED/TypeMisdrijf'),
+                 ('nationality', 1, '85656NED/Nationaliteit'),
+                 ('address', 1, '85656NED/WelGeenWoonadresInNederland'),
+                 ('record', 1, '85657NED/Recidive')) AS lists(dimension, priority, list);
