@@ -160,6 +160,7 @@ def test_warnings_cover_pitfalls() -> None:
         "Do not add dates together",
         "Do not read NULL as zero",
         "Sums are too low",
+        "SET VARIABLE moj_prison_population_release = 'april-to-june-2026'",
         "older workbooks have other columns",
     ):
         assert part in warnings
