@@ -1,0 +1,394 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.property-owners
+name: "Canada residential property owners — investors, non-residents, immigrants and owners of several homes, with income and property value, by province, metropolitan area and municipality, yearly from 2018 (Statistics Canada, Tables 46-10-0030-01, 46-10-0069-01, 46-10-0096-01 and 46-10-0098-01)"
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: CA
+authority: "Statistics Canada, Canadian Housing Statistics Program — the national statistics office of Canada, which builds these tables from provincial land registries and property assessment rolls (https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=4610003001)"
+license_url: https://open.canada.ca/en/open-government-licence-canada
+attribution: "Source: Statistics Canada, Table 46-10-0030-01 Residential property owners by ownership type and residency status, with the number of buyers and sale price; Table 46-10-0069-01 Residential property owners by investor status; Table 46-10-0098-01 Residential property owners by immigration characteristics; Table 46-10-0096-01 Residential property owners by number of residential properties owned and demographic characteristics. Contains information licensed under the Open Government Licence – Canada. Changes: ODD renames the headers to snake_case, casts the year and the value to numbers, and leaves out columns that are constant or internal to Statistics Canada."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: owners_by_residency
+  ref: odd.statcan_property_owners.latest.owners_by_residency
+  rows_estimate: 18270
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Residential property owners in seven provinces and two territories by whether they live in Canada, whether they are a person or a business or government, and how many properties they own, with assessment values, and for some provinces the number of buyers and sale prices. One row is one year, province, ownership type, residency status, number of properties and estimate, from 2018. Table 46-10-0030-01."
+  columns_hint:
+    year: "INTEGER reference year, 2018 onwards."
+    geography: "VARCHAR province or territory, for example 'Ontario'. There is no row for Canada."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2021A000235' for Ontario."
+    ownership_type: "VARCHAR 'Person', 'Business and government' or 'Total, all ownership types'."
+    residency_status: "VARCHAR 'Resident', 'Non-resident' (lives mainly outside Canada) or 'Total, all residency status of property owner categories'."
+    properties_owned: "VARCHAR number of residential properties the owner has in that province: 'Single-property owner', 'Multiple-property owner', 'Owns two properties', 'Owns three or more properties' or 'Total, all number of properties owned categories'."
+    estimate: "VARCHAR 'Number of property owners', 'Proportion of owners by number of residential properties owned', 'Number of properties owned, average', 'Average of total assessment value', 'Median of total assessment value', 'Number of buyers of properties sold in a market sale', 'Number of buyers of properties sold in a non-market sale', 'Average sale price of properties purchased in a market sale' or 'Median sale price of properties purchased in a market sale'."
+    unit: "VARCHAR unit of the value: Number, Percent or Dollars."
+    value: "DOUBLE the number, percentage or dollars, depending on estimate. NULL when status is '..', 'x' or 'F'."
+    status: "VARCHAR why a value is missing or weak: '..' not available, 'x' hidden for confidentiality, 'F' too unreliable to publish, 'E' use with caution. From 2020 to 2022 it can also be a quality grade next to a good value: 'A' excellent, 'B' very good, 'C' good, 'D' acceptable. Otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1064717117'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "province or territory"
+  - "residents, non-residents, or the total"
+  - "people, businesses and governments, or the total"
+  - "the estimate: number of owners, share, assessment value, buyers or sale price"
+  warnings:
+  - "Always filter estimate. Counts, percentages and dollars are separate rows with the same dimensions, all in the value column."
+  - "ownership_type, residency_status and properties_owned each have a total row, and 'Multiple-property owner' is the sum of the two-property and three-or-more groups. Fix every column you do not group by to its total."
+  - "There is no Canada total. Quebec, Saskatchewan, Newfoundland and Labrador and the Northwest Territories are not in the table. Do not present a sum of the rows as a national figure."
+  - "Provinces start in different years: Nova Scotia, Ontario and British Columbia in 2018, New Brunswick in 2019, Manitoba, Yukon and Nunavut in 2020, Prince Edward Island and Alberta in 2021."
+  - "value is NULL in 7,927 of 18,270 rows. Alberta has no split by residency in any year, and Manitoba has none in 2023. NULL is not zero."
+  - "The number of non-residents fell in Ontario from 2020 to 2021 and in New Brunswick from 2021 to 2022 because owners were matched better. The publisher says not to read either as a real trend."
+  - "The publisher advises against comparing years for Prince Edward Island. It also says not to read the change in the number of Manitoba owners from 2020 to 2021 as a real trend, because more owners were identified."
+  - "Buyers and sale prices exist only for residents, with properties_owned at its total, in Nova Scotia, New Brunswick, Manitoba, British Columbia and Yukon. They describe purchases made in the calendar year before year."
+  - "Properties are counted inside one province only. Someone with one home in Ontario and one in British Columbia is a one-property owner in both, and is counted in both."
+  - "Assessment value is the value used for property tax, not the market price. Each province assesses on its own dates, so do not compare dollar values between provinces. Ontario values before 2022 are not comparable with later ones."
+  - "Averages and medians cannot be added or averaged across rows."
+  - "Statistics Canada replaces the file with each release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_property_owners.latest.owners_by_residency
+    description: "Compare the number of resident and non-resident owners in Ontario and British Columbia in 2024, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT geography, residency_status, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "GEO" AS geography, "Ownership type" AS ownership_type, "Residency status" AS residency_status, "Number of residential properties owned" AS properties_owned, "Estimates" AS estimate, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100030-eng.zip/46100030.csv', header = true, all_varchar = true)
+      )
+      WHERE year = 2024
+        AND geography IN ('British Columbia', 'Ontario')
+        AND ownership_type = 'Total, all ownership types'
+        AND properties_owned = 'Total, all number of properties owned categories'
+        AND estimate = 'Number of property owners'
+      ORDER BY geography, residency_status
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geography, residency_status, value
+      FROM odd.statcan_property_owners.latest.owners_by_residency
+      WHERE year = 2024
+        AND geography IN ('British Columbia', 'Ontario')
+        AND ownership_type = 'Total, all ownership types'
+        AND properties_owned = 'Total, all number of properties owned categories'
+        AND estimate = 'Number of property owners'
+      ORDER BY geography, residency_status
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - geography
+    - residency_status
+    limit: 6
+- id: owners_by_investor_status
+  ref: odd.statcan_property_owners.latest.owners_by_investor_status
+  rows_estimate: 5344
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Residential property owners in six provinces by whether they are investors, whether they are a person or a business or government, and how many properties they own, with the income of the people. One row is one year, province, investor status, ownership type, number of properties and estimate, from 2020. Table 46-10-0069-01."
+  columns_hint:
+    year: "INTEGER reference year, 2020 onwards."
+    geography: "VARCHAR province or territory, for example 'Ontario'. There is no row for Canada."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2021A000235' for Ontario."
+    investor_status: "VARCHAR 'Investor', 'Investor-occupant', 'Non-investor' or 'Total, all investor statuses'."
+    ownership_type: "VARCHAR 'Person', 'Business and government' or 'Total, all ownership types'. From 2022 'Business and government' is also split into 'For-profit' and 'Non-profit'."
+    properties_owned: "VARCHAR number of residential properties the owner has in that province: 'Owns one property', 'Owns two properties', 'Owns three or more properties' or 'Total, all number of properties owned categories'."
+    estimate: "VARCHAR 'Number of property owners', 'Percentage - investor status', 'Average total income of property owner' or 'Median total income of property owner'."
+    unit: "VARCHAR unit of the value: Number, Percent or Dollars."
+    value: "DOUBLE the number, percentage or dollars, depending on estimate. NULL when status is '..'."
+    status: "VARCHAR '..' when the value is not available, otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1446855941'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "province"
+  - "investors, investor-occupants, non-investors, or the total"
+  - "people, businesses and governments, or the total"
+  - "the estimate: number of owners, share or income"
+  warnings:
+  - "Always filter estimate. Counts, percentages and dollars are separate rows with the same dimensions, all in the value column."
+  - "An investor is a business or government other than a Canadian non-profit, an owner who lives outside the province, an owner of two or more properties, or an owner of a multi-unit property who does not live there. So a family with a cottage counts as an investor, and a person who rents out their only single-unit property in their own province does not."
+  - "'Investor-occupant' is a person who owns one property with several units and lives in one of them, for example a house with a basement suite. It is not part of 'Investor'."
+  - "investor_status, ownership_type and properties_owned each have a total row, and 'For-profit' and 'Non-profit' are parts of 'Business and government'. Fix every column you do not group by to its total."
+  - "Income exists only where ownership_type is 'Person'. With the ownership total it is NULL."
+  - "'Percentage - investor status' is the share within the same ownership type and number of properties."
+  - "Only Prince Edward Island, Nova Scotia, New Brunswick, Ontario, Manitoba and British Columbia are in the table. There is no Canada total. Prince Edward Island starts in 2021, and Manitoba has no rows for 2023."
+  - "value is NULL in 2,000 of 5,344 rows, all of them income of businesses, governments or totals. NULL is not zero."
+  - "The publisher advises against comparing years for Prince Edward Island. It also says not to read the change in the number of Manitoba owners from 2020 to 2021 as a real trend, because more owners were identified."
+  - "Properties are counted inside one province only. Someone with one home in Ontario and one in British Columbia is a one-property owner in both, and is counted in both."
+  - "Averages and medians cannot be added or averaged across rows."
+  - "Statistics Canada replaces the file with each release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_property_owners.latest.owners_by_investor_status
+    description: "Compare the median income of people who own property in Ontario and British Columbia in 2024, by investor status, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT geography, investor_status, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "GEO" AS geography, "Investor status" AS investor_status, "Ownership type" AS ownership_type, "Number of residential properties owned" AS properties_owned, "Estimates" AS estimate, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100069-eng.zip/46100069.csv', header = true, all_varchar = true)
+      )
+      WHERE year = 2024
+        AND geography IN ('British Columbia', 'Ontario')
+        AND ownership_type = 'Person'
+        AND properties_owned = 'Total, all number of properties owned categories'
+        AND estimate = 'Median total income of property owner'
+      ORDER BY geography, investor_status
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geography, investor_status, value
+      FROM odd.statcan_property_owners.latest.owners_by_investor_status
+      WHERE year = 2024
+        AND geography IN ('British Columbia', 'Ontario')
+        AND ownership_type = 'Person'
+        AND properties_owned = 'Total, all number of properties owned categories'
+        AND estimate = 'Median total income of property owner'
+      ORDER BY geography, investor_status
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - geography
+    - investor_status
+    limit: 8
+- id: owners_by_immigration
+  ref: odd.statcan_property_owners.latest.owners_by_immigration
+  rows_estimate: 612360
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "People who live in a home they own, by immigration status, admission category or place of birth, and whether they own one or several properties, with assessment value, family income and age, for provinces, territories, metropolitan areas and census agglomerations. One row is one year, area, number of properties, immigration status, immigration characteristic and estimate, from 2022. Table 46-10-0098-01."
+  columns_hint:
+    year: "INTEGER reference year, 2022 onwards."
+    geography: "VARCHAR province or territory such as 'Ontario', or an area with its type, for example 'Toronto, Census metropolitan area (CMA)'. Rows that start with 'Outside of census metropolitan areas (CMAs) and census agglomerations (CAs), ' hold the rest of a province. There is no row for Canada."
+    dguid: "VARCHAR Statistics Canada geography identifier. The start gives the level: '2021A0002' province or territory, '2021S0503' metropolitan area, '2021S0504' census agglomeration, '2021S0505' and '2021S0506' the part of such an area inside one province. NULL for the 'Outside of' rows."
+    properties_owned: "VARCHAR number of residential properties the owner has in that province: 'Single-property owner', 'Multiple-property owner' or 'Total, all number of properties owned categories'."
+    immigration_status: "VARCHAR 'Immigrant', its two parts 'Recent immigrant' and 'Established immigrant', 'Non-immigrant', 'Unspecified immigration status' or 'Total, all immigration statuses'."
+    immigration_characteristic: "VARCHAR two separate lists in one column. Admission category: 'Economic immigrant', 'Immigrant sponsored by family', 'Refugee', 'Other immigrant', 'Immigrant landed in Canada prior to 1980', 'Unspecified admission category', 'Admission category not applicable (non-immigrant)' and 'Total, all admission categories'. Place of birth: 'America', 'Europe', 'Africa', 'Asia', 'Oceania', 'Other places of birth', 'Unspecified place of birth', 'Place of birth not applicable (non-immigrant)' and 'Total, all places of birth'."
+    estimate: "VARCHAR 'Number of property owners', 'Proportion of owners by immigration status', 'Average of total assessment value', 'Median of total assessment value', 'Average family total income', 'Median family total income', 'Average age of property owners' or 'Median age of property owners'."
+    unit: "VARCHAR unit of the value: Number, Percent, Years or Dollars."
+    value: "DOUBLE the number, percentage, age or dollars, depending on estimate. NULL when status is '..', 'x' or 'F'."
+    status: "VARCHAR why a value is missing or weak: '..' not available, 'x' hidden for confidentiality, 'F' too unreliable to publish, 'E' use with caution. Otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1787197342'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "province, territory, metropolitan area or census agglomeration"
+  - "immigration status, or the total"
+  - "admission category or place of birth, or neither"
+  - "the estimate: number of owners, share, assessment value, family income or age"
+  warnings:
+  - "Always filter estimate. Counts, percentages, ages and dollars are separate rows with the same dimensions, all in the value column."
+  - "immigration_characteristic holds two lists that each cover all owners: admission category and place of birth. Use one list only. If you need neither, filter it to 'Total, all admission categories'."
+  - "'Recent immigrant' and 'Established immigrant' are parts of 'Immigrant', and there are total rows. Do not sum all statuses. The file does not say which landing year separates recent from established."
+  - "'Proportion of owners by immigration status' is the share within one immigration_characteristic. Recent immigrants with 'Asia' is the share of Asian-born owners who are recent immigrants, not a share of all owners. For a share of all owners, filter immigration_characteristic to a total."
+  - "Place of birth is given only for immigrants. Owners who are not immigrants are all under 'Place of birth not applicable (non-immigrant)'."
+  - "Only people who live in Canada and live in a home they own are counted. Businesses, non-residents and owners who live elsewhere are left out, so the numbers are lower than in owners_by_residency and owners_by_investor_status."
+  - "The publisher says owners are undercounted in Alberta, Manitoba, Yukon outside Whitehorse, and the 'Outside of' rows, because homes and owners were harder to match there. Treat their counts with caution."
+  - "Newfoundland and Labrador and the Northwest Territories have no value at province level, only for areas inside them. Nunavut counts all resident people who own a home, because it has no data on who lives in the home."
+  - "There is no Canada total, and Quebec and Saskatchewan are not in the table. Do not present a sum of the rows as a national figure."
+  - "Provinces contain the metropolitan areas, census agglomerations and 'Outside of' rows. Do not sum across geography."
+  - "value is NULL in 134,554 of 612,360 rows, more often for small groups and small areas. NULL is not zero. Counts are randomly rounded, so parts can differ slightly from totals."
+  - "Properties are counted inside one province only. Someone with one home in Ontario and one in British Columbia is a one-property owner in both, and is counted in both."
+  - "Assessment value is the value used for property tax, not the market price. Each province assesses on its own dates, so do not compare dollar values between provinces."
+  - "Averages and medians cannot be added or averaged across rows."
+  - "Statistics Canada replaces the file with each release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_property_owners.latest.owners_by_immigration
+    description: "Compare the number of owners by immigration status in the Toronto and Vancouver metropolitan areas in 2024, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT geography, immigration_status, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "GEO" AS geography, "Number of residential properties owned" AS properties_owned, "Immigration status" AS immigration_status, "Immigration characteristics" AS immigration_characteristic, "Estimates" AS estimate, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100098-eng.zip/46100098.csv', header = true, all_varchar = true)
+      )
+      WHERE year = 2024
+        AND geography IN ('Toronto, Census metropolitan area (CMA)', 'Vancouver, Census metropolitan area (CMA)')
+        AND properties_owned = 'Total, all number of properties owned categories'
+        AND immigration_characteristic = 'Total, all admission categories'
+        AND estimate = 'Number of property owners'
+      ORDER BY geography, immigration_status
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geography, immigration_status, value
+      FROM odd.statcan_property_owners.latest.owners_by_immigration
+      WHERE year = 2024
+        AND geography IN ('Toronto, Census metropolitan area (CMA)', 'Vancouver, Census metropolitan area (CMA)')
+        AND properties_owned = 'Total, all number of properties owned categories'
+        AND immigration_characteristic = 'Total, all admission categories'
+        AND estimate = 'Number of property owners'
+      ORDER BY geography, immigration_status
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - geography
+    - immigration_status
+    limit: 12
+- id: owners_by_property_count
+  ref: odd.statcan_property_owners.latest.owners_by_property_count
+  rows_estimate: 3696960
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "People who live in a home they own, by how many properties they own, sex and the type of home they live in, with assessment value, income and age, for provinces, territories, metropolitan areas, census agglomerations and the municipalities inside them. One row is one year, area, home type, number of properties, sex and estimate, from 2022. Table 46-10-0096-01."
+  columns_hint:
+    year: "INTEGER reference year, 2022 onwards."
+    geography: "VARCHAR province or territory such as 'Ontario', or an area with its type, for example 'Toronto, Census metropolitan area (CMA)' or 'Toronto, City'. Rows that start with 'Outside of census metropolitan areas (CMAs) and census agglomerations (CAs), ' hold the rest of a province. There is no row for Canada."
+    dguid: "VARCHAR Statistics Canada geography identifier. The start gives the level: '2021A0002' province or territory, '2021S0503' metropolitan area, '2021S0504' census agglomeration, '2021S0505' and '2021S0506' the part of such an area inside one province, '2021A0005' municipality, followed by the two-digit province code. NULL for the 'Outside of' rows."
+    home_type: "VARCHAR type of the home the owner lives in: 'Single-detached house', 'Semi-detached house', 'Row house', 'Condominium apartment', 'Mobile home', 'Property with multiple residential units', 'Other property type' or 'Total, all owner-occupied property types'."
+    properties_owned: "VARCHAR number of residential properties the owner has in that province: 'Single-property owner', 'Multiple-property owner', 'Owns two properties', 'Owns three properties', 'Owns four or more properties' or 'Total, all number of properties owned categories'."
+    sex: "VARCHAR 'Female', 'Male', 'Unspecified sex' or 'Total, all sex of property owner categories'."
+    estimate: "VARCHAR 'Number of property owners', 'Proportion of owners by number of residential properties owned', 'Average assessment value of the owner-occupied property', 'Median assessment value of the owner-occupied property', 'Average total assessment value of all the owner's properties', 'Median total assessment value of all the owner's properties', 'Average total income of property owner', 'Median total income of property owner', 'Average age of property owner' or 'Median age of property owner'."
+    unit: "VARCHAR unit of the value: Number, Percent, Years or Dollars."
+    value: "DOUBLE the number, percentage, age or dollars, depending on estimate. NULL when status is '..', 'x' or 'F'."
+    status: "VARCHAR why a value is missing or weak: '..' not available, 'x' hidden for confidentiality, 'F' too unreliable to publish, 'E' use with caution. Otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1775522195'. It stays the same between releases."
+  ask_for:
+  - "years"
+  - "province, territory, metropolitan area or municipality"
+  - "number of properties owned, or the total"
+  - "sex or type of home, or the totals"
+  - "the estimate: number of owners, share, assessment value, income or age"
+  warnings:
+  - "This is a large file, 929 MB of CSV inside a 40 MB ZIP, and every query reads all of it. Expect 20 seconds or more. Save the rows you need to a local table before you explore."
+  - "Always filter estimate. Counts, percentages, ages and dollars are separate rows with the same dimensions, all in the value column."
+  - "home_type, properties_owned and sex each have a total row, and 'Multiple-property owner' is the sum of the two, three and four-or-more groups. Fix every column you do not group by to its total."
+  - "geography mixes levels: provinces contain metropolitan areas and census agglomerations, and those contain municipalities. 'Toronto, Census metropolitan area (CMA)' is not 'Toronto, City'. Do not sum across geography."
+  - "Municipality names do not include the province: 'Kingston, City' is in Ontario and 'Kingston, Parish' is in New Brunswick. Check dguid. Municipalities outside metropolitan areas and census agglomerations are not listed."
+  - "home_type is the home the owner lives in, not the other properties they own."
+  - "Only people who live in Canada and live in a home they own are counted. Businesses, non-residents and owners who live elsewhere are left out, so the numbers are lower than in owners_by_residency and owners_by_investor_status."
+  - "The publisher says owners are undercounted in Alberta, Manitoba, Yukon outside Whitehorse, and the 'Outside of' rows, because homes and owners were harder to match there. Treat their counts with caution."
+  - "Newfoundland and Labrador and the Northwest Territories have no value at province level, only for areas inside them. Nunavut counts all resident people who own a home, because it has no data on who lives in the home."
+  - "There is no Canada total, and Quebec and Saskatchewan are not in the table. Do not present a sum of the rows as a national figure."
+  - "value is NULL in 2,107,935 of 3,696,960 rows, mostly for small municipalities and detailed groups. NULL is not zero. Counts are randomly rounded, so parts can differ slightly from totals."
+  - "Properties are counted inside one province only. Someone with one home in Ontario and one in British Columbia is a one-property owner in both, and is counted in both."
+  - "Assessment value is the value used for property tax, not the market price. Each province assesses on its own dates, so do not compare dollar values between provinces."
+  - "Averages and medians cannot be added or averaged across rows."
+  - "Statistics Canada replaces the file with each release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_property_owners.latest.owners_by_property_count
+    description: "Compare the number of owners by number of properties in the cities of Toronto and Vancouver in 2024, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT geography, properties_owned, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "GEO" AS geography, "Owner-occupied property type" AS home_type, "Number of residential properties owned" AS properties_owned, "Sex of property owner" AS sex, "Estimates" AS estimate, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100096-eng.zip/46100096.csv', header = true, all_varchar = true)
+      )
+      WHERE year = 2024
+        AND geography IN ('Toronto, City', 'Vancouver, City')
+        AND home_type = 'Total, all owner-occupied property types'
+        AND sex = 'Total, all sex of property owner categories'
+        AND estimate = 'Number of property owners'
+      ORDER BY geography, properties_owned
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT geography, properties_owned, value
+      FROM odd.statcan_property_owners.latest.owners_by_property_count
+      WHERE year = 2024
+        AND geography IN ('Toronto, City', 'Vancouver, City')
+        AND home_type = 'Total, all owner-occupied property types'
+        AND sex = 'Total, all sex of property owner categories'
+        AND estimate = 'Number of property owners'
+      ORDER BY geography, properties_owned
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - geography
+    - properties_owned
+    limit: 12
+release:
+  latest:
+    method: static-zip-member
+    url: https://www150.statcan.gc.ca/n1/tbl/csv/46100030-eng.zip
+discovery:
+  namespace: odd.statcan_property_owners.latest
+  # Every column is read as text, then year and value are cast. The casts are strict:
+  # a new text marker in the value must fail, not turn into NULL.
+  discover_sql: |
+    SELECT 'owners_by_residency' AS name,
+           'sql' AS reader,
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Ownership type" AS ownership_type,
+                   "Residency status" AS residency_status,
+                   "Number of residential properties owned" AS properties_owned,
+                   "Estimates" AS estimate,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100030-eng.zip/46100030.csv'', header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'owners_by_investor_status',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Investor status" AS investor_status,
+                   "Ownership type" AS ownership_type,
+                   "Number of residential properties owned" AS properties_owned,
+                   "Estimates" AS estimate,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100069-eng.zip/46100069.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'owners_by_immigration',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Number of residential properties owned" AS properties_owned,
+                   "Immigration status" AS immigration_status,
+                   "Immigration characteristics" AS immigration_characteristic,
+                   "Estimates" AS estimate,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100098-eng.zip/46100098.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'owners_by_property_count',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS geography,
+                   "DGUID" AS dguid,
+                   "Owner-occupied property type" AS home_type,
+                   "Number of residential properties owned" AS properties_owned,
+                   "Sex of property owner" AS sex,
+                   "Estimates" AS estimate,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100096-eng.zip/46100096.csv'', header = true, all_varchar = true)';
