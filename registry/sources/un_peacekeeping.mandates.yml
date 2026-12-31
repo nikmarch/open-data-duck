@@ -1,0 +1,88 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: un_peacekeeping.mandates
+name: UN Peace and Security Data Hub - UN mission mandates by task and Security Council decision, with the text (1948-2026)
+status: candidate
+source_type: ckan
+categories:
+- conflict-humanitarian
+geography:
+- level: global
+authority: United Nations Peace and Security Pillar (DPPA / DPO), Peace and Security Data Hub (https://psdata.un.org); compiled by the Security Council Affairs Division for the Repertoire of the Practice of the Security Council; published on OCHA's Humanitarian Data Exchange (HDX) under the unpeacesecurity organization
+license_url: https://creativecommons.org/licenses/by/3.0/igo/legalcode
+attribution: "United Nations Peace and Security Data Hub (https://psdata.un.org), via HDX (https://data.humdata.org/dataset/dppa-fieldmissions), CC BY-IGO 3.0. Changes: ODD cleans up whitespace and line breaks, writes every resolution number the same way and merges two spellings of one mandate component."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: mandate_provisions
+  ref: odd.un_peacekeeping.latest.mandate_provisions
+  rows_estimate: 5430
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "What the UN Security Council told each peacekeeping and political mission to do, such as protecting civilians, monitoring a ceasefire or supporting elections, with the text. One row is one paragraph of a Council decision filed under one mandate component (task) for one mission. 5,430 rows, 29 missions and 21 components, adopted 1948-04-21 to 2026-06-15, as of 2026-12-31."
+  columns_hint:
+    id: "Row number in the published file (BIGINT); not guaranteed stable across refreshes."
+    para_number: "Paragraph in the decision, for example 17, 7(a)(iii) or Objective 2 - Function 2.2; NULL on about 100 rows, all letters and presidential statements."
+    para_type: "OP (operative paragraph), PRST (presidential statement), Letter or Annex."
+    mission: "Mission acronym, for example UNIFIL, MONUSCO, UNMISS. Colombia is spelled out: UN Verification Mission in Colombia."
+    component: "Mandate component (task), one of 21, for example Ceasefire monitoring, Electoral assistance, Human rights-related, Authorization of the use of force."
+    resolution_number: "Symbol of the decision: a resolution such as S/RES/1701 (2006), a presidential statement such as S/PRST/2010/27, or a letter such as S/2007/86."
+    section_text: "Text of the paragraph in English."
+    date_of_adoption: "Date of the decision (DATE)."
+    last_update: "Date the publisher last refreshed the file (DATE)."
+  ask_for:
+  - mission or mandate component
+  - date range (date_of_adoption)
+  - resolutions only, or also presidential statements and letters
+  warnings:
+  - "One paragraph is repeated under every component it fits. Use count(DISTINCT resolution_number) to count decisions, not count(*)."
+  - "About 90 rows are exact repeats apart from id; letter S/2018/790 (UNOCA) is filed nine times under one component and six under another. Use SELECT DISTINCT without id when listing provisions."
+  - "The publisher covers missions active since 2018, with their earlier mandates. Missions that closed before then are missing, so this is not a history of all UN missions."
+  - "The newest row is not always the current mandate, and no recent row does not mean the mission closed: MINURSO has nothing after 1998 although the Council kept renewing it."
+  - "More rows do not mean a stronger mandate; some resolutions are longer or split into more sub-paragraphs."
+  - "resolution_number also holds presidential statements and letters. Filter resolution_number LIKE 'S/RES/%' for resolutions."
+  - "Some dates do not match the year in the symbol and are kept as published: rows of S/RES/2053 (2012) dated 2018-06-27, S/RES/2584 (2021) dated 2020-06-29 and S/PRST/2016/4 dated 2014-04-25."
+  - "AMISOM is an African Union mission that the Council authorized, not a UN mission."
+  - "HDX replaces the CSV in place. Each query downloads the whole 3.6 MB file through a redirect to a short-lived signed URL."
+  - "Overlap: odd.un_peacesecurity.latest.votes has the vote and topic of each resolution, not its text. Its resolution column is written 1701 (2006), without S/RES/."
+  validations:
+  - id: odd.un_peacekeeping.latest.mandate_provisions
+    description: Compare the five mandate components with the most UNIFIL provisions through a direct read_csv of the HDX resource and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT replace(component, '/free movement', '/Free movement') AS component, count(*) AS provisions
+      FROM read_csv('https://data.humdata.org/dataset/1383fd15-5522-48db-bebd-1e19203c9cf2/resource/8bd26eb2-ae9f-4ee0-bcc1-701d2003f449/download/dppa-fieldmissions.csv', header = true, all_varchar = true)
+      WHERE trim(mission) = 'UNIFIL'
+      GROUP BY ALL
+      ORDER BY provisions DESC, component
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT component, count(*) AS provisions
+      FROM odd.un_peacekeeping.latest.mandate_provisions
+      WHERE mission = 'UNIFIL'
+      GROUP BY ALL
+      ORDER BY provisions DESC, component
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - provisions DESC
+    - component
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://data.humdata.org/dataset/1383fd15-5522-48db-bebd-1e19203c9cf2/resource/8bd26eb2-ae9f-4ee0-bcc1-701d2003f449/download/dppa-fieldmissions.csv
+discovery:
+  namespace: odd.un_peacekeeping.latest
+  # One rolling CSV. The file has stray spaces, S/RES/2489(2019) next to
+  # S/RES/2489 (2019), two spellings of the free movement component, and
+  # line breaks both as real CRLF and typed out as the four characters \r\n.
+  discover_sql: |
+    SELECT 'mandate_provisions' AS name,
+           'sql' AS reader,
+           'SELECT CAST(id AS BIGINT) AS id, nullif(trim(para_number), '''') AS para_number, trim(para_type) AS para_type, trim(mission) AS mission, replace(trim(component), ''/free movement'', ''/Free movement'') AS component, regexp_replace(trim(resolution_number), ''([0-9])[(]'', ''\1 ('') AS resolution_number, trim(replace(replace(section_text, ''\r\n'', chr(10)), chr(13) || chr(10), chr(10)), '' '' || chr(10)) AS section_text, CAST(date_of_adoption AS DATE) AS date_of_adoption, CAST(last_update AS DATE) AS last_update FROM read_csv(''https://data.humdata.org/dataset/1383fd15-5522-48db-bebd-1e19203c9cf2/resource/8bd26eb2-ae9f-4ee0-bcc1-701d2003f449/download/dppa-fieldmissions.csv'', header = true, all_varchar = true)' AS path;
