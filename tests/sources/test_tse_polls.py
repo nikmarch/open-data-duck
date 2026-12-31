@@ -184,6 +184,12 @@ def test_personal_tax_number_in_text_is_masked(number: str) -> None:
     assert (row["pollster"], row["methodology"]) == ("ANA [CPF]", "CPF:[CPF], casa a casa")
 
 
+@pytest.mark.parametrize(("text", "masked"), [("CPF 123.456.789-01RG 123", "CPF [CPF]RG 123"), ("12345678901ANA", "[CPF]ANA"), ("12345678901_X", "[CPF]_X")])
+def test_personal_tax_number_followed_by_letter_is_masked(text: str, masked: str) -> None:
+    [row] = _read("polls", 2026, {"NM_EMPRESA": text, "DS_METODOLOGIA_PESQUISA": text})
+    assert (row["pollster"], row["methodology"]) == (masked, masked)
+
+
 def test_company_tax_number_in_text_is_kept() -> None:
     for number in ("04816658000127", "04.816.658/0001-27"):
         [row] = _read("sponsors", 2012, {"NM_CONTRATANTE": f"JORNAL B {number}"})
