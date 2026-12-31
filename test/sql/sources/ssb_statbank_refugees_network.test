@@ -1,0 +1,107 @@
+# name: test/sql/sources/ssb_statbank_refugees_network.test
+# description: ssb.statbank.refugees source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# SSB limits requests per minute, so read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE reasons AS FROM odd.ssb_statbank.latest.immigration_reasons;
+
+statement ok
+CREATE TEMP TABLE counties AS FROM odd.ssb_statbank.latest.refugees_by_county;
+
+statement ok
+CREATE TEMP TABLE backgrounds AS FROM odd.ssb_statbank.latest.refugees_by_background;
+
+statement ok
+CREATE TEMP TABLE statuses AS FROM odd.ssb_statbank.latest.refugees_by_status;
+
+# One row per key, every code labelled, every value present.
+query TIII
+SELECT 'reasons', count(*) >= 2016, count(*) = count(DISTINCT (reason_code, region_code, year)),
+       count(*) FILTER (WHERE reason IS NULL OR region IS NULL OR persons IS NULL)
+FROM reasons
+UNION ALL
+SELECT 'counties', count(*) >= 4428, count(*) = count(DISTINCT (county_code, sex_code, citizenship_code, year)),
+       count(*) FILTER (WHERE county IS NULL OR sex IS NULL OR citizenship IS NULL OR refugees IS NULL)
+FROM counties
+UNION ALL
+SELECT 'backgrounds', count(*) >= 714, count(*) = count(DISTINCT (status_code, citizenship_code, background_code, year)),
+       count(*) FILTER (WHERE status IS NULL OR citizenship IS NULL OR background IS NULL OR refugees IS NULL)
+FROM backgrounds
+UNION ALL
+SELECT 'statuses', count(*) >= 49, count(*) = count(DISTINCT (status_code, year)),
+       count(*) FILTER (WHERE status IS NULL OR status_group IS NULL OR refugees IS NULL)
+FROM statuses;
+----
+reasons	true	true	0
+counties	true	true	0
+backgrounds	true	true	0
+statuses	true	true	0
+
+# Reason '00' is the total of the others in every region and year.
+query I
+SELECT count(*)
+FROM (
+    SELECT region_code, year
+    FROM reasons
+    GROUP BY ALL
+    HAVING sum(persons) FILTER (WHERE reason_code = '00') IS DISTINCT FROM sum(persons) FILTER (WHERE reason_code <> '00')
+);
+----
+0
+
+# The county table skips 2011 and 2012.
+query I
+SELECT list(year ORDER BY year)
+FROM (SELECT unnest(range(1998, 2027)) AS year EXCEPT SELECT year FROM counties);
+----
+[2011, 2012]
+
+# The refugee tables count the same people: by citizenship, and by principal or family.
+query II
+WITH a AS (
+    SELECT year, citizenship_code = '000' AS norwegian, sum(refugees) AS n FROM counties GROUP BY ALL
+), b AS (
+    SELECT year, citizenship_code = '01' AS norwegian, sum(refugees) AS n FROM backgrounds GROUP BY ALL
+)
+SELECT count(*) >= 30, count(*) FILTER (WHERE a.n <> b.n) FROM a JOIN b USING (year, norwegian);
+----
+true	0
+
+query II
+WITH a AS (
+    SELECT year, status_code = '01' AS principal, sum(refugees) AS n FROM backgrounds WHERE status_code IN ('01', '02') GROUP BY ALL
+), b AS (
+    SELECT year, status_group = 'principal' AS principal, sum(refugees) AS n FROM statuses GROUP BY ALL
+)
+SELECT count(*) >= 14, count(*) FILTER (WHERE a.n <> b.n) FROM a JOIN b USING (year, principal);
+----
+true	0
+
+# A county code outside its period is 0.
+query TII
+SELECT county, year, sum(refugees)::BIGINT
+FROM counties
+WHERE county_code IN ('02', '30', '32') AND year IN (2019, 2023, 2026)
+GROUP BY ALL
+HAVING sum(refugees) > 0
+ORDER BY year;
+----
+Akershus (-2019)	2019	29361
+Viken (2020-2023)	2023	78546
+Akershus	2026	49627
+
+query TII
+SELECT reason, year, persons
+FROM reasons
+WHERE region = 'Europe' AND reason_code = '03' AND year IN (2021, 2022)
+ORDER BY year;
+----
+Refugee	2021	16
+Refugee	2022	31199

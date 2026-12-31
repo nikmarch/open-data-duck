@@ -1,0 +1,365 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ssb.statbank.refugees
+name: "Statistics Norway (SSB) refugees and reasons for immigration - new immigrants by reason (work, family, refuge, study) and world region 1990-2025, and people with a refugee background living in Norway by county, sex, citizenship, country background and status to 2026 (PxWebApi v2 tables 07113, 03810, 08382, 14971)"
+status: candidate
+source_type: other
+categories:
+- conflict-humanitarian
+- demographics
+geography:
+- level: country
+  code: 'NO'
+authority: "Statistics Norway (SSB, Statistisk sentralbyrå), the national statistical office. The four tables are official statistics built from the Central Population Register and the register of the Norwegian Directorate of Immigration (UDI), published in StatBank through PxWebApi v2"
+license_url: https://www.ssb.no/en/diverse/lisens
+attribution: "Source: Statistics Norway (SSB), StatBank tables 07113 / 03810 / 08382 / 14971, CC BY 4.0. Changes: ODD renames the columns to English, adds the published labels and adds a status group column."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: immigration_reasons
+  ref: odd.ssb_statbank.latest.immigration_reasons
+  rows_estimate: 2016
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Why people moved to Norway: first-time immigrants without Nordic citizenship by reason for immigration (labour, family, refugee, education) and world region of first citizenship, 1990-2025, SSB table 07113. One row is one reason, one world region and one year of immigration. 7 x 8 x 36 = 2,016 rows."
+  columns_hint:
+    reason_code: "Reason for immigration (VARCHAR): '00' total, '01' labour, '02' family, '03' refugee, '04' education, '05' unknown, '06' other."
+    reason: "Reason as published (VARCHAR), for example 'Labour'. The total is 'In total'."
+    region_code: "World region of first citizenship (VARCHAR): '1' Europe, '2' Africa, '3' Asia, '4' North America, '5' Latin America and the Caribbean, '6' Oceania, '8' stateless, '9' not stated."
+    region: "World region as published (VARCHAR). SSB left the label of '9' in Norwegian: 'Uoppgitt' means not stated."
+    year: "Year of immigration (INTEGER), 1990 to 2025."
+    persons: "People who immigrated for the first time in that year (BIGINT)."
+  ask_for:
+  - "reason for immigration, or the total"
+  - "world region, or all regions"
+  - "year or period (1990-2025)"
+  warnings:
+  - "This counts people who arrived during a year. The three refugee tables in this source count people who live in Norway on 1 January. Do not add or compare them directly."
+  - "Reason '00' is the total of the other six. Leave it out when you sum over reasons. There is no total row for regions: sum region_code to get all of them."
+  - "Only first-time immigrants without Nordic citizenship are counted. Swedes, Danes, Finns, Icelanders and people who move back are missing, so this is not total immigration to Norway."
+  - "Reason 'Refugee' covers only people whose own main reason was refuge. Family who join a refugee are under 'Family' here, but count as refugees in the three refugee tables."
+  - "World regions only. For single citizenships use the Eurostat residence permit source, which counts permits and leaves out EU citizens."
+  - "Smoke sample on 2026-12-31: 40,982 people in 2025, of them 13,870 refugees and 10,545 for labour. Refugees from Europe went from 16 in 2021 to 31,199 in 2022."
+  validations:
+  - id: odd.ssb_statbank.latest.immigration_reasons
+    description: "Compare the total, labour, family and refugee immigration from Europe in 2021-2023, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Innvandringsgrunn AS reason_code, Lanbakgrunn AS region_code, Tid AS year, Personer AS persons
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/07113/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BInnvandringsgrunn%5D=00,01,02,03&valueCodes%5BLanbakgrunn%5D=1&valueCodes%5BTid%5D=2021,2022,2023&valueCodes%5BContentsCode%5D=%2A&stub=Innvandringsgrunn,Lanbakgrunn,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Innvandringsgrunn': 'VARCHAR', 'Lanbakgrunn': 'VARCHAR', 'Tid': 'INTEGER', 'Personer': 'BIGINT'}
+      )
+      ORDER BY reason_code, region_code, year
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT reason_code, region_code, year, persons
+      FROM odd.ssb_statbank.latest.immigration_reasons
+      WHERE reason_code IN ('00', '01', '02', '03')
+        AND region_code IN ('1')
+        AND year IN (2021, 2022, 2023)
+      ORDER BY reason_code, region_code, year
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - reason_code
+    - region_code
+    - year
+    limit: 12
+- id: refugees_by_county
+  ref: odd.ssb_statbank.latest.refugees_by_county
+  rows_estimate: 4428
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "People with a refugee background living in each Norwegian county on 1 January, by sex and by Norwegian or foreign citizenship, 1998-2026 without 2011 and 2012, SSB table 03810. One row is one county, sex, citizenship group and year. 41 x 2 x 2 x 27 = 4,428 rows, 2,560 of them 0."
+  columns_hint:
+    county_code: "SSB county code (VARCHAR, leading zeros kept): '03' Oslo, '32' Akershus, '46' Vestland. Codes '13', '21' to '26', '88' and '99' are always 0."
+    county: "County as published (VARCHAR). Former counties carry their period, for example 'Viken (2020-2023)' and 'Akershus (-2019)'. Some names add the Sami name: 'Oslo - Oslove'."
+    sex_code: "'1' males, '2' females (VARCHAR)."
+    sex: "'Males' or 'Females' (VARCHAR)."
+    citizenship_code: "'000' Norwegian citizenship, '101' foreign citizenship (VARCHAR)."
+    citizenship: "Citizenship group as published (VARCHAR)."
+    year: "Year (INTEGER), 1998 to 2026. The count is for 1 January. There are no rows for 2011 and 2012."
+    refugees: "People with a refugee background living there (BIGINT)."
+  ask_for:
+  - "county, or the whole country"
+  - "year or period (1998-2026, not 2011 or 2012)"
+  - "sex or citizenship, or everyone"
+  warnings:
+  - "SSB publishes no figures for 2011 and 2012 in this table. For the whole country in those years, use refugees_by_background."
+  - "Counties changed in 2018, 2020 and 2024. Old and new counties have separate codes, and a code outside its period is 0, not NULL. That 0 does not mean the county had no refugees. Add refugees > 0 when you list counties."
+  - "Akershus, Østfold, Buskerud, Vestfold, Telemark, Troms and Finnmark exist twice, with one code to 2019 and another from 2024. Between them people are under Viken, Vestfold og Telemark, or Troms og Finnmark."
+  - "There are no total rows. Sum over sex, citizenship and county to get everyone. This is safe, because a code outside its period adds 0."
+  - "These are counts, not rates. Large counties have more refugees. Divide by the population of the county to compare."
+  - "Refugee background means people who came as refugees and family who joined them, whatever their citizenship now. Children born in Norway are not included. Asylum seekers without a permit are not residents and are not included."
+  - "The three refugee tables describe the same people. Do not add them together."
+  - "Smoke sample on 2026-12-31: 342,245 people on 1 January 2026, of them 57,174 in Oslo and 202,677 with Norwegian citizenship."
+  validations:
+  - id: odd.ssb_statbank.latest.refugees_by_county
+    description: "Compare Oslo, Viken and Akershus by sex for Norwegian and foreign citizens in 2019, 2023 and 2026, across the county reforms, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS county_code, Kjonn AS sex_code, Statsborg AS citizenship_code, Tid AS year, Personer AS refugees
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/03810/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=03,30,32&valueCodes%5BKjonn%5D=1,2&valueCodes%5BStatsborg%5D=000,101&valueCodes%5BTid%5D=2019,2023,2026&valueCodes%5BContentsCode%5D=%2A&stub=Region,Kjonn,Statsborg,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'Kjonn': 'VARCHAR', 'Statsborg': 'VARCHAR', 'Tid': 'INTEGER', 'Personer': 'BIGINT'}
+      )
+      ORDER BY county_code, sex_code, citizenship_code, year
+      LIMIT 36;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT county_code, sex_code, citizenship_code, year, refugees
+      FROM odd.ssb_statbank.latest.refugees_by_county
+      WHERE county_code IN ('03', '30', '32')
+        AND sex_code IN ('1', '2')
+        AND citizenship_code IN ('000', '101')
+        AND year IN (2019, 2023, 2026)
+      ORDER BY county_code, sex_code, citizenship_code, year
+      LIMIT 36;
+    compare: exact
+    order_by:
+    - county_code
+    - sex_code
+    - citizenship_code
+    - year
+    limit: 36
+- id: refugees_by_background
+  ref: odd.ssb_statbank.latest.refugees_by_background
+  rows_estimate: 714
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "People with a refugee background living in Norway on 1 January by country background (world region), Norwegian or foreign citizenship, and whether they came as refugees themselves or as family, 2010-2026, SSB table 08382. One row is one refugee status, citizenship group, background group and year. 3 x 2 x 7 x 17 = 714 rows."
+  columns_hint:
+    status_code: "'01' principal applicants (came as refugees themselves), '02' family connection to a refugee, '99' unspecified (0 in every year) (VARCHAR)."
+    status: "Refugee status as published (VARCHAR), for example 'Principal applicants'."
+    citizenship_code: "'01' Norwegian citizenship, '02' foreign citizenship (VARCHAR). refugees_by_county uses '000' and '101' for the same two groups."
+    citizenship: "Citizenship group as published (VARCHAR)."
+    background_code: "Country background (VARCHAR): '010' Western Europe, '011' Europe except EU/EFTA/UK and the newer EU countries, '006' Africa, '013' Asia, '004-005' North America and Oceania, '012' Latin America and the Caribbean, '010c' unknown and other."
+    background: "Country background group as published (VARCHAR)."
+    year: "Year (INTEGER), 2010 to 2026. The count is for 1 January."
+    refugees: "People with a refugee background (BIGINT)."
+  ask_for:
+  - "world region of background, or everyone"
+  - "came as a refugee or as family, or both"
+  - "year or period (2010-2026)"
+  warnings:
+  - "There are no total rows. Sum over status, citizenship and background to get everyone."
+  - "Country background is the person's own or a parent's country of birth. It is not the citizenship and not the region in immigration_reasons, and the region codes of the two tables differ."
+  - "World regions only, no single countries. Ukraine is inside '011', which also holds the refugees from Bosnia and Kosovo."
+  - "Refugee background means people who came as refugees and family who joined them, whatever their citizenship now. Children born in Norway are not included. Asylum seekers without a permit are not residents and are not included."
+  - "The three refugee tables describe the same people. Do not add them together."
+  - "Smoke sample on 2026-12-31: 342,245 people on 1 January 2026, of them 141,673 with a background from Asia and 74,575 who came as family. Group '011' went from 32,398 in 2022 to 112,046 in 2026."
+  validations:
+  - id: odd.ssb_statbank.latest.refugees_by_background
+    description: "Compare principal applicants and family by citizenship for Africa and for Europe outside the EU in 2010, 2022 and 2026, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Flyktningstatus AS status_code, Statsbrgskap AS citizenship_code, Lanbakgrunn AS background_code, Tid AS year, Flyktninger AS refugees
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/08382/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BFlyktningstatus%5D=01,02&valueCodes%5BStatsbrgskap%5D=01,02&valueCodes%5BLanbakgrunn%5D=006,011&valueCodes%5BTid%5D=2010,2022,2026&valueCodes%5BContentsCode%5D=%2A&stub=Flyktningstatus,Statsbrgskap,Lanbakgrunn,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Flyktningstatus': 'VARCHAR', 'Statsbrgskap': 'VARCHAR', 'Lanbakgrunn': 'VARCHAR', 'Tid': 'INTEGER', 'Flyktninger': 'BIGINT'}
+      )
+      ORDER BY status_code, citizenship_code, background_code, year
+      LIMIT 24;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT status_code, citizenship_code, background_code, year, refugees
+      FROM odd.ssb_statbank.latest.refugees_by_background
+      WHERE status_code IN ('01', '02')
+        AND citizenship_code IN ('01', '02')
+        AND background_code IN ('006', '011')
+        AND year IN (2010, 2022, 2026)
+      ORDER BY status_code, citizenship_code, background_code, year
+      LIMIT 24;
+    compare: exact
+    order_by:
+    - status_code
+    - citizenship_code
+    - background_code
+    - year
+    limit: 24
+- id: refugees_by_status
+  ref: odd.ssb_statbank.latest.refugees_by_status
+  rows_estimate: 49
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "People with a refugee background living in Norway on 1 January by how they came: asylum seekers, resettlement refugees, temporary collective protection, family reunification and family establishment, 2020-2026, SSB table 14971. One row is one status and one year. 7 x 7 = 49 rows."
+  columns_hint:
+    status_code: "Status (VARCHAR): '712' asylum seekers, '711' resettlement refugees, '713' temporary collective protection, '71' unspecified refugee, '999' family reunification, '74u' family establishment, '99b' family unspecified."
+    status: "Status as published (VARCHAR), for example 'Resettlement refugees'."
+    status_group: "'principal' for people who came as refugees themselves, 'family' for people who joined a refugee (VARCHAR). Added by ODD. The two groups equal status_code '01' and '02' in refugees_by_background. NULL for a code that is new in the table."
+    year: "Year (INTEGER), 2020 to 2026. The count is for 1 January."
+    refugees: "People with a refugee background (BIGINT)."
+  ask_for:
+  - "status, or everyone"
+  - "year or period (2020-2026)"
+  warnings:
+  - "There is no total row. The seven statuses add up to everyone with a refugee background."
+  - "'Asylum seekers' are people who came as asylum seekers and now live in Norway with a permit. They are not people who wait for a decision, and not applications per year."
+  - "Temporary collective protection is not only people from Ukraine. It already had 9,606 people in 2020, before the war of 2022."
+  - "The numbers are people who still live in Norway, not arrivals. A change between two years is arrivals minus deaths, departures and other changes."
+  - "Refugee background includes people who are Norwegian citizens now. Children born in Norway are not included."
+  - "The three refugee tables describe the same people. Do not add them together."
+  - "Smoke sample on 2026-12-31: 116,969 asylum seekers, 90,824 with temporary collective protection and 52,166 resettlement refugees on 1 January 2026."
+  validations:
+  - id: odd.ssb_statbank.latest.refugees_by_status
+    description: "Compare asylum seekers, resettlement refugees, temporary protection and family reunification in 2020, 2023 and 2026, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Flyktningstatus AS status_code, Tid AS year, Flyktninger AS refugees
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/14971/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BFlyktningstatus%5D=711,712,713,999&valueCodes%5BTid%5D=2020,2023,2026&valueCodes%5BContentsCode%5D=%2A&stub=Flyktningstatus,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Flyktningstatus': 'VARCHAR', 'Tid': 'INTEGER', 'Flyktninger': 'BIGINT'}
+      )
+      ORDER BY status_code, year
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT status_code, year, refugees
+      FROM odd.ssb_statbank.latest.refugees_by_status
+      WHERE status_code IN ('711', '712', '713', '999')
+        AND year IN (2020, 2023, 2026)
+      ORDER BY status_code, year
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - status_code
+    - year
+    limit: 12
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://data.ssb.no/api/pxwebapi/v2/tables/03810
+discovery:
+  namespace: odd.ssb_statbank.latest
+  # One data request with codes and one metadata request with the English labels per table.
+  discover_sql: |
+    SELECT 'immigration_reasons' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/07113/metadata?lang=en'')
+    ),
+    reasons AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Innvandringsgrunn.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    regions AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Lanbakgrunn.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.reason_code,
+           reasons.label AS reason,
+           d.region_code,
+           regions.label AS region,
+           d.year,
+           d.persons
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/07113/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BInnvandringsgrunn%5D=%2A&valueCodes%5BLanbakgrunn%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Innvandringsgrunn,Lanbakgrunn,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''reason_code'': ''VARCHAR'', ''region_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''persons'': ''BIGINT''}) AS d
+    LEFT JOIN reasons ON reasons.code = d.reason_code
+    LEFT JOIN regions ON regions.code = d.region_code' AS path
+    UNION ALL
+    SELECT 'refugees_by_county' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/03810/metadata?lang=en'')
+    ),
+    counties AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    sexs AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Kjonn.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    citizenships AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Statsborg.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.county_code,
+           counties.label AS county,
+           d.sex_code,
+           sexs.label AS sex,
+           d.citizenship_code,
+           citizenships.label AS citizenship,
+           d.year,
+           d.refugees
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/03810/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BKjonn%5D=%2A&valueCodes%5BStatsborg%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Kjonn,Statsborg,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''county_code'': ''VARCHAR'', ''sex_code'': ''VARCHAR'', ''citizenship_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''refugees'': ''BIGINT''}) AS d
+    LEFT JOIN counties ON counties.code = d.county_code
+    LEFT JOIN sexs ON sexs.code = d.sex_code
+    LEFT JOIN citizenships ON citizenships.code = d.citizenship_code' AS path
+    UNION ALL
+    SELECT 'refugees_by_background' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/08382/metadata?lang=en'')
+    ),
+    statuses AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Flyktningstatus.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    citizenships AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Statsbrgskap.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    backgrounds AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Lanbakgrunn.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.status_code,
+           statuses.label AS status,
+           d.citizenship_code,
+           citizenships.label AS citizenship,
+           d.background_code,
+           backgrounds.label AS background,
+           d.year,
+           d.refugees
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/08382/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BFlyktningstatus%5D=%2A&valueCodes%5BStatsbrgskap%5D=%2A&valueCodes%5BLanbakgrunn%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Flyktningstatus,Statsbrgskap,Lanbakgrunn,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''status_code'': ''VARCHAR'', ''citizenship_code'': ''VARCHAR'', ''background_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''refugees'': ''BIGINT''}) AS d
+    LEFT JOIN statuses ON statuses.code = d.status_code
+    LEFT JOIN citizenships ON citizenships.code = d.citizenship_code
+    LEFT JOIN backgrounds ON backgrounds.code = d.background_code' AS path
+    UNION ALL
+    SELECT 'refugees_by_status' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/14971/metadata?lang=en'')
+    ),
+    statuses AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Flyktningstatus.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.status_code,
+           statuses.label AS status,
+           CASE WHEN d.status_code IN (''71'', ''711'', ''712'', ''713'') THEN ''principal'' WHEN d.status_code IN (''999'', ''74u'', ''99b'') THEN ''family'' END AS status_group,
+           d.year,
+           d.refugees
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/14971/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BFlyktningstatus%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Flyktningstatus,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''status_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''refugees'': ''BIGINT''}) AS d
+    LEFT JOIN statuses ON statuses.code = d.status_code' AS path;
