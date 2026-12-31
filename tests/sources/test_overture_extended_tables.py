@@ -115,3 +115,37 @@ def test_bathymetry_and_division_tables_carry_their_special_input_hints() -> Non
 
     building_part = _table(source, "building_part")
     assert "building_id" in building_part["columns_hint"]
+
+
+def test_overture_descriptions_name_what_people_ask_for() -> None:
+    # Search and models pick a table from its description, not from its classes.
+    source = _load_source()
+    topics = {
+        "place": ("restaurants", "hospitals", "schools"),
+        "building": ("houses", "height"),
+        "segment": ("motorways", "railways", "cycleways"),
+        "address": ("house number", "postcode"),
+        "water": ("rivers", "lakes"),
+        "land_use": ("national parks", "farmland", "golf courses"),
+        "connector": ("routing",),
+        "division": ("cities", "population"),
+        "division_area": ("outline", "counties"),
+        "division_boundary": ("disputed",),
+        "land": ("peaks", "islands", "glaciers"),
+        "land_cover": ("forest", "satellite"),
+        "infrastructure": ("airports", "runways", "power lines", "bridges", "dams"),
+        "bathymetry": ("ocean depth",),
+        "building_part": ("roof",),
+    }
+
+    assert set(topics) == {table["id"] for table in source["tables"]}
+    for table_id, words in topics.items():
+        description = _table(source, table_id)["description"].casefold()
+        for word in words:
+            assert word in description, (table_id, word)
+
+
+def test_division_area_warns_about_land_and_maritime_rows() -> None:
+    warnings = _table(_load_source(), "division_area")["warnings"]
+
+    assert any("class = 'land'" in warning for warning in warnings)
