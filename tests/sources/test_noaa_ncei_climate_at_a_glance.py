@@ -8,6 +8,7 @@ import duckdb
 import pytest
 
 from odd.registry import load_registry
+from odd.source_coverage import classify_source, load_plan, source_categories
 
 SOURCE_ID = "noaa.ncei.climate-at-a-glance"
 TABLE_REF = "odd.noaa_cag.latest.global_monthly_anomalies"
@@ -108,3 +109,9 @@ def test_climate_at_a_glance_reads_months(tmp_path: Path) -> None:
 def test_climate_at_a_glance_fails_when_the_header_moves(tmp_path: Path) -> None:
     with pytest.raises(duckdb.Error):
         _read(tmp_path, PREAMBLE + "# Missing: -999\nDate,Departure from Average\n185001,-0.44\n185002,-0.14\n").fetchall()
+
+
+def test_climate_at_a_glance_counts_as_global_coverage() -> None:
+    plan = load_plan(Path("docs/source-coverage.yml"))
+    _, region = classify_source(SOURCE_ID, source_categories(SOURCE_ID), plan.classify)
+    assert region == "global"
