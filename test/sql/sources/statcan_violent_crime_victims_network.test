@@ -1,0 +1,139 @@
+# name: test/sql/sources/statcan_violent_crime_victims_network.test
+# description: statcan.violent-crime-victims network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT count(*)
+FROM odd.tables
+WHERE starts_with(table_reference, 'odd.statcan_violent_crime_victims.latest.');
+----
+5
+
+# The first year, because each yearly release can revise recent ones.
+query ITR
+SELECT year, victim_age_group, value
+FROM odd.statcan_violent_crime_victims.latest.by_gender_age
+WHERE year = 2009
+  AND geography = 'Canada'
+  AND victim_gender = 'Total, gender of victim'
+  AND statistic = 'Number of victims'
+ORDER BY victim_age_group;
+----
+2009	17 years and younger	75597.0
+2009	18 to 24 years	86063.0
+2009	18 years and older	320255.0
+2009	25 to 44 years	158674.0
+2009	45 to 54 years	49351.0
+2009	55 years and older	26167.0
+2009	Total, age group of victim	395852.0
+
+query TR
+SELECT geography, value
+FROM odd.statcan_violent_crime_victims.latest.by_gender_age
+WHERE year = 2009
+  AND geography IN ('Toronto, Ontario', 'Ontario')
+  AND victim_gender = 'Women and girls'
+  AND victim_age_group = 'Total, age group of victim'
+  AND statistic = 'Rate per 100,000 population'
+ORDER BY geography;
+----
+Ontario	924.52
+Toronto, Ontario	868.8
+
+# An area before it joined the table is NULL with a status, not zero.
+query RT
+SELECT value, status
+FROM odd.statcan_violent_crime_victims.latest.by_gender_age
+WHERE year = 2009
+  AND geography = 'Fredericton, New Brunswick'
+  AND victim_gender = 'Total, gender of victim'
+  AND victim_age_group = 'Total, age group of victim'
+  AND statistic = 'Number of victims';
+----
+NULL	..
+
+query TR
+SELECT violation, value
+FROM odd.statcan_violent_crime_victims.latest.by_gender_violation
+WHERE year = 2009
+  AND geography = 'Canada'
+  AND victim_gender = 'Women and girls'
+  AND statistic = 'Number of victims'
+ORDER BY violation;
+----
+Assaults	114331.0
+Other violent violations	66361.0
+Sexual offences	20378.0
+Total, type of violation	201070.0
+
+query TR
+SELECT violation, value
+FROM odd.statcan_violent_crime_victims.latest.by_age_violation
+WHERE year = 2009
+  AND geography = 'Canada'
+  AND victim_age_group = '17 years and younger'
+  AND statistic = 'Number of victims'
+ORDER BY violation;
+----
+Assaults	40784.0
+Other violent violations	20976.0
+Sexual offences	13837.0
+Total, type of violation	75597.0
+
+query TR
+SELECT relationship, value
+FROM odd.statcan_violent_crime_victims.latest.by_family_relationship
+WHERE year = 2009
+  AND victim_gender = 'Total, gender of victim'
+  AND victim_age_group = 'Total, age group of victim'
+  AND relationship IN ('Total, relationship of accused to victim', 'Family', 'Non-family', 'Parent', 'Child')
+  AND statistic = 'Number of victims'
+ORDER BY relationship;
+----
+Child	8522.0
+Family	114056.0
+Non-family	274783.0
+Parent	14813.0
+Total, relationship of accused to victim	388839.0
+
+query TR
+SELECT violation, value
+FROM odd.statcan_violent_crime_victims.latest.by_family_violation
+WHERE year = 2009
+  AND victim_gender = 'Total, gender of victim'
+  AND victim_age_group = '17 years and younger'
+  AND relationship = 'Family'
+  AND violation IN ('Total, type of violation', 'Assaults', 'Sexual offences', 'Other violent violations')
+  AND statistic = 'Number of victims'
+ORDER BY violation;
+----
+Assaults	11147.0
+Other violent violations	2294.0
+Sexual offences	5357.0
+Total, type of violation	18798.0
+
+# The nested columns add up at every level, in every year.
+query I
+SELECT bool_and(total = groups AND family = family_parts AND non_family = non_family_parts)
+FROM (
+  SELECT year,
+         sum(value) FILTER (relationship = 'Total, relationship of accused to victim') AS total,
+         sum(value) FILTER (relationship IN ('Family', 'Non-family')) AS groups,
+         sum(value) FILTER (relationship = 'Family') AS family,
+         sum(value) FILTER (relationship IN ('Spouse', 'Parent', 'Child', 'Sibling', 'Other family member')) AS family_parts,
+         sum(value) FILTER (relationship = 'Non-family') AS non_family,
+         sum(value) FILTER (relationship IN ('Non-spousal intimate partner', 'Friend', 'Casual acquaintance', 'Authority figure', 'Stranger', 'Other relationship')) AS non_family_parts
+  FROM odd.statcan_violent_crime_victims.latest.by_family_relationship
+  WHERE victim_gender = 'Total, gender of victim'
+    AND victim_age_group = 'Total, age group of victim'
+    AND statistic = 'Number of victims'
+  GROUP BY year
+);
+----
+true
