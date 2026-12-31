@@ -1,0 +1,255 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: izbori_hr.sabor2024
+name: Croatia parliamentary election 2024 official results (Hrvatski sabor, DIP) - turnout, party-list votes and candidate preference votes for all 9,757 polling stations of constituencies I-XI, including stations abroad; keyless ZIP CSV via httpfs + community zipfs, Croatian Open Licence
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: HR
+authority: Državno izborno povjerenstvo Republike Hrvatske (DIP, State Electoral Commission of the Republic of Croatia) - the permanent state body that conducts parliamentary elections and publishes their official results; the ZIP is linked from its own open-data results page on izbori.hr
+license_url: https://data.gov.hr/otvorena-dozvola
+attribution: 'Izvor: Državno izborno povjerenstvo Republike Hrvatske, izbori.hr (Otvorena dozvola / Open Licence of the Republic of Croatia, https://data.gov.hr/otvorena-dozvola)'
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+  - encodings
+tables:
+- id: polling_station_results
+  ref: odd.izbori_hr_sabor2024.latest.polling_station_results
+  rows_estimate: 9757
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: Turnout and ballot counts of the Croatian parliamentary election of 17 April 2024. One row is one polling station (biračko mjesto) in one of the constituencies I-XI, with its address, registered voters, voters who voted, and valid and invalid ballots - 6,736 regular stations, 750 rows for stations abroad and 2,271 for special stations.
+  columns_hint:
+    constituency: Constituency (izborna jedinica) number 1-11 (INTEGER); 11 is the constituency for voters resident abroad.
+    station_type: "Which DIP file the station comes from: 'regular' (rezultati), 'abroad' (rezultati_inozemstvo, votes cast abroad for constituencies 1-10) or 'special' (rezultati_posebna, for example care homes)."
+    county_code: County number 1-21 (INTEGER); NULL for constituency 11 and stations abroad.
+    county: County (županija) name in capitals, for example 'ZAGREBAČKA ŽUPANIJA'; 'inozemstvo' for stations abroad; NULL for the constituency 11 stations located in Croatia.
+    unit_type: "'grad' (town), 'općina' (municipality) or 'država' (country)."
+    municipality: "Town or municipality in capitals, for example 'VELIKA GORICA'; the country name for stations abroad. Zagreb is split as 'ZAGREB - I. IZBORNA JEDINICA', 'ZAGREB - II. IZBORNA JEDINICA' and 'ZAGREB - VI. IZBORNA JEDINICA'."
+    station_no: Polling-station number as 3-digit text ('001'); unique only within constituency + station_type + municipality.
+    station_name: Polling-station name.
+    location: Building or room of the polling station.
+    address: Street address of the polling station.
+    registered: Registered voters (Ukupno birača, BIGINT).
+    voted: Voters who voted (Glasovalo birača, BIGINT).
+    ballots: Voters who voted, counted by ballot papers (Glasovalo birača po listićima, BIGINT); slightly below voted at some stations.
+    valid_ballots: Valid ballots (Važeći listići, BIGINT); equals the sum of list_votes.votes for the station.
+    invalid_ballots: Invalid ballots (Nevažeći listići, BIGINT).
+  ask_for:
+  - constituency (1-11), county or municipality
+  - whether to include stations abroad and special stations or only regular ones
+  warnings:
+  - "A station is identified by constituency + station_type + municipality + station_no. station_no alone repeats across municipalities, and the same municipality and number can appear under several constituencies and station types."
+  - "Full constituency totals need all three station_type values; filter station_type = 'regular' only to leave out votes cast abroad and at special stations."
+  - "Constituency XII (the national-minority seats) is not included. Its files have a different, candidate-only layout, so these totals are not the complete national result."
+  - "Do not compute turnout per station in constituency 11: at 73 of its stations more people voted than are registered (26 of them are in Croatia and show 0 registered)."
+  - "Read cost: every query reads 31 CSV members of one 11 MB ZIP through community zipfs, about 10 s, whatever the filter. zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  - "ODD renames the Croatian headers to English and types the counts; place names and addresses stay in Croatian."
+  - "Smoke sample (2026-12-31): 9,757 rows; registered 3,522,221, voted 2,181,944, valid ballots 2,120,779, invalid 59,632. Regular stations only: 6,736 rows, 3,467,757 registered, 2,073,536 valid."
+  - Overlap - europarl.elections has Croatia only at national level for European Parliament elections; csu.volby_ps (Czechia) and kbw.sejm2023 (Poland) are similar station-level sources. This is the only Croatian national-election source.
+  validations:
+  - id: odd.izbori_hr_sabor2024.latest.polling_station_results
+    description: Compare turnout at the first five regular stations of Velika Gorica (constituency I) through a direct zipfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2024-10-07'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      INSTALL encodings; LOAD encodings;
+      SELECT "Rbr BM" AS station_no, "Naziv BM" AS station_name, "Ukupno birača" AS registered, "Glasovalo birača" AS voted, "Važeći listići" AS valid_ballots, "Nevažeći listići" AS invalid_ballots
+      FROM read_csv('zip://https://www.izbori.hr/site/UserDocsImages/2024/rezultati_sabor.zip/CSV/02_01_rezultati.csv',
+                    delim = ';', quote = '"', escape = '"', header = true, encoding = 'windows-1250')
+      WHERE "Grad/općina/država" = 'VELIKA GORICA'
+      ORDER BY station_no
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT station_no, station_name, registered, voted, valid_ballots, invalid_ballots
+      FROM odd.izbori_hr_sabor2024.latest.polling_station_results
+      WHERE constituency = 1 AND station_type = 'regular' AND municipality = 'VELIKA GORICA'
+      ORDER BY station_no
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - station_no
+    limit: 5
+- id: list_votes
+  ref: odd.izbori_hr_sabor2024.latest.list_votes
+  rows_estimate: 150877
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: Party-list votes per polling station in the Croatian parliamentary election of 17 April 2024. One row is one candidate list at one polling station with the votes it received - 165 constituency lists over 9,757 stations in constituencies I-XI.
+  columns_hint:
+    constituency: Constituency (izborna jedinica) number 1-11 (INTEGER); 11 is the constituency for voters resident abroad.
+    station_type: "Which DIP file the station comes from: 'regular' (rezultati), 'abroad' (rezultati_inozemstvo, votes cast abroad for constituencies 1-10) or 'special' (rezultati_posebna, for example care homes)."
+    county: County (županija) name in capitals, for example 'ZAGREBAČKA ŽUPANIJA'; 'inozemstvo' for stations abroad; NULL for the constituency 11 stations located in Croatia.
+    municipality: "Town or municipality in capitals, for example 'VELIKA GORICA'; the country name for stations abroad. Zagreb is split as 'ZAGREB - I. IZBORNA JEDINICA', 'ZAGREB - II. IZBORNA JEDINICA' and 'ZAGREB - VI. IZBORNA JEDINICA'."
+    station_no: Polling-station number as 3-digit text ('001'); unique only within constituency + station_type + municipality.
+    station_name: Polling-station name.
+    valid_ballots: Valid ballots at the station (BIGINT), the denominator for a list's share.
+    list_no: Position of the list in the DIP file for that constituency (INTEGER, from 1). Derived by ODD; it differs between constituencies.
+    list_name: Full list name as published, often every coalition member in one string, for example 'MOŽEMO! - POLITIČKA PLATFORMA'.
+    votes: Votes for the list at the station (BIGINT).
+  ask_for:
+  - party or coalition (matched with LIKE on list_name)
+  - constituency (1-11), county or municipality
+  - whether to include stations abroad and special stations or only regular ones
+  warnings:
+  - "A station is identified by constituency + station_type + municipality + station_no. station_no alone repeats across municipalities, and the same municipality and number can appear under several constituencies and station types."
+  - "Full constituency totals need all three station_type values; filter station_type = 'regular' only to leave out votes cast abroad and at special stations."
+  - "The same party has different list_name values across constituencies because the coalition partners differ: HDZ and Možemo! each have several. Match with LIKE, for example list_name LIKE 'HRVATSKA DEMOKRATSKA ZAJEDNICA - HDZ%', and never join constituencies on list_no."
+  - "valid_ballots repeats on every list row of a station; do not sum it across lists."
+  - "Constituency XII (the national-minority seats) is not included."
+  - "Read cost: every query reads 31 CSV members of one 11 MB ZIP through community zipfs, about 10 s, whatever the filter. zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  - "The source file has one wide column per list and candidate with no marker for which is which; ODD tells them apart by column position. List votes sum to the valid ballots at every station (checked 2026-12-31)."
+  - "Smoke sample (2026-12-31): 150,877 rows, votes 2,120,779. HDZ-led lists 729,949, SDP-led lists 538,748, Možemo! lists 193,051, Most lists 169,988."
+  validations:
+  - id: odd.izbori_hr_sabor2024.latest.list_votes
+    description: Compare Možemo! votes at the first five regular stations of Velika Gorica (constituency I) through a direct zipfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2024-10-07'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      INSTALL encodings; LOAD encodings;
+      SELECT "Rbr BM" AS station_no, "Važeći listići" AS valid_ballots, "MOŽEMO! - POLITIČKA PLATFORMA" AS votes
+      FROM read_csv('zip://https://www.izbori.hr/site/UserDocsImages/2024/rezultati_sabor.zip/CSV/02_01_rezultati.csv',
+                    delim = ';', quote = '"', escape = '"', header = true, encoding = 'windows-1250')
+      WHERE "Grad/općina/država" = 'VELIKA GORICA'
+      ORDER BY station_no
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT station_no, valid_ballots, votes
+      FROM odd.izbori_hr_sabor2024.latest.list_votes
+      WHERE constituency = 1 AND station_type = 'regular' AND municipality = 'VELIKA GORICA' AND list_name = 'MOŽEMO! - POLITIČKA PLATFORMA'
+      ORDER BY station_no
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - station_no
+    limit: 5
+- id: candidate_votes
+  ref: odd.izbori_hr_sabor2024.latest.candidate_votes
+  rows_estimate: 2105942
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: Preference votes for individual candidates per polling station in the Croatian parliamentary election of 17 April 2024. One row is one candidate at one polling station with the preference votes received - 2,277 candidacies over 9,757 stations in constituencies I-XI.
+  columns_hint:
+    constituency: Constituency (izborna jedinica) number 1-11 (INTEGER); 11 is the constituency for voters resident abroad.
+    station_type: "Which DIP file the station comes from: 'regular' (rezultati), 'abroad' (rezultati_inozemstvo, votes cast abroad for constituencies 1-10) or 'special' (rezultati_posebna, for example care homes)."
+    county: County (županija) name in capitals, for example 'ZAGREBAČKA ŽUPANIJA'; 'inozemstvo' for stations abroad; NULL for the constituency 11 stations located in Croatia.
+    municipality: "Town or municipality in capitals, for example 'VELIKA GORICA'; the country name for stations abroad. Zagreb is split as 'ZAGREB - I. IZBORNA JEDINICA', 'ZAGREB - II. IZBORNA JEDINICA' and 'ZAGREB - VI. IZBORNA JEDINICA'."
+    station_no: Polling-station number as 3-digit text ('001'); unique only within constituency + station_type + municipality.
+    station_name: Polling-station name.
+    list_no: Position of the candidate's list in the DIP file for that constituency (INTEGER); joins list_votes.list_no within the same constituency.
+    list_name: Full name of the candidate's list as published.
+    candidate_no: Position of the candidate on the list (INTEGER, 1-14), taken from the column order.
+    candidate_name: Candidate name in capitals, for example 'SANDRA BENČIĆ'.
+    votes: Preference votes for the candidate at the station (BIGINT).
+  ask_for:
+  - candidate name (in capitals, with Croatian letters) or list
+  - constituency (1-11), county or municipality
+  - whether to include stations abroad and special stations or only regular ones
+  warnings:
+  - "A station is identified by constituency + station_type + municipality + station_no. station_no alone repeats across municipalities, and the same municipality and number can appear under several constituencies and station types."
+  - "Full constituency totals need all three station_type values; filter station_type = 'regular' only to leave out votes cast abroad and at special stations."
+  - "Preference votes are part of the list's votes, not extra votes. Do not add them to list_votes.votes; many voters mark no candidate, so they sum to less than the list total."
+  - "Preference votes do not show who won a seat; the source has no elected flag."
+  - "Constituency XII (the national-minority seats) is not included."
+  - "2.1 million rows: filter by constituency, list or candidate, or aggregate."
+  - "Read cost: every query reads 31 CSV members of one 11 MB ZIP through community zipfs, about 10 s, whatever the filter. zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  - "Smoke sample (2026-12-31): 2,105,942 rows; most preference votes IVAN ANUŠIĆ 37,531 (constituency 4), ANDREJ PLENKOVIĆ 33,080 (1), TOMO MEDVED 23,136 (7)."
+  validations:
+  - id: odd.izbori_hr_sabor2024.latest.candidate_votes
+    description: Compare preference votes for Sandra Benčić at the first five regular stations of Velika Gorica (constituency I) through a direct zipfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2024-10-07'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      INSTALL encodings; LOAD encodings;
+      SELECT "Rbr BM" AS station_no, "SANDRA BENČIĆ" AS votes
+      FROM read_csv('zip://https://www.izbori.hr/site/UserDocsImages/2024/rezultati_sabor.zip/CSV/02_01_rezultati.csv',
+                    delim = ';', quote = '"', escape = '"', header = true, encoding = 'windows-1250')
+      WHERE "Grad/općina/država" = 'VELIKA GORICA'
+      ORDER BY station_no
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT station_no, votes
+      FROM odd.izbori_hr_sabor2024.latest.candidate_votes
+      WHERE constituency = 1 AND station_type = 'regular' AND municipality = 'VELIKA GORICA' AND candidate_name = 'SANDRA BENČIĆ'
+      ORDER BY station_no
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - station_no
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://www.izbori.hr/site/ostalo/opce-informacije/rezultati-izbora-otvoreni-podaci/izbori-za-zastupnike-u-hrvatski-sabor/479
+    source_release: '2024-10-07'
+discovery:
+  namespace: odd.izbori_hr_sabor2024.latest
+  # Each constituency has its own wide CSV (Windows-1250, semicolon) whose
+  # columns after the 15th are lists and candidates mixed, with no marker. The
+  # facade reads whole lines (delim = tab, which the files never contain),
+  # splits them itself and uses the header line to turn positions into names.
+  # Constituencies 1-10 have 14 candidates on every list, so a list starts every
+  # 15 columns; in constituency 11 list lengths vary, so its 8 list positions are
+  # written out. The election is final and the file fixed. The 31 members are
+  # three station types for 1-10 plus the regular file of 11, whose other two
+  # files hold one empty placeholder row. Native validation rejects semicolons in
+  # source SQL, hence \x3B in the regular expression.
+  discover_sql: |
+    WITH base AS (
+      SELECT 'WITH lines AS (
+      SELECT regexp_extract(filename, ''02_([0-9]+)_rezultati'', 1)::INTEGER AS constituency,
+             CASE WHEN contains(filename, ''_inozemstvo'') THEN ''abroad'' WHEN contains(filename, ''_posebna'') THEN ''special'' ELSE ''regular'' END AS station_type,
+             list_transform(regexp_extract_all(line, ''(?:^|\x3B)("(?:[^"]|"")*"|[^\x3B]*)'', 1),
+                            lambda v: CASE WHEN starts_with(v, ''"'') THEN replace(substr(v, 2, length(v) - 2), ''""'', ''"'') ELSE v END) AS f
+      FROM read_csv(list_transform(range(0, 31), lambda i: ''zip://https://www.izbori.hr/site/UserDocsImages/2024/rezultati_sabor.zip/CSV/02_'' || lpad((i // 3 + 1)::VARCHAR, 2, ''0'') || ''_rezultati'' || ['''', ''_inozemstvo'', ''_posebna''][i % 3 + 1] || ''.csv''),
+                    columns = {''line'': ''VARCHAR''}, auto_detect = false, header = false, delim = chr(9), quote = '''', escape = '''', encoding = ''windows-1250'', filename = true)
+    ), stations AS (
+      SELECT constituency, station_type, nullif(f[3], '''')::INTEGER AS county_code, nullif(f[4], '''') AS county, f[5] AS unit_type, f[6] AS municipality, f[7] AS station_no,
+             f[8] AS station_name, f[9] AS location, f[10] AS address,
+             f[11]::BIGINT AS registered, f[12]::BIGINT AS voted, f[13]::BIGINT AS ballots, f[14]::BIGINT AS valid_ballots, f[15]::BIGINT AS invalid_ballots, f
+      FROM lines WHERE f[1] <> ''Rbr IJ''
+    ), headers AS (
+      SELECT constituency, station_type, f, unnest(range(16, len(f) + 1)) AS pos FROM lines WHERE f[1] = ''Rbr IJ''
+    ), marked AS (
+      SELECT constituency, station_type, pos, f[pos] AS label,
+             CASE WHEN constituency = 11 THEN pos IN (16, 31, 41, 48, 55, 70, 80, 95) ELSE (pos - 16) % 15 = 0 END AS is_list
+      FROM headers
+    ), ballot AS (
+      SELECT constituency, station_type, pos, label, is_list,
+             (count(*) FILTER (is_list) OVER w)::INTEGER AS list_no,
+             (pos - max(pos) FILTER (is_list) OVER w)::INTEGER AS candidate_no,
+             arg_max(label, pos) FILTER (is_list) OVER w AS list_name
+      FROM marked WINDOW w AS (PARTITION BY constituency, station_type ORDER BY pos)
+    )
+    ' AS cte
+    )
+    SELECT 'polling_station_results' AS name, 'sql' AS reader, cte || 'SELECT * EXCLUDE (f) FROM stations' AS path
+    FROM base
+    UNION ALL
+    SELECT 'list_votes', 'sql', cte || 'SELECT s.constituency, s.station_type, s.county, s.municipality, s.station_no, s.station_name, s.valid_ballots, b.list_no, b.list_name, s.f[b.pos]::BIGINT AS votes
+    FROM stations s JOIN ballot b ON b.constituency = s.constituency AND b.station_type = s.station_type
+    WHERE b.is_list'
+    FROM base
+    UNION ALL
+    SELECT 'candidate_votes', 'sql', cte || 'SELECT s.constituency, s.station_type, s.county, s.municipality, s.station_no, s.station_name, b.list_no, b.list_name, b.candidate_no, b.label AS candidate_name, s.f[b.pos]::BIGINT AS votes
+    FROM stations s JOIN ballot b ON b.constituency = s.constituency AND b.station_type = s.station_type
+    WHERE NOT b.is_list'
+    FROM base;
