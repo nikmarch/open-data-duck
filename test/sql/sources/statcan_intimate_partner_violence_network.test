@@ -1,0 +1,134 @@
+# name: test/sql/sources/statcan_intimate_partner_violence_network.test
+# description: statcan.intimate-partner-violence network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT count(*)
+FROM odd.tables
+WHERE starts_with(table_reference, 'odd.statcan_intimate_partner_violence.latest.');
+----
+4
+
+# The first year, because each yearly release can revise recent ones.
+query ITR
+SELECT year, victim_gender, value
+FROM odd.statcan_intimate_partner_violence.latest.by_gender_area
+WHERE year = 2009
+  AND geography = 'Canada'
+  AND relationship = 'Intimate partner'
+  AND statistic = 'Number of victims'
+ORDER BY victim_gender;
+----
+2009	Men and boys	19745.0
+2009	Total, gender of victim	101049.0
+2009	Women and girls	81304.0
+
+query TR
+SELECT geography, value
+FROM odd.statcan_intimate_partner_violence.latest.by_gender_area
+WHERE year = 2009
+  AND geography IN ('Toronto, Ontario', 'Ontario')
+  AND victim_gender = 'Women and girls'
+  AND relationship = 'Intimate partner'
+  AND statistic = 'Rate per 100,000 population'
+ORDER BY geography;
+----
+Ontario	422.03
+Toronto, Ontario	378.6
+
+# An area before it joined the table is NULL with a status, not zero.
+query RT
+SELECT value, status
+FROM odd.statcan_intimate_partner_violence.latest.by_gender_area
+WHERE year = 2009
+  AND geography = 'Fredericton, New Brunswick'
+  AND victim_gender = 'Total, gender of victim'
+  AND relationship = 'Total, relationship of accused to victim'
+  AND statistic = 'Number of victims';
+----
+NULL	..
+
+query TR
+SELECT victim_age_group, value
+FROM odd.statcan_intimate_partner_violence.latest.by_age_area
+WHERE year = 2009
+  AND geography = 'Canada'
+  AND relationship = 'Intimate partner'
+  AND statistic = 'Number of victims'
+ORDER BY victim_age_group;
+----
+12 to 24 years	29125.0
+25 to 34 years	31028.0
+35 to 49 years	32686.0
+50 years and older	8210.0
+Total, age group of victim	101049.0
+
+query TR
+SELECT relationship, value
+FROM odd.statcan_intimate_partner_violence.latest.by_relationship
+WHERE year = 2009
+  AND victim_gender = 'Total, gender of victim'
+  AND victim_age_group = 'Total, age group of victim'
+  AND relationship IN ('Intimate partner', 'Spouse', 'Current spouse', 'Former spouse')
+  AND statistic = 'Number of victims'
+ORDER BY relationship;
+----
+Current spouse	48522.0
+Former spouse	16223.0
+Intimate partner	101049.0
+Spouse	64745.0
+
+query TR
+SELECT violation, value
+FROM odd.statcan_intimate_partner_violence.latest.by_violation
+WHERE year = 2009
+  AND victim_gender = 'Total, gender of victim'
+  AND victim_age_group = 'Total, age group of victim'
+  AND relationship = 'Intimate partner'
+  AND violation IN ('Total, type of violation', 'Assaults', 'Sexual offences', 'Other violent violations')
+  AND statistic = 'Number of victims'
+ORDER BY violation;
+----
+Assaults	73242.0
+Other violent violations	25478.0
+Sexual offences	2329.0
+Total, type of violation	101049.0
+
+# The nested columns add up at every level, in every year.
+query I
+SELECT bool_and(total = groups AND ip = ip_parts)
+FROM (
+  SELECT year,
+         sum(value) FILTER (relationship = 'Total, relationship of accused to victim') AS total,
+         sum(value) FILTER (relationship IN ('Intimate partner', 'Non-intimate partner')) AS groups,
+         sum(value) FILTER (relationship = 'Intimate partner') AS ip,
+         sum(value) FILTER (relationship IN ('Spouse', 'Non-spousal intimate partner', 'Non-spousal intimate partner, living arrangement unknown', 'Other intimate partner')) AS ip_parts
+  FROM odd.statcan_intimate_partner_violence.latest.by_relationship
+  WHERE victim_gender = 'Total, gender of victim'
+    AND victim_age_group = 'Total, age group of victim'
+    AND statistic = 'Number of victims'
+  GROUP BY year
+);
+----
+true
+
+query I
+SELECT bool_and(total = groups)
+FROM (
+  SELECT year, relationship,
+         sum(value) FILTER (violation = 'Total, type of violation') AS total,
+         sum(value) FILTER (violation IN ('Sexual offences', 'Assaults', 'Other violent violations')) AS groups
+  FROM odd.statcan_intimate_partner_violence.latest.by_violation
+  WHERE victim_gender = 'Total, gender of victim'
+    AND victim_age_group = 'Total, age group of victim'
+    AND statistic = 'Number of victims'
+  GROUP BY year, relationship
+);
+----
+true
