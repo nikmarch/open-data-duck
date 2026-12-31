@@ -1,0 +1,102 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: un_peacesecurity.article-51
+name: "UN Peace and Security Data Hub - self-defence letters to the UN Security Council citing Article 51 of the UN Charter, since 1990 (HDX, CSV)"
+status: candidate
+source_type: ckan
+categories:
+- conflict-humanitarian
+geography:
+- level: global
+authority: United Nations Peace and Security Pillar (DPPA / DPO), Peace and Security Data Hub (https://psdata.un.org); published on OCHA's Humanitarian Data Exchange (HDX) under the unpeacesecurity organization
+license_url: https://creativecommons.org/licenses/by/3.0/igo/legalcode
+attribution: "Source: United Nations Peace and Security Data Hub (https://psdata.un.org), Security Council Communications Containing Explicit References to Article 51 of the UN Charter, via HDX (https://data.humdata.org/dataset/dppa-article51), CC BY-IGO 3.0. Changes: ODD renames columns, cleans up whitespace, converts dates and flags to typed columns and splits the additional authors into an array."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: article51_letters
+  ref: odd.un_peacesecurity.latest.article51_letters
+  rows_estimate: 624
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Letters from UN member states to the Security Council that explicitly cite Article 51 of the UN Charter, the right of self-defence. One row is one letter, with its date, UN document symbol, link, title and the country or countries that sent it. 624 letters from 1990-08-09 to 2026-11-25; 197 of them are from 2026."
+  columns_hint:
+    id: "Row number in the published file (BIGINT); unique."
+    year: "Calendar year of date_sent (INTEGER)."
+    date_sent: "Date of the letter in the publisher's list (DATE)."
+    document_symbol: "UN document symbol, for example S/2025/294, or S/21492 before 1994; unique."
+    document_url: "Link to the letter on the UN document site, as published."
+    title: "Full title of the letter, naming the sender and the addressee. Not a summary of what the letter says."
+    main_author: "Country that sent the letter, or the first one named when several did, for example United States, Türkiye, Iran (Islamic Republic of)."
+    has_multiple_authors: "true when several countries sent the letter together (BOOLEAN)."
+    additional_authors: "The other countries on a joint letter (VARCHAR[]); empty array when there is one author."
+    last_update: "Date the publisher last refreshed the file (DATE)."
+  ask_for:
+  - country
+  - year or date range
+  - whether joint letters count for every country that signed or only for the main author
+  warnings:
+  - "A letter is a claim by the country that sent it. It does not show that an attack happened or that the use of force was lawful."
+  - "Rows are letters, not conflicts or strikes. One country can send many letters about the same conflict. The publisher lists every letter that mentions Article 51, so a letter is not always a report of the sender's own use of force."
+  - "The file does not say which conflict or which other country a letter is about. Open document_url to read it."
+  - "Joint letters (5 so far) have one country in main_author and the rest in additional_authors. To find every letter a country signed, use main_author = 'Russian Federation' OR list_contains(additional_authors, 'Russian Federation')."
+  - "Country names mostly follow UN style, for example Iran (Islamic Republic of), Türkiye, Russian Federation, Venezuela (Bolivarian Republic of). Some are short, for example United States, United Kingdom and Syria. List the distinct main_author values before you filter."
+  - "Only UN member states are listed. Letters from regional organizations, non-member states and armed groups are left out by the publisher."
+  - "No letter is listed for 2013, so a count by year skips it."
+  - "date_sent differs from the date in the title on 8 letters, by up to 16 days."
+  - "4 document_url values do not match their document_symbol, for example S/2026/669 links to S/2026/668. Trust document_symbol."
+  - "HDX replaces the CSV in place, about once a month. The latest weeks can be missing, and the current year is not complete."
+  - "For Council votes and vetoes use odd.un_peacesecurity.latest.votes and odd.un_peacesecurity.latest.vetoes. There is no shared key with this table."
+  validations:
+  - id: odd.un_peacesecurity.latest.article51_letters
+    description: Compare the five countries that sent the most Article 51 letters in 2025 through a direct read_csv of the HDX resource and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT trim(mainauthor) AS main_author, count(*) AS letters
+      FROM read_csv('https://data.humdata.org/dataset/bbda5fe5-0cd5-4865-9ff4-a07a8f55e87b/resource/6f7be431-5484-484e-a4a1-40ed1c0e9fd9/download/dppa-article51.csv', header = true, all_varchar = true)
+      WHERE CAST(year AS INTEGER) = 2025
+      GROUP BY ALL
+      ORDER BY letters DESC, main_author
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT main_author, count(*) AS letters
+      FROM odd.un_peacesecurity.latest.article51_letters
+      WHERE year = 2025
+      GROUP BY ALL
+      ORDER BY letters DESC, main_author
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - letters DESC
+    - main_author
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://data.humdata.org/dataset/bbda5fe5-0cd5-4865-9ff4-a07a8f55e87b/resource/6f7be431-5484-484e-a4a1-40ed1c0e9fd9/download/dppa-article51.csv
+discovery:
+  namespace: odd.un_peacesecurity.latest
+  # Some symbols, titles and country names carry stray spaces or line breaks, which
+  # split one country into two groups, so every text cell is collapsed and trimmed.
+  discover_sql: |
+    SELECT 'article51_letters' AS name,
+           'sql' AS reader,
+           'SELECT CAST(id AS BIGINT) AS id,
+                   CAST(year AS INTEGER) AS year,
+                   CAST(datesent AS DATE) AS date_sent,
+                   documentsymbol AS document_symbol,
+                   documenturl AS document_url,
+                   title,
+                   mainauthor AS main_author,
+                   CAST(hasmultipleauthors AS BOOLEAN) AS has_multiple_authors,
+                   coalesce(string_split_regex(additionalauthors_if_applicable, '' ?, ?''), CAST([] AS VARCHAR[])) AS additional_authors,
+                   CAST(last_update AS DATE) AS last_update
+            FROM (
+              SELECT trim(regexp_replace(COLUMNS(*), ''[\s\x{00A0}]+'', '' '', ''g''))
+              FROM read_csv(''https://data.humdata.org/dataset/bbda5fe5-0cd5-4865-9ff4-a07a8f55e87b/resource/6f7be431-5484-484e-a4a1-40ed1c0e9fd9/download/dppa-article51.csv'', header = true, all_varchar = true)
+            )' AS path;
