@@ -1,0 +1,80 @@
+# name: test/sql/sources/moj_family_courts_network.test
+# description: moj.family-courts source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read the newest release once and check the local copies.
+statement ok
+CREATE TEMP TABLE cases AS FROM odd.moj_family_courts.latest.cases_by_area;
+
+statement ok
+CREATE TEMP TABLE duration AS FROM odd.moj_family_courts.latest.children_act_duration;
+
+statement ok
+CREATE TEMP TABLE divorce AS FROM odd.moj_family_courts.latest.divorce_timeliness;
+
+statement ok
+CREATE TEMP TABLE dv AS FROM odd.moj_family_courts.latest.domestic_violence_orders;
+
+# One row per key in every table.
+query IIII
+SELECT (SELECT count(*) - count(DISTINCT (year, quarter, category, stage, region, area)) FROM cases),
+       (SELECT count(*) - count(DISTINCT (period_type, year, quarter, category, area_level, region, area)) FROM duration),
+       (SELECT count(*) - count(DISTINCT (period_type, year, quarter, stage, route, law)) FROM divorce),
+       (SELECT count(*) - count(DISTINCT (year, quarter, measure, order_type, notice, case_type)) FROM dv);
+----
+0	0	0	0
+
+# cases is empty only for divorce, and the other number only for care and supervision.
+query TII
+SELECT category, count(cases) > 0, count(applications_or_orders) > 0
+FROM cases
+GROUP BY category
+ORDER BY category;
+----
+Adoption	1	1
+Care and Supervision	1	0
+Divorce	0	1
+Domestic Violence	1	1
+Financial Remedy	1	1
+Private Law	1	1
+Public Law	1	1
+
+query I
+SELECT string_agg(DISTINCT stage, ', ' ORDER BY stage) FROM cases;
+----
+Decree Absolute, Decree Nisi, End, Petition, Start
+
+# The areas add up to the national number of final divorce orders.
+query I
+SELECT count(*)
+FROM (SELECT year, quarter, sum(applications_or_orders) AS n FROM cases WHERE stage = 'Decree Absolute' GROUP BY ALL) AS part
+JOIN (FROM divorce WHERE period_type = 'Quarter' AND stage = 'Decree Absolute' AND route = 'All' AND law = 'All') AS whole
+  USING (year, quarter)
+WHERE part.n <> whole.divorces;
+----
+0
+
+# The areas add up to the national number of domestic violence cases.
+query I
+SELECT count(*)
+FROM (SELECT year, quarter, sum(cases) AS n FROM cases WHERE category = 'Domestic Violence' AND stage = 'Start' GROUP BY ALL) AS part
+JOIN (FROM dv WHERE measure = 'Cases started') AS whole USING (year, quarter)
+WHERE part.n <> whole.value;
+----
+0
+
+# The share is from 0 to 1, and court areas have no yearly rows.
+query II
+SELECT count(*) FILTER (share_within_26_weeks NOT BETWEEN 0 AND 1),
+       count(*) FILTER (area_level = 'Court area' AND period_type = 'Year')
+FROM duration;
+----
+0	0
