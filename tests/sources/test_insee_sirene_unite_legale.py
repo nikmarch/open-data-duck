@@ -51,7 +51,11 @@ def test_sirene_release_resolves_timestamped_resource_from_dataset_api() -> None
 
     assert f"read_json_auto('{DATASET_API}')" in resolve_sql
     assert "r.title LIKE 'Sirene : Fichier StockUniteLegale -%'" in resolve_sql
-    assert "stock-stockunitelegale-parquet[.]parquet$" in resolve_sql
+    pattern = re.search(r"regexp_extract\(r\.url, '([^']+)', 1\)", resolve_sql).group(1)
+    # data.gouv.fr has used both layouts; {release} must carry every path segment before the file name.
+    for release in ("20261201-075253", "350182c9-148a-46e0-8389-76c2ec1374a3/20261231-080944"):
+        url = f"{RESOURCE_PREFIX}{release}/stock-stockunitelegale-parquet.parquet"
+        assert re.search(pattern, url).group(1) == release
     assert "'read_parquet' AS reader" in discover_sql
     assert f"'{RESOURCE_PREFIX}{{release}}/stock-stockunitelegale-parquet.parquet' AS path" in discover_sql
 
@@ -69,7 +73,7 @@ def test_sirene_unite_legale_validation_pair_matches_issue() -> None:
     assert table["ref"] == f"{NAMESPACE}.unite_legale"
     assert validation["id"] == table["ref"]
     assert validation["release"] == "latest"
-    assert re.fullmatch(r"[0-9]{8}-[0-9]{6}", validation["source_release"])
+    assert re.fullmatch(r"(?:[0-9a-f-]{36}/)?[0-9]{8}-[0-9]{6}", validation["source_release"])
     assert validation["compare"] == "exact"
     assert validation["order_by"] == ["siren"]
     assert validation["limit"] == 5
