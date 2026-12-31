@@ -1,0 +1,425 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: moj.family-courts
+name: "England and Wales family courts - divorce, child care, private law, adoption, financial remedy and domestic violence cases by local court area, with case duration, quarterly since 2011, divorce times since 2003 (Ministry of Justice Family Court Statistics Quarterly, CSV ZIP)"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+- demographics
+geography:
+- level: state
+  code: GB-ENG
+- level: state
+  code: GB-WLS
+authority: Ministry of Justice (UK Government), which publishes the official statistics on the family courts of England and Wales as Accredited Official Statistics
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Ministry of Justice, Family Court Statistics Quarterly (https://www.gov.uk/government/collections/family-court-statistics-quarterly). Contains public sector information licensed under the Open Government Licence v3.0. Changes: ODD renames columns, splits the period into year and quarter, writes region, area, stage and case type names in one way, adds together split rows of the same area and quarter, and converts numbers."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: cases_by_area
+  ref: odd.moj_family_courts.latest.cases_by_area
+  rows_estimate: 41641
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Cases that started and ended in the family courts of England and Wales, by local court area, since 2011. One row is one quarter x type of case x stage x court area."
+  columns_hint:
+    year: "Calendar year (BIGINT), from 2011."
+    quarter: "Calendar quarter: 'Q1' (January to March) to 'Q4'."
+    category: "Type of case: 'Adoption', 'Care and Supervision', 'Divorce', 'Domestic Violence', 'Financial Remedy' (money and property after a divorce), 'Private Law' (disputes about children, mostly between parents) or 'Public Law' (child protection cases, mostly brought by councils)."
+    stage: "'Start' or 'End'. Divorce has 'Petition' (application), 'Decree Nisi' (now called conditional order) and 'Decree Absolute' (now called final order, the end of the marriage)."
+    region: "Region of the court: 'London', 'Midlands', 'North East', 'North West', 'South East', 'South West' or 'Wales'. Also 'Court Tribunal Service Centre' (online cases), 'National', 'National Business Centres', 'Other and unknown', 'Not Specified' or NULL."
+    area: "Local court area (Designated Family Judge area), for example 'Birmingham'. Financial remedy also has areas of the Financial Remedies Courts, which end in 'FRC'. NULL where not known."
+    cases: "Number of cases (BIGINT), each counted once per stage. NULL for divorce."
+    applications_or_orders: "Applications at the start, orders at the end (BIGINT). One case can have several. For divorce this is the number of divorces at that stage. NULL for care and supervision."
+  ask_for:
+  - type of case
+  - started or ended
+  - court area, region, or all of England and Wales
+  - quarters or years
+  warnings:
+  - "Use cases for every category except divorce. Divorce has only applications_or_orders, where one application or order is one divorce."
+  - "Always filter to one category and one stage. Care and supervision cases are also inside public law, so never add the two."
+  - "There are no total rows. Add the areas to get a region or England and Wales, and keep the rows with no area or region."
+  - "The area is the court that handles the case, not where the family lives. Do not make rates per person from it."
+  - "Do not compare areas for divorce. Applications moved to a few divorce centres in 2014 and 2015, and then online. All 110,854 applications in 2025 are under 'Court Tribunal Service Centre'."
+  - "Area names differ between categories. Domestic violence, private law, public law and care use one list, for example 'West Yorkshire'. Adoption, divorce and financial remedy use another, for example 'Leeds'. Join areas only inside one list."
+  - "Private law cases ended jump in 2014 Q3 (23,843) and 2024 Q4 (18,182), against about 11,000 in a normal quarter. The Ministry of Justice says that a court review of closed cases affected this file, and that its main tables correct for it. Do not read these as faster courts."
+  - "Financial remedy numbers at the end stage are not final. In the release for July to September 2026 the Ministry of Justice updated only the newest quarter while it checks the data."
+  - "Recent quarters are revised in later releases. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_family_courts_release = 'july-to-september-2026'. This works for this table from 'july-to-september-2025'."
+  validations:
+  - id: odd.moj_family_courts.latest.cases_by_area
+    description: Compare the child and domestic violence cases started in the third quarter of 2025 and 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/family-court-statistics-quarterly',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/family-court-statistics-quarterly-.+-to-[a-z]+-[0-9]{4}$')
+      );
+      SET VARIABLE moj_family_csv = (
+        SELECT 'zip://' || a.url || '/*DFJ and Region*.csv'
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Family Court CSVs')
+      );
+      SELECT CAST("year" AS BIGINT) AS year, category, CAST(sum(CAST(cases AS BIGINT)) AS BIGINT) AS cases_started
+      FROM read_csv(getvariable('moj_family_csv'), header = true, all_varchar = true,
+                    delim = ',', quote = '"', nullstr = ['', 'NULL', 'NA'])
+      WHERE stage = 'Start' AND "quarter" = '3' AND "year" IN ('2025', '2026')
+        AND category IN ('Domestic Violence', 'Private Law', 'Public Law')
+      GROUP BY ALL
+      ORDER BY year, category
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, category, CAST(sum(cases) AS BIGINT) AS cases_started
+      FROM odd.moj_family_courts.latest.cases_by_area
+      WHERE stage = 'Start' AND quarter = 'Q3' AND year IN (2025, 2026)
+        AND category IN ('Domestic Violence', 'Private Law', 'Public Law')
+      GROUP BY ALL
+      ORDER BY year, category
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - year
+    - category
+    limit: 6
+- id: children_act_duration
+  ref: odd.moj_family_courts.latest.children_act_duration
+  rows_estimate: 10062
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "How long court cases about children take in England and Wales, and the share finished within 26 weeks, since 2011. One row is one period x type of case x area."
+  columns_hint:
+    period_type: "'Year' or 'Quarter'. Always filter to one."
+    year: "Calendar year (BIGINT), from 2011."
+    quarter: "Calendar quarter: 'Q1' (January to March) to 'Q4'. NULL in yearly rows."
+    category: "'Private Law' (disputes about children, mostly between parents), 'Public Law' (child protection cases) or 'Care and Supervision' (the main part of public law, where a council asks for a child to be taken into care or supervised)."
+    area_level: "'England and Wales', 'Region' or 'Court area'. Always filter to one."
+    region: "'England and Wales', 'London', 'Midlands', 'North East', 'North West', 'South East', 'South West', 'Wales' or 'Other and unknown'."
+    area: "Local court area (Designated Family Judge area), for example 'West Yorkshire'. 'All' in the rows for a region or for England and Wales."
+    disposals: "Cases that reached their first valid disposal (a court decision) in the period (BIGINT)."
+    mean_weeks: "Average weeks from application to that decision (DOUBLE)."
+    median_weeks: "Middle value of the weeks (DOUBLE). Half of the cases took longer."
+    share_within_26_weeks: "Share of these cases decided within 26 weeks, from 0 to 1 (DOUBLE). 0.38 means 38%."
+  ask_for:
+  - private law, public law, or care and supervision
+  - England and Wales, a region or a court area
+  - quarters or years
+  - mean, median or share within 26 weeks
+  warnings:
+  - "Always filter period_type, area_level and category. Yearly and quarterly rows, and areas and their totals, are in one table."
+  - "Care and supervision cases are also inside public law. Never add the two."
+  - "Do not average weeks or shares over areas or quarters. Use the region, England and Wales or yearly row."
+  - "Court areas have only quarterly rows. The newest year has no yearly row until it is complete."
+  - "26 weeks is the legal limit for care and supervision cases, from the Children and Families Act 2014. It is not a limit for private law cases."
+  - "This is the time of cases that got a decision, not of cases still waiting."
+  - "disposals is not the same as cases ended in cases_by_area. For private law the two numbers differ."
+  - "Small areas have few cases, so their numbers jump. Check disposals first."
+  - "Recent quarters are revised in later releases. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_family_courts_release = 'july-to-september-2026'. This table starts with the release 'january-to-march-2026'."
+  validations:
+  - id: odd.moj_family_courts.latest.children_act_duration
+    description: Compare case duration in England and Wales for the second and third quarter of 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/family-court-statistics-quarterly',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/family-court-statistics-quarterly-.+-to-[a-z]+-[0-9]{4}$')
+      );
+      SET VARIABLE moj_family_csv = (
+        SELECT 'zip://' || a.url || '/*Children Act 26 Weeks*.csv'
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Family Court CSVs')
+      );
+      SELECT CAST(quarter[:4] AS BIGINT) AS year, quarter[6:] AS quarter, "Type"[3:] AS category,
+             CAST(Number_of_disposals AS BIGINT) AS disposals, CAST(Median_duration AS DOUBLE) AS median_weeks,
+             CAST(Percentage_Disposed_in_26_weeks AS DOUBLE) AS share_within_26_weeks
+      FROM read_csv(getvariable('moj_family_csv'), header = true, all_varchar = true) AS t
+      WHERE "Region" = 'England and Wales' AND t.quarter IN ('2026-Q2', '2026-Q3') AND "Type" IN ('2 Private Law', '3 Public Law')
+      ORDER BY year, quarter, category
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, quarter, category, disposals, median_weeks, share_within_26_weeks
+      FROM odd.moj_family_courts.latest.children_act_duration
+      WHERE period_type = 'Quarter' AND area_level = 'England and Wales'
+        AND year = 2026 AND quarter IN ('Q2', 'Q3') AND category IN ('Private Law', 'Public Law')
+      ORDER BY year, quarter, category
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - year
+    - quarter
+    - category
+    limit: 4
+- id: divorce_timeliness
+  ref: odd.moj_family_courts.latest.divorce_timeliness
+  rows_estimate: 1756
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Number of divorces at each stage in England and Wales, and the weeks from application to that stage, since 2003. One row is one period x stage x paper or digital x old or new law."
+  columns_hint:
+    period_type: "'Year' or 'Quarter'. Always filter to one."
+    year: "Calendar year (BIGINT), from 2003."
+    quarter: "Calendar quarter: 'Q1' (January to March) to 'Q4'. NULL in yearly rows."
+    stage: "'Petition' (application), 'Decree Nisi' (now called conditional order) or 'Decree Absolute' (now called final order, the end of the marriage)."
+    route: "'Paper', 'Digital' or 'All' (both)."
+    law: "'Old' (applications before 6 April 2022), 'New' (no-fault divorce, from that day) or 'All' (both)."
+    divorces: "Number of divorces that reached the stage in the period (BIGINT)."
+    mean_weeks: "Average weeks from application to the stage (DOUBLE). NULL for 'Petition'."
+    median_weeks: "Middle value of the weeks (DOUBLE). NULL for 'Petition'."
+  ask_for:
+  - stage
+  - quarters or years
+  - all divorces, or only old or new law
+  - mean or median
+  warnings:
+  - "Always filter period_type, stage, route and law. Use route = 'All' and law = 'All' for all divorces. Never add 'All' to its parts."
+  - "Use median_weeks for a typical divorce. A few very old cases pull the mean up: in 2026 Q3 the final order took 39 weeks by the median and 67 by the mean."
+  - "Old-law cases still open are the last ones, so their time goes up as they get older. This is not a slower court."
+  - "Under the new law a couple must wait at least 20 weeks before the conditional order. Compare old and new law with care."
+  - "This is divorces per period, not a share of marriages. The stages of one quarter are different couples."
+  - "It covers England and Wales only, with no areas. For courts use cases_by_area."
+  - "Recent quarters are revised in later releases. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_family_courts_release = 'july-to-september-2026'. This works for this table from 'july-to-september-2025'."
+  validations:
+  - id: odd.moj_family_courts.latest.divorce_timeliness
+    description: Compare yearly final divorce orders and the weeks they took for the five years to 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/family-court-statistics-quarterly',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/family-court-statistics-quarterly-.+-to-[a-z]+-[0-9]{4}$')
+      );
+      SET VARIABLE moj_family_csv = (
+        SELECT 'zip://' || a.url || '/*Divorce Timeliness*.csv'
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Family Court CSVs')
+      );
+      SELECT CAST("year" AS BIGINT) AS year, CAST("count" AS BIGINT) AS divorces,
+             CAST(mean_weeks AS DOUBLE) AS mean_weeks, CAST(median_weeks AS DOUBLE) AS median_weeks
+      FROM read_csv(getvariable('moj_family_csv'), header = true, all_varchar = true)
+      WHERE stage = 'Decree Absolute' AND case_type = 'All' AND law = 'All' AND "year" BETWEEN '2021' AND '2025'
+      ORDER BY year
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, divorces, mean_weeks, median_weeks
+      FROM odd.moj_family_courts.latest.divorce_timeliness
+      WHERE period_type = 'Year' AND stage = 'Decree Absolute' AND route = 'All' AND law = 'All' AND year BETWEEN 2021 AND 2025
+      ORDER BY year
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - year
+    limit: 5
+- id: domestic_violence_orders
+  ref: odd.moj_family_courts.latest.domestic_violence_orders
+  rows_estimate: 996
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Court orders that protect people from domestic violence in England and Wales, asked for and made, since 2009, and the cases since 2011. One row is one quarter x measure x type of order x notice x type of case."
+  columns_hint:
+    year: "Calendar year (BIGINT), from 2009."
+    quarter: "Calendar quarter: 'Q1' (January to March) to 'Q4'."
+    measure: "'Orders applied for', 'Orders made', 'Cases started' or 'Cases concluded'. Always filter to one."
+    order_type: "'Non-Molestation' (stop violence or threats) or 'Occupation' (who can live in the home). NULL for cases."
+    notice: "'Exparte' (the other person was not told first) or 'On Notice' (the other person was told). NULL for cases, and for all rows before 2011."
+    case_type: "Case in which the order was asked for: 'Domestic Violence', 'Children Act' or 'Adoption'. NULL before 2011, where all are together."
+    value: "Number of orders or cases (BIGINT)."
+  ask_for:
+  - orders applied for, orders made, or cases
+  - type of order
+  - quarters or years
+  warnings:
+  - "Always filter measure. Never add orders and cases, or orders applied for and orders made."
+  - "Add all case types for the official number of orders. A filter on case_type or notice loses 2009 and 2010."
+  - "More orders can be made than applied for, because one application can lead to several orders."
+  - "These are civil orders from family courts. They are not crimes, police reports or the number of victims."
+  - "There are no zero rows. A missing row means zero."
+  - "It covers England and Wales only, with no areas. For courts use cases_by_area with category = 'Domestic Violence'."
+  - "Recent quarters are revised in later releases. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_family_courts_release = 'july-to-september-2026'. This works for this table from 'july-to-september-2025'."
+  validations:
+  - id: odd.moj_family_courts.latest.domestic_violence_orders
+    description: Compare orders applied for and made in 2010 and 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/family-court-statistics-quarterly',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/family-court-statistics-quarterly-.+-to-[a-z]+-[0-9]{4}$')
+      );
+      SET VARIABLE moj_family_csv = (
+        SELECT 'zip://' || a.url || '/*Domestic Violence National*.csv'
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(a.title, 'Family Court CSVs')
+      );
+      SELECT CAST("YEAR" AS BIGINT) AS year, replace("Type", 'Order made', 'Orders made') AS measure, Order_type AS order_type,
+             CAST(sum(CAST("Total" AS BIGINT)) AS BIGINT) AS orders
+      FROM read_csv(getvariable('moj_family_csv'), header = true, all_varchar = true)
+      WHERE "YEAR" IN ('2010', '2025') AND "Type" LIKE 'Order%'
+      GROUP BY ALL
+      ORDER BY year, measure, order_type
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, measure, order_type, CAST(sum(value) AS BIGINT) AS orders
+      FROM odd.moj_family_courts.latest.domestic_violence_orders
+      WHERE year IN (2010, 2025) AND measure IN ('Orders applied for', 'Orders made')
+      GROUP BY ALL
+      ORDER BY year, measure, order_type
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - year
+    - measure
+    - order_type
+    limit: 8
+release:
+  latest:
+    method: govuk-collection-newest-release
+    url: https://www.gov.uk/api/content/government/collections/family-court-statistics-quarterly
+    # Every release has its own page. The release id is the end of the page address,
+    # for example july-to-september-2026. The newest one has the latest end month.
+    resolve_sql: |
+      SELECT arg_max(slug, strptime(regexp_extract(slug, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y')) AS release
+      FROM (
+        SELECT regexp_extract(d.base_path, '/family-court-statistics-quarterly-(.+-to-[a-z]+-[0-9]{4})$', 1) AS slug
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/family-court-statistics-quarterly',
+                             columns = {'links': 'STRUCT(documents STRUCT(base_path VARCHAR)[])'}))
+      )
+      WHERE slug <> '';
+  pinned:
+    duckdb_setting: moj_family_courts_release
+    example: july-to-september-2026
+discovery:
+  namespace: odd.moj_family_courts.latest
+  # The ZIP address and the CSV names change every quarter, so discovery finds the ZIP
+  # by title (a second ZIP holds the Court of Protection) and each CSV by pattern.
+  # cases_by_area: some areas are in capitals or end in 'DFJ' (once 'DJF'), a stage can be
+  # 'end' or 'End', and a few areas have applications and cases on two rows. GROUP BY joins them.
+  # The file writes 0 for all care and supervision applications, which means no data.
+  # Missing values are empty, 'NULL' or 'NA', depending on the release. Any other marker
+  # fails the CAST. Delimiter and quote are fixed, because the first quoted name comes too
+  # late in some files for DuckDB to detect it.
+  discover_sql: |
+    WITH archive AS (
+      SELECT 'zip://' || a.url AS zip
+      FROM (SELECT unnest(details.attachments) AS a
+            FROM read_json('https://www.gov.uk/api/content/government/statistics/family-court-statistics-quarterly-{release}',
+                           columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+      WHERE starts_with(a.title, 'Family Court CSVs')
+    )
+    SELECT 'cases_by_area' AS name,
+           'sql' AS reader,
+           'SELECT year, quarter, category, stage, region, area,
+                   CAST(sum(cases) AS BIGINT) AS cases,
+                   CAST(sum(applications_or_orders) AS BIGINT) AS applications_or_orders
+            FROM (
+              SELECT CAST("year" AS BIGINT) AS year,
+                     ''Q'' || "quarter" AS quarter,
+                     category,
+                     upper(stage[1]) || stage[2:] AS stage,
+                     CASE WHEN region = upper(region)
+                          THEN array_to_string([upper(w[1]) || w[2:] for w in string_split(lower(region), '' '')], '' '')
+                          ELSE region END AS region,
+                     CASE WHEN dfj_new = upper(dfj_new)
+                          THEN array_to_string([upper(w[1]) || w[2:] for w in string_split(lower(dfj_new), '' '')], '' '')
+                          ELSE regexp_replace(dfj_new, '' (DFJ|DJF)$'', '''') END AS area,
+                     CAST(cases AS BIGINT) AS cases,
+                     CASE WHEN category = ''Care and Supervision'' THEN nullif(CAST("count" AS BIGINT), 0)
+                          ELSE CAST("count" AS BIGINT) END AS applications_or_orders
+              FROM read_csv(''' || zip || '/*DFJ and Region*.csv'', header = true, all_varchar = true,
+                          delim = '','', quote = ''"'', nullstr = ['''', ''NULL'', ''NA''])
+            )
+            GROUP BY ALL' AS path
+    FROM archive
+    UNION ALL
+    SELECT 'children_act_duration' AS name,
+           'sql' AS reader,
+           'SELECT CASE WHEN p.quarter IS NULL THEN ''Year'' ELSE ''Quarter'' END AS period_type,
+                   CAST(CASE WHEN p.quarter IS NULL THEN p.year ELSE split_part(p.quarter, ''-'', 1) END AS BIGINT) AS year,
+                   split_part(p.quarter, ''-'', 2) AS quarter,
+                   replace(regexp_replace(p."Type", ''^[0-9] '', ''''), ''/'', '' and '') AS category,
+                   CASE WHEN p."Region" = ''England and Wales'' THEN ''England and Wales''
+                        WHEN p."DFJ" = ''All'' THEN ''Region''
+                        ELSE ''Court area'' END AS area_level,
+                   p."Region" AS region,
+                   p."DFJ" AS area,
+                   CAST(p.Number_of_disposals AS BIGINT) AS disposals,
+                   CAST(p.Mean_duration AS DOUBLE) AS mean_weeks,
+                   CAST(p.Median_duration AS DOUBLE) AS median_weeks,
+                   CAST(p.Percentage_Disposed_in_26_weeks AS DOUBLE) AS share_within_26_weeks
+            FROM read_csv(''' || zip || '/*Children Act 26 Weeks*.csv'', header = true, all_varchar = true,
+                          delim = '','', quote = ''"'', nullstr = ['''', ''NULL'', ''NA'']) AS p' AS path
+    FROM archive
+    UNION ALL
+    SELECT 'divorce_timeliness' AS name,
+           'sql' AS reader,
+           'SELECT CASE WHEN p.quarter IS NULL THEN ''Year'' ELSE ''Quarter'' END AS period_type,
+                   CAST(coalesce(p.year, split_part(p.quarter, '' '', 1)) AS BIGINT) AS year,
+                   split_part(p.quarter, '' '', 2) AS quarter,
+                   p.stage AS stage,
+                   p.case_type AS route,
+                   p.law AS law,
+                   CAST(p."count" AS BIGINT) AS divorces,
+                   CAST(p.mean_weeks AS DOUBLE) AS mean_weeks,
+                   CAST(p.median_weeks AS DOUBLE) AS median_weeks
+            FROM read_csv(''' || zip || '/*Divorce Timeliness*.csv'', header = true, all_varchar = true,
+                          delim = '','', quote = ''"'', nullstr = ['''', ''NULL'', ''NA'']) AS p' AS path
+    FROM archive
+    UNION ALL
+    SELECT 'domestic_violence_orders' AS name,
+           'sql' AS reader,
+           'SELECT CAST(p.year AS BIGINT) AS year,
+                   ''Q'' || p.quarter AS quarter,
+                   replace(p.type, ''Order made'', ''Orders made'') AS measure,
+                   nullif(p.order_type, ''n/a'') AS order_type,
+                   nullif(p.exparte_or_on_notice, ''n/a'') AS notice,
+                   replace(nullif(p.case_type, ''n/a''), ''Childrens Act'', ''Children Act'') AS case_type,
+                   CAST(p.total AS BIGINT) AS value
+            FROM read_csv(''' || zip || '/*Domestic Violence National*.csv'', header = true, all_varchar = true,
+                          delim = '','', quote = ''"'', nullstr = ['''', ''NULL'', ''NA'']) AS p' AS path
+    FROM archive;
