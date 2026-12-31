@@ -173,3 +173,11 @@ def test_worldbank_wdi_live_members_expose_documented_columns() -> None:
             relation = connection.execute(f"SELECT * FROM read_csv('{discovered[table_id]}', header = true) LIMIT 0")
         observed = {column[0] for column in relation.description}
         assert set(table["columns_hint"]) <= observed
+
+
+def test_worldbank_wdi_indicators_description_names_common_topics() -> None:
+    # Search reads the description, not the 1,497 indicator names in the data.
+    description = _table("indicators")["description"].lower()
+
+    for topic in ("births per woman", "life expectancy", "remittances", "poverty", "unemployment"):
+        assert topic in description
