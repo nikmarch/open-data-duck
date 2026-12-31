@@ -1,0 +1,99 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: noaa.ncei.climate-at-a-glance
+name: NOAA NCEI Climate at a Glance global temperature anomalies
+status: candidate
+source_type: other
+categories:
+- weather-climate-hazards
+- environment
+geography:
+- level: global
+authority: NOAA National Centers for Environmental Information (NCEI), Climate at a Glance
+license_url: https://www.noaa.gov/information-policies-and-instructions/copyrights-and-credits
+attribution: "NOAA National Centers for Environmental Information, Climate at a Glance: Global Time Series, retrieved on <date> from https://www.ncei.noaa.gov/access/monitoring/climate-at-a-glance/global/time-series. Do not imply NOAA endorsement."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: global_monthly_anomalies
+  ref: odd.noaa_cag.latest.global_monthly_anomalies
+  rows_estimate: 2123
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "How much warmer or colder the whole Earth (land and ocean) was than the 1901-2000 average, for each month since January 1850. One row is one month."
+  columns_hint:
+    month_start: "First day of the month (DATE), from 1850-01-01."
+    year: "Calendar year (INTEGER)."
+    month: "Calendar month, 1 to 12 (INTEGER)."
+    anomaly_c: "Difference from the 1901-2000 average for the same calendar month, in degrees C (DOUBLE). Above 0 is warmer. This is not the temperature itself."
+  ask_for:
+  - year range
+  - monthly values or a yearly average
+  warnings:
+  - "The base period is 1901-2000. NASA GISTEMP (nasa.gistemp) uses 1951-1980, so never compare the numbers directly."
+  - "NOAA and NASA can rank years differently. For January to November, NOAA has 2024 above 2026 and GISTEMP has 2026 above 2024. Say which series you use."
+  - "The current year is not complete. To compare it with other years, use the same months in each year."
+  - "avg(anomaly_c) by year can differ by about 0.01 from the yearly value that NOAA publishes, because the monthly values are rounded to two decimals."
+  - "NOAA revises past values, and the newest months are preliminary. Write down the date when you read the data."
+  - "ODD reads the file that ends in the newest year with data. SET VARIABLE noaa_cag_end_year = '2025' stops the series at the end of 2025. It does not bring back the values as they were published in 2025."
+  - "Only the global land and ocean series is here. NOAA publishes land only, ocean only, hemispheres and continents on the same site."
+  validations:
+  - id: odd.noaa_cag.latest.global_monthly_anomalies
+    description: Compare the January to November average of the five warmest years.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET VARIABLE cag_url = (
+        SELECT 'https://www.ncei.noaa.gov/access/monitoring/climate-at-a-glance/global/time-series/globe/tavg/land_ocean/1/0/1850-'
+               || list_max(regexp_extract_all(content, '"global": *([0-9]{4})[0-9]{2}', 1)) || '/data.csv'
+        FROM read_text('https://www.ncei.noaa.gov/access/monitoring/climate-at-a-glance/global/time-series')
+      );
+      SELECT CAST("Date"[1:4] AS INTEGER) AS year, count(*) AS months,
+             round(avg(CAST("Departure from Average" AS DOUBLE)), 3) AS anomaly_c
+      FROM read_csv(getvariable('cag_url'), skip = 3, header = true, all_varchar = true)
+      WHERE "Date"[5:6] <= '11'
+      GROUP BY ALL
+      ORDER BY anomaly_c DESC, year
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, count(*) AS months, round(avg(anomaly_c), 3) AS anomaly_c
+      FROM odd.noaa_cag.latest.global_monthly_anomalies
+      WHERE month <= 11
+      GROUP BY ALL
+      ORDER BY anomaly_c DESC, year
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - anomaly_c
+    - year
+    limit: 5
+release:
+  latest:
+    method: html-listing
+    url: https://www.ncei.noaa.gov/access/monitoring/climate-at-a-glance/global/time-series
+    # The end year is part of the CSV address, and a year without data answers 404.
+    # The page names the first and the newest month with global data ("global": 185001
+    # and "global": 202611). The release is the year of the newest one, so in January
+    # it stays on the old year until the new year has a month.
+    resolve_sql: |
+      SELECT list_max(regexp_extract_all(content, '"global": *([0-9]{4})[0-9]{2}', 1)) AS release
+      FROM read_text('https://www.ncei.noaa.gov/access/monitoring/climate-at-a-glance/global/time-series');
+  pinned:
+    duckdb_setting: noaa_cag_end_year
+    example: '2025'
+discovery:
+  namespace: odd.noaa_cag.latest
+  # Three lines with the title, units and base period come before the header.
+  discover_sql: |
+    SELECT 'global_monthly_anomalies' AS name,
+           'sql' AS reader,
+           'SELECT CAST(strptime("Date", ''%Y%m'') AS DATE) AS month_start,
+                   CAST("Date"[1:4] AS INTEGER) AS year,
+                   CAST("Date"[5:6] AS INTEGER) AS month,
+                   CAST("Departure from Average" AS DOUBLE) AS anomaly_c
+            FROM read_csv(''https://www.ncei.noaa.gov/access/monitoring/climate-at-a-glance/global/time-series/globe/tavg/land_ocean/1/0/1850-{release}/data.csv'',
+                          skip = 3, header = true, all_varchar = true)' AS path;
