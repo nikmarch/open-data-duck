@@ -1,0 +1,203 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: scb.immigration-grounds
+name: "Statistics Sweden (SCB) reasons for immigration - new immigrants by ground for settlement (refugee, family, work, study), country of citizenship and sex, yearly 2004-2025 (PxWebApi v2 tables TAB1614, TAB6670)"
+status: candidate
+source_type: other
+categories:
+- conflict-humanitarian
+- demographics
+geography:
+- level: country
+  code: SE
+authority: "Statistics Sweden (SCB, Statistiska centralbyrån), the national statistical office. The two tables are official statistics that combine the population register with permit decisions of the Swedish Migration Agency, published in the Statistical Database through PxWebApi v2"
+license_url: https://creativecommons.org/publicdomain/zero/1.0/
+attribution: "Source: Statistics Sweden, Statistical Database tables TAB1614 and TAB6670 (CC0 1.0; attribution recommended, not required)"
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: immigration_grounds_2004_2024
+  ref: odd.scb_immigration.latest.immigration_grounds_2004_2024
+  rows_estimate: 162120
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Why people moved to Sweden, 2004-2024: immigrations by ground for settlement, country of citizenship and sex, SCB table TAB1614. One row is one ground, one citizenship, one sex and one year. 20 x 193 x 2 x 21 = 162,120 rows, 122,774 of them 0."
+  columns_hint:
+    year: "Year of registration as an immigrant in Sweden (INTEGER), 2004 to 2024."
+    ground_code: "Ground for settlement (VARCHAR). Refuge: '51' convention refugees, '52' persons in need of protection, '53' particularly distressing circumstances, '55' permit under a temporary law, '56' other refugee permits. Family: '41' family of non-EU workers, '42' other family, '43' relatives to refugees, '44' adopted children. Work: '21' labour from outside the EU/EEA. Study: '11' students from outside the EU/EEA. EU/EEA citizens: '31' workers, '32' self-employed, '33' relatives, '34' students, '36' sufficient funds. Others: '35' non-EU citizens resident in another EU country, '60' other permits, '99' residence permit, '00' unknown."
+    ground: "Ground as published in English (VARCHAR), with the spelling of SCB, for example 'familie members to non-EU / EEA nationals'."
+    citizenship_code: "Citizenship as a two-letter ISO country code (VARCHAR), for example 'SY'. Also 'CS' Serbia and Montenegro, 'YU' Yugoslavia, 'XK' Kosovo, 'ÖSL' stateless, 'ÖOK' unknown, 'OVMEDB' other citizenship."
+    citizenship: "Country of citizenship as published in English (VARCHAR), for example 'Syrian Arab Republic'."
+    sex: "'men' or 'women' (VARCHAR)."
+    immigrations: "Number of immigrations (BIGINT)."
+  ask_for:
+  - "citizenship, or all countries"
+  - "ground, or a group such as refuge, family, work or study"
+  - "year or period (2004-2024)"
+  warnings:
+  - "There are no total rows. Sum over ground, citizenship and sex to get everyone."
+  - "Citizens of Denmark, Finland, Iceland and Norway are not included, so this is not total immigration to Sweden. Swedish citizens who move back are not included either."
+  - "Countries with fewer than 20 immigrants are counted under 'OVMEDB' other citizenship. A 0 for a small country can mean this, not that nobody came."
+  - "The year is the year of registration in Sweden, not always the year of arrival. People from Ukraine with a permit under the temporary law ('55') are 57 in 2023, 29,556 in 2024 and about 6,650 in 2025, although many came in 2022."
+  - "Since 1 May 2014 EU citizens do not register with the Migration Agency. Most of them are now under '00' unknown: it went from 11,932 in 2013 to 20,454 in 2014, and EU workers ('31') from 4,609 to 1,672. Do not read this as less work migration from the EU."
+  - "Refugees are in several grounds. '51' alone is too low. Relatives to refugees ('43') are a separate ground."
+  - "'55' depends on temporary laws: 14,566 people in 2006, fewer than 100 a year from 2007 to 2023, 29,998 in 2024."
+  - "For 2025 use immigration_grounds_2025. It has total rows and a new method, so leave out 'TotSA' and 'SAMTL' when you join the two tables with UNION ALL."
+  - "Each query reads the whole table in two requests, because the API gives at most 150,000 cells per request. It takes about 15 seconds. Save a local copy for repeated queries. The API allows 30 requests per 10 seconds."
+  - "Smoke sample on 2026-12-31: 92,058 immigrations in 2024 and 135,007 in 2016, the highest year. In 2016, 37,749 Syrians came as persons in need of protection."
+  validations:
+  - id: odd.scb_immigration.latest.immigration_grounds_2004_2024
+    description: "Compare Syrian convention refugees, persons in need of protection and relatives to refugees by sex in 2014-2016, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Tid AS year, Bosattning AS ground_code, Medbland AS citizenship_code,
+             CASE Kon WHEN '1' THEN 'men' WHEN '2' THEN 'women' END AS sex, "BE0101AP" AS immigrations
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB1614/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BBosattning%5D=43,51,52&valueCodes%5BMedbland%5D=SY&valueCodes%5BKon%5D=1,2&valueCodes%5BTid%5D=2014,2015,2016&valueCodes%5BContentsCode%5D=%2A&stub=Bosattning,Medbland,Kon,Tid&heading=ContentsCode',
+        header = true, nullstr = '..', encoding = 'latin-1',
+        columns = {'Bosattning': 'VARCHAR', 'Medbland': 'VARCHAR', 'Kon': 'VARCHAR', 'Tid': 'INTEGER', 'BE0101AP': 'BIGINT'}
+      )
+      ORDER BY year, ground_code, citizenship_code, sex
+      LIMIT 18;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, ground_code, citizenship_code, sex, immigrations
+      FROM odd.scb_immigration.latest.immigration_grounds_2004_2024
+      WHERE year IN (2014, 2015, 2016)
+        AND ground_code IN ('43', '51', '52')
+        AND citizenship_code IN ('SY')
+      ORDER BY year, ground_code, citizenship_code, sex
+      LIMIT 18;
+    compare: exact
+    order_by:
+    - year
+    - ground_code
+    - citizenship_code
+    - sex
+    limit: 18
+- id: immigration_grounds_2025
+  ref: odd.scb_immigration.latest.immigration_grounds_2025
+  rows_estimate: 8148
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Why people moved to Sweden in 2025: immigrations by ground for settlement, country of citizenship and sex, with totals for all grounds and all countries, SCB table TAB6670. One row is one ground, one citizenship and one sex. 21 x 194 x 2 = 8,148 rows, 6,476 of them 0."
+  columns_hint:
+    year: "Year of registration as an immigrant in Sweden (INTEGER), 2025."
+    ground_code: "Ground for settlement (VARCHAR). Refuge: '51' convention refugees, '52' persons in need of protection, '53' particularly distressing circumstances, '55' permit under a temporary law, '56' other refugee permits. Family: '41' family of non-EU workers, '42' other family, '43' relatives to refugees, '44' adopted children. Work: '21' labour from outside the EU/EEA. Study: '11' students from outside the EU/EEA. EU/EEA citizens: '31' workers, '32' self-employed, '33' relatives, '34' students, '36' sufficient funds. Others: '35' non-EU citizens resident in another EU country, '60' other permits, '99' residence permit, '00' unknown. Total: 'TotSA' all grounds."
+    ground: "Ground as published in English (VARCHAR), with the spelling of SCB, for example 'familie members to non-EU / EEA nationals'."
+    citizenship_code: "Citizenship as a two-letter ISO country code (VARCHAR), for example 'SY'. Also 'CS' Serbia and Montenegro, 'YU' Yugoslavia, 'XK' Kosovo, 'ÖSL' stateless, 'ÖOK' unknown, 'OVMEDB' other citizenship. Total: 'SAMTL' all countries."
+    citizenship: "Country of citizenship as published in English (VARCHAR), for example 'Syrian Arab Republic'."
+    sex: "'men' or 'women' (VARCHAR)."
+    immigrations: "Number of immigrations (BIGINT). SCB changes the numbers a little at random."
+  ask_for:
+  - "citizenship, or all countries"
+  - "ground, or a group such as refuge, family, work or study"
+  - "sex, or both"
+  warnings:
+  - "'TotSA' is the total of all grounds and 'SAMTL' the total of all countries. Leave both out when you sum, or use only them. A plain sum counts everyone four times."
+  - "From 2025 SCB adds small random changes to every number to protect people. Parts do not add up to the totals: 63,519 in the total rows, 63,613 as the sum of the parts. Prefer the total rows, and do not trust very small numbers."
+  - "Citizens of Denmark, Finland, Iceland and Norway are not included, so this is not total immigration to Sweden. Swedish citizens who move back are not included either."
+  - "Countries with fewer than 20 immigrants are counted under 'OVMEDB' other citizenship. A 0 for a small country can mean this, not that nobody came."
+  - "The year is the year of registration in Sweden, not always the year of arrival. People from Ukraine with a permit under the temporary law ('55') are 57 in 2023, 29,556 in 2024 and about 6,650 in 2025, although many came in 2022."
+  - "EU citizens do not register with the Migration Agency, so most of them are under '00' unknown (20,501 people in 2025)."
+  - "2004-2024 are in immigration_grounds_2004_2024, without total rows and without random changes. SCB may put later years in new tables."
+  - "Smoke sample on 2026-12-31: 63,519 immigrations in 2025, of them 10,675 other family, 6,723 under the temporary law, 5,456 for work from outside the EU/EEA and 1,570 convention refugees."
+  validations:
+  - id: odd.scb_immigration.latest.immigration_grounds_2025
+    description: "Compare the total, labour, convention refugees and temporary law permits by sex for all countries, Syria and Ukraine in 2025, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Tid AS year, Bosattning AS ground_code, Medbland AS citizenship_code,
+             CASE Kon WHEN '1' THEN 'men' WHEN '2' THEN 'women' END AS sex, "0000088K" AS immigrations
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB6670/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BBosattning%5D=TotSA,21,51,55&valueCodes%5BMedbland%5D=SAMTL,SY,UA&valueCodes%5BKon%5D=1,2&valueCodes%5BTid%5D=2025&valueCodes%5BContentsCode%5D=%2A&stub=Bosattning,Medbland,Kon,Tid&heading=ContentsCode',
+        header = true, nullstr = '..', encoding = 'latin-1',
+        columns = {'Bosattning': 'VARCHAR', 'Medbland': 'VARCHAR', 'Kon': 'VARCHAR', 'Tid': 'INTEGER', '0000088K': 'BIGINT'}
+      )
+      ORDER BY year, ground_code, citizenship_code, sex
+      LIMIT 24;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, ground_code, citizenship_code, sex, immigrations
+      FROM odd.scb_immigration.latest.immigration_grounds_2025
+      WHERE year IN (2025)
+        AND ground_code IN ('TotSA', '21', '51', '55')
+        AND citizenship_code IN ('SAMTL', 'SY', 'UA')
+      ORDER BY year, ground_code, citizenship_code, sex
+      LIMIT 24;
+    compare: exact
+    order_by:
+    - year
+    - ground_code
+    - citizenship_code
+    - sex
+    limit: 24
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://statistikdatabasen.scb.se/api/v2/tables/TAB1614
+discovery:
+  namespace: odd.scb_immigration.latest
+  # The CSV has codes only. The English labels come from one metadata request per table.
+  discover_sql: |
+    SELECT 'immigration_grounds_2004_2024' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://statistikdatabasen.scb.se/api/v2/tables/TAB1614/metadata?lang=en'')
+    ),
+    grounds AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Bosattning.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    citizenships AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Medbland.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.year,
+           d.ground_code,
+           grounds.label AS ground,
+           d.citizenship_code,
+           citizenships.label AS citizenship,
+           CASE d.sex_code WHEN ''1'' THEN ''men'' WHEN ''2'' THEN ''women'' END AS sex,
+           d.immigrations
+    FROM read_csv(
+      [''https://statistikdatabasen.scb.se/api/v2/tables/TAB1614/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BBosattning%5D=%2A&valueCodes%5BMedbland%5D=%2A&valueCodes%5BKon%5D=1,2&valueCodes%5BTid%5D=to(2013)&valueCodes%5BContentsCode%5D=%2A&stub=Bosattning,Medbland,Kon,Tid&heading=ContentsCode'',
+       ''https://statistikdatabasen.scb.se/api/v2/tables/TAB1614/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BBosattning%5D=%2A&valueCodes%5BMedbland%5D=%2A&valueCodes%5BKon%5D=1,2&valueCodes%5BTid%5D=from(2014)&valueCodes%5BContentsCode%5D=%2A&stub=Bosattning,Medbland,Kon,Tid&heading=ContentsCode''],
+      header = true, nullstr = ''..'', encoding = ''latin-1'',
+      columns = {''ground_code'': ''VARCHAR'', ''citizenship_code'': ''VARCHAR'', ''sex_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''immigrations'': ''BIGINT''}) AS d
+    LEFT JOIN grounds ON grounds.code = d.ground_code
+    LEFT JOIN citizenships ON citizenships.code = d.citizenship_code' AS path
+    UNION ALL
+    SELECT 'immigration_grounds_2025' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://statistikdatabasen.scb.se/api/v2/tables/TAB6670/metadata?lang=en'')
+    ),
+    grounds AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Bosattning.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    citizenships AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Medbland.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.year,
+           d.ground_code,
+           grounds.label AS ground,
+           d.citizenship_code,
+           citizenships.label AS citizenship,
+           CASE d.sex_code WHEN ''1'' THEN ''men'' WHEN ''2'' THEN ''women'' END AS sex,
+           d.immigrations
+    FROM read_csv(
+      [''https://statistikdatabasen.scb.se/api/v2/tables/TAB6670/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BBosattning%5D=%2A&valueCodes%5BMedbland%5D=%2A&valueCodes%5BKon%5D=1,2&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Bosattning,Medbland,Kon,Tid&heading=ContentsCode''],
+      header = true, nullstr = ''..'', encoding = ''latin-1'',
+      columns = {''ground_code'': ''VARCHAR'', ''citizenship_code'': ''VARCHAR'', ''sex_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''immigrations'': ''BIGINT''}) AS d
+    LEFT JOIN grounds ON grounds.code = d.ground_code
+    LEFT JOIN citizenships ON citizenships.code = d.citizenship_code' AS path;
