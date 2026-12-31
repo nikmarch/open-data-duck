@@ -1,0 +1,70 @@
+# name: test/sql/sources/scb_immigration_grounds_network.test
+# description: scb.immigration-grounds source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The API is slow, so read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE old AS FROM odd.scb_immigration.latest.immigration_grounds_2004_2024;
+
+statement ok
+CREATE TEMP TABLE new AS FROM odd.scb_immigration.latest.immigration_grounds_2025;
+
+# One row per key, every code labelled, every value present, both year windows read.
+query TIIIII
+SELECT 'old', count(*) >= 162120, count(*) = count(DISTINCT (year, ground_code, citizenship_code, sex)),
+       count(*) FILTER (WHERE ground IS NULL OR citizenship IS NULL OR sex IS NULL OR immigrations IS NULL),
+       min(year), count(DISTINCT year) >= 21
+FROM old
+UNION ALL
+SELECT 'new', count(*) >= 8148, count(*) = count(DISTINCT (year, ground_code, citizenship_code, sex)),
+       count(*) FILTER (WHERE ground IS NULL OR citizenship IS NULL OR sex IS NULL OR immigrations IS NULL),
+       min(year), count(DISTINCT year) >= 1
+FROM new;
+----
+old	true	true	0	2004	true
+new	true	true	0	2025	true
+
+# Only the 2025 table has total rows.
+query II
+SELECT (SELECT count(*) FROM old WHERE ground_code = 'TotSA' OR citizenship_code = 'SAMTL'),
+       (SELECT count(*) FROM new WHERE ground_code = 'TotSA' AND citizenship_code = 'SAMTL');
+----
+0	2
+
+# The parts are near the total, but random changes keep them from matching exactly.
+query I
+SELECT abs(sum(immigrations) FILTER (WHERE ground_code <> 'TotSA' AND citizenship_code <> 'SAMTL')
+         - sum(immigrations) FILTER (WHERE ground_code = 'TotSA' AND citizenship_code = 'SAMTL')) < 1000
+FROM new;
+----
+true
+
+# Latin-1 codes decode.
+query TT
+SELECT DISTINCT citizenship_code, citizenship FROM old WHERE citizenship_code LIKE 'Ö%' ORDER BY ALL;
+----
+ÖOK	unknown citizenship
+ÖSL	Stateless
+
+query ITI
+SELECT year, ground, sum(immigrations)::BIGINT
+FROM old
+WHERE citizenship_code = 'SY' AND year BETWEEN 2014 AND 2016 AND ground_code IN ('43', '51', '52')
+GROUP BY ALL
+ORDER BY ALL;
+----
+2014	convention refugees	2037
+2014	persons in need of protection	13591
+2014	relatives to refugees	4194
+2015	convention refugees	2140
+2015	persons in need of protection	15114
+2015	relatives to refugees	8879
+2016	convention refugees	2493
+2016	persons in need of protection	37749
+2016	relatives to refugees	7463
