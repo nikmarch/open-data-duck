@@ -1,0 +1,115 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cerf.contributions
+name: "UN OCHA CERF donor contributions - who pays for the UN emergency fund, pledged and paid, since 2006"
+status: candidate
+source_type: ckan
+categories:
+- conflict-humanitarian
+- finance-fiscal
+geography:
+- level: global
+authority: UN OCHA Central Emergency Response Fund (CERF), the UN General Assembly-mandated global emergency pooled fund managed by OCHA; published by CERF on OCHA's Humanitarian Data Exchange (HDX)
+license_url: https://creativecommons.org/licenses/by/3.0/igo/legalcode
+attribution: "UN OCHA Central Emergency Response Fund (CERF) donor contributions (https://cerf.un.org), via HDX (https://data.humdata.org/dataset/cerf-donor-contributions), CC BY-IGO 3.0. Changes: ODD converts ids, years, dates and amounts to typed columns, rounds donor amounts to cents, and leaves out the flag image links, two internal code columns and a duplicate date column."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: contributions
+  ref: odd.cerf.latest.contributions
+  rows_estimate: 1847
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Money given to the UN emergency fund (CERF) by countries, regional governments, companies and private donors: what each one pledged and what it paid. One row is one contribution from one donor for one fund year. 1,847 rows from 196 donors, fund years 2006 to 2030, with USD 10.56 billion received by the end of 2026."
+  columns_hint:
+    contributionId: "Contribution id (BIGINT); unique."
+    contributionCode: "Contribution code, for example 24-DC-DEU-045: fund year, DC, donor code, number. Unique."
+    donor: "Donor name, for example Germany, Qatar Charity or Belgian Government of Flanders."
+    countryCode: "ISO 3166-1 alpha-3 code of the donor's country, or PRV, UNF or RLA for some private and regional donors. NULL on two rows. See warnings."
+    regionName: "UN region of the donor's country, for example Northern Europe. NULL when countryCode is not a country."
+    year: "Fund year the money is for (INTEGER), 2006 to 2030. Not the payment date."
+    donortype: "Member State, Observer, Regional Local Authority, Private, Private Contributions through UNF (UN Foundation), or UN, NGOs and other entities."
+    contributionStatus: "Fully Paid, Partially Paid, Pledge, Pipeline (expected, nothing committed yet) or Write-Off."
+    donorpledge: "Amount pledged, in US dollars (DECIMAL)."
+    donorcommitment: "Amount committed, in US dollars (DECIMAL). 0 on Pipeline and Write-Off rows, and on 12 Fully Paid rows."
+    donorreceived: "Amount paid to the fund, in US dollars (DECIMAL). Use this for money given."
+    donorwriteoff: "Amount the fund stopped expecting, in US dollars (DECIMAL). 0 on all but 8 rows."
+    pledgeAmountUSD: "Second US dollar value for the pledge, with four decimals (DECIMAL). Filled only on Pledge rows and one Partially Paid row."
+    CommitmentType: "How the donor committed: Pledge Letter, Agreement, Multi-Year Agreement, EFT or Check. NULL on about half the rows."
+    AgreementFromYear: "First year of the donor agreement (INTEGER); NULL on most rows."
+    AgreementToYear: "Last year of the donor agreement (INTEGER); NULL on most rows."
+    activityDate: "Date of the contribution's main activity (DATE). The file does not define it. NULL on Write-Off rows, and in the future on some pledges."
+    latestDate: "When the record was last changed (TIMESTAMP). Not a payment date."
+  ask_for:
+  - donor or donor type
+  - fund year range
+  - money paid or money pledged
+  warnings:
+  - "Use donorreceived for money paid. donorpledge and donorcommitment are promises."
+  - "The file includes future fund years, mostly unpaid: 51 rows for 2027 to 2030. Add year <= year(current_date) for totals up to today."
+  - "A donor can have several rows in one year (Germany has five in 2025). Sum by donor and year before you compare."
+  - "Filter on donor, not countryCode, for what a government gave. countryCode = 'USA' also returns companies, private people and all small private gifts, and 'ESP' also returns the Basque and Catalan agencies."
+  - "Fully Paid does not mean the paid amount equals the pledge. About 800 Fully Paid rows differ from donorcommitment, some up and some down. The file does not say why."
+  - "Small private gifts are grouped under names such as Private donations outside UN Foundation (under $10,000), so the number of donors is too low for private giving."
+  - "Amounts are US dollars of the time, not adjusted for inflation."
+  - "HDX replaces the file about once a week, and past rows can change. Do not hard-code totals."
+  - "This is money coming in. For the grants CERF pays out, use odd.cerf.latest.allocations; nothing links a donor to a grant. Gifts to OCHA country funds are in odd.ocha_cbpf.latest.contributions."
+  validations:
+  - id: odd.cerf.latest.contributions
+    description: Compare the five donors that paid the most for fund year 2024.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SET force_download = true;
+      SELECT donor, CAST(sum(CAST(donorreceived AS DECIMAL(18,2))) AS DECIMAL(18,2)) AS received_usd
+      FROM read_csv('https://data.humdata.org/dataset/1a78d371-6d67-4208-a324-f4be6d7182c6/resource/44cdab26-e9f8-4084-a5d3-18e8fde8a3e0/download/cerf-donor-contributions.csv', header = true, all_varchar = true)
+      WHERE CAST(year AS INTEGER) = 2024
+      GROUP BY ALL
+      ORDER BY received_usd DESC, donor
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT donor, CAST(sum(donorreceived) AS DECIMAL(18,2)) AS received_usd
+      FROM odd.cerf.latest.contributions
+      WHERE year = 2024
+      GROUP BY ALL
+      ORDER BY received_usd DESC, donor
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - received_usd
+    - donor
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://data.humdata.org/dataset/1a78d371-6d67-4208-a324-f4be6d7182c6/resource/44cdab26-e9f8-4084-a5d3-18e8fde8a3e0/download/cerf-donor-contributions.csv
+discovery:
+  namespace: odd.cerf.latest
+  # One small CSV, replaced in place. Read as VARCHAR and cast, so a republish
+  # cannot change types. The namespace is shared with cerf.allocations.
+  discover_sql: |
+    SELECT 'contributions' AS name,
+           'sql' AS reader,
+           'SELECT CAST(contributionId AS BIGINT) AS contributionId,
+                   contributionCode,
+                   donor,
+                   countryCode,
+                   regionName,
+                   CAST(year AS INTEGER) AS year,
+                   donortype,
+                   contributionStatus,
+                   CAST(donorpledge AS DECIMAL(18,2)) AS donorpledge,
+                   CAST(donorcommitment AS DECIMAL(18,2)) AS donorcommitment,
+                   CAST(donorreceived AS DECIMAL(18,2)) AS donorreceived,
+                   CAST(donorwriteoff AS DECIMAL(18,2)) AS donorwriteoff,
+                   CAST(pledgeAmountUSD AS DECIMAL(18,4)) AS pledgeAmountUSD,
+                   CommitmentType,
+                   CAST(AgreementFromYear AS INTEGER) AS AgreementFromYear,
+                   CAST(AgreementToYear AS INTEGER) AS AgreementToYear,
+                   CAST(CAST(activityDate AS TIMESTAMP) AS DATE) AS activityDate,
+                   CAST(latestDate AS TIMESTAMP) AS latestDate
+            FROM read_csv(''https://data.humdata.org/dataset/1a78d371-6d67-4208-a324-f4be6d7182c6/resource/44cdab26-e9f8-4084-a5d3-18e8fde8a3e0/download/cerf-donor-contributions.csv'', header = true, all_varchar = true)' AS path;
