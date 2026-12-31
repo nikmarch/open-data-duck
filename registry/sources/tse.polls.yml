@@ -1,0 +1,222 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: tse.polls
+name: "Brazil election polls - every poll registered with the electoral court, with pollster, sponsor, cost, number of people asked and dates, for every election 2012 to 2026 (TSE, one election year per release)"
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: BR
+authority: Tribunal Superior Eleitoral (TSE), Brazil's federal electoral court, where pollsters register each election poll, published on the Portal de Dados Abertos do TSE
+license_url: https://opendefinition.org/licenses/cc-by/
+attribution: "Fonte: Tribunal Superior Eleitoral (TSE), Portal de Dados Abertos do TSE, Pesquisas eleitorais (https://dadosabertos.tse.jus.br/dataset/pesquisas-eleitorais-2026), pesquisa_eleitoral_<ANO>.zip and pesquisa_contratante_<ANO>.zip, CC BY. Changes: ODD gives all years the same English column names, converts numbers and dates, turns empty markers into NULL, removes repeated rows, leaves out personal tax numbers (CPF), the statistician and some long texts, and replaces CPF numbers inside names and texts with [CPF]."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - encodings
+  - name: zipfs
+    repository: community
+tables:
+- id: polls
+  ref: odd.tse_polls.latest.polls
+  rows_estimate: 3644
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Election polls registered in Brazil. One row is one poll, with the company that did it, the place, the offices, the dates, how many people it asked and what it cost. It does not have the poll results. One release is one election year for the whole country. The default is 2026."
+  columns_hint:
+    election_year: "Election year (BIGINT), every two years from 2012 to 2026. A supplementary election keeps the year of the regular election before it."
+    election: "Election name, for example 'Eleições Gerais 2026'. Names with 'Suplementares' are supplementary elections."
+    state: "State abbreviation, for example 'SP'. 'BR' is polls about the president."
+    electoral_unit_code: "Place the poll is about (VARCHAR). In municipal years the TSE municipality code with leading zeros, for example '71072' for São Paulo. In general years the state or 'BR'. Not the IBGE code."
+    electoral_unit: "Name of that place in capitals with accents, for example 'CUIABÁ' or 'BRASIL'."
+    poll_id: "Registration number, for example 'BR024762026': state, number and year. Joins to poll_id in sponsors. Not always unique in 2014, 2016 and 2018."
+    registered_at: "When the poll was registered (TIMESTAMP). Many rows, and all of 2016 and 2018, have only the date."
+    is_own_poll: "true if the pollster did the poll for itself, with no other client. NULL in 2016 and 2018 and for almost all of 2012 and 2014."
+    pollster_cnpj: "Company tax number of the pollster (VARCHAR, 14 digits). Use it to group polls by pollster."
+    pollster: "Registered company name of the pollster, for example 'QUAEST PESQUISAS, CONSULTORIA E PROJETOS LTDA.'."
+    pollster_trade_name: "Trade name of the pollster. NULL when not given."
+    offices: "Offices in the poll, separated by commas, for example 'Governador, Senador'. 'Presidente' is president, 'Prefeito' is mayor, 'Vereador' is city councillor."
+    start_date: "First day of the interviews (DATE)."
+    end_date: "Last day of the interviews (DATE)."
+    publication_date: "First day the result may be published (DATE). NULL before 2022."
+    respondents: "Number of people asked (BIGINT), as the pollster wrote it."
+    cost_brl: "Declared cost of the poll in reais of that time (DECIMAL(18,2)). Not checked and not adjusted for inflation."
+    methodology: "How the poll was done, for example face to face or by phone. Free text in Portuguese."
+    file_date: "Date TSE made the file (DATE)."
+  ask_for:
+  - election year
+  - state, or BR for president
+  - office
+  - pollster
+  warnings:
+  - "One release is one election year. The default is x2026. For another one, run SET VARIABLE tse_polls_release = 'x2024', or use the release in the table name: odd.tse_polls.x2024.polls."
+  - "The table describes the polls. It does not have the results, so it cannot say who was ahead."
+  - "Pollsters type the numbers themselves and some are clearly wrong. One 2024 poll of 400 people has a cost of R$5,000,000, when the median is R$7,000. A few polls have a negative number of respondents. Look at the largest and smallest values before you report a total or an average. The median is safer."
+  - "Some dates are also wrong, for example the years 0002 and 8201 in 2012. Check the range before you use dates."
+  - "In 2016 about 220 registration numbers, in 2018 12 and in 2014 one belong to two different polls. In those years count rows, not count(DISTINCT poll_id), and do not trust a join to sponsors for these numbers."
+  - "state = 'BR' is polls about the president. Some of them ask people in one state only. Read methodology to find out."
+  - "A poll can cover several offices. Use offices LIKE '%Governador%', not offices = 'Governador'."
+  - "Only registered polls are here. The law asks for registration of polls that will be published from January 1 of the election year, so private polls can be missing."
+  - "Supplementary elections are in the same table, some of them years later. Use WHERE election NOT LIKE '%Suplementares%' for the regular election only."
+  - "TSE updates the files, so results can change. file_date shows the date of the file."
+  validations:
+  - id: odd.tse_polls.x2026.polls
+    description: Compare the number of polls and of people asked for the five pollsters with most polls in 2026.
+    release: x2026
+    source_release: "2026"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      INSTALL encodings; LOAD encodings;
+      SELECT NM_EMPRESA AS pollster, count(*) AS polls, CAST(sum(CAST(QT_ENTREVISTADO AS BIGINT)) AS BIGINT) AS respondents
+      FROM read_csv('zip://https://cdn.tse.jus.br/estatistica/sead/odsele/pesquisa_eleitoral/pesquisa_eleitoral_2026.zip/pesquisa_eleitoral_2026_BRASIL.csv',
+                    delim = ';', header = true, encoding = 'CP1252', all_varchar = true)
+      GROUP BY pollster
+      ORDER BY polls DESC, pollster
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT pollster, count(*) AS polls, CAST(sum(respondents) AS BIGINT) AS respondents
+      FROM odd.tse_polls.x2026.polls
+      GROUP BY pollster
+      ORDER BY polls DESC, pollster
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - polls DESC
+    - pollster
+    limit: 5
+- id: sponsors
+  ref: odd.tse_polls.latest.sponsors
+  rows_estimate: 3758
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Who ordered each registered election poll in Brazil. One row is one sponsor of one poll, with the amount paid and where the money came from. A poll can have several sponsors. One release is one election year for the whole country. The default is 2026."
+  columns_hint:
+    election_year: "Election year (BIGINT), every two years from 2012 to 2026."
+    poll_id: "Registration number of the poll, for example 'BR024762026'. Joins to poll_id in polls. Not always one poll in 2014, 2016 and 2018."
+    sponsor: "Company, party or person that ordered the poll. In 2012 and 2014 free text that can also have an address. A CPF inside it is replaced with [CPF]."
+    sponsor_cnpj: "Company tax number of the sponsor (VARCHAR, 14 digits). NULL for a person and for most of 2012 and 2014. Same as pollster_cnpj when the pollster is its own sponsor."
+    is_person: "true if the sponsor is registered with a personal tax number, false for a company or party. NULL when the file has no number, as in most of 2012 and 2014."
+    is_payer: "true if the sponsor also paid for the poll, false if somebody else paid."
+    amount_paid_brl: "Amount the sponsor paid in reais of that time (DECIMAL(18,2)). NULL when not given, as in almost all of 2012 and 2014."
+    money_origin: "Where the money came from: 'Recursos Próprios' (own money), 'Fundo Partidário' (public party fund), 'Doações Eleitorais' (campaign donations) or 'Outros' (other). Free text in 2012 and 2014. NULL when not given."
+    file_date: "Date TSE made the file (DATE)."
+  ask_for:
+  - election year
+  - sponsor, or type of sponsor
+  - money origin
+  warnings:
+  - "One release is one election year. The default is x2026. For another one, run SET VARIABLE tse_polls_release = 'x2024', or use the release in the table name: odd.tse_polls.x2024.sponsors."
+  - "A poll with several sponsors has several rows. After a join to polls, do not sum cost_brl, because it repeats for each sponsor."
+  - "The sponsor is often the pollster itself. In 2026 this is about 4 in 10 rows. To see outside clients, join to polls and keep rows where sponsor_cnpj IS DISTINCT FROM pollster_cnpj."
+  - "In 2024 and 2026 the amount is usually 0 when the sponsor did not pay (is_payer is false). In 2016 to 2022 it is usually NULL. Use is_payer, not the amount, to find who paid."
+  - "Amounts are typed by the pollster, can be wrong and do not always add up to the cost of the poll. Look at the largest values before you report a total."
+  - "2012 and 2014 have almost no amounts and tax numbers, and money_origin is free text. Compare sponsors over time only from 2016."
+  - "In 2024 and 2026 money_origin is mostly 'Outros' or NULL, so it says little about the real origin."
+  - "In 2016 114 rows have a poll_id that is not in polls, and 35 polls have no sponsor row. About 220 numbers of 2016 belong to two different polls, so a join can link a sponsor to the wrong poll."
+  - "Some sponsors are private people. ODD leaves out their tax numbers, but the names are there. Prefer totals to lists of names."
+  - "TSE updates the files, so results can change. file_date shows the date of the file."
+  validations:
+  - id: odd.tse_polls.x2026.sponsors
+    description: Compare the number of sponsor rows, the number of polls and the amount paid by origin of the money in 2026.
+    release: x2026
+    source_release: "2026"
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      INSTALL encodings; LOAD encodings;
+      SELECT nullif(DS_ORIGEM_RECURSO, '#NULO#') AS money_origin, count(*) AS sponsor_rows, count(DISTINCT NR_PROTOCOLO_REGISTRO) AS polls,
+             sum(CAST(replace(VR_PAGO_CONTRATANTE, ',', '.') AS DECIMAL(18,2))) AS paid_brl
+      FROM read_csv('zip://https://cdn.tse.jus.br/estatistica/sead/odsele/pesquisa_eleitoral/pesquisa_contratante_2026.zip/pesquisa_contratante_2026_BRASIL.csv',
+                    delim = ';', header = true, encoding = 'CP1252', all_varchar = true)
+      GROUP BY ALL
+      ORDER BY sponsor_rows DESC, money_origin
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT money_origin, count(*) AS sponsor_rows, count(DISTINCT poll_id) AS polls, sum(amount_paid_brl) AS paid_brl
+      FROM odd.tse_polls.x2026.sponsors
+      GROUP BY ALL
+      ORDER BY sponsor_rows DESC, money_origin
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - sponsor_rows DESC
+    - money_origin
+    limit: 5
+release:
+  latest:
+    method: static-year
+    url: https://cdn.tse.jus.br/estatistica/sead/odsele/pesquisa_eleitoral/pesquisa_eleitoral_2026.zip
+    source_release: "2026"
+    resolve_sql: |
+      SELECT 'x2026' AS release;
+  pinned:
+    duckdb_setting: tse_polls_release
+    example: x2024
+discovery:
+  namespace: odd.tse_polls.latest
+  # The release is x<year>. Each ZIP has one CSV per state plus a BRASIL file
+  # that repeats them all; only BRASIL is read. The 2016 and 2018 polls ZIPs have
+  # no BRASIL file, so all state files are read, and they repeat a poll for each
+  # sponsor, hence DISTINCT up to 2018. The 2014 to 2018 sponsor files also repeat
+  # rows. A stray byte in 2024 breaks latin-1, hence windows-1252-2000. Names and
+  # texts can contain a CPF, which the regular expression masks; CNPJ numbers have
+  # 14 digits and do not match. An unknown year gives no table. Native validation
+  # rejects any semicolon, hence delim = chr(59).
+  discover_sql: |
+    WITH release AS (
+      SELECT CAST(substr('{release}', 2, 4) AS INTEGER) AS y,
+             'zip://https://cdn.tse.jus.br/estatistica/sead/odsele/pesquisa_eleitoral/' AS base,
+             ', delim = chr(59), quote = ''"'', escape = ''"'', header = true, encoding = ''windows-1252-2000'', all_varchar = true)' AS options,
+             '''(^|[^0-9])[0-9]{3}[. ]{0,2}[0-9]{3}[. ]{0,2}[0-9]{3}[-. /]{0,4}[0-9]{2}\b'', ''\1[CPF]'', ''g''' AS cpf
+      WHERE regexp_matches('{release}', '^x(201[2468]|202[0246])$')
+    )
+    SELECT 'polls' AS name,
+           'sql' AS reader,
+           'SELECT ' || CASE WHEN y <= 2018 THEN 'DISTINCT ' ELSE '' END || '
+                   CAST(AA_ELEICAO AS BIGINT) AS election_year,
+                   NM_ELEICAO AS election,
+                   SG_UF AS state,
+                   SG_UE AS electoral_unit_code,
+                   NM_UE AS electoral_unit,
+                   NR_PROTOCOLO_REGISTRO AS poll_id,
+                   ' || CASE WHEN y IN (2016, 2018) THEN 'strptime(DT_REGISTRO, ''%d/%m/%Y'')' ELSE 'CAST(DT_REGISTRO AS TIMESTAMP)' END || ' AS registered_at,
+                   ' || CASE WHEN y IN (2016, 2018) THEN 'CAST(NULL AS BOOLEAN)' ELSE 'nullif(ST_PESQUISA_PROPRIA, ''#NE'') = ''S''' END || ' AS is_own_poll,
+                   NR_CNPJ_EMPRESA AS pollster_cnpj,
+                   regexp_replace(trim(NM_EMPRESA), ' || cpf || ') AS pollster,
+                   regexp_replace(nullif(nullif(trim(NM_EMPRESA_FANTASIA), ''#NULO#''), ''#NE''), ' || cpf || ') AS pollster_trade_name,
+                   nullif(' || CASE WHEN y IN (2016, 2018) THEN 'DS_CARGOS' ELSE 'DS_CARGO' END || ', ''#NULO#'') AS offices,
+                   ' || CASE WHEN y IN (2016, 2018)
+                          THEN 'CAST(strptime(DT_INICIO_PESQUISA, ''%d/%m/%Y'') AS DATE) AS start_date,
+                   CAST(strptime(DT_FIM_PESQUISA, ''%d/%m/%Y'') AS DATE) AS end_date,'
+                          ELSE 'CAST(CAST(DT_INICIO_PESQUISA AS TIMESTAMP) AS DATE) AS start_date,
+                   CAST(CAST(DT_FIM_PESQUISA AS TIMESTAMP) AS DATE) AS end_date,' END || '
+                   ' || CASE WHEN y >= 2022 THEN 'CAST(CAST(DT_DIVULGACAO AS TIMESTAMP) AS DATE)' ELSE 'CAST(NULL AS DATE)' END || ' AS publication_date,
+                   CAST(' || CASE WHEN y IN (2016, 2018) THEN 'QT_ENTREVISTADOS' ELSE 'QT_ENTREVISTADO' END || ' AS BIGINT) AS respondents,
+                   CAST(replace(VR_PESQUISA, '','', ''.'') AS DECIMAL(18,2)) AS cost_brl,
+                   regexp_replace(nullif(trim(DS_METODOLOGIA_PESQUISA), ''#NULO#''), ' || cpf || ') AS methodology,
+                   CAST(strptime(DT_GERACAO, ''%d/%m/%Y'') AS DATE) AS file_date
+            FROM read_csv(''' || base || 'pesquisa_eleitoral_' || y || '.zip/pesquisa_eleitoral_' || y || '_'
+           || CASE WHEN y IN (2016, 2018) THEN '*' ELSE 'BRASIL' END || '.csv''' || options AS path
+    FROM release
+    UNION ALL
+    SELECT 'sponsors' AS name,
+           'sql' AS reader,
+           'SELECT ' || CASE WHEN y <= 2018 THEN 'DISTINCT ' ELSE '' END || '
+                   CAST(AA_ELEICAO AS BIGINT) AS election_year,
+                   NR_PROTOCOLO_REGISTRO AS poll_id,
+                   regexp_replace(trim(NM_CONTRATANTE), ' || cpf || ') AS sponsor,
+                   CASE WHEN length(NR_CPF_CNPJ_CONTRATANTE) = 14 THEN NR_CPF_CNPJ_CONTRATANTE END AS sponsor_cnpj,
+                   CASE length(NR_CPF_CNPJ_CONTRATANTE) WHEN 11 THEN true WHEN 14 THEN false END AS is_person,
+                   ST_CONTRATANTE_PAGANTE = ''S'' AS is_payer,
+                   CAST(replace(nullif(nullif(VR_PAGO_CONTRATANTE, ''-1''), ''-3''), '','', ''.'') AS DECIMAL(18,2)) AS amount_paid_brl,
+                   regexp_replace(nullif(trim(DS_ORIGEM_RECURSO), ''#NULO#''), ' || cpf || ') AS money_origin,
+                   CAST(strptime(DT_GERACAO, ''%d/%m/%Y'') AS DATE) AS file_date
+            FROM read_csv(''' || base || 'pesquisa_contratante_' || y || '.zip/pesquisa_contratante_' || y || '_BRASIL.csv''' || options AS path
+    FROM release;
