@@ -1,0 +1,221 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cbp.seizures
+name: "US border drug and weapon seizures - monthly by drug or weapon type, border region and field office or sector, since October 2018 (U.S. Customs and Border Protection, CBP Public Data Portal, CSV)"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: US
+authority: U.S. Customs and Border Protection (CBP), U.S. Department of Homeland Security, which publishes these files on its Public Data Portal behind its official seizure dashboards
+license_url: https://www.cbp.gov/site-policy-notices/copyright-notice
+attribution: "Source: U.S. Customs and Border Protection, CBP Public Data Portal (https://www.cbp.gov/newsroom/stats/cbp-public-data-portal). Public domain. Changes: ODD joins the yearly files, renames columns, adds the month as a date, writes area, drug and transport names in one way, and empties a placeholder event number."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: drug_seizures
+  ref: odd.cbp_seizures.latest.drug_seizures
+  rows_estimate: 20060
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Drugs seized by US border officers, by month since October 2018. One row is one month x component x border region x land filter x field office or sector x drug type."
+  columns_hint:
+    fiscal_year: "US fiscal year (INTEGER), from 2019. It runs from October to September, so October 2024 is in fiscal year 2025."
+    fiscal_year_label: "Fiscal year as published. The open year has a mark, for example '2027 (FYTD)' (fiscal year to date)."
+    month_start: "First day of the calendar month (DATE). Use it for a monthly series."
+    component: "'Office of Field Operations' (official crossings, airports and seaports) or 'U.S. Border Patrol' (between the official crossings)."
+    region: "'Southwest Border', 'Northern Border' or 'Coastal/Interior'."
+    land_filter: "'Land Only' for the land border, or 'Other' for air, sea and places inside the country."
+    area_of_responsibility: "Field office or Border Patrol sector, for example 'San Diego Field Office' or 'Tucson Sector'."
+    drug_type: "'Cocaine', 'Ecstasy', 'Fentanyl', 'Heroin', 'Ketamine', 'Khat (Catha Edulis)', 'LSD', 'Marijuana', 'Methamphetamine' or 'Other Drugs'."
+    seizure_events: "Number of seizures with this drug (BIGINT)."
+    quantity_lbs: "Weight seized in pounds (DOUBLE). A few rows have 0."
+  ask_for:
+  - drug type
+  - weight or number of seizures
+  - months or fiscal years
+  - border region, field office or sector, or the whole country
+  warnings:
+  - "Seizures show what officers caught, not how much crossed the border."
+  - "For the Southwest land border, filter region = 'Southwest Border' AND land_filter = 'Land Only', as CBP advises. Do the same with 'Northern Border' for the northern one."
+  - "seizure_events is counted per drug type. One event with two drugs may count twice, so do not add it across drug types to get a total number of events."
+  - "The open fiscal year is not complete. Compare it only with the same months of earlier years."
+  - "CBP takes the figures from live systems and can change them until the fiscal year closes."
+  - "'Other Drugs' is marked with ** in the files, but CBP's pages do not explain the mark. A few very large seizures can lead this group in a month."
+  - "Each query downloads every file on the CBP page (about 7 MB), because each file covers about four fiscal years. ODD takes each fiscal year from the newest file that has it."
+  - "Related: cbp.encounters.nationwide counts people stopped at the border."
+  validations:
+  - id: odd.cbp_seizures.latest.drug_seizures
+    description: "Fentanyl and methamphetamine seizures in fiscal years 2019, 2023 and 2025. The direct query reads two files with closed years."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT CAST(FY AS INTEGER) AS fiscal_year,
+             "Drug Type" AS drug_type,
+             CAST(sum(CAST("Count of Event" AS BIGINT)) AS BIGINT) AS events,
+             round(sum(CAST("Sum Qty (lbs)" AS DOUBLE)), 1) AS pounds
+      FROM read_csv(['https://www.cbp.gov/sites/default/files/assets/documents/2022-Oct/nationwide-drugs-fy19-fy22.csv',
+                     'https://www.cbp.gov/sites/default/files/2025-11/nationwide-drugs-fy22-fy25.csv'],
+                    header = true, all_varchar = true)
+      WHERE "Drug Type" IN ('Fentanyl', 'Methamphetamine') AND FY IN ('2019', '2023', '2025')
+      GROUP BY ALL
+      ORDER BY fiscal_year, drug_type
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT fiscal_year,
+             drug_type,
+             CAST(sum(seizure_events) AS BIGINT) AS events,
+             round(sum(quantity_lbs), 1) AS pounds
+      FROM odd.cbp_seizures.latest.drug_seizures
+      WHERE drug_type IN ('Fentanyl', 'Methamphetamine') AND fiscal_year IN (2019, 2023, 2025)
+      GROUP BY ALL
+      ORDER BY fiscal_year, drug_type
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - fiscal_year
+    - drug_type
+    limit: 6
+- id: weapon_seizures
+  ref: odd.cbp_seizures.latest.weapon_seizures
+  rows_estimate: 60968
+  rows_as_of: '2026-12-31'
+  rows_basis: full
+  description: "Guns, gun parts, ammunition and other weapons seized by US border officers since October 2018. One row is one kind of item in one seizure event."
+  columns_hint:
+    fiscal_year: "US fiscal year (INTEGER), from 2019. It runs from October to September, so October 2024 is in fiscal year 2025."
+    fiscal_year_label: "Fiscal year as published. The open year has a mark, for example '2027 (FYTD)' (fiscal year to date)."
+    month_start: "First day of the calendar month (DATE). Use it for a monthly series."
+    component: "'Office of Field Operations' (official crossings, airports and seaports) or 'U.S. Border Patrol' (between the official crossings)."
+    region: "'Southwest Border', 'Northern Border' or 'Central/Coastal/Other'."
+    area_of_responsibility: "Field office or Border Patrol sector, for example 'Laredo Field Office' or 'Tucson Sector'."
+    direction: "'INBOUND' (into the US), 'OUTBOUND' (out of the US) or 'OTHER'. Border Patrol rows are 'OTHER'."
+    transport_mode: "'Air', 'Land', 'Sea' or 'Other'. Border Patrol rows are 'Other'."
+    seizure_type: "'Weapons' or 'Ammunition & Gun Parts'."
+    category: "Kind of item. Weapons: 'Handgun', 'Long Arm' (rifles, shotguns), 'Other Firearms', 'Other Weapons', 'Explosives'. Ammunition and gun parts: 'Ammunition', 'Magazine', 'Receivers', 'Scope', 'Silencer (Muffler or Sound Moderator)', 'Case', 'Vest Body Armor', 'Other Ammunition & Gun Parts'."
+    event_id: "Number of the seizure event (BIGINT), made by CBP for these files only. NULL where the file has a placeholder."
+    quantity: "Number of items seized (BIGINT). NULL where not given."
+  ask_for:
+  - kind of weapon, part or ammunition
+  - number of items or number of seizure events
+  - into or out of the US
+  - months or fiscal years
+  - border region, field office or sector, or the whole country
+  warnings:
+  - "Seizures show what officers caught, not how much crossed the border."
+  - "Always filter seizure_type or category before you add quantity. One round of ammunition and one rifle both count as 1."
+  - "One event can have several rows. Count events with count(DISTINCT event_id), not count(*)."
+  - "A few very large seizures can lead a total. One event in June 2024 has 1,025,200 gun parts."
+  - "The files have a few identical rows. They can be separate items of one event, so ODD keeps them."
+  - "The open fiscal year is not complete. Compare it only with the same months of earlier years."
+  - "CBP takes the figures from live systems and can change them until the fiscal year closes."
+  - "Each query downloads every file on the CBP page (about 27 MB), because each file covers about four fiscal years. ODD takes each fiscal year from the newest file that has it."
+  validations:
+  - id: odd.cbp_seizures.latest.weapon_seizures
+    description: "Handguns and long arms seized in fiscal years 2019, 2023 and 2025. The direct query reads two files with closed years."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT CAST("Fiscal Year" AS INTEGER) AS fiscal_year,
+             Category AS category,
+             count(DISTINCT nullif(CAST("Event ID" AS BIGINT), -2147483648)) AS events,
+             CAST(sum(CAST("Quantity Seized" AS BIGINT)) AS BIGINT) AS items
+      FROM read_csv(['https://www.cbp.gov/sites/default/files/assets/documents/2022-Oct/weapons-ammunition-seizures-fy19-fy22_0.csv',
+                     'https://www.cbp.gov/sites/default/files/2025-11/weapons-ammunition-seizures-fy22-fy25.csv'],
+                    header = true, all_varchar = true)
+      WHERE Category IN ('Handgun', 'Long Arm') AND "Fiscal Year" IN ('2019', '2023', '2025')
+      GROUP BY ALL
+      ORDER BY fiscal_year, category
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT fiscal_year,
+             category,
+             count(DISTINCT event_id) AS events,
+             CAST(sum(quantity) AS BIGINT) AS items
+      FROM odd.cbp_seizures.latest.weapon_seizures
+      WHERE category IN ('Handgun', 'Long Arm') AND fiscal_year IN (2019, 2023, 2025)
+      GROUP BY ALL
+      ORDER BY fiscal_year, category
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - fiscal_year
+    - category
+    limit: 6
+release:
+  latest:
+    method: html-listing
+    url: https://www.cbp.gov/document/stats/nationwide-drug-seizures
+discovery:
+  namespace: odd.cbp_seizures.latest
+  # cbp.gov can answer a range request with more bytes than asked.
+  force_download: true
+  # The file names change every month, so discovery takes all CSV links from the two CBP pages.
+  # The files overlap: each covers about four fiscal years. The list is sorted with the newest
+  # file first, and QUALIFY keeps each fiscal year from the first file that has it. File names
+  # are not enough for this: the drug file fy22-fy25 has no rows for 2022.
+  discover_sql: |
+    WITH links AS (
+      SELECT 'drugs' AS topic,
+             unnest(regexp_extract_all(content, '/sites/default/files/[^"]*nationwide-drugs-fy[^"]*[.]csv')) AS link
+      FROM read_text('https://www.cbp.gov/document/stats/nationwide-drug-seizures')
+      UNION
+      SELECT 'weapons' AS topic,
+             unnest(regexp_extract_all(content, '/sites/default/files/[^"]*weapons-ammunition-seizures-fy[^"]*[.]csv')) AS link
+      FROM read_text('https://www.cbp.gov/document/stats/weapons-and-ammunition-seizures')
+    ), files AS (
+      SELECT topic,
+             '[' || string_agg('''https://www.cbp.gov' || link || '''', ', '
+                               ORDER BY regexp_extract(link, '-fy[0-9]+-fy([0-9]+)', 1) DESC, link DESC) || ']' AS urls
+      FROM links
+      GROUP BY topic
+    )
+    SELECT 'drug_seizures' AS name,
+           'sql' AS reader,
+           'SELECT CAST(left(FY, 4) AS INTEGER) AS fiscal_year,
+                   FY AS fiscal_year_label,
+                   CAST(strptime("Month (abbv)" || '' '' || (CAST(left(FY, 4) AS INTEGER) - CAST("Month (abbv)" IN (''OCT'', ''NOV'', ''DEC'') AS INTEGER)), ''%b %Y'') AS DATE) AS month_start,
+                   Component AS component,
+                   Region AS region,
+                   "Land Filter" AS land_filter,
+                   array_to_string([w[1] || lower(w[2:]) for w in string_split("Area of Responsibility", '' '')], '' '') AS area_of_responsibility,
+                   CASE "Drug Type" WHEN ''Lsd'' THEN ''LSD'' ELSE rtrim("Drug Type", ''*'') END AS drug_type,
+                   CAST("Count of Event" AS BIGINT) AS seizure_events,
+                   CAST("Sum Qty (lbs)" AS DOUBLE) AS quantity_lbs
+            FROM read_csv(' || urls || ', header = true, all_varchar = true, filename = true)
+            QUALIFY list_position(' || urls || ', filename) = min(list_position(' || urls || ', filename)) OVER (PARTITION BY left(FY, 4))' AS path
+    FROM files
+    WHERE topic = 'drugs'
+    UNION ALL
+    SELECT 'weapon_seizures' AS name,
+           'sql' AS reader,
+           'SELECT CAST(left("Fiscal Year", 4) AS INTEGER) AS fiscal_year,
+                   "Fiscal Year" AS fiscal_year_label,
+                   CAST(strptime("Month (abbv)" || '' '' || (CAST(left("Fiscal Year", 4) AS INTEGER) - CAST("Month (abbv)" IN (''OCT'', ''NOV'', ''DEC'') AS INTEGER)), ''%b %Y'') AS DATE) AS month_start,
+                   Component AS component,
+                   Region AS region,
+                   "Area of Responsibility" AS area_of_responsibility,
+                   "Inbound/Outbound" AS direction,
+                   CASE WHEN upper("Mode of Transportation") = ''OTHER / NONE'' THEN ''Other''
+                        ELSE upper("Mode of Transportation"[1]) || lower("Mode of Transportation"[2:]) END AS transport_mode,
+                   "Seizure Type" AS seizure_type,
+                   Category AS category,
+                   nullif(CAST("Event ID" AS BIGINT), -2147483648) AS event_id,
+                   CAST("Quantity Seized" AS BIGINT) AS quantity
+            FROM read_csv(' || urls || ', header = true, all_varchar = true, filename = true)
+            QUALIFY list_position(' || urls || ', filename) = min(list_position(' || urls || ', filename)) OVER (PARTITION BY left("Fiscal Year", 4))' AS path
+    FROM files
+    WHERE topic = 'weapons';
