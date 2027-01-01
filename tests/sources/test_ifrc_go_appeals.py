@@ -71,6 +71,12 @@ def _discovery_row() -> tuple:
     return row
 
 
+def _local_sql(path: str, relation: str) -> str:
+    read_csv = f"read_csv('{CSV_URL}', header = true, all_varchar = true)"
+    assert path.count(read_csv) == 1
+    return path.replace(read_csv, relation)
+
+
 def _tokens(sql: str) -> set[str]:
     return set(re.findall(r"[A-Za-z0-9_]+", sql.lower()))
 
@@ -143,8 +149,8 @@ def test_ifrc_facade_dedupes_snake_cases_and_casts_the_hdx_columns() -> None:
         " 'Europe', 'en', '2075', NULL, NULL, NULL, NULL, NULL, NULL, NULL, '0')"
     )
     # The legacy row appears twice, exactly as HDX repeats 23 rows.
-    sample = f"(VALUES {jamaica}, {legacy}, {legacy}) AS t({quoted})"
-    local_sql = path[: path.index("FROM read_csv(")] + "FROM " + sample
+    sample = f"(SELECT * FROM (VALUES {jamaica}, {legacy}, {legacy}) AS t({quoted}))"
+    local_sql = _local_sql(path, sample)
     con = duckdb.connect()
     con.execute("SET TimeZone = 'UTC'")
     described = {row[0]: row[1] for row in con.execute(f"DESCRIBE SELECT * FROM ({local_sql})").fetchall()}
@@ -180,6 +186,32 @@ def test_ifrc_facade_dedupes_snake_cases_and_casts_the_hdx_columns() -> None:
             180000, 7678, "Orange", False, "2026-04-08 17:48:01", "2025-10-29 13:37:16",
         ),
     ]
+
+
+def test_ifrc_facade_binds_when_hdx_collapses_event_details() -> None:
+    # The HDX header seems to follow the newest appeal. Without a linked emergency there, the seven
+    # event_details.* columns collapse into one empty event_details column (seen 2027-01-01).
+    collapsed = [column for column in UPSTREAM_COLUMNS if not column.startswith("event_details.")]
+    collapsed.insert(collapsed.index("id") + 1, "event_details")
+    values = {
+        "id": "8468", "code": "MDRPS016", "dtype.id": "12", "country.id": "205", "event": "8215",
+        "start_date": "2026-12-25T00:00:00Z", "needs_confirmation": "True",
+    }
+    row = ", ".join(
+        f"CAST({repr(values[column]) if column in values else 'NULL'} AS VARCHAR) AS \"{column}\""
+        for column in collapsed
+    )
+    local_sql = _local_sql(_discovery_row()[2], f"(SELECT {row})")
+    con = duckdb.connect()
+    described = {name: type_ for name, type_, *_ in con.execute(f"DESCRIBE {local_sql}").fetchall()}
+    assert list(described) == FACADE_COLUMNS
+    assert described["event_name"] == "VARCHAR"
+    assert described["severity_level"] == "VARCHAR"
+    assert described["severity_level_update_date"] == "TIMESTAMP"
+    assert con.execute(
+        "SELECT id, code, start_date, event_id, event_name, severity_level, severity_level_update_date"
+        f" FROM ({local_sql})"
+    ).fetchall() == [(8468, "MDRPS016", date(2026, 12, 25), 8215, None, None, None)]
 
 
 def test_ifrc_table_has_matching_validation_pair() -> None:
@@ -222,6 +254,7 @@ def test_ifrc_warnings_cover_currency_dedupe_and_overlap() -> None:
     assert "replaced in place daily" in warnings
     assert "event_id" in warnings
     assert "XKX" in warnings
+    assert "Check count(event_name)" in warnings
     assert "cerf.allocations" in warnings
     assert "ocha_fts.flows" in warnings
     assert "CC BY-IGO" in warnings
