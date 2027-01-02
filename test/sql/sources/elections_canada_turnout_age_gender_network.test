@@ -1,0 +1,63 @@
+# name: test/sql/sources/elections_canada_turnout_age_gender_network.test
+# description: elections_canada.turnout-age-gender source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Elections Canada turnout estimates by age, gender and province, GE38-GE45:
+# one plain CSV on open.canada.ca behind a source-controlled SQL facade that
+# keeps the English labels and renames the columns.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.elections_canada_turnout_age_gender.%';
+----
+odd.elections_canada_turnout_age_gender.latest.turnout:sql
+
+# 8 elections x 14 places x 10 age groups, with the gender split only from 2008.
+query IIIII
+SELECT count(*), count(DISTINCT year), count(DISTINCT province), count(DISTINCT age_group), count(DISTINCT gender)
+FROM odd.elections_canada_turnout_age_gender.latest.turnout;
+----
+2800	8	14	10	5
+
+# The national total row of the newest election, with the election number parsed from the label.
+query IITIIR
+SELECT year, election_number, election, votes, eligible_electors, round(turnout, 4)
+FROM odd.elections_canada_turnout_age_gender.latest.turnout
+WHERE province = 'Canada' AND gender = 'All genders' AND age_group = 'All ages'
+ORDER BY year DESC
+LIMIT 1;
+----
+2025	45	GE 45, 2025	19811520	29145393	0.6797
+
+# The provinces and territories add up exactly to Canada in every election.
+query I
+SELECT count(*)
+FROM (
+  SELECT year,
+         sum(votes) FILTER (WHERE province = 'Canada') AS canada,
+         sum(votes) FILTER (WHERE province <> 'Canada') AS provinces
+  FROM odd.elections_canada_turnout_age_gender.latest.turnout
+  WHERE gender = 'All genders' AND age_group = 'All ages'
+  GROUP BY year
+)
+WHERE canada <> provinces;
+----
+0
+
+# Gender labels change from Male/Female to Men+/Women+ in 2021.
+query IT
+SELECT year, string_agg(DISTINCT gender, '|' ORDER BY gender)
+FROM odd.elections_canada_turnout_age_gender.latest.turnout
+WHERE year IN (2004, 2019, 2025)
+GROUP BY year
+ORDER BY year;
+----
+2004	All genders
+2019	All genders|Female|Male
+2025	All genders|Men+|Women+
