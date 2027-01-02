@@ -1,0 +1,292 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ons.housing-affordability
+name: "England and Wales housing affordability - median and lower quartile house price, full-time pay and the ratio between them for every local authority, region and country, yearly 1997-2025 (ONS house price to workplace-based earnings ratio, XLSX)"
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: state
+  code: GB-ENG
+- level: state
+  code: GB-WLS
+authority: Office for National Statistics (ONS), the UK national statistical institute, which publishes the house price to workplace-based earnings ratio from its House Price Statistics for Small Areas and the Annual Survey of Hours and Earnings
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Office for National Statistics, House price to workplace-based earnings ratio (https://www.ons.gov.uk/peoplepopulationandcommunity/housing/datasets/ratioofhousepricetoworkplacebasedearningslowerquartileandmedian), Crown copyright, licensed under the Open Government Licence v3.0. Contains HM Land Registry data, Crown copyright and database right, licensed under the Open Government Licence v3.0. Changes: ODD joins the six sheets of the workbook into one row per area and year, turns the year columns into a year column, converts the figures to numbers, rounds the ratios to 2 decimals, returns NULL for the marker [x], and adds area_type."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - excel
+tables:
+- id: affordability_by_local_authority
+  ref: odd.ons_housing_affordability.latest.affordability_by_local_authority
+  rows_estimate: 9222
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "House prices set against local pay for every local authority district in England and Wales, every year since 1997. One row is one local authority in one year, with the median and the lower quartile house price, the median and the lower quartile gross yearly pay of full-time employees who work there, and the ratio of price to pay for each. 318 local authorities (296 in England, 22 in Wales) x 29 years, on the local authority boundaries of the latest release."
+  columns_hint:
+    region_code: "ONS code of the English region or of Wales, for example 'E12000007' (London) or 'W92000004' (Wales)."
+    region_name: "English region or 'Wales', for example 'London', 'North West', 'Wales'."
+    area_code: "ONS local authority code, for example 'E09000020' (Kensington and Chelsea), 'E06000001' (Hartlepool), 'W06000015' (Cardiff)."
+    area_name: "Local authority name, for example 'Kensington and Chelsea', 'Hartlepool', 'Cardiff'. Each code has one name."
+    year: "Year (INTEGER), 1997 to 2025. Pay is as of April of the year. Prices cover the 12 months to September of the year."
+    median_price_gbp: "Median price paid for a home in pounds (INTEGER). Sales registered in the year ending September."
+    median_pay_gbp: "Median gross yearly pay in pounds (INTEGER) of full-time employees whose workplace is in the area. NULL (upstream [x]) where ONS has no reliable estimate."
+    median_price_to_pay_ratio: "median_price_gbp / median_pay_gbp, rounded to 2 decimals as ONS publishes it. 7.55 means a median home costs 7.55 years of median pay. NULL when median_pay_gbp is NULL."
+    lower_quartile_price_gbp: "Lower quartile price paid for a home in pounds (INTEGER): a quarter of the homes sold cost less."
+    lower_quartile_pay_gbp: "Lower quartile gross yearly pay in pounds (INTEGER) of full-time employees working in the area. NULL (upstream [x]) where ONS has no reliable estimate."
+    lower_quartile_price_to_pay_ratio: "lower_quartile_price_gbp / lower_quartile_pay_gbp, rounded to 2 decimals. NULL when lower_quartile_pay_gbp is NULL."
+  ask_for:
+  - area (local authority or region)
+  - year or years
+  - median or lower quartile
+  warnings:
+  - "Pay is by place of work, not by where people live, and covers full-time employees only. A commuter town can look cheap because its workers earn their pay elsewhere."
+  - "1997 and 1998 pay figures are weekly pay multiplied up to a year, not yearly pay. ONS says they are not directly comparable with later years. The workbook marks such cells only with bold grey formatting, which the table cannot show."
+  - "The ratio is price divided by pay, so a high ratio means less affordable. It is not a mortgage measure: deposits, interest rates and household income are not in it."
+  - "Pay and both ratios are NULL for the Isles of Scilly in 26 of the 29 years, for 23 areas reorganised since 2009 (Cornwall, Wiltshire, North Yorkshire, Somerset, Cumberland and others) in 1997 to 2002, and for a handful of other area-years. Prices are never NULL."
+  - "Areas are on the latest local authority boundaries. ONS recalculates the whole history on every release, so an area such as North Yorkshire has one row per year even though it was created in 2023."
+  - "Prices are medians of actual sales in the year, so small areas move from year to year with the mix of homes sold. Use the region table or several years for a steadier picture."
+  - "Every release revises the recent years: the latest pay figure is provisional, and late-registered sales change prices. ODD reads the current workbook, so save your result if you need to repeat it later."
+  - "Every query downloads the whole 500 KB workbook six times (one sheet each). For repeated work, copy the table into a local table first."
+  validations:
+  - id: odd.ons_housing_affordability.latest.affordability_by_local_authority
+    description: Compare how many years of median pay a median home costs in Hartlepool, Kensington and Chelsea, and Cardiff in 1997 and 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE ons_affordability_xlsx = (
+        SELECT 'https://www.ons.gov.uk/file?uri=/peoplepopulationandcommunity/housing/datasets/ratioofhousepricetoworkplacebasedearningslowerquartileandmedian/current/' || downloads[1].file
+        FROM read_json('https://www.ons.gov.uk/peoplepopulationandcommunity/housing/datasets/ratioofhousepricetoworkplacebasedearningslowerquartileandmedian/current/data',
+                       columns = {'downloads': 'STRUCT(file VARCHAR)[]'})
+      );
+      SELECT area_name, CAST(year AS INTEGER) AS year, round(CAST(ratio AS DOUBLE), 2) AS median_price_to_pay_ratio
+      FROM (
+        UNPIVOT (
+          SELECT "Local authority code" AS area_code, "Local authority name" AS area_name, "1997", "2025"
+          FROM read_xlsx(getvariable('ons_affordability_xlsx'), sheet = '5c', range = 'A2:AZ1048576',
+                         header = true, all_varchar = true, stop_at_empty = true)
+        ) ON "1997", "2025" INTO NAME year VALUE ratio
+      )
+      WHERE area_code IN ('E06000001', 'E09000020', 'W06000015')
+      ORDER BY area_name, year
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area_name, year, median_price_to_pay_ratio
+      FROM odd.ons_housing_affordability.latest.affordability_by_local_authority
+      WHERE area_code IN ('E06000001', 'E09000020', 'W06000015') AND year IN (1997, 2025)
+      ORDER BY area_name, year
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - area_name
+    - year
+    limit: 6
+- id: affordability_by_region
+  ref: odd.ons_housing_affordability.latest.affordability_by_region
+  rows_estimate: 348
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "The same measures for England and Wales together, England, Wales and the 9 English regions, every year since 1997. One row is one area in one year, with the median and the lower quartile house price, the median and the lower quartile gross yearly pay of full-time employees who work there, and the ratio of price to pay for each. 12 areas x 29 years, no gaps."
+  columns_hint:
+    area_code: "ONS area code: 'K04000001' (England and Wales), 'E92000001' (England), 'W92000004' (Wales) or an English region such as 'E12000007' (London)."
+    area_name: "'England and Wales', 'England', 'Wales' or an English region such as 'London', 'North East', 'South West'."
+    area_type: "Added by ODD from the area code: 'england and wales', 'country' or 'region'."
+    year: "Year (INTEGER), 1997 to 2025. Pay is as of April of the year. Prices cover the 12 months to September of the year."
+    median_price_gbp: "Median price paid for a home in pounds (INTEGER). Sales registered in the year ending September."
+    median_pay_gbp: "Median gross yearly pay in pounds (INTEGER) of full-time employees whose workplace is in the area."
+    median_price_to_pay_ratio: "median_price_gbp / median_pay_gbp, rounded to 2 decimals as ONS publishes it. 7.55 means a median home costs 7.55 years of median pay."
+    lower_quartile_price_gbp: "Lower quartile price paid for a home in pounds (INTEGER): a quarter of the homes sold cost less."
+    lower_quartile_pay_gbp: "Lower quartile gross yearly pay in pounds (INTEGER) of full-time employees working in the area."
+    lower_quartile_price_to_pay_ratio: "lower_quartile_price_gbp / lower_quartile_pay_gbp, rounded to 2 decimals."
+  ask_for:
+  - area (England and Wales, a country or a region)
+  - year or years
+  - median or lower quartile
+  warnings:
+  - "The table mixes England and Wales, the two countries and the 9 English regions. Filter area_type or area_name, and do not add or average across them."
+  - "Pay is by place of work, not by where people live, and covers full-time employees only."
+  - "1997 and 1998 pay figures are weekly pay multiplied up to a year, not yearly pay. ONS says they are not directly comparable with later years."
+  - "The ratio is price divided by pay, so a high ratio means less affordable. It is not a mortgage measure: deposits, interest rates and household income are not in it."
+  - "The workbook also carries a 5-year average of the ratio. ODD leaves it out; compute it from the yearly rows if you need it."
+  - "Every release revises the recent years: the latest pay figure is provisional, and late-registered sales change prices. ODD reads the current workbook, so save your result if you need to repeat it later."
+  validations:
+  - id: odd.ons_housing_affordability.latest.affordability_by_region
+    description: Compare median house price and median pay for England and Wales, London and Wales in 1997 and 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SET VARIABLE ons_affordability_xlsx = (
+        SELECT 'https://www.ons.gov.uk/file?uri=/peoplepopulationandcommunity/housing/datasets/ratioofhousepricetoworkplacebasedearningslowerquartileandmedian/current/' || downloads[1].file
+        FROM read_json('https://www.ons.gov.uk/peoplepopulationandcommunity/housing/datasets/ratioofhousepricetoworkplacebasedearningslowerquartileandmedian/current/data',
+                       columns = {'downloads': 'STRUCT(file VARCHAR)[]'})
+      );
+      WITH price AS (
+        SELECT "Code" AS area_code, "Name" AS area_name, CAST(right(label, 4) AS INTEGER) AS year, CAST(value AS INTEGER) AS median_price_gbp
+        FROM (UNPIVOT (SELECT "Code", "Name", "Year ending Sep 1997", "Year ending Sep 2025"
+                       FROM read_xlsx(getvariable('ons_affordability_xlsx'), sheet = '1a', range = 'A2:AZ1048576',
+                                      header = true, all_varchar = true, stop_at_empty = true))
+              ON "Year ending Sep 1997", "Year ending Sep 2025" INTO NAME label VALUE value)
+      ), pay AS (
+        SELECT "Code" AS area_code, CAST(label AS INTEGER) AS year, CAST(value AS INTEGER) AS median_pay_gbp
+        FROM (UNPIVOT (SELECT "Code", "1997", "2025"
+                       FROM read_xlsx(getvariable('ons_affordability_xlsx'), sheet = '1b', range = 'A2:AZ1048576',
+                                      header = true, all_varchar = true, stop_at_empty = true))
+              ON "1997", "2025" INTO NAME label VALUE value)
+      )
+      SELECT area_code, area_name, year, median_price_gbp, median_pay_gbp
+      FROM price JOIN pay USING (area_code, year)
+      WHERE area_code IN ('K04000001', 'E12000007', 'W92000004')
+      ORDER BY area_code, year
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area_code, area_name, year, median_price_gbp, median_pay_gbp
+      FROM odd.ons_housing_affordability.latest.affordability_by_region
+      WHERE area_code IN ('K04000001', 'E12000007', 'W92000004') AND year IN (1997, 2025)
+      ORDER BY area_code, year
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - area_code
+    - year
+    limit: 6
+release:
+  latest:
+    method: publisher-current-alias
+    url: https://www.ons.gov.uk/peoplepopulationandcommunity/housing/datasets/ratioofhousepricetoworkplacebasedearningslowerquartileandmedian/current/data
+    # ONS serves the newest edition of the workbook under the path segment
+    # "current" and keeps earlier editions under current/previous/v<n>. Only
+    # v11 (March 2026, years to 2024) has the same sheet layout as the current
+    # edition; older editions name the first columns differently.
+    resolve_sql: |
+      SELECT 'current' AS release;
+  pinned:
+    duckdb_setting: ons_housing_affordability_release
+    example: current/previous/v11
+discovery:
+  namespace: odd.ons_housing_affordability.latest
+  force_download: true
+  # One workbook, replaced once a year. The file name can change between
+  # editions (the October 2025 one ended in 2024.xlsx), so discovery reads it
+  # from the JSON of the edition. Each measure is its own sheet with one column
+  # per year: 5a/6a prices (columns "Year ending Sep 1997" ...), 5b/6b pay and
+  # 5c/6c ratios (columns "1997" ...), and the ratio sheets add a "5-Year
+  # Average" column that the year filter drops. Row 1 is the title and row 2
+  # the header. The range runs to the last possible sheet row and the filter
+  # on the area code drops the empty rows. Each sheet is unpivoted to one row
+  # per area and year and the six are joined on area code and year. Only the
+  # documented marker [x] becomes NULL: any other text in a figure fails the
+  # query. The ratios are stored as doubles with floating point noise
+  # (5.0599999999999996) and are rounded to the 2 decimals ONS publishes.
+  discover_sql: |
+    WITH edition AS (
+      SELECT 'https://www.ons.gov.uk/file?uri=/peoplepopulationandcommunity/housing/datasets/ratioofhousepricetoworkplacebasedearningslowerquartileandmedian/{release}/' || downloads[1].file AS xlsx
+      FROM read_json('https://www.ons.gov.uk/peoplepopulationandcommunity/housing/datasets/ratioofhousepricetoworkplacebasedearningslowerquartileandmedian/{release}/data',
+                     columns = {'downloads': 'STRUCT(file VARCHAR)[]'})
+    )
+    SELECT 'affordability_by_local_authority' AS name,
+           'sql' AS reader,
+           'WITH t5a AS (
+              SELECT "Country/Region code" AS region_code, "Country/Region name" AS region_name,
+                     "Local authority code" AS area_code, "Local authority name" AS area_name,
+                     CAST(right(label, 4) AS INTEGER) AS year, CAST(nullif(value, ''[x]'') AS INTEGER) AS median_price_gbp
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || xlsx || ''', sheet = ''5a'', range = ''A2:AZ1048576'', header = true, all_varchar = true) WHERE "Local authority code" IS NOT NULL)
+                    ON COLUMNS(* EXCLUDE ("Country/Region code", "Country/Region name", "Local authority code", "Local authority name")) INTO NAME label VALUE value)
+              WHERE regexp_matches(label, ''^Year ending Sep [0-9][0-9][0-9][0-9]$'')
+            ), t5b AS (
+              SELECT "Local authority code" AS area_code, CAST(label AS INTEGER) AS year, CAST(nullif(value, ''[x]'') AS INTEGER) AS median_pay_gbp
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || xlsx || ''', sheet = ''5b'', range = ''A2:AZ1048576'', header = true, all_varchar = true) WHERE "Local authority code" IS NOT NULL)
+                    ON COLUMNS(* EXCLUDE ("Country/Region code", "Country/Region name", "Local authority code", "Local authority name")) INTO NAME label VALUE value)
+              WHERE regexp_matches(label, ''^[0-9][0-9][0-9][0-9]$'')
+            ), t5c AS (
+              SELECT "Local authority code" AS area_code, CAST(label AS INTEGER) AS year, round(CAST(nullif(value, ''[x]'') AS DOUBLE), 2) AS median_price_to_pay_ratio
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || xlsx || ''', sheet = ''5c'', range = ''A2:AZ1048576'', header = true, all_varchar = true) WHERE "Local authority code" IS NOT NULL)
+                    ON COLUMNS(* EXCLUDE ("Country/Region code", "Country/Region name", "Local authority code", "Local authority name")) INTO NAME label VALUE value)
+              WHERE regexp_matches(label, ''^[0-9][0-9][0-9][0-9]$'')
+            ), t6a AS (
+              SELECT "Local authority code" AS area_code, CAST(right(label, 4) AS INTEGER) AS year, CAST(nullif(value, ''[x]'') AS INTEGER) AS lower_quartile_price_gbp
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || xlsx || ''', sheet = ''6a'', range = ''A2:AZ1048576'', header = true, all_varchar = true) WHERE "Local authority code" IS NOT NULL)
+                    ON COLUMNS(* EXCLUDE ("Country/Region code", "Country/Region name", "Local authority code", "Local authority name")) INTO NAME label VALUE value)
+              WHERE regexp_matches(label, ''^Year ending Sep [0-9][0-9][0-9][0-9]$'')
+            ), t6b AS (
+              SELECT "Local authority code" AS area_code, CAST(label AS INTEGER) AS year, CAST(nullif(value, ''[x]'') AS INTEGER) AS lower_quartile_pay_gbp
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || xlsx || ''', sheet = ''6b'', range = ''A2:AZ1048576'', header = true, all_varchar = true) WHERE "Local authority code" IS NOT NULL)
+                    ON COLUMNS(* EXCLUDE ("Country/Region code", "Country/Region name", "Local authority code", "Local authority name")) INTO NAME label VALUE value)
+              WHERE regexp_matches(label, ''^[0-9][0-9][0-9][0-9]$'')
+            ), t6c AS (
+              SELECT "Local authority code" AS area_code, CAST(label AS INTEGER) AS year, round(CAST(nullif(value, ''[x]'') AS DOUBLE), 2) AS lower_quartile_price_to_pay_ratio
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || xlsx || ''', sheet = ''6c'', range = ''A2:AZ1048576'', header = true, all_varchar = true) WHERE "Local authority code" IS NOT NULL)
+                    ON COLUMNS(* EXCLUDE ("Country/Region code", "Country/Region name", "Local authority code", "Local authority name")) INTO NAME label VALUE value)
+              WHERE regexp_matches(label, ''^[0-9][0-9][0-9][0-9]$'')
+            )
+            SELECT t5a.region_code, t5a.region_name, t5a.area_code, t5a.area_name, t5a.year,
+                   t5a.median_price_gbp, t5b.median_pay_gbp, t5c.median_price_to_pay_ratio,
+                   t6a.lower_quartile_price_gbp, t6b.lower_quartile_pay_gbp, t6c.lower_quartile_price_to_pay_ratio
+            FROM t5a
+            LEFT JOIN t5b USING (area_code, year)
+            LEFT JOIN t5c USING (area_code, year)
+            LEFT JOIN t6a USING (area_code, year)
+            LEFT JOIN t6b USING (area_code, year)
+            LEFT JOIN t6c USING (area_code, year)' AS path
+    FROM edition
+    UNION ALL
+    SELECT 'affordability_by_region',
+           'sql',
+           'WITH t1a AS (
+              SELECT "Code" AS area_code, "Name" AS area_name, CAST(right(label, 4) AS INTEGER) AS year, CAST(nullif(value, ''[x]'') AS INTEGER) AS median_price_gbp
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || xlsx || ''', sheet = ''1a'', range = ''A2:AZ1048576'', header = true, all_varchar = true) WHERE "Code" IS NOT NULL)
+                    ON COLUMNS(* EXCLUDE ("Code", "Name")) INTO NAME label VALUE value)
+              WHERE regexp_matches(label, ''^Year ending Sep [0-9][0-9][0-9][0-9]$'')
+            ), t1b AS (
+              SELECT "Code" AS area_code, CAST(label AS INTEGER) AS year, CAST(nullif(value, ''[x]'') AS INTEGER) AS median_pay_gbp
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || xlsx || ''', sheet = ''1b'', range = ''A2:AZ1048576'', header = true, all_varchar = true) WHERE "Code" IS NOT NULL)
+                    ON COLUMNS(* EXCLUDE ("Code", "Name")) INTO NAME label VALUE value)
+              WHERE regexp_matches(label, ''^[0-9][0-9][0-9][0-9]$'')
+            ), t1c AS (
+              SELECT "Code" AS area_code, CAST(label AS INTEGER) AS year, round(CAST(nullif(value, ''[x]'') AS DOUBLE), 2) AS median_price_to_pay_ratio
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || xlsx || ''', sheet = ''1c'', range = ''A2:AZ1048576'', header = true, all_varchar = true) WHERE "Code" IS NOT NULL)
+                    ON COLUMNS(* EXCLUDE ("Code", "Name")) INTO NAME label VALUE value)
+              WHERE regexp_matches(label, ''^[0-9][0-9][0-9][0-9]$'')
+            ), t2a AS (
+              SELECT "Code" AS area_code, CAST(right(label, 4) AS INTEGER) AS year, CAST(nullif(value, ''[x]'') AS INTEGER) AS lower_quartile_price_gbp
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || xlsx || ''', sheet = ''2a'', range = ''A2:AZ1048576'', header = true, all_varchar = true) WHERE "Code" IS NOT NULL)
+                    ON COLUMNS(* EXCLUDE ("Code", "Name")) INTO NAME label VALUE value)
+              WHERE regexp_matches(label, ''^Year ending Sep [0-9][0-9][0-9][0-9]$'')
+            ), t2b AS (
+              SELECT "Code" AS area_code, CAST(label AS INTEGER) AS year, CAST(nullif(value, ''[x]'') AS INTEGER) AS lower_quartile_pay_gbp
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || xlsx || ''', sheet = ''2b'', range = ''A2:AZ1048576'', header = true, all_varchar = true) WHERE "Code" IS NOT NULL)
+                    ON COLUMNS(* EXCLUDE ("Code", "Name")) INTO NAME label VALUE value)
+              WHERE regexp_matches(label, ''^[0-9][0-9][0-9][0-9]$'')
+            ), t2c AS (
+              SELECT "Code" AS area_code, CAST(label AS INTEGER) AS year, round(CAST(nullif(value, ''[x]'') AS DOUBLE), 2) AS lower_quartile_price_to_pay_ratio
+              FROM (UNPIVOT (SELECT * FROM read_xlsx(''' || xlsx || ''', sheet = ''2c'', range = ''A2:AZ1048576'', header = true, all_varchar = true) WHERE "Code" IS NOT NULL)
+                    ON COLUMNS(* EXCLUDE ("Code", "Name")) INTO NAME label VALUE value)
+              WHERE regexp_matches(label, ''^[0-9][0-9][0-9][0-9]$'')
+            )
+            SELECT t1a.area_code, t1a.area_name,
+                   CASE WHEN t1a.area_code LIKE ''K04%'' THEN ''england and wales''
+                        WHEN t1a.area_code LIKE ''_92%'' THEN ''country''
+                        WHEN t1a.area_code LIKE ''E12%'' THEN ''region'' END AS area_type,
+                   t1a.year,
+                   t1a.median_price_gbp, t1b.median_pay_gbp, t1c.median_price_to_pay_ratio,
+                   t2a.lower_quartile_price_gbp, t2b.lower_quartile_pay_gbp, t2c.lower_quartile_price_to_pay_ratio
+            FROM t1a
+            LEFT JOIN t1b USING (area_code, year)
+            LEFT JOIN t1c USING (area_code, year)
+            LEFT JOIN t2a USING (area_code, year)
+            LEFT JOIN t2b USING (area_code, year)
+            LEFT JOIN t2c USING (area_code, year)'
+    FROM edition;
