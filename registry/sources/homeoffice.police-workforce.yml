@@ -1,0 +1,118 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: homeoffice.police-workforce
+name: "England and Wales police workforce - police officers, community support officers, police staff, designated officers, special constables and volunteers in each of the 44 forces by rank and sex, headcount and full-time equivalent, every 31 March 2007-2026 (Home Office, ODS)"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: state
+  code: GB-ENG
+- level: state
+  code: GB-WLS
+authority: Home Office (UK Government), which collects the annual workforce returns from every police force in England and Wales and publishes them as the official Police Workforce statistics
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Home Office, Police Workforce, England and Wales (https://www.gov.uk/government/statistics/police-workforce-open-data-tables). Contains public sector information licensed under the Open Government Licence v3.0. Changes: ODD renames the columns, converts the full-time equivalent from text to a number, and writes the publisher's '[z]' (not applicable) as NULL."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - spatial
+tables:
+- id: workforce
+  ref: odd.homeoffice_police_workforce.latest.workforce
+  rows_estimate: 35640
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "People working for the 43 territorial police forces of England and Wales and the British Transport Police on 31 March of each year from 2007. One row is one year x force x sex x rank or role, with the number of people (headcount) and the full-time equivalent. Covers police officers by rank, police community support officers, police staff, designated officers, special constables and police support volunteers."
+  columns_hint:
+    year: "The 31 March the count refers to (INTEGER), 2007 to 2026."
+    geocode: "ONS police force area code, for example 'E23000001' for the Metropolitan Police or 'W15000003' for South Wales. NULL for British Transport Police, which has no area."
+    force_name: "Force name as the Home Office prints it, for example 'Metropolitan Police', 'London, City of', 'Greater Manchester', 'Hampshire and Isle of Wight', 'Dyfed-Powys', 'British Transport Police'. 44 forces."
+    region: "Home Office region of the force: 'Eastern', 'East Midlands', 'London', 'North East', 'North West', 'South East', 'South West', 'Wales', 'West Midlands' or 'Yorkshire and the Humber'. NULL for British Transport Police."
+    sex: "'Female' or 'Male'; from 2021 also 'Not stated', 'Prefer not to say' and 'Prefer to self-describe'."
+    rank: "Rank of a police officer ('Constable', 'Sergeant', 'Inspector', 'Chief Inspector', 'Superintendent', 'Chief Superintendent', 'Chief Officer') or the role for other workers ('Community Support Officer', 'Police Staff', 'Special Constable', 'Police Support Volunteer', 'Designated Detention Officer (S.38)', ...). 16 values."
+    worker_type: "'Police Officer', 'Police Community Support Officer', 'Police Staff', 'Designated Officer', 'Special Constable' or 'Police Support Volunteer'."
+    headcount: "People in this group on 31 March (BIGINT). Zero when the force had none."
+    fte: "Full-time equivalent of those people (DOUBLE), for example 0.6 for someone working three days out of five. NULL for special constables and police support volunteers, who are unpaid volunteers with no FTE."
+  ask_for:
+  - one force, a region or all of England and Wales
+  - worker type (officers, PCSOs, staff, designated officers, specials, volunteers)
+  - headcount or full-time equivalent
+  - year or range of years
+  warnings:
+  - "Say whether a figure is headcount or full-time equivalent. On 31 March 2026 there were 150,671 police officers by headcount and 148,702 FTE."
+  - "Filter worker_type = 'Police Officer' for the number of police officers. Summing headcount over every row counts police staff, PCSOs, designated officers, special constables and volunteers too."
+  - "fte is NULL for special constables and police support volunteers (3,608 rows). sum(fte) over those groups is NULL, not zero, and a total FTE across all worker types leaves them out."
+  - "The table includes British Transport Police (geocode and region NULL), so a national sum over all rows is higher than the usual 43-force England and Wales figure. Filter geocode IS NOT NULL for the 43 territorial forces."
+  - "Some rows have headcount zero, but not every force x sex x rank x year combination has a row. A missing row means none were reported, so the count of rows says nothing about staffing. Sum headcount."
+  - "Officers on career breaks, maternity leave and long-term sick leave are included. Some forces record designated officers as police staff, so compare those two worker types across forces with care."
+  - "Sex has 'Not stated', 'Prefer not to say' and 'Prefer to self-describe' from 2021. Sum over all sex values for a force total."
+  - "Police officer headcount for the 43 territorial forces fell from 146,030 in 2010 to 125,094 in 2018 and rose to 147,822 in 2026 after the 2019-2023 uplift programme. Years before 2007 are not in this file."
+  - "The Home Office says to use this file, not the other open data tables on the same page (ethnicity, age, joiners, leavers and others), for the total strength of a force."
+  - "ODD reads the newest workforce file linked on GOV.UK, published each July and covering every year since 2007. Older years can be revised, so save your result if you need to repeat it."
+  - "Every query downloads the whole 1.1 MB workbook, about one second. For repeated work, copy it into a local table first."
+  validations:
+  - id: odd.homeoffice_police_workforce.latest.workforce
+    description: Compare police officer and PCSO headcount across England and Wales in 2010, 2017 and 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL spatial;
+      LOAD spatial;
+      SET VARIABLE homeoffice_police_workforce_ods = (
+        SELECT '/vsicurl/' || a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistics/police-workforce-open-data-tables',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE ends_with(trim(a.title), ': workforce open data tables')
+      );
+      SELECT CAST("As at 31 March" AS INTEGER) AS year, "Worker type" AS worker_type,
+             sum(CAST("Total (headcount)" AS BIGINT)) AS headcount
+      FROM st_read(getvariable('homeoffice_police_workforce_ods'), layer = 'Data')
+      WHERE CAST("As at 31 March" AS INTEGER) IN (2010, 2017, 2026)
+        AND "Worker type" IN ('Police Officer', 'Police Community Support Officer')
+      GROUP BY ALL
+      ORDER BY year, worker_type
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, worker_type, sum(headcount) AS headcount
+      FROM odd.homeoffice_police_workforce.latest.workforce
+      WHERE year IN (2010, 2017, 2026)
+        AND worker_type IN ('Police Officer', 'Police Community Support Officer')
+      GROUP BY ALL
+      ORDER BY year, worker_type
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - year
+    - worker_type
+    limit: 6
+release:
+  latest:
+    method: govuk-statistics-page-attachment
+    url: https://www.gov.uk/api/content/government/statistics/police-workforce-open-data-tables
+discovery:
+  namespace: odd.homeoffice_police_workforce.latest
+  # The ODS address carries a media hash and changes every July, so discovery takes
+  # the attachment titled '... : workforce open data tables' from the release page.
+  # The other attachments on the page (ethnicity, age, joiners, leavers, ...) are
+  # separate files that GDAL has cut off without an error, so they stay out until
+  # each is checked against its raw XML. The one sheet 'Data' has a header row,
+  # so GDAL names the columns; the FTE column is text because unpaid groups carry
+  # '[z]' instead of a number.
+  discover_sql: |
+    SELECT 'workforce' AS name,
+           'sql' AS reader,
+           'SELECT CAST("As at 31 March" AS INTEGER) AS year, nullif(Geocode, ''[z]'') AS geocode, "Force name" AS force_name,
+                   nullif(Region, ''[z]'') AS region, Sex AS sex, Rank AS rank, "Worker type" AS worker_type,
+                   CAST("Total (headcount)" AS BIGINT) AS headcount,
+                   CAST(nullif(CAST("Total (FTE)" AS VARCHAR), ''[z]'') AS DOUBLE) AS fte
+            FROM st_read(''/vsicurl/' || a.url || ''', layer = ''Data'')' AS path
+    FROM (SELECT unnest(details.attachments) AS a
+          FROM read_json('https://www.gov.uk/api/content/government/statistics/police-workforce-open-data-tables',
+                         columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+    WHERE ends_with(trim(a.title), ': workforce open data tables');
