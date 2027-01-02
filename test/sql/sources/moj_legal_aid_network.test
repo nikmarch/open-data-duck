@@ -1,0 +1,50 @@
+# name: test/sql/sources/moj_legal_aid_network.test
+# description: moj.legal-aid source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read the 39 MB file once and check the local copy.
+statement ok
+CREATE TEMP TABLE legal_aid AS FROM odd.moj_legal_aid.latest.main;
+
+# Ten schemes from 2000-01, quarters normalised, yearly rows keep NULL, labels trimmed.
+query IIIII
+SELECT min(financial_year), count(DISTINCT scheme), count(*) FILTER (quarter IS NOT NULL AND quarter NOT IN ('Q1', 'Q2', 'Q3', 'Q4')),
+       count(*) FILTER (quarter IS NULL) > 700, count(*) FILTER (category <> trim(category))
+FROM legal_aid;
+----
+2000-01	10	0	true	0
+
+# Police station advice: hundreds of thousands of cases a year, costs in pounds, no cost on applications.
+query III
+SELECT min(volume) FILTER (scheme = 'Crime Lower' AND category = 'cl - Police Station Advice' AND financial_year = '2024-25') >= 0,
+       sum(volume) FILTER (scheme = 'Crime Lower' AND category = 'cl - Police Station Advice' AND financial_year = '2024-25') > 500000,
+       count(*) FILTER (category IN ('cr - Applications', 'cr - Grants') AND value_gbp IS NOT NULL)
+FROM legal_aid;
+----
+true	true	0
+
+# Overall Expenditure is yearly and scaled to pounds: the civil budget line is about one billion.
+query III
+SELECT count(*) FILTER (scheme = 'Overall Expenditure' AND quarter IS NOT NULL),
+       max(value_gbp) FILTER (scheme = 'Overall Expenditure' AND category = 'oe - RDEL nominal terms' AND sub_cat1 = 'oe - Civil') > 500000000,
+       max(value_gbp) FILTER (scheme = 'Overall Expenditure') < 5000000000
+FROM legal_aid;
+----
+0	true	true
+
+# Civil Representation cost parts add up to the total.
+query I
+SELECT count(*)
+FROM legal_aid
+WHERE scheme = 'Civil Representation' AND solicitor_gbp IS NOT NULL
+  AND abs(value_gbp - coalesce(opponent_gbp, 0) - coalesce(laa_portion_gbp, solicitor_gbp + disbursement_gbp + counsel_gbp)) > 1;
+----
+0
