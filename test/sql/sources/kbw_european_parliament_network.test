@@ -1,0 +1,124 @@
+# name: test/sql/sources/kbw_european_parliament_network.test
+# description: kbw.european-parliament source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Poland European Parliament 2019 + 2024: four semicolon CSV members inside KBW ZIPs
+# (community zipfs), all three tables behind source-controlled SQL facades.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.kbw_european_parliament.latest.%';
+----
+odd.kbw_european_parliament.latest.candidates:sql,odd.kbw_european_parliament.latest.municipality_list_votes:sql,odd.kbw_european_parliament.latest.municipality_protocols:sql
+
+# Both elections stacked; every name splits into a capitalised surname and given names.
+query IIIII
+SELECT election_year, count(*), count(*) FILTER (elected), sum(votes), count(*) FILTER (last_name = '' OR first_names = '' OR last_name <> upper(last_name))
+FROM odd.kbw_european_parliament.latest.candidates
+GROUP BY election_year
+ORDER BY election_year;
+----
+2019	866	52	13647311	0
+2024	1019	53	11761825	0
+
+query TII
+SELECT committee, sum(votes)::BIGINT AS votes, count(*) FILTER (elected) AS seats
+FROM odd.kbw_european_parliament.latest.candidates
+WHERE election_year = 2024
+GROUP BY 1
+ORDER BY votes DESC, committee
+LIMIT 3;
+----
+KOALICYJNY KOMITET WYBORCZY KOALICJA OBYWATELSKA	4359443	21
+KOMITET WYBORCZY PRAWO I SPRAWIEDLIWOŚĆ	4253169	20
+KOMITET WYBORCZY KONFEDERACJA WOLNOŚĆ I NIEPODLEGŁOŚĆ	1420287	6
+
+query ITTTI
+SELECT election_year, last_name, first_names, committee_type, votes
+FROM odd.kbw_european_parliament.latest.candidates
+QUALIFY row_number() OVER (PARTITION BY election_year ORDER BY votes DESC) = 1
+ORDER BY election_year;
+----
+2019	SZYDŁO	Beata Maria	party	525811
+2024	BUDKA	Borys Piotr	coalition	334842
+
+# Gmina protocols: 2019 keeps its own codes, 2024 codes are padded and the 65 city
+# counties get theirs from 2019, so 2,494 codes match across the years.
+query IIIIIII
+SELECT election_year, count(*), count(teryt), count(DISTINCT teryt), count(district), sum(eligible_voters), sum(valid_votes)
+FROM odd.kbw_european_parliament.latest.municipality_protocols
+GROUP BY election_year
+ORDER BY election_year;
+----
+2019	2496	2496	2496	2494	30118852	13647311
+2024	2585	2494	2494	2585	29098054	11761901
+
+query I
+SELECT count(*)
+FROM odd.kbw_european_parliament.latest.municipality_protocols a
+JOIN odd.kbw_european_parliament.latest.municipality_protocols b ON a.teryt = b.teryt
+WHERE a.election_year = 2019 AND b.election_year = 2024;
+----
+2494
+
+query ITTTTIII
+SELECT election_year, teryt, unit, powiat, voivodeship, district, eligible_voters, valid_votes
+FROM odd.kbw_european_parliament.latest.municipality_protocols
+WHERE teryt = '126101'
+ORDER BY election_year;
+----
+2019	126101	m. Kraków	Kraków	małopolskie	10	586275	329179
+2024	126101	m. Kraków	Kraków	małopolskie	10	590303	301749
+
+query ITTI
+SELECT election_year, unit, powiat, eligible_voters
+FROM odd.kbw_european_parliament.latest.municipality_protocols
+WHERE powiat = 'zagranica'
+ORDER BY eligible_voters DESC
+LIMIT 1;
+----
+2024	Wielka Brytania	zagranica	25397
+
+# List votes: one row per unit x committee with the 2019 suffix stripped, and the per-unit
+# sums equal the protocol's valid votes in both years.
+query IIII
+SELECT election_year, count(*), count(DISTINCT committee), sum(votes)
+FROM odd.kbw_european_parliament.latest.municipality_list_votes
+GROUP BY election_year
+ORDER BY election_year;
+----
+2019	16797	9	13647311
+2024	21192	11	11761901
+
+query I
+SELECT count(*)
+FROM (SELECT election_year, teryt, unit, sum(votes) AS s FROM odd.kbw_european_parliament.latest.municipality_list_votes GROUP BY ALL) v
+JOIN odd.kbw_european_parliament.latest.municipality_protocols p USING (election_year, teryt, unit)
+WHERE v.s <> p.valid_votes;
+----
+0
+
+query TI
+SELECT committee, sum(votes)::BIGINT AS votes
+FROM odd.kbw_european_parliament.latest.municipality_list_votes
+WHERE election_year = 2019
+GROUP BY 1
+ORDER BY votes DESC
+LIMIT 3;
+----
+KOMITET WYBORCZY PRAWO I SPRAWIEDLIWOŚĆ	6192780
+KOALICYJNY KOMITET WYBORCZY KOALICJA EUROPEJSKA PO PSL SLD .N ZIELONI	5249935
+KOMITET WYBORCZY WIOSNA ROBERTA BIEDRONIA	826975
+
+query I
+SELECT count(*)
+FROM odd.kbw_european_parliament.latest.municipality_list_votes
+WHERE committee LIKE '%ZPOW%';
+----
+0
