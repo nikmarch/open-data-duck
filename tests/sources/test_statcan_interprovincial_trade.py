@@ -149,7 +149,7 @@ def test_warnings_cover_the_easy_misreadings() -> None:
     for text in warnings.values():
         assert "Always filter flow and product" in text
         assert "trade inside the province" in text
-        assert "Interprovincial imports of a province are not its own rows" in text
+        assert "has its own 'Interprovincial imports' row" in text
         assert "basic prices" in text
         assert "community zipfs" in text
         assert "Provincial 'International imports' exclude re-exports" in text
