@@ -1,0 +1,141 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: un_peacekeeping.mission-resources
+name: "UN Peace and Security Data Hub - approved and actual personnel by mission and category per budget year (2010-2025), and aircraft by mission per month (2019-2026)"
+status: candidate
+source_type: ckan
+categories:
+- conflict-humanitarian
+geography:
+- level: global
+authority: United Nations Peace and Security Pillar (DPPA / DPO), Peace and Security Data Hub (https://psdata.un.org); personnel figures extracted from the Secretary-General's mission budget performance reports (A/xx/xxx), aircraft from the Department of Operational Support fleet list; published on OCHA's Humanitarian Data Exchange (HDX) under the unpeacesecurity organization
+license_url: https://creativecommons.org/licenses/by/3.0/igo/legalcode
+attribution: "United Nations Peace and Security Data Hub (https://psdata.un.org), via HDX (https://data.humdata.org/dataset/dpo-postsapproved, https://data.humdata.org/dataset/dpo-postsactual, https://data.humdata.org/dataset/dos-aircraftsbymission), CC BY-IGO 3.0. Changes: ODD joins the approved and actual personnel files on id, casts counts to INTEGER and reads the publisher's ' - ' placeholder as NULL."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: mission_personnel
+  ref: odd.un_peacekeeping.latest.mission_personnel
+  rows_estimate: 1105
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Approved posts and actual average personnel in UN peacekeeping missions, from two rolling HDX CSVs joined on id. One row is one personnel category (and subcategory, where the budget splits it) in one mission in one budget year running 1 July to 30 June, with the number of posts the General Assembly approved and the average number actually filled over the year. 1,105 rows, 11 missions, budget years starting 2010-07-01 to 2024-07-01 as of 2027-01-02. The two files share the same id, mission, dates and categories row for row."
+  columns_hint:
+    id: "Row number shared by the approved and actual files (BIGINT); not stable across refreshes."
+    mission_acronym: "Mission acronym, for example MONUSCO, UNMISS, MINUSCA, UNIFIL."
+    document_symbol: "UN document symbol of the performance report the figures come from, for example A/80/624."
+    start_date: "First day of the budget year, always 1 July (DATE)."
+    end_date: "Last day of the budget year, always 30 June of the next year (DATE)."
+    category: "Personnel category, for example Military contingents, Formed police units, International staff, National staff, United Nations Volunteers, Temporary positions."
+    subcategory: "Split of the category where the budget reports one, for example International staff under Temporary positions, or National Professional Officers under National staff; NULL on 712 rows."
+    approved: "Posts approved for the budget year (INTEGER)."
+    actual_average: "Average number of personnel actually in place over the budget year (INTEGER); NULL on 24 rows where the report shows a blank or a dash."
+    last_update: "Date the publisher last revised the row (DATE); not the period the row describes."
+  ask_for:
+  - mission
+  - budget year (start_date)
+  - personnel category
+  warnings:
+  - "Only 11 missions are covered: MINURSO, MINUSCA, MINUSMA, MONUSCO, UNDOF, UNFICYP, UNIFIL, UNISFA, UNMIK, UNMISS and UNSOS. Closed missions such as UNAMID, MINUSTAH and UNOCI are missing. UNSOS appears only from 2024-07-01, and its largest rows are the AUSSOM (African Union) contingents it supports, not UN personnel."
+  - "actual_average is an average over the budget year, not a head count on one day; compare it with approved for the same row to see the staffing gap. It is NULL on 24 rows."
+  - "Category names change over time: National staff, United Nations Volunteers and Temporary positions are split by subcategory in some years and not others, and some rows use budget wording such as Military contingent personnel. Filter subcategory IS NULL for the headline categories, or group by category to add the splits back together."
+  - "The key (mission_acronym, start_date, category, subcategory) is not unique: four MINUSCA 2016 and UNISFA 2019 rows appear twice with different counts from the same report. Use id when you need one row."
+  - "The publisher extracted these figures from report tables with an AI model and checked a random sample. Use document_symbol to check an important figure against the report at https://documents.un.org."
+  - "Updated about once a year after the performance reports are published; the facade reads the rolling HDX CSVs, so the latest budget year moves. Pin start_date in examples."
+  - "Each query downloads both 96 KB CSVs through HDX redirects to short-lived signed S3 URLs; the facade stores only the stable HDX resource URLs."
+  - "Overlap: un_peacekeeping.uniformed_personnel has deployed troops and police by contributing country at each month end; it does not have approved posts or civilian staff."
+  validations:
+  - id: odd.un_peacekeeping.latest.mission_personnel
+    description: Compare MONUSCO's six largest headline personnel categories for the 2024/25 budget year through a direct read_csv join of the two HDX resources and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT a.category, CAST(a.approved AS INTEGER) AS approved, CAST(nullif(trim(b.actual_average), '-') AS INTEGER) AS actual_average
+      FROM read_csv('https://data.humdata.org/dataset/b63d765c-f0b9-47d6-911b-62c15a15d86c/resource/2607beba-bc20-43d0-9fb5-cf31dc448164/download/dpo-postsapproved.csv', header = true) a
+      JOIN read_csv('https://data.humdata.org/dataset/f6b91534-494c-45b1-97a4-cd01bafb4e72/resource/b1efbe57-2bbe-4f3b-9b05-6c2c2e891822/download/dpo-postsactual.csv', header = true) b USING (id)
+      WHERE a.mission_acronym = 'MONUSCO'
+        AND a.start_date = DATE '2024-07-01'
+        AND a.subcategory IS NULL
+      ORDER BY approved DESC
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT category, approved, actual_average
+      FROM odd.un_peacekeeping.latest.mission_personnel
+      WHERE mission_acronym = 'MONUSCO'
+        AND start_date = DATE '2024-07-01'
+        AND subcategory IS NULL
+      ORDER BY approved DESC
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - approved
+    limit: 6
+- id: mission_aircraft
+  ref: odd.un_peacekeeping.latest.mission_aircraft
+  rows_estimate: 1372
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Aircraft in UN field missions, from the rolling HDX CSV. One row is one mission at one month end with the number of fixed-wing aircraft (planes) and rotary-wing aircraft (helicopters) in its fleet and whether it had unmanned aerial systems (drones). 1,372 rows, 92 month ends from 2019-01-31 to 2026-11-30 and 22 missions and offices as of 2027-01-02. The key (mission_acronym, last_update) is unique."
+  columns_hint:
+    id: "Row number in the published file (BIGINT); not stable across refreshes."
+    mission_acronym: "Mission or office acronym, for example MONUSCO, UNMISS, UNSOS, UNAMA; also Logistics Division and Logistics Support Division."
+    fixed_wing: "Fixed-wing aircraft (planes) in the mission fleet at the month end (INTEGER)."
+    rotary_wing: "Rotary-wing aircraft (helicopters) in the mission fleet at the month end (INTEGER)."
+    uas_available: "TRUE when the mission had unmanned aerial systems (drones) that month (BOOLEAN); NULL otherwise, which does not prove there were none."
+    last_update: "Month end the row describes (DATE); 15 rows for May 2021 are dated 2021-05-30."
+  ask_for:
+  - month (last_update)
+  - mission
+  warnings:
+  - "Counts are month-end stocks. Always filter one last_update; summing across months adds fleets together, which is meaningless."
+  - "uas_available is TRUE on 115 rows (MINUSMA, MONUSCO and UNSOS only) and NULL everywhere else. NULL means not reported, not zero."
+  - "The file covers more than peacekeeping: it also has special political missions (UNAMA, UNAMI, UNSMIL, UNOWAS, UNVMC, UNMHA, UNITAMS, OSESGY) and two logistics offices, and missions enter and leave as they open and close (17 rows in January 2019, 13 in November 2026)."
+  - "last_update here is the month the row describes, unlike the other UN Peace and Security Data Hub files where it is a revision date. 15 rows are dated 2021-05-30 instead of the month end 2021-05-31."
+  - "The latest month lags about five weeks behind the calendar and moves forward when HDX replaces the CSV; pin last_update in examples."
+  - "Each query downloads the whole 40 KB CSV through an HDX redirect to a short-lived signed S3 URL; the facade stores only the stable HDX resource URL."
+  validations:
+  - id: odd.un_peacekeeping.latest.mission_aircraft
+    description: Compare the planes and helicopters of four large missions at 2026-11-30 through a direct read_csv of the HDX resource and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT mission_acronym, CAST(fixed_wing AS INTEGER) AS fixed_wing, CAST(rotary_wing AS INTEGER) AS rotary_wing
+      FROM read_csv('https://data.humdata.org/dataset/63ddbde6-f38c-454e-beeb-73e05cc421d0/resource/06d8b502-f1b5-415a-b37d-029809f98059/download/dos-aircraftsbymission.csv', header = true)
+      WHERE last_update = DATE '2026-11-30'
+        AND mission_acronym IN ('MINUSCA', 'MONUSCO', 'UNMISS', 'UNSOS')
+      ORDER BY mission_acronym
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT mission_acronym, fixed_wing, rotary_wing
+      FROM odd.un_peacekeeping.latest.mission_aircraft
+      WHERE last_update = DATE '2026-11-30'
+        AND mission_acronym IN ('MINUSCA', 'MONUSCO', 'UNMISS', 'UNSOS')
+      ORDER BY mission_acronym
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - mission_acronym
+    limit: 4
+release:
+  latest:
+    method: static-url
+    url: https://data.humdata.org/dataset/b63d765c-f0b9-47d6-911b-62c15a15d86c/resource/2607beba-bc20-43d0-9fb5-cf31dc448164/download/dpo-postsapproved.csv
+discovery:
+  namespace: odd.un_peacekeeping.latest
+  # Three rolling CSVs. Read everything as text and pin the types: actual_average
+  # holds ' - ' and blanks that must become NULL, and uas_available is 'Yes'/'yes'/blank.
+  discover_sql: |
+    SELECT 'mission_personnel' AS name,
+           'sql' AS reader,
+           'SELECT CAST(a.id AS BIGINT) AS id, a.mission_acronym, a.document_symbol, CAST(a.start_date AS DATE) AS start_date, CAST(a.end_date AS DATE) AS end_date, a.category, a.subcategory, CAST(a.approved AS INTEGER) AS approved, CAST(nullif(trim(b.actual_average), ''-'') AS INTEGER) AS actual_average, CAST(a.last_update AS DATE) AS last_update FROM read_csv(''https://data.humdata.org/dataset/b63d765c-f0b9-47d6-911b-62c15a15d86c/resource/2607beba-bc20-43d0-9fb5-cf31dc448164/download/dpo-postsapproved.csv'', header = true, all_varchar = true) a JOIN read_csv(''https://data.humdata.org/dataset/f6b91534-494c-45b1-97a4-cd01bafb4e72/resource/b1efbe57-2bbe-4f3b-9b05-6c2c2e891822/download/dpo-postsactual.csv'', header = true, all_varchar = true) b USING (id)' AS path
+    UNION ALL
+    SELECT 'mission_aircraft' AS name,
+           'sql' AS reader,
+           'SELECT CAST(id AS BIGINT) AS id, mission_acronym, CAST(fixed_wing AS INTEGER) AS fixed_wing, CAST(rotary_wing AS INTEGER) AS rotary_wing, CAST(uas_available AS BOOLEAN) AS uas_available, CAST(last_update AS DATE) AS last_update FROM read_csv(''https://data.humdata.org/dataset/63ddbde6-f38c-454e-beeb-73e05cc421d0/resource/06d8b502-f1b5-415a-b37d-029809f98059/download/dos-aircraftsbymission.csv'', header = true, all_varchar = true)' AS path;
