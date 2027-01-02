@@ -1,0 +1,405 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: scb.elected-representatives
+name: "Statistics Sweden (SCB) elected politicians - women and men by party in the Riksdag 1973-2022, in regional councils and municipal councils 1982-2022, and nominated and elected municipal candidates by age, children, family, education, birthplace and income 1991-2022 (PxWebApi v2 tables TAB3531, TAB2589, TAB1970, TAB5597)"
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: SE
+authority: "Statistics Sweden (SCB, Statistiska centralbyrån), the national statistical office. The four tables are official statistics on elected representatives (product ME0107), built from the Swedish Election Authority's final count and, for the candidate background table, linked to SCB population registers, published in the Statistical Database through PxWebApi v2"
+license_url: https://creativecommons.org/publicdomain/zero/1.0/
+attribution: "Source: Statistics Sweden, Statistical Database tables TAB3531 / TAB2589 / TAB1970 / TAB5597 (Elected representatives, CC0 1.0; attribution recommended, not required). Changes: ODD renames the columns to English, adds the published labels and, in municipal_candidates_profile, a background_group column."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: riksdag_elected
+  ref: odd.scb_representatives.latest.riksdag_elected
+  rows_estimate: 8640
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Who sits in the Swedish parliament: members of the Riksdag elected in each general election 1973-2022 by constituency, party and sex, SCB table TAB3531. One row is one constituency (VR00 = Sweden plus 31 constituency codes), one party, one sex and one election. 32 x 9 x 2 x 15 = 8,640 rows, 5,332 of them 0."
+  columns_hint:
+    election_year: "Year of the general election (INTEGER): 1973, 1976, 1979, 1982, 1985, 1988, 1991, 1994, 1998, 2002, 2006, 2010, 2014, 2018, 2022."
+    region_code: "Riksdag constituency code (VARCHAR): 'VR00' Sweden total, 'VR1' Stockholm municipality to 'VR29' Norrbotten county, plus 'VR12G' Fyrstad and 'VR13G' Malmöhus county, the constituencies that existed only through 1991."
+    region: "Constituency name as published in English (VARCHAR), for example 'Stockholm municipal constituency'."
+    party_code: "Party (VARCHAR): 'M' Moderates, 'C' Centre Party, 'FP' Liberals (Liberalerna, formerly Folkpartiet), 'KD' Christian Democrats, 'MP' Green Party, 'NYD' New Democracy, 'S' Social Democrats, 'V' Left Party, 'SD' Sweden Democrats."
+    party: "Party name as published in English (VARCHAR), for example 'The Social Democratic Party'."
+    sex: "'men' or 'women' (VARCHAR)."
+    elected: "Number of members elected (BIGINT). 0 where the party won no seat or the constituency did not exist that year; there are no NULL values."
+  ask_for:
+  - "constituency (region_code), or 'VR00' for the whole Riksdag"
+  - "party, or all parties"
+  - "election year or years (1973-2022)"
+  warnings:
+  - "'VR00' is already the Sweden total. Leave it out when you sum over constituencies, or use only it. The 31 constituency rows add up to VR00 in every election: 349 seats since 1976, 350 in 1973."
+  - "0 means no seat, not missing data. SD has 0 everywhere before 2010, MP before 1988, KD before 1991 and NYD outside 1991. Constituencies that did not exist that year ('VR12G' and 'VR13G' from 1994, 'VR11', 'VR12' and 'VR13' before 1994) are also 0. There are no NULL values in the table."
+  - "Constituencies were redrawn for 1994 and renamed for 1998 (SCB note), so a constituency time series across 1991-1994 is not comparable; the 'VR00' series is."
+  - "Only the nine parties that have won Riksdag seats are listed; there is no 'other parties' row, because no other party has won a seat. In 1985 KD ran on a joint list with the Centre Party, so its members are counted under 'C' that year."
+  - "The table ends with the 2022 election and has not been updated for 2026. Seats by party without the sex split, including 2026, are in scb.elections riksdag_seats."
+  - "Each query reads the whole table in one request of 8,640 cells plus one metadata request, about 4 seconds. The API allows 30 requests per 10 seconds and 150,000 cells per request."
+  - "Smoke sample on 2027-01-02: 74 women and 276 men were elected in 1973, 161 women and 188 men in 2022. In 2022 S elected 53 women and 54 men, SD 19 women and 54 men."
+  validations:
+  - id: odd.scb_representatives.latest.riksdag_elected
+    description: "Compare members elected for Sweden (VR00) by M, S and SD and sex in 1973 and 2022, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Tid AS election_year, Region AS region_code, Parti AS party_code,
+             CASE Kon WHEN '1' THEN 'men' WHEN '2' THEN 'women' END AS sex, "ME0107A6" AS elected
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB3531/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=VR00&valueCodes%5BParti%5D=M,S,SD&valueCodes%5BKon%5D=1,2&valueCodes%5BTid%5D=1973,2022&valueCodes%5BContentsCode%5D=%2A&stub=Region,Parti,Kon,Tid&heading=ContentsCode',
+        header = true, nullstr = '..', encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'Parti': 'VARCHAR', 'Kon': 'VARCHAR', 'Tid': 'INTEGER', 'ME0107A6': 'BIGINT'}
+      )
+      ORDER BY election_year, region_code, party_code, sex
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT election_year, region_code, party_code, sex, elected
+      FROM odd.scb_representatives.latest.riksdag_elected
+      WHERE election_year IN (1973, 2022)
+        AND region_code IN ('VR00')
+        AND party_code IN ('M', 'S', 'SD')
+      ORDER BY election_year, region_code, party_code, sex
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - election_year
+    - region_code
+    - party_code
+    - sex
+    limit: 12
+- id: regional_elected
+  ref: odd.scb_representatives.latest.regional_elected
+  rows_estimate: 5616
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Who sits in Sweden's regional (county) councils: councillors elected in each election 1982-2022 by region, party and sex, SCB table TAB2589. One row is one region ('00L' = all regions plus 25 council codes), one party, one sex and one election. 26 x 9 x 2 x 12 = 5,616 rows, 2,008 of them 0."
+  columns_hint:
+    election_year: "Year of the election (INTEGER): 1982, 1985, 1988, 1991, 1994, 1998, 2002, 2006, 2010, 2014, 2018, 2022."
+    region_code: "Regional council code (VARCHAR): '00L' all regions, otherwise the 2-digit county code plus 'L', for example '01L' Region Stockholm, '12L' Region Skåne, '14L' Region Västra Götaland. '11L' Kristianstad, '12LG' Malmöhus, '14LG' Bohus, '15L' Älvsborg and '16L' Skaraborg are the councils merged away in 1998."
+    region: "Council name as published in English (VARCHAR), for example 'Region Stockholm'."
+    party_code: "Party (VARCHAR): 'M', 'C', 'FP' Liberals, 'KD', 'MP', 'S', 'V', 'SD', 'ÖVRIGA' other parties."
+    party: "Party name as published in English (VARCHAR), for example 'Other Parties'."
+    sex: "'men' or 'women' (VARCHAR)."
+    elected: "Number of councillors elected (BIGINT). 0 where the party won no seat or the council did not exist that year; there are no NULL values."
+  ask_for:
+  - "region (region_code), or '00L' for all regions"
+  - "party, or all parties"
+  - "election year or years (1982-2022)"
+  warnings:
+  - "'00L' is already the total of all regions. Leave it out when you sum over regions, or use only it. The regions add up to '00L' in every election (1,717 councillors in 1982, 1,720 in 2022)."
+  - "0 means no seat, not missing data. The councils merged in 1998 ('11L', '12LG', '14LG', '15L', '16L') are 0 from 1998, and their successors '12L' and '14L' are 0 before 1998. There are no NULL values in the table."
+  - "Gotland has no regional council, and the municipalities of Göteborg and Malmö stood outside their county councils before 1998, so their councillors are not here before then (SCB note). Skåne and Västra Götaland were formed in 1998; comparisons across 1994-1998 are not possible for them."
+  - "'ÖVRIGA' groups all other parties, including regional health-care parties that hold many seats; New Democracy is inside it in 1991 and 1994. In 1985 KD ran on a joint list with the Centre Party."
+  - "The 2010 Västra Götaland result is the re-election of 15 May 2011 (SCB note)."
+  - "The table ends with the 2022 election and has not been updated for 2026."
+  - "Each query reads the whole table in one request of 5,616 cells plus one metadata request, about 2 seconds. The API allows 30 requests per 10 seconds and 150,000 cells per request."
+  - "Smoke sample on 2027-01-02: 565 women and 1,152 men were elected in 1982, 845 women and 875 men in 2022. In 2022 S elected 294 women and 282 men, SD 97 women and 178 men."
+  validations:
+  - id: odd.scb_representatives.latest.regional_elected
+    description: "Compare councillors elected for all regions (00L) and Region Skåne (12L) by M and S and sex in 1994 and 2022, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Tid AS election_year, Region AS region_code, Parti AS party_code,
+             CASE Kon WHEN '1' THEN 'men' WHEN '2' THEN 'women' END AS sex, "ME0107A5" AS elected
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB2589/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=00L,12L&valueCodes%5BParti%5D=M,S&valueCodes%5BKon%5D=1,2&valueCodes%5BTid%5D=1994,2022&valueCodes%5BContentsCode%5D=%2A&stub=Region,Parti,Kon,Tid&heading=ContentsCode',
+        header = true, nullstr = '..', encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'Parti': 'VARCHAR', 'Kon': 'VARCHAR', 'Tid': 'INTEGER', 'ME0107A5': 'BIGINT'}
+      )
+      ORDER BY election_year, region_code, party_code, sex
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT election_year, region_code, party_code, sex, elected
+      FROM odd.scb_representatives.latest.regional_elected
+      WHERE election_year IN (1994, 2022)
+        AND region_code IN ('00L', '12L')
+        AND party_code IN ('M', 'S')
+      ORDER BY election_year, region_code, party_code, sex
+      LIMIT 16;
+    compare: exact
+    order_by:
+    - election_year
+    - region_code
+    - party_code
+    - sex
+    limit: 16
+- id: municipal_elected
+  ref: odd.scb_representatives.latest.municipal_elected
+  rows_estimate: 62856
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Who sits in Sweden's 290 municipal councils: councillors elected in each election 1982-2022 by municipality, party and sex, SCB table TAB1970. One row is one municipality ('00' = Sweden plus 290 municipality codes), one party, one sex and one election. 291 x 9 x 2 x 12 = 62,856 rows, 19,352 of them 0."
+  columns_hint:
+    election_year: "Year of the election (INTEGER): 1982, 1985, 1988, 1991, 1994, 1998, 2002, 2006, 2010, 2014, 2018, 2022."
+    region_code: "Municipality code (VARCHAR): '00' Sweden total, otherwise the 4-digit code, for example '0180' Stockholm, '1280' Malmö, '1480' Göteborg. Leading zeros are kept."
+    region: "Municipality name as published (VARCHAR), for example 'Stockholm'."
+    party_code: "Party (VARCHAR): 'M', 'C', 'FP' Liberals, 'KD', 'MP', 'S', 'V', 'SD', 'ÖVRIGA' other parties."
+    party: "Party name as published in English (VARCHAR), for example 'Other Parties'."
+    sex: "'men' or 'women' (VARCHAR)."
+    elected: "Number of councillors elected (BIGINT). 0 where the party won no seat or the municipality did not exist that year; there are no NULL values."
+  ask_for:
+  - "municipality (region_code), or '00' for Sweden"
+  - "party, or all parties"
+  - "election year or years (1982-2022)"
+  warnings:
+  - "'00' is already the Sweden total. Leave it out when you sum over municipalities, or use only it. The municipalities add up to '00' in every election (13,500 councillors in 1982, 12,597 in 2022)."
+  - "0 means no seat, not missing data. Municipalities formed later ('0140' Nykvarn from 1998, '0330' Knivsta from 2002, Bollebygd and Lekeberg from 1994, Gnesta and Trosa from 1991) are 0 in every row before they existed. There are no NULL values in the table."
+  - "'ÖVRIGA' groups all other parties, including the local parties that hold seats in many councils; New Democracy is inside it in 1991 and 1994. In 1985 KD ran on a joint list with the Centre Party."
+  - "The count is seats filled at the election. In some years a party could not fill every seat it won (SCB lists them by year), and Orsa 2002 is the re-election of March 2003."
+  - "The table ends with the 2022 election and has not been updated for 2026. Haninge was recalculated on 2023-09-01."
+  - "Each query reads the whole table in one request of 62,856 cells plus one metadata request, about 6 seconds. Save a local copy for repeated queries. The API allows 30 requests per 10 seconds and 150,000 cells per request."
+  - "Smoke sample on 2027-01-02: 3,946 women and 9,554 men were elected in 1982, 5,457 women and 7,140 men in 2022. In 2022 Stockholm ('0180') elected 16 women and 15 men for S, 3 women and 6 men for SD."
+  validations:
+  - id: odd.scb_representatives.latest.municipal_elected
+    description: "Compare councillors elected for Sweden (00) and Stockholm (0180) by S and SD and sex in 1982 and 2022, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Tid AS election_year, Region AS region_code, Parti AS party_code,
+             CASE Kon WHEN '1' THEN 'men' WHEN '2' THEN 'women' END AS sex, "ME0107A4" AS elected
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB1970/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=00,0180&valueCodes%5BParti%5D=S,SD&valueCodes%5BKon%5D=1,2&valueCodes%5BTid%5D=1982,2022&valueCodes%5BContentsCode%5D=%2A&stub=Region,Parti,Kon,Tid&heading=ContentsCode',
+        header = true, nullstr = '..', encoding = 'latin-1',
+        columns = {'Region': 'VARCHAR', 'Parti': 'VARCHAR', 'Kon': 'VARCHAR', 'Tid': 'INTEGER', 'ME0107A4': 'BIGINT'}
+      )
+      ORDER BY election_year, region_code, party_code, sex
+      LIMIT 16;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT election_year, region_code, party_code, sex, elected
+      FROM odd.scb_representatives.latest.municipal_elected
+      WHERE election_year IN (1982, 2022)
+        AND region_code IN ('00', '0180')
+        AND party_code IN ('S', 'SD')
+      ORDER BY election_year, region_code, party_code, sex
+      LIMIT 16;
+    compare: exact
+    order_by:
+    - election_year
+    - region_code
+    - party_code
+    - sex
+    limit: 16
+- id: municipal_candidates_profile
+  ref: odd.scb_representatives.latest.municipal_candidates_profile
+  rows_estimate: 7290
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "How municipal candidates compare with voters: people nominated and elected in Swedish municipal council elections 1991-2022 for the whole country, by sex, party and background (age, children at home, family status, education, born in Sweden or abroad, income group), with the share in each group and its gap to the eligible voters, SCB table TAB5597. One row is one sex (total, men, women), one party, one background group and one election. 3 x 10 x 27 x 9 = 7,290 rows."
+  columns_hint:
+    election_year: "Year of the election (INTEGER): 1991, 1994, 1998, 2002, 2006, 2010, 2014, 2018, 2022."
+    sex: "'total', 'men' or 'women' (VARCHAR)."
+    party_code: "Party (VARCHAR): 'M', 'C', 'L' Liberals (called 'FP' in the other tables), 'KD', 'MP', 'S', 'V', 'SD', 'ÖVRIGA' other parties, 'TOTALT' all parties."
+    party: "Party name as published in English (VARCHAR), for example 'total'."
+    background_group: "Which background variable the row belongs to (VARCHAR), added by ODD: 'age', 'children', 'family', 'education', 'birthplace' or 'income'. Every group covers all candidates, so filter on one group before summing."
+    background_code: "Background category (VARCHAR). age: '18-29', '30-49', '50-64', '65+', 'samald' all ages. children: 'barnihh' children under 18 at home, 'ejbarnihh' none, 'totbarnihh' total. family: 'giftsambo' married or cohabiting with children, 'ejgiftsambo' not, 'totgiftsambo' total. education: 'forgymn' primary and lower secondary, 'gymn' upper secondary, 'eftergymn-3' post-secondary under 3 years, 'eftergymn+3' 3 years or more, 'usutb' missing, 'samutb' total. birthplace: 'inrfodd' born in Sweden, 'utrfodd' foreign born, 'samiu' total. income: 'us0' no income tax or missing, '0/20', '21/40', '41/60', '61/80', '81/100' income percentile group, 'samink' total."
+    background: "Category label as published in English (VARCHAR), for example 'post-secondary education – 3 years or more'."
+    nominated: "Number of candidates nominated (BIGINT). NULL where SCB writes '..'."
+    nominated_pct: "Share of nominated candidates in this background category, percent, whole numbers (DOUBLE). NULL for 'us0' and 'usutb'."
+    nominated_vs_voters_pp: "nominated_pct minus the same share among eligible voters, percentage points (DOUBLE). NULL for the income groups, the totals, 'us0' and 'usutb'."
+    nominated_sex_pct: "Share of the nominated candidates in this row who have this sex, percent (DOUBLE). 100 for the 'total' rows."
+    elected: "Number of candidates elected (BIGINT). NULL where SCB writes '..'."
+    elected_pct: "Share of elected candidates in this background category, percent, whole numbers (DOUBLE). NULL for 'us0' and 'usutb'."
+    elected_vs_voters_pp: "elected_pct minus the same share among eligible voters, percentage points (DOUBLE). NULL for the income groups, the totals, 'us0' and 'usutb'."
+    elected_sex_pct: "Share of the elected candidates in this row who have this sex, percent (DOUBLE). 100 for the 'total' rows."
+  ask_for:
+  - "background group (age, children, family, education, birthplace or income)"
+  - "party, or 'TOTALT' for all parties"
+  - "sex (men, women or total)"
+  - "election year or years (1991-2022)"
+  warnings:
+  - "The six background groups each cover all candidates, and every group has its own total ('samald', 'totbarnihh', 'totgiftsambo', 'samutb', 'samiu', 'samink'). Filter on one background_group and leave its total out before summing, or a plain sum counts everyone twelve times."
+  - "'total' in sex and 'TOTALT' in party_code are totals too. The country total of elected candidates is the row sex = 'total', party_code = 'TOTALT', background_code = 'samald': 13,525 in 1991, 12,597 in 2022. It equals the Sweden row of municipal_elected."
+  - "This table is national only; there is no municipality split. The Liberals are 'L' here but 'FP' in the other three tables."
+  - "SD has NULL nominated and elected in 1991, 1994 and 1998 (SCB writes '..'), and its gap columns are NULL too. The percent shares are whole numbers, so groups can add to 99 or 101."
+  - "The gap to eligible voters (nominated_vs_voters_pp, elected_vs_voters_pp) is NULL for the income groups, because SCB does not publish it there, and for all the totals, 'us0' and 'usutb'."
+  - "Income groups are percentiles of the eligible voters' income, so 20 percent of voters fall in each; 48 percent of those elected in 2022 were in the top fifth ('81/100'). Education and income come from registers of the election year."
+  - "The table ends with the 2022 election and has not been updated for 2026. Haninge was recalculated on 2023-09-01."
+  - "Each query reads the whole table in one request of 58,320 cells plus one metadata request, about 3 seconds. The API allows 30 requests per 10 seconds and 150,000 cells per request."
+  - "Smoke sample on 2027-01-02: of all people elected in 2022, 25 percent were 65 or older (voters: 26), 8 percent were foreign born (voters: 22), 35 percent had three or more years of post-secondary education (voters: 25). Among candidates aged 18-29, 42 percent of those elected were women."
+  validations:
+  - id: odd.scb_representatives.latest.municipal_candidates_profile
+    description: "Compare nominated and elected candidates aged 18-29, 65 or older and foreign born, for S and all parties, men and women, in 1991 and 2022, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Tid AS election_year, CASE Kon WHEN '020' THEN 'men' WHEN '030' THEN 'women' END AS sex,
+             Parti AS party_code, BakgrVar AS background_code,
+             "00000487" AS nominated, "00000485" AS nominated_pct, "0000048B" AS nominated_vs_voters_pp, "00000489" AS nominated_sex_pct,
+             "00000488" AS elected, "00000486" AS elected_pct, "0000048C" AS elected_vs_voters_pp, "0000048A" AS elected_sex_pct
+      FROM read_csv(
+        'https://statistikdatabasen.scb.se/api/v2/tables/TAB5597/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BKon%5D=020,030&valueCodes%5BParti%5D=S,TOTALT&valueCodes%5BBakgrVar%5D=18-29,65%2B,utrfodd&valueCodes%5BTid%5D=1991,2022&valueCodes%5BContentsCode%5D=%2A&stub=Kon,Parti,BakgrVar,Tid&heading=ContentsCode',
+        header = true, nullstr = '..', encoding = 'latin-1',
+        columns = {'Kon': 'VARCHAR', 'Parti': 'VARCHAR', 'BakgrVar': 'VARCHAR', 'Tid': 'INTEGER',
+                   '00000487': 'BIGINT', '00000485': 'DOUBLE', '0000048B': 'DOUBLE', '00000489': 'DOUBLE',
+                   '00000488': 'BIGINT', '00000486': 'DOUBLE', '0000048C': 'DOUBLE', '0000048A': 'DOUBLE'}
+      )
+      ORDER BY election_year, sex, party_code, background_code
+      LIMIT 24;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT election_year, sex, party_code, background_code,
+             nominated, nominated_pct, nominated_vs_voters_pp, nominated_sex_pct,
+             elected, elected_pct, elected_vs_voters_pp, elected_sex_pct
+      FROM odd.scb_representatives.latest.municipal_candidates_profile
+      WHERE election_year IN (1991, 2022)
+        AND sex IN ('men', 'women')
+        AND party_code IN ('S', 'TOTALT')
+        AND background_code IN ('18-29', '65+', 'utrfodd')
+      ORDER BY election_year, sex, party_code, background_code
+      LIMIT 24;
+    compare: exact
+    order_by:
+    - election_year
+    - sex
+    - party_code
+    - background_code
+    limit: 24
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://statistikdatabasen.scb.se/api/v2/tables/TAB3531
+discovery:
+  namespace: odd.scb_representatives.latest
+  # The CSV has codes only. The English labels come from one metadata request per table.
+  discover_sql: |
+    SELECT 'riksdag_elected' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://statistikdatabasen.scb.se/api/v2/tables/TAB3531/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    parties AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Parti.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.election_year,
+           d.region_code,
+           regions.label AS region,
+           d.party_code,
+           parties.label AS party,
+           CASE d.sex_code WHEN ''1'' THEN ''men'' WHEN ''2'' THEN ''women'' END AS sex,
+           d.elected
+    FROM read_csv(
+      ''https://statistikdatabasen.scb.se/api/v2/tables/TAB3531/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BParti%5D=%2A&valueCodes%5BKon%5D=1,2&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Parti,Kon,Tid&heading=ContentsCode'',
+      header = true, nullstr = ''..'', encoding = ''latin-1'',
+      columns = {''region_code'': ''VARCHAR'', ''party_code'': ''VARCHAR'', ''sex_code'': ''VARCHAR'', ''election_year'': ''INTEGER'', ''elected'': ''BIGINT''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code
+    LEFT JOIN parties ON parties.code = d.party_code' AS path
+    UNION ALL
+    SELECT 'regional_elected' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://statistikdatabasen.scb.se/api/v2/tables/TAB2589/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    parties AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Parti.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.election_year,
+           d.region_code,
+           regions.label AS region,
+           d.party_code,
+           parties.label AS party,
+           CASE d.sex_code WHEN ''1'' THEN ''men'' WHEN ''2'' THEN ''women'' END AS sex,
+           d.elected
+    FROM read_csv(
+      ''https://statistikdatabasen.scb.se/api/v2/tables/TAB2589/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BParti%5D=%2A&valueCodes%5BKon%5D=1,2&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Parti,Kon,Tid&heading=ContentsCode'',
+      header = true, nullstr = ''..'', encoding = ''latin-1'',
+      columns = {''region_code'': ''VARCHAR'', ''party_code'': ''VARCHAR'', ''sex_code'': ''VARCHAR'', ''election_year'': ''INTEGER'', ''elected'': ''BIGINT''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code
+    LEFT JOIN parties ON parties.code = d.party_code' AS path
+    UNION ALL
+    SELECT 'municipal_elected' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://statistikdatabasen.scb.se/api/v2/tables/TAB1970/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    parties AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Parti.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.election_year,
+           d.region_code,
+           regions.label AS region,
+           d.party_code,
+           parties.label AS party,
+           CASE d.sex_code WHEN ''1'' THEN ''men'' WHEN ''2'' THEN ''women'' END AS sex,
+           d.elected
+    FROM read_csv(
+      ''https://statistikdatabasen.scb.se/api/v2/tables/TAB1970/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BParti%5D=%2A&valueCodes%5BKon%5D=1,2&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Parti,Kon,Tid&heading=ContentsCode'',
+      header = true, nullstr = ''..'', encoding = ''latin-1'',
+      columns = {''region_code'': ''VARCHAR'', ''party_code'': ''VARCHAR'', ''sex_code'': ''VARCHAR'', ''election_year'': ''INTEGER'', ''elected'': ''BIGINT''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code
+    LEFT JOIN parties ON parties.code = d.party_code' AS path
+    UNION ALL
+    SELECT 'municipal_candidates_profile' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://statistikdatabasen.scb.se/api/v2/tables/TAB5597/metadata?lang=en'')
+    ),
+    parties AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Parti.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    backgrounds AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.BakgrVar.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.election_year,
+           CASE d.sex_code WHEN ''010'' THEN ''total'' WHEN ''020'' THEN ''men'' WHEN ''030'' THEN ''women'' END AS sex,
+           d.party_code,
+           parties.label AS party,
+           CASE
+             WHEN d.background_code IN (''18-29'', ''30-49'', ''50-64'', ''65+'', ''samald'') THEN ''age''
+             WHEN d.background_code IN (''barnihh'', ''ejbarnihh'', ''totbarnihh'') THEN ''children''
+             WHEN d.background_code IN (''giftsambo'', ''ejgiftsambo'', ''totgiftsambo'') THEN ''family''
+             WHEN d.background_code IN (''forgymn'', ''gymn'', ''eftergymn-3'', ''eftergymn+3'', ''usutb'', ''samutb'') THEN ''education''
+             WHEN d.background_code IN (''inrfodd'', ''utrfodd'', ''samiu'') THEN ''birthplace''
+             WHEN d.background_code IN (''us0'', ''0/20'', ''21/40'', ''41/60'', ''61/80'', ''81/100'', ''samink'') THEN ''income''
+           END AS background_group,
+           d.background_code,
+           backgrounds.label AS background,
+           d.nominated,
+           d.nominated_pct,
+           d.nominated_vs_voters_pp,
+           d.nominated_sex_pct,
+           d.elected,
+           d.elected_pct,
+           d.elected_vs_voters_pp,
+           d.elected_sex_pct
+    FROM read_csv(
+      ''https://statistikdatabasen.scb.se/api/v2/tables/TAB5597/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BKon%5D=%2A&valueCodes%5BParti%5D=%2A&valueCodes%5BBakgrVar%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Kon,Parti,BakgrVar,Tid&heading=ContentsCode'',
+      header = true, nullstr = ''..'', encoding = ''latin-1'',
+      columns = {''sex_code'': ''VARCHAR'', ''party_code'': ''VARCHAR'', ''background_code'': ''VARCHAR'', ''election_year'': ''INTEGER'',
+                 ''nominated'': ''BIGINT'', ''nominated_pct'': ''DOUBLE'', ''nominated_vs_voters_pp'': ''DOUBLE'', ''nominated_sex_pct'': ''DOUBLE'',
+                 ''elected'': ''BIGINT'', ''elected_pct'': ''DOUBLE'', ''elected_vs_voters_pp'': ''DOUBLE'', ''elected_sex_pct'': ''DOUBLE''}) AS d
+    LEFT JOIN parties ON parties.code = d.party_code
+    LEFT JOIN backgrounds ON backgrounds.code = d.background_code' AS path;

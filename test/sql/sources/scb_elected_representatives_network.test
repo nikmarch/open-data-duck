@@ -1,0 +1,94 @@
+# name: test/sql/sources/scb_elected_representatives_network.test
+# description: scb.elected-representatives source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The API is slow, so read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE riksdag AS FROM odd.scb_representatives.latest.riksdag_elected;
+
+statement ok
+CREATE TEMP TABLE regional AS FROM odd.scb_representatives.latest.regional_elected;
+
+statement ok
+CREATE TEMP TABLE municipal AS FROM odd.scb_representatives.latest.municipal_elected;
+
+statement ok
+CREATE TEMP TABLE candidates AS FROM odd.scb_representatives.latest.municipal_candidates_profile;
+
+# One row per key, every code labelled, every value present, no sex total in the elected tables.
+query TIIII
+SELECT 'riksdag', count(*) >= 8640, count(*) = count(DISTINCT (election_year, region_code, party_code, sex)),
+       count(*) FILTER (WHERE region IS NULL OR party IS NULL OR sex IS NULL OR elected IS NULL),
+       count(DISTINCT sex)
+FROM riksdag
+UNION ALL
+SELECT 'regional', count(*) >= 5616, count(*) = count(DISTINCT (election_year, region_code, party_code, sex)),
+       count(*) FILTER (WHERE region IS NULL OR party IS NULL OR sex IS NULL OR elected IS NULL),
+       count(DISTINCT sex)
+FROM regional
+UNION ALL
+SELECT 'municipal', count(*) >= 62856, count(*) = count(DISTINCT (election_year, region_code, party_code, sex)),
+       count(*) FILTER (WHERE region IS NULL OR party IS NULL OR sex IS NULL OR elected IS NULL),
+       count(DISTINCT sex)
+FROM municipal
+UNION ALL
+SELECT 'candidates', count(*) >= 7290, count(*) = count(DISTINCT (election_year, sex, party_code, background_code)),
+       count(*) FILTER (WHERE party IS NULL OR background IS NULL OR background_group IS NULL OR sex IS NULL),
+       count(DISTINCT sex)
+FROM candidates;
+----
+riksdag	true	true	0	2
+regional	true	true	0	2
+municipal	true	true	0	2
+candidates	true	true	0	3
+
+# The areas add up to the published total in every election, at all three levels.
+query III
+SELECT (SELECT count(*) FROM (SELECT election_year FROM riksdag GROUP BY 1 HAVING sum(elected) FILTER (WHERE region_code = 'VR00') <> sum(elected) FILTER (WHERE region_code <> 'VR00'))),
+       (SELECT count(*) FROM (SELECT election_year FROM regional GROUP BY 1 HAVING sum(elected) FILTER (WHERE region_code = '00L') <> sum(elected) FILTER (WHERE region_code <> '00L'))),
+       (SELECT count(*) FROM (SELECT election_year FROM municipal GROUP BY 1 HAVING sum(elected) FILTER (WHERE region_code = '00') <> sum(elected) FILTER (WHERE region_code <> '00')));
+----
+0	0	0
+
+# The Riksdag has 349 seats since 1976, and the candidate table's national total equals the municipal Sweden row.
+query II
+SELECT (SELECT count(*) FROM (SELECT election_year FROM riksdag WHERE region_code = 'VR00' AND election_year >= 1976 GROUP BY 1 HAVING sum(elected) <> 349)),
+       (SELECT count(*) FROM (SELECT m.election_year FROM municipal m JOIN candidates c USING (election_year)
+        WHERE m.region_code = '00' AND c.sex = 'total' AND c.party_code = 'TOTALT' AND c.background_code = 'samald'
+        GROUP BY m.election_year, c.elected HAVING sum(m.elected) <> c.elected));
+----
+0	0
+
+# Latin-1 codes decode.
+query TT
+SELECT DISTINCT party_code, party FROM municipal WHERE party_code LIKE 'Ö%' ORDER BY ALL;
+----
+ÖVRIGA	Other Parties
+
+query ITI
+SELECT election_year, sex, sum(elected)::BIGINT
+FROM riksdag
+WHERE region_code = 'VR00' AND election_year IN (1973, 2022)
+GROUP BY ALL
+ORDER BY ALL;
+----
+1973	men	276
+1973	women	74
+2022	men	188
+2022	women	161
+
+query ITTI
+SELECT election_year, background_group, background, elected
+FROM candidates
+WHERE sex = 'total' AND party_code = 'TOTALT' AND election_year = 2022 AND background_code IN ('65+', 'utrfodd', 'eftergymn+3')
+ORDER BY ALL;
+----
+2022	age	65+ years	3206
+2022	birthplace	foreign born	1043
+2022	education	post-secondary education – 3 years or more	4348
