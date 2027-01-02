@@ -1,0 +1,385 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ssb.statbank.holiday-homes
+name: "Statistics Norway (SSB) holiday homes - cabins and holiday houses by municipality 1998-2026, sales and prices by municipality 2007-2025 and by county every quarter from 2000, and permits and completed holiday homes by municipality 2010-2025 (PxWebApi v2 tables 05467, 11694, 09332, 13633)"
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: 'NO'
+authority: "Statistics Norway (SSB, Statistisk sentralbyrå), the national statistical office. The stock and building tables come from its building statistics based on the cadastre (Matrikkelen), the sales tables from its property transfer statistics based on the land register, all published in StatBank through PxWebApi v2"
+license_url: https://www.ssb.no/en/diverse/lisens
+attribution: "Source: Statistics Norway (SSB), StatBank tables 05467 / 11694 / 09332 / 13633, CC BY 4.0. Changes: ODD renames the columns to English, adds the published area names, an area level column and an average price per sale in the yearly sales table."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: holiday_home_stock
+  ref: odd.ssb_statbank.latest.holiday_home_stock
+  rows_estimate: 28391
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Number of holiday homes (cabins, summer houses and other holiday buildings) in Norway by area at 1 January, 1998-2026, SSB table 05467. One row is one area and one year. 979 x 29 = 28,391 rows, 12,536 of them above 0. 358 municipality codes have holiday homes in 2026."
+  columns_hint:
+    region_code: "SSB area code (VARCHAR, leading zeros kept): '0' the whole country, 2 digits = county ('03' Oslo, '34' Innlandet), 4 digits = municipality ('0301' Oslo, '3421' Trysil). '0716u' is Våle before 2002."
+    region: "Area name as published (VARCHAR), for example 'Innlandet'. Closed areas have their years in the name, for example 'Hedmark (-2019)'."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county' or 'municipality'."
+    year: "Year (INTEGER), 1998 to 2026. The stock is counted at 1 January."
+    holiday_homes: "Number of holiday home buildings (BIGINT). A building with several units counts once."
+    holiday_homes_per_km2: "Holiday homes per km2 of land area (DOUBLE, two decimals). NULL in 7 rows for Svalbard, where SSB did not publish it."
+  ask_for:
+  - "municipality, county or the whole country"
+  - "year or period (1998-2026)"
+  - "number of holiday homes or density per km2"
+  warnings:
+  - "Rows mix the country, counties and municipalities. Filter area_level to one value before you sum, or holiday homes are counted three times."
+  - "Area codes change with the reforms of 2018, 2020 and 2024, and a code has 0, not NULL, in years when it is not in use: 15,855 of the 28,391 rows are 0. Bergen is '1201' to 2019 and '4601' from 2020, Innlandet '34' starts in 2020. A long series for one place can need more than one code. Do not read such a 0 as an area without cabins."
+  - "Codes '88' (not resident in Norway), '99' (county not stated), '2399', '2599' and '9999' (unknown) are always 0."
+  - "Svalbard ('21', municipality row '2111') is in the county and municipality rows from 2008 but not in the country total from 2022: the counties add up to 217 more than region_code '0' in 2026."
+  - "The count is of buildings, not owners or beds. From 2022 it also includes small buildings that need no permit but are registered in the cadastre, which adds a few hundred holiday homes nationally."
+  - "Homes where someone is registered as living are dwellings, not holiday homes, even if they look like cabins. The dwelling stock is in dwelling_stock in the same namespace."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names), so copy the table into a local table for repeated queries."
+  - "Overlap: dwelling_stock in the same namespace has the ordinary homes by municipality."
+  - "Smoke sample on 2027-01-02: 452,150 holiday homes in Norway on 1 January 2026, up from 338,973 in 1998; 89,300 in Innlandet; Ringsaker ('3411') has the most of any municipality with 7,251, then Trysil ('3421') with 7,063; Oslo has 2,183."
+  validations:
+  - id: odd.ssb_statbank.latest.holiday_home_stock
+    description: "Compare the number of holiday homes and the density for the whole country, Innlandet and Trysil in 1998 and 2026, with the 0 rows of codes that did not exist in 1998, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region_code, Tid AS year, Fribygg AS holiday_homes, FribyggKm AS holiday_homes_per_km2
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/05467/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0,34,3421&valueCodes%5BTid%5D=1998,2026&valueCodes%5BContentsCode%5D=%2A&stub=Region,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'Tid': 'INTEGER', 'Fribygg': 'BIGINT', 'FribyggKm': 'DOUBLE'}
+      )
+      ORDER BY region_code, year
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, year, holiday_homes, holiday_homes_per_km2
+      FROM odd.ssb_statbank.latest.holiday_home_stock
+      WHERE region_code IN ('0', '34', '3421')
+        AND year IN (1998, 2026)
+      ORDER BY region_code, year
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - region_code
+    - year
+    limit: 6
+- id: holiday_home_sales_yearly
+  ref: odd.ssb_statbank.latest.holiday_home_sales_yearly
+  rows_estimate: 18430
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Sales of holiday properties with a building in Norway by area and year, 2007-2025, SSB table 11694: number of transfers and total purchase price, in all and split into freehold (transfer of title) and leased land (transfer of lease). One row is one area and one year. 970 x 19 = 18,430 rows, 7,382 of them with at least one transfer."
+  columns_hint:
+    region_code: "SSB area code (VARCHAR, leading zeros kept): '0' the whole country, 2 digits = county ('34' Innlandet), 4 digits = municipality ('3421' Trysil). '02-03', '03+30' and '03+32' are Oslo together with Akershus or Viken, which SSB does not split in this table. '0716u' is Våle before 2002."
+    region: "Area name as published (VARCHAR), for example 'Innlandet'. Closed areas have their years in the name, for example 'Hedmark (-2019)'."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county', 'county_group' (Oslo with its neighbour county) or 'municipality'."
+    year: "Year of the transfer (INTEGER), 2007 to 2025."
+    transfers: "Number of holiday properties sold (BIGINT). NULL where SSB withholds it (':'), 511 rows."
+    total_price_nok_thousand: "Sum of the purchase prices in NOK 1,000 (BIGINT). NULL where withheld, 552 rows."
+    average_price_nok_thousand: "Added by ODD (BIGINT): total_price_nok_thousand / transfers, rounded, the same way SSB computes the average in holiday_home_sales_quarterly. NULL when transfers is 0 or either side is NULL."
+    transfers_freehold: "Transfers of title, that is the land is sold with the building (BIGINT). NULL where withheld, 2,166 rows."
+    total_price_freehold_nok_thousand: "Sum of the purchase prices of the freehold transfers in NOK 1,000 (BIGINT). NULL where withheld."
+    transfers_leasehold: "Transfers of leases, that is the building on leased land (BIGINT). NULL where withheld, 2,354 rows."
+    total_price_leasehold_nok_thousand: "Sum of the purchase prices of the leasehold transfers in NOK 1,000 (BIGINT). NULL where withheld."
+  ask_for:
+  - "municipality, county or the whole country"
+  - "year or period (2007-2025)"
+  - "all sales, freehold or leased land"
+  - "number of sales, total price or average price"
+  warnings:
+  - "Prices are in NOK 1,000: total_price_nok_thousand 30,877,779 for Norway in 2025 is NOK 30.9 billion. holiday_home_sales_quarterly uses NOK million for the same total."
+  - "Rows mix the country, counties, Oslo-plus-neighbour groups and municipalities. Filter area_level to one value before you sum. Oslo's own sales are only in the municipality row '0301'; the county rows for Oslo and Akershus/Viken are combined in '02-03', '03+30' and '03+32'."
+  - "Area codes change with the reforms of 2018, 2020 and 2024, and a code has 0, not NULL, in years when it is not in use: 10,537 of the 18,430 rows are 0. Innlandet '34' starts in 2020, Hedmark '04' ends in 2019. Do not read such a 0 as a year without sales."
+  - "NULL means SSB withholds the number for confidentiality, mostly in small municipalities with very few sales: 511 rows have no transfer count and 2,166 no freehold split. The country and county rows are complete except Trøndelag '50' in 2012."
+  - "The freehold and leasehold transfer counts add up exactly to the total where all three are published. The prices can differ by rounding: for Norway in 2025 freehold 25,283,903 plus leasehold 5,593,877 is 30,877,780, one more than the published total 30,877,779."
+  - "The municipality rows add up to about 0.4 percent less than the country, because sales that cannot be placed in a municipality are in the country row only (1,682 of 11,452 in 2009, 30-90 in other years). The county rows add up exactly."
+  - "The latest year is preliminary until SSB publishes final figures in October of the next year."
+  - "The average price is not a price index. Which cabins are sold changes from year to year in size, standard and location, and a few transfers cover more than one property."
+  - "Only transfers with a reported purchase price are counted; gifts and inheritance are not."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names), so copy the table into a local table for repeated queries."
+  - "Overlap: holiday_home_sales_quarterly in the same namespace has the same sales by county and quarter with the average price; price_per_sqm_quarterly has sales of ordinary homes."
+  - "Smoke sample on 2027-01-02: 11,358 holiday properties sold in Norway in 2025 for NOK 30.9 billion, average NOK 2.72 million; the peak was 16,707 sales in 2021. Innlandet had 2,328 sales in 2025 and Trysil ('3421') the most of any municipality with 366."
+  validations:
+  - id: odd.ssb_statbank.latest.holiday_home_sales_yearly
+    description: "Compare transfers, prices and the freehold split for the whole country, Innlandet and Trysil in 2007, 2021 and 2025, with the 0 rows of codes that did not exist in 2007, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region_code, Tid AS year, Omsetninger AS transfers, Kjopesum AS total_price_nok_thousand,
+             CASE WHEN Omsetninger > 0 THEN CAST(round(Kjopesum / Omsetninger) AS BIGINT) END AS average_price_nok_thousand,
+             OmsetningerHjemmel AS transfers_freehold, KjopesumHjemmel AS total_price_freehold_nok_thousand,
+             OmsetningFest AS transfers_leasehold, KjopesumFest AS total_price_leasehold_nok_thousand
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/11694/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0,34,3421&valueCodes%5BTid%5D=2007,2021,2025&valueCodes%5BContentsCode%5D=%2A&stub=Region,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'Tid': 'INTEGER', 'Omsetninger': 'BIGINT', 'Kjopesum': 'BIGINT', 'OmsetningerHjemmel': 'BIGINT', 'KjopesumHjemmel': 'BIGINT', 'OmsetningFest': 'BIGINT', 'KjopesumFest': 'BIGINT'}
+      )
+      ORDER BY region_code, year
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, year, transfers, total_price_nok_thousand, average_price_nok_thousand,
+             transfers_freehold, total_price_freehold_nok_thousand, transfers_leasehold, total_price_leasehold_nok_thousand
+      FROM odd.ssb_statbank.latest.holiday_home_sales_yearly
+      WHERE region_code IN ('0', '34', '3421')
+        AND year IN (2007, 2021, 2025)
+      ORDER BY region_code, year
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - region_code
+    - year
+    limit: 9
+- id: holiday_home_sales_quarterly
+  ref: odd.ssb_statbank.latest.holiday_home_sales_quarterly
+  rows_estimate: 3531
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Sales of holiday properties with a building in Norway by county and quarter, 2000K1-2026K3, SSB table 09332: number of transfers, total purchase price and average price per sale, in all and split into freehold and leased land. One row is one area (the whole country, a county or Oslo with its neighbour county) and one quarter. 33 x 107 = 3,531 rows, 1,853 of them with at least one transfer."
+  columns_hint:
+    region_code: "SSB area code (VARCHAR, leading zeros kept): '0' the whole country, 2 digits = county ('34' Innlandet, '19' Troms before 2020). '02-03', '03+30' and '03+32' are Oslo together with Akershus or Viken."
+    region: "Area name as published (VARCHAR), for example 'Innlandet'. Closed areas have their years in the name, for example 'Troms - Romsa (-2019)'."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county' or 'county_group' (Oslo with its neighbour county)."
+    quarter: "Quarter as published (VARCHAR), 'YYYYKq' from '2000K1' to '2026K3'. K is the Norwegian kvartal. Sorts correctly as text."
+    year: "Added by ODD (INTEGER): the year of the quarter, 2000 to 2026."
+    transfers: "Number of holiday properties sold in the quarter (BIGINT)."
+    total_price_nok_million: "Sum of the purchase prices in NOK million (BIGINT), rounded by SSB."
+    average_price_nok_thousand: "Purchase price per sale in NOK 1,000 (BIGINT), as published."
+    transfers_freehold: "Transfers of title, that is the land is sold with the building (BIGINT)."
+    total_price_freehold_nok_million: "Sum of the purchase prices of the freehold transfers in NOK million (BIGINT)."
+    average_price_freehold_nok_thousand: "Purchase price per freehold sale in NOK 1,000 (BIGINT)."
+    transfers_leasehold: "Transfers and new leases of buildings on leased land (BIGINT). 0 where SSB prints '-' (nil)."
+    total_price_leasehold_nok_million: "Sum of the purchase prices of the leasehold transfers in NOK million (BIGINT). 0 where SSB prints '-', which means less than NOK 0.5 million."
+    average_price_leasehold_nok_thousand: "Purchase price per leasehold sale in NOK 1,000 (BIGINT). NULL where SSB prints '-' because there were no leasehold sales."
+  ask_for:
+  - "county or the whole country"
+  - "quarter or period (2000K1 onward)"
+  - "all sales, freehold or leased land"
+  - "number of sales, total price or average price"
+  warnings:
+  - "Units differ by column: total prices are in NOK million and average prices in NOK 1,000. holiday_home_sales_yearly has the totals in NOK 1,000. total_price_nok_million 7,959 in 2026K3 is NOK 8.0 billion, and average_price_nok_thousand 2,549 is NOK 2.55 million."
+  - "The last two published quarters are preliminary and change when SSB publishes the next quarter. The four quarters of a year add up to the yearly table within a few sales (10,143 here and 10,139 there for 2024)."
+  - "Rows mix the country, counties and Oslo-plus-neighbour groups. Filter area_level to one value before you sum. There are no municipality rows; use holiday_home_sales_yearly for municipalities."
+  - "Area codes change with the reforms of 2018, 2020 and 2024, and a code has 0, not NULL, in quarters when it is not in use: 1,678 of the 3,531 rows are 0. Innlandet '34' starts in 2020K1, Hedmark '04' ends in 2019K4. Do not read such a 0 as a quarter without sales."
+  - "Total prices are rounded to whole millions, so the freehold and leasehold totals can differ from the total by 1, and a small total can be 0. SSB prints '-' for nil; ODD reads it as 0 in the counts and totals and as NULL in the average price (the 4 quarters in Sogn og Fjordane and Troms before 2014 with no leasehold sale)."
+  - "The average price is not a price index. Which cabins are sold changes from quarter to quarter in size, standard and location, and a few transfers cover more than one property. Only transfers with a reported purchase price are counted."
+  - "Figures are not seasonally adjusted. The second and third quarters have the most sales."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names), so copy the table into a local table for repeated queries."
+  - "Overlap: holiday_home_sales_yearly in the same namespace has the same sales by municipality and year; dwelling_price_index_quarterly has a real price index for ordinary homes."
+  - "Smoke sample on 2027-01-02: 3,122 holiday properties sold in Norway in 2026K3 for NOK 7,959 million, average NOK 2.55 million, against 1,465 sales at an average of NOK 464,000 in 2000K1; the busiest quarter was 2021K3 with 4,460 sales."
+  validations:
+  - id: odd.ssb_statbank.latest.holiday_home_sales_quarterly
+    description: "Compare all columns for the whole country and Troms before 2020 in 2000K1, 2001K1 and 2026K3, including the '-' cells of Troms that ODD reads as 0 or NULL, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region_code, Tid AS quarter, Omsetninger AS transfers, Kjopesum AS total_price_nok_million, KjopOms AS average_price_nok_thousand,
+             OmsetningerHjemmel AS transfers_freehold, KjopesumHjemmel AS total_price_freehold_nok_million, KjopOmsHjemmel AS average_price_freehold_nok_thousand,
+             CASE WHEN OmsetningFest = '-' THEN 0 ELSE CAST(OmsetningFest AS BIGINT) END AS transfers_leasehold,
+             CASE WHEN KjopesumFest = '-' THEN 0 ELSE CAST(KjopesumFest AS BIGINT) END AS total_price_leasehold_nok_million,
+             CASE WHEN KjopOmsFest = '-' THEN NULL ELSE CAST(KjopOmsFest AS BIGINT) END AS average_price_leasehold_nok_thousand
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/09332/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0,19&valueCodes%5BTid%5D=2000K1,2001K1,2026K3&valueCodes%5BContentsCode%5D=%2A&stub=Region,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'Tid': 'VARCHAR', 'Omsetninger': 'BIGINT', 'Kjopesum': 'BIGINT', 'KjopOms': 'BIGINT', 'OmsetningerHjemmel': 'BIGINT', 'KjopesumHjemmel': 'BIGINT', 'KjopOmsHjemmel': 'BIGINT', 'OmsetningFest': 'VARCHAR', 'KjopesumFest': 'VARCHAR', 'KjopOmsFest': 'VARCHAR'}
+      )
+      ORDER BY region_code, quarter
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, quarter, transfers, total_price_nok_million, average_price_nok_thousand,
+             transfers_freehold, total_price_freehold_nok_million, average_price_freehold_nok_thousand,
+             transfers_leasehold, total_price_leasehold_nok_million, average_price_leasehold_nok_thousand
+      FROM odd.ssb_statbank.latest.holiday_home_sales_quarterly
+      WHERE region_code IN ('0', '19')
+        AND quarter IN ('2000K1', '2001K1', '2026K3')
+      ORDER BY region_code, quarter
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - region_code
+    - quarter
+    limit: 6
+- id: holiday_home_building
+  ref: odd.ssb_statbank.latest.holiday_home_building
+  rows_estimate: 15664
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Holiday homes permitted and completed in Norway, with their average floor area, by area and year, 2010-2025, SSB table 13633. One row is one area and one year. 979 x 16 = 15,664 rows, 6,719 of them for a code in use that year; the rest are NULL."
+  columns_hint:
+    region_code: "SSB area code (VARCHAR, leading zeros kept): '0' the whole country, 2 digits = county ('34' Innlandet), 4 digits = municipality ('3421' Trysil). '0716u' is Våle before 2002."
+    region: "Area name as published (VARCHAR), for example 'Innlandet'. Closed areas have their years in the name, for example 'Hedmark (-2019)'."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county' or 'municipality'."
+    year: "Year (INTEGER), 2010 to 2025."
+    dwellings_permitted: "Holiday homes that got a building permit in the year (BIGINT). NULL when the code was not in use that year."
+    permitted_avg_floor_area_m2: "Average utility floor space of the permitted holiday homes in m2 (DOUBLE, one decimal). 0.0 when none was permitted."
+    dwellings_completed: "Holiday homes completed in the year (BIGINT). NULL when the code was not in use that year."
+    completed_avg_floor_area_m2: "Average utility floor space of the completed holiday homes in m2 (DOUBLE, one decimal). 0.0 when none was completed."
+  ask_for:
+  - "municipality, county or the whole country"
+  - "year or period (2010-2025)"
+  - "permits or completed homes, count or average size"
+  warnings:
+  - "Rows mix the country, counties and municipalities. Filter area_level to one value before you sum, or holiday homes are counted three times."
+  - "Unlike the other tables in this source, a code that is not in use in a year has NULL here, not 0: 8,945 of the 15,664 rows are NULL in every measure. Innlandet '34' is NULL before 2020, Hedmark '04' from 2020."
+  - "A 0 is a real zero: no holiday home was permitted or completed. The average floor area is then 0.0, not NULL."
+  - "Averages cannot be summed. Weight them by the count, or sum the count only."
+  - "Area codes change with the reforms of 2018, 2020 and 2024. Bergen is '1201' to 2019 and '4601' from 2020. A long series for one place can need more than one code."
+  - "Since 2000 a building counts as started when the permit is given, so there is no separate column for started homes. Completed homes in a year were mostly permitted one or two years earlier."
+  - "The counties and municipalities add up to the country in every year."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names), so copy the table into a local table for repeated queries."
+  - "Overlap: homebuilding_monthly in the same namespace has permits and completions of ordinary homes by county and month; eurostat.sts.building-permits has national permits for many countries."
+  - "Smoke sample on 2027-01-02: 1,973 holiday homes permitted and 2,950 completed in Norway in 2025, the lowest since the table starts; the peak was 7,454 permits in 2021 and 6,690 completions in 2022. The average completed holiday home was 98.9 m2 in 2025. Innlandet completed 598."
+  validations:
+  - id: odd.ssb_statbank.latest.holiday_home_building
+    description: "Compare permits, completions and average sizes for the whole country, Innlandet and Trysil in 2010, 2020 and 2025, with the NULL rows of codes not in use in 2010, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region_code, Tid AS year, AntIgangFritid AS dwellings_permitted, AntIgangFrid2 AS permitted_avg_floor_area_m2, AntFullFritid AS dwellings_completed, AntFullFritid2 AS completed_avg_floor_area_m2
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/13633/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0,34,3421&valueCodes%5BTid%5D=2010,2020,2025&valueCodes%5BContentsCode%5D=%2A&stub=Region,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'Tid': 'INTEGER', 'AntIgangFritid': 'BIGINT', 'AntIgangFrid2': 'DOUBLE', 'AntFullFritid': 'BIGINT', 'AntFullFritid2': 'DOUBLE'}
+      )
+      ORDER BY region_code, year
+      LIMIT 9;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, year, dwellings_permitted, permitted_avg_floor_area_m2, dwellings_completed, completed_avg_floor_area_m2
+      FROM odd.ssb_statbank.latest.holiday_home_building
+      WHERE region_code IN ('0', '34', '3421')
+        AND year IN (2010, 2020, 2025)
+      ORDER BY region_code, year
+      LIMIT 9;
+    compare: exact
+    order_by:
+    - region_code
+    - year
+    limit: 9
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://data.ssb.no/api/pxwebapi/v2/tables/05467
+discovery:
+  namespace: odd.ssb_statbank.latest
+  # One metadata request with the English area names and one data request with codes per
+  # table. The largest cube (11694) has 110,580 cells, far below SSB's limit of 800,000 per
+  # request. SSB writes '.' (not applicable), '..' (not available) and ':' (confidential)
+  # in numeric cells; 09332 also writes '-' (nil), which is read as 0 in counts and totals.
+  discover_sql: |
+    SELECT 'holiday_home_stock' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/05467/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.region_code,
+           regions.label AS region,
+           CASE WHEN d.region_code = ''0'' THEN ''country'' WHEN length(d.region_code) = 2 THEN ''county'' ELSE ''municipality'' END AS area_level,
+           d.year,
+           d.holiday_homes,
+           d.holiday_homes_per_km2
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/05467/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''region_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''holiday_homes'': ''BIGINT'', ''holiday_homes_per_km2'': ''DOUBLE''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code' AS path
+    UNION ALL
+    SELECT 'holiday_home_sales_yearly' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/11694/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.region_code,
+           regions.label AS region,
+           CASE WHEN d.region_code = ''0'' THEN ''country'' WHEN length(d.region_code) = 2 THEN ''county''
+             WHEN d.region_code LIKE ''__-__'' OR d.region_code LIKE ''__+__'' THEN ''county_group'' ELSE ''municipality'' END AS area_level,
+           d.year,
+           d.transfers,
+           d.total_price_nok_thousand,
+           CASE WHEN d.transfers > 0 THEN CAST(round(d.total_price_nok_thousand / d.transfers) AS BIGINT) END AS average_price_nok_thousand,
+           d.transfers_freehold,
+           d.total_price_freehold_nok_thousand,
+           d.transfers_leasehold,
+           d.total_price_leasehold_nok_thousand
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/11694/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''region_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''transfers'': ''BIGINT'', ''total_price_nok_thousand'': ''BIGINT'', ''transfers_freehold'': ''BIGINT'', ''total_price_freehold_nok_thousand'': ''BIGINT'', ''transfers_leasehold'': ''BIGINT'', ''total_price_leasehold_nok_thousand'': ''BIGINT''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code' AS path
+    UNION ALL
+    SELECT 'holiday_home_sales_quarterly' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/09332/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.region_code,
+           regions.label AS region,
+           CASE WHEN d.region_code = ''0'' THEN ''country''
+             WHEN d.region_code LIKE ''__-__'' OR d.region_code LIKE ''__+__'' THEN ''county_group'' ELSE ''county'' END AS area_level,
+           d.quarter,
+           CAST(left(d.quarter, 4) AS INTEGER) AS year,
+           d.transfers,
+           d.total_price_nok_million,
+           d.average_price_nok_thousand,
+           d.transfers_freehold,
+           d.total_price_freehold_nok_million,
+           d.average_price_freehold_nok_thousand,
+           CASE WHEN d.transfers_leasehold = ''-'' THEN 0 ELSE CAST(d.transfers_leasehold AS BIGINT) END AS transfers_leasehold,
+           CASE WHEN d.total_price_leasehold_nok_million = ''-'' THEN 0 ELSE CAST(d.total_price_leasehold_nok_million AS BIGINT) END AS total_price_leasehold_nok_million,
+           CASE WHEN d.average_price_leasehold_nok_thousand = ''-'' THEN NULL ELSE CAST(d.average_price_leasehold_nok_thousand AS BIGINT) END AS average_price_leasehold_nok_thousand
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/09332/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''region_code'': ''VARCHAR'', ''quarter'': ''VARCHAR'', ''transfers'': ''BIGINT'', ''total_price_nok_million'': ''BIGINT'', ''average_price_nok_thousand'': ''BIGINT'', ''transfers_freehold'': ''BIGINT'', ''total_price_freehold_nok_million'': ''BIGINT'', ''average_price_freehold_nok_thousand'': ''BIGINT'', ''transfers_leasehold'': ''VARCHAR'', ''total_price_leasehold_nok_million'': ''VARCHAR'', ''average_price_leasehold_nok_thousand'': ''VARCHAR''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code' AS path
+    UNION ALL
+    SELECT 'holiday_home_building' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/13633/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.region_code,
+           regions.label AS region,
+           CASE WHEN d.region_code = ''0'' THEN ''country'' WHEN length(d.region_code) = 2 THEN ''county'' ELSE ''municipality'' END AS area_level,
+           d.year,
+           d.dwellings_permitted,
+           d.permitted_avg_floor_area_m2,
+           d.dwellings_completed,
+           d.completed_avg_floor_area_m2
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/13633/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''region_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''dwellings_permitted'': ''BIGINT'', ''permitted_avg_floor_area_m2'': ''DOUBLE'', ''dwellings_completed'': ''BIGINT'', ''completed_avg_floor_area_m2'': ''DOUBLE''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code' AS path;
