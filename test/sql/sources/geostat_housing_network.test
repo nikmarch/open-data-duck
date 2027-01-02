@@ -1,0 +1,135 @@
+# name: test/sql/sources/geostat_housing_network.test
+# description: geostat.housing source-specific network facade smoke (PxWeb API v1 metadata GET + POST)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+statement ok
+CREATE TEMP TABLE prices AS SELECT * FROM odd.geostat_housing.latest.home_price_index;
+
+statement ok
+CREATE TEMP TABLE costs AS SELECT * FROM odd.geostat_housing.latest.construction_cost_index;
+
+statement ok
+CREATE TEMP TABLE by_type AS SELECT * FROM odd.geostat_housing.latest.census_homes_by_type;
+
+statement ok
+CREATE TEMP TABLE by_age AS SELECT * FROM odd.geostat_housing.latest.census_homes_by_age;
+
+statement ok
+CREATE TEMP TABLE by_facility AS SELECT * FROM odd.geostat_housing.latest.census_homes_by_facilities;
+
+statement ok
+CREATE TEMP TABLE by_ownership AS SELECT * FROM odd.geostat_housing.latest.census_households_by_ownership;
+
+# Full cubes, every code labelled, Roman numerals turned into integers.
+query IIII
+SELECT count(*) >= 84, count(*) = 3 * 4 * count(DISTINCT year), min(year) = 2020 AND max(year) >= 2026, count(*) FILTER (WHERE home_type IS NULL OR year IS NULL OR quarter IS NULL)
+FROM prices;
+----
+true	true	true	0
+
+query III
+SELECT min(quarter), max(quarter), count(DISTINCT quarter) FROM prices;
+----
+1	4	4
+
+query IIII
+SELECT count(*) >= 540, count(*) = 9 * 12 * count(DISTINCT year), min(year) = 2022 AND max(year) >= 2026, count(*) FILTER (WHERE cost_group IS NULL OR year IS NULL OR month IS NULL)
+FROM costs;
+----
+true	true	true	0
+
+query III
+SELECT min(month), max(month), count(DISTINCT month) FROM costs;
+----
+1	12	12
+
+# Census cubes: 12 regions (Georgia included), the footnote region is gone.
+query IIII
+SELECT count(*), count(DISTINCT region), count(*) FILTER (WHERE region LIKE '%less or equal%'), count(*) FILTER (WHERE region IS NULL OR area IS NULL OR housing_type IS NULL)
+FROM by_type;
+----
+324	12	0	0
+
+query IIII
+SELECT count(*), count(DISTINCT region), count(*) FILTER (WHERE region LIKE '%less or equal%'), count(*) FILTER (WHERE region IS NULL OR area IS NULL OR dwelling_type IS NULL OR period IS NULL)
+FROM by_age;
+----
+1620	12	0	0
+
+query IIII
+SELECT count(*), count(DISTINCT region), count(*) FILTER (WHERE region LIKE '%less or equal%'), count(*) FILTER (WHERE region IS NULL OR area IS NULL OR dwelling_type IS NULL OR facility IS NULL)
+FROM by_facility;
+----
+1296	12	0	0
+
+query IIII
+SELECT count(*), count(DISTINCT region), count(*) FILTER (WHERE region LIKE '%less or equal%'), count(*) FILTER (WHERE region IS NULL OR area IS NULL OR dwelling_type IS NULL OR ownership IS NULL)
+FROM by_ownership;
+----
+864	12	0	0
+
+# The misspelled label is corrected, so dwelling types read the same in all three detailed census tables.
+query T
+SELECT string_agg(DISTINCT dwelling_type, ', ' ORDER BY dwelling_type)
+FROM (SELECT dwelling_type FROM by_age UNION ALL SELECT dwelling_type FROM by_facility UNION ALL SELECT dwelling_type FROM by_ownership);
+----
+Individual houses, Separate apartments, Total
+
+# Base periods: the 2020 quarters average 100 for every type of home; February 2022 is 100 for every cost group that exists then.
+query I
+SELECT count(*) FROM (SELECT home_type FROM prices WHERE year = 2020 GROUP BY home_type HAVING round(avg(price_index), 0) <> 100);
+----
+0
+
+query II
+SELECT count(*) FILTER (WHERE cost_index = 100), count(*) FILTER (WHERE cost_index IS NULL) FROM costs WHERE year = 2022 AND month = 2;
+----
+6	3
+
+# Only unpublished periods are NULL in the price index: no gap before the latest value.
+query I
+SELECT count(*)
+FROM prices p
+WHERE price_index IS NULL
+  AND EXISTS (SELECT 1 FROM prices q WHERE q.home_type = p.home_type AND q.price_index IS NOT NULL AND (q.year, q.quarter) > (p.year, p.quarter));
+----
+0
+
+# Houses and apartments in the census are the same number in the by-type, by-age and by-facility tables.
+query III
+SELECT (SELECT sum(dwellings) FROM by_type WHERE region = 'Georgia' AND area = 'Total' AND housing_type IN ('Individual houses', 'Separate apartments')),
+       (SELECT dwellings FROM by_age WHERE region = 'Georgia' AND area = 'Total' AND dwelling_type = 'Total' AND period = 'Total dwellings'),
+       (SELECT dwellings FROM by_facility WHERE region = 'Georgia' AND area = 'Total' AND dwelling_type = 'Total' AND facility = 'Total dwellings');
+----
+1057172	1057172	1057172
+
+# Facilities overlap: they add up to several times the number of dwellings.
+query I
+SELECT sum(dwellings) FILTER (WHERE facility NOT IN ('Total dwellings')) > 5 * max(dwellings) FILTER (WHERE facility = 'Total dwellings')
+FROM by_facility WHERE region = 'Georgia' AND area = 'Total' AND dwelling_type = 'Total';
+----
+true
+
+# Urban and rural add up to the published total where nothing is suppressed.
+query I
+SELECT count(*)
+FROM (
+    SELECT region, housing_type FROM by_type GROUP BY region, housing_type
+    HAVING count(dwellings) = 3 AND sum(dwellings) FILTER (WHERE area <> 'Total') <> max(dwellings) FILTER (WHERE area = 'Total')
+);
+----
+0
+
+# Most households own their home; Tbilisi holds most of the renters.
+query II
+SELECT max(households) FILTER (WHERE ownership = 'Property of one or more household members') > 0.8 * max(households) FILTER (WHERE ownership = 'Total private households'),
+       (SELECT households FROM by_ownership WHERE region = 'C. Tbilisi' AND area = 'Total' AND dwelling_type = 'Total' AND ownership = 'Rented') > 0.5 * max(households) FILTER (WHERE ownership = 'Rented')
+FROM by_ownership WHERE region = 'Georgia' AND area = 'Total' AND dwelling_type = 'Total';
+----
+true	true
