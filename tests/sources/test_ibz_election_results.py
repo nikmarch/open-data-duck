@@ -207,6 +207,7 @@ def test_warnings_cover_pitfalls() -> None:
     for part in (
         "Always filter on one area_level",
         "eligible_voters = 0",
+        "plural voting",
         "6,951,157",
         "6,984,906",
         "stop in 2000",
