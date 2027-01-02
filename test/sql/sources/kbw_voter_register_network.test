@@ -1,0 +1,61 @@
+# name: test/sql/sources/kbw_voter_register_network.test
+# description: kbw.voter-register source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Poland voter register: 44 quarterly semicolon CSVs behind one source-controlled SQL facade.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.kbw_voter_register.%';
+----
+odd.kbw_voter_register.latest.municipality_quarter:sql
+
+# Read all files once and check the local copy.
+statement ok
+CREATE TEMP TABLE rw AS FROM odd.kbw_voter_register.latest.municipality_quarter;
+
+# One row per gmina and quarter, 2015 Q4 onward; the 2015 Q4 file sits in the archive folder.
+query IIIII
+SELECT min(year), count(DISTINCT (year, quarter)) >= 44, count(*) - count(DISTINCT (year, quarter, teryt)),
+       count(*) FILTER (length(teryt) <> 6 OR wojewodztwo IS NULL OR gmina = '' OR residents IS NULL OR voters IS NULL),
+       count(*) FILTER (year = 2015 AND quarter = 4);
+----
+2015	true	0	0	2494
+
+# Third quarter of 2016 and 2026 (issue control numbers); Warsaw is 18 districts.
+query IIII
+SELECT year, count(*), sum(residents), sum(voters)
+FROM rw
+WHERE quarter = 3 AND year IN (2016, 2026)
+GROUP BY year
+ORDER BY year;
+----
+2016	2494	37240923	30350607
+2026	2496	35103862	28797474
+
+query I
+SELECT count(*) FROM rw WHERE year = 2026 AND quarter = 3 AND powiat = 'Warszawa';
+----
+18
+
+# The three layouts are aligned: the old register detail ends in 2023 Q2, the CRW counts start in 2023 Q3.
+query IIII
+SELECT count(*) FILTER (on_request_polish_citizens IS NULL) = count(*) FILTER (quarter_end >= DATE '2023-09-30'),
+       count(*) FILTER (disenfranchised IS NULL) = count(*) FILTER (quarter_end < DATE '2023-09-30'),
+       count(*) FILTER (voters_uk_citizens IS NULL) = count(*) FILTER (quarter_end < DATE '2022-12-31'),
+       count(*) FILTER (voters_ex_officio IS NULL OR voters_on_request IS NULL OR voters_eu_citizens IS NULL)
+FROM rw;
+----
+true	true	true	0
+
+# Before the CRW the two parts add up to the total in every gmina.
+query I
+SELECT count(*) FROM rw WHERE quarter_end < DATE '2023-09-30' AND voters <> voters_ex_officio + voters_on_request;
+----
+0
