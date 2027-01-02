@@ -1,0 +1,60 @@
+# name: test/sql/sources/mhclg_net_additional_dwellings_network.test
+# description: mhclg.net-additional-dwellings source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require spatial
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each sheet once and check the local copies.
+statement ok
+CREATE TEMP TABLE net_additions AS FROM odd.mhclg_net_additional_dwellings.latest.net_additions;
+
+statement ok
+CREATE TEMP TABLE dwelling_stock AS FROM odd.mhclg_net_additional_dwellings.latest.dwelling_stock;
+
+# Every year is there, and one row per area and year.
+query IIII
+SELECT count(*) >= 10575, min(year), max(year) >= '2025-26', count(*) - count(DISTINCT (area_code, area_name, year))
+FROM net_additions;
+----
+true	2001-02	true	0
+
+query IIII
+SELECT count(*) >= 10675, min(year), max(year) >= 2025, count(*) - count(DISTINCT (area_code, year))
+FROM dwelling_stock;
+----
+true	2001	true	0
+
+# GDAL can cut off an ODS file without an error: the councils must add up to England in every year.
+query I
+SELECT count(*)
+FROM (SELECT year
+      FROM net_additions
+      GROUP BY year
+      HAVING abs(sum(net_additions) FILTER (area_code LIKE 'E0%') - max(net_additions) FILTER (area_code = 'E92000001')) > 1);
+----
+0
+
+query I
+SELECT count(*)
+FROM (SELECT year
+      FROM dwelling_stock
+      GROUP BY year
+      HAVING abs(sum(dwellings) FILTER (area_code LIKE 'E0%') - max(dwellings) FILTER (area_code = 'E92000001')) > 1);
+----
+0
+
+# Every area has a type, and the 2001 census count does not change.
+query II
+SELECT count(*) FILTER (geography_type IS NULL),
+       CAST(max(dwellings) FILTER (area_code = 'E92000001' AND year = 2001) AS BIGINT)
+FROM dwelling_stock;
+----
+0	21206812
