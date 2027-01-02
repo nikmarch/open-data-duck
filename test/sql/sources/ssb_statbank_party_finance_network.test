@@ -1,0 +1,165 @@
+# name: test/sql/sources/ssb_statbank_party_finance_network.test
+# description: ssb.statbank.party-finance source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# SSB limits requests per minute, so read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE accounts AS FROM odd.ssb_statbank.latest.party_accounts;
+
+statement ok
+CREATE TEMP TABLE costs AS FROM odd.ssb_statbank.latest.costs_by_activity;
+
+statement ok
+CREATE TEMP TABLE support AS FROM odd.ssb_statbank.latest.state_support;
+
+statement ok
+CREATE TEMP TABLE donations AS FROM odd.ssb_statbank.latest.campaign_donations;
+
+# One row per key, every code labelled, and a number or a status for every value.
+query TIII
+SELECT 'accounts', count(*) >= 15708, count(*) = count(DISTINCT (item_code, party_code, year)),
+       count(*) FILTER (WHERE item IS NULL OR party IS NULL OR (amount_nok IS NULL) <> (value_status IS NOT NULL AND value_status <> 'nil'))
+FROM accounts
+UNION ALL
+SELECT 'costs', count(*) >= 1496, count(*) = count(DISTINCT (activity_code, party_code, year)),
+       count(*) FILTER (WHERE activity IS NULL OR party IS NULL OR (amount_nok IS NULL) <> (value_status IS NOT NULL AND value_status <> 'nil'))
+FROM costs
+UNION ALL
+SELECT 'support', count(*) >= 416, count(*) = count(DISTINCT (party_code, year)),
+       count(*) FILTER (WHERE party IS NULL OR (support_nok IS NULL) <> (value_status IS NOT NULL AND value_status <> 'nil'))
+FROM support
+UNION ALL
+SELECT 'donations', count(*) >= 3864, count(*) = count(DISTINCT (unit_code, year)),
+       count(*) FILTER (WHERE unit IS NULL OR total_nok IS NULL OR total_nok <> private_nok + employer_labour_org_nok + commercial_nok + other_nok)
+FROM donations;
+----
+accounts	true	true	0
+costs	true	true	0
+support	true	true	0
+donations	true	true	0
+
+# The item tree has three levels, and a nil amount is 0 while the other symbols are NULL.
+query III
+SELECT count(DISTINCT item_code) FILTER (WHERE item_level = 1),
+       count(DISTINCT item_code) FILTER (WHERE item_level = 2),
+       count(DISTINCT item_code) FILTER (WHERE item_level = 3)
+FROM accounts;
+----
+3	6	13
+
+query TII
+SELECT value_status, count(amount_nok) > 0, count(*) > 0
+FROM accounts
+GROUP BY ALL
+ORDER BY value_status NULLS LAST;
+----
+confidential	false	true
+nil	true	true
+not_applicable	false	true
+not_available	false	true
+NULL	true	true
+
+# Result is income minus costs wherever all three are published.
+query I
+SELECT count(*)
+FROM (
+    SELECT party_code, year
+    FROM accounts
+    WHERE item_level = 1
+    GROUP BY ALL
+    HAVING count(amount_nok) = 3
+       AND sum(amount_nok) FILTER (WHERE item_code = 'C') <> sum(amount_nok) FILTER (WHERE item_code = 'A') - sum(amount_nok) FILTER (WHERE item_code = 'B')
+);
+----
+0
+
+# Total costs by activity equal the sum of the three activities.
+query I
+SELECT count(*)
+FROM (
+    SELECT party_code, year
+    FROM costs
+    GROUP BY ALL
+    HAVING count(amount_nok) = 4
+       AND sum(amount_nok) FILTER (WHERE activity_code = 'D') <> sum(amount_nok) FILTER (WHERE activity_code <> 'D')
+);
+----
+0
+
+# The all-parties row equals the party totals in every election year but 2021.
+query II
+SELECT year, sum(total_nok) FILTER (WHERE unit_level = 'party') - sum(total_nok) FILTER (WHERE unit_level = 'all_parties')
+FROM donations
+GROUP BY year
+HAVING sum(total_nok) FILTER (WHERE unit_level = 'party') <> sum(total_nok) FILTER (WHERE unit_level = 'all_parties')
+ORDER BY year;
+----
+2021	65000
+
+# Each party total equals its national, county, local and youth rows.
+query I
+SELECT count(*)
+FROM (
+    SELECT party_number, year
+    FROM donations
+    WHERE unit_level <> 'all_parties'
+    GROUP BY ALL
+    HAVING sum(total_nok) FILTER (WHERE unit_level = 'party') <> sum(total_nok) FILTER (WHERE unit_level <> 'party')
+);
+----
+0
+
+query TII
+SELECT unit_level, youth, count(DISTINCT unit_code) >= 1
+FROM donations
+GROUP BY ALL
+ORDER BY unit_level, youth;
+----
+all_parties	false	true
+county	false	true
+county	true	true
+local	false	true
+national	false	true
+national	true	true
+party	false	true
+
+# Known figures: government support share of all parties in 2025 and Labour's union money.
+query TII
+SELECT item, amount_nok, percent_of_income
+FROM accounts
+WHERE party_code = '00' AND year = 2025 AND item_code IN ('A', 'A.1')
+ORDER BY item_code;
+----
+Income, total	1046991741	100.0
+Government subsidy, total	634983398	60.6
+
+query TII
+SELECT party, year, amount_nok
+FROM accounts
+WHERE party_code = '01' AND item_code = 'A.3.3' AND year IN (2021, 2025)
+ORDER BY year;
+----
+Labour Party	2021	37100856
+Labour Party	2025	47612043
+
+query TII
+SELECT party, support_nok, youth_support_nok
+FROM support
+WHERE party_code = '08' AND year = 2025;
+----
+Green Party	26742974	2167942
+
+query TII
+SELECT unit, employer_labour_org_nok, commercial_nok
+FROM donations
+WHERE unit_code IN ('9040000', '9060000') AND year = 2025
+ORDER BY unit_code;
+----
+Labour Party, total	38602863	1063126
+Conservative Party, total	14844	17187018
