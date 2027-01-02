@@ -1,0 +1,144 @@
+# name: test/sql/sources/ssb_statbank_voter_survey_network.test
+# description: ssb.statbank.voter-survey source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE by_sex AS FROM odd.ssb_statbank.latest.voters_by_sex;
+
+statement ok
+CREATE TEMP TABLE by_age AS FROM odd.ssb_statbank.latest.voters_by_age;
+
+statement ok
+CREATE TEMP TABLE by_education AS FROM odd.ssb_statbank.latest.voters_by_education;
+
+statement ok
+CREATE TEMP TABLE by_income AS FROM odd.ssb_statbank.latest.voters_by_income;
+
+statement ok
+CREATE TEMP TABLE by_status AS FROM odd.ssb_statbank.latest.voters_by_labour_status;
+
+statement ok
+CREATE TEMP TABLE by_background AS FROM odd.ssb_statbank.latest.voters_by_background;
+
+statement ok
+CREATE TEMP TABLE issues AS FROM odd.ssb_statbank.latest.important_issues;
+
+statement ok
+CREATE TEMP TABLE came_from AS FROM odd.ssb_statbank.latest.voters_came_from;
+
+statement ok
+CREATE TEMP TABLE went_to AS FROM odd.ssb_statbank.latest.voters_went_to;
+
+# One row per key and every code labelled.
+query TIII
+SELECT 'by_sex', count(*) >= 450, count(*) = count(DISTINCT (party_code, sex_code, year)),
+       count(*) FILTER (WHERE party IS NULL OR sex IS NULL)
+FROM by_sex
+UNION ALL
+SELECT 'by_age', count(*) >= 960, count(*) = count(DISTINCT (party_code, sex_code, age_group_code, year)),
+       count(*) FILTER (WHERE party IS NULL OR sex IS NULL OR age_group IS NULL OR percent IS NULL)
+FROM by_age
+UNION ALL
+SELECT 'by_education', count(*) >= 960, count(*) = count(DISTINCT (party_code, education_code, sex_code, year)),
+       count(*) FILTER (WHERE party IS NULL OR education IS NULL OR sex IS NULL OR percent IS NULL)
+FROM by_education
+UNION ALL
+SELECT 'by_income', count(*) >= 1440, count(*) = count(DISTINCT (party_code, sex_code, age_group_code, income_code, year)),
+       count(*) FILTER (WHERE party IS NULL OR sex IS NULL OR age_group IS NULL OR income IS NULL)
+FROM by_income
+UNION ALL
+SELECT 'by_status', count(*) >= 720, count(*) = count(DISTINCT (party_code, status_code, sex_code, year)),
+       count(*) FILTER (WHERE party IS NULL OR status IS NULL OR sex IS NULL)
+FROM by_status
+UNION ALL
+SELECT 'by_background', count(*) >= 720, count(*) = count(DISTINCT (party_code, background_code, sex_code, year)),
+       count(*) FILTER (WHERE party IS NULL OR background IS NULL OR sex IS NULL OR percent IS NULL)
+FROM by_background
+UNION ALL
+SELECT 'issues', count(*) >= 144, count(*) = count(DISTINCT (issue_code, year)),
+       count(*) FILTER (WHERE issue IS NULL OR percent IS NULL)
+FROM issues
+UNION ALL
+SELECT 'came_from', count(*) >= 264, count(*) = count(DISTINCT (from_party_code, to_party_code, year)),
+       count(*) FILTER (WHERE from_party IS NULL OR to_party IS NULL)
+FROM came_from
+UNION ALL
+SELECT 'went_to', count(*) >= 240, count(*) = count(DISTINCT (to_party_code, from_party_code, year)),
+       count(*) FILTER (WHERE to_party IS NULL OR from_party IS NULL OR percent IS NULL)
+FROM went_to;
+----
+by_sex	true	true	0
+by_age	true	true	0
+by_education	true	true	0
+by_income	true	true	0
+by_status	true	true	0
+by_background	true	true	0
+issues	true	true	0
+came_from	true	true	0
+went_to	true	true	0
+
+# Elections are every fourth year, and the sex table goes back to 1969.
+query II
+SELECT min(year), max(year) FROM by_sex;
+----
+1969	2025
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT year FROM by_sex WHERE (year - 1969) % 4 <> 0);
+----
+0
+
+# Parties add up to about 100 inside one voter group.
+query II
+SELECT min(total), max(total)
+FROM (SELECT sex_code, age_group_code, year, sum(percent) AS total FROM by_age GROUP BY ALL);
+----
+98	102
+
+# Issues are multiple choice, so one election adds up to far more than 100.
+query I
+SELECT min(total) > 140 FROM (SELECT year, sum(percent) AS total FROM issues GROUP BY year);
+----
+true
+
+# Switching tables: the total row is 100, and the 'did not vote this time' column is empty in came_from.
+query II
+SELECT count(*) FILTER (WHERE from_party_code = 'F00' AND to_party_code <> 'IS' AND percent <> 100),
+       count(*) FILTER (WHERE to_party_code = 'IS' AND percent IS NOT NULL)
+FROM came_from;
+----
+0	0
+
+query I
+SELECT count(*) FILTER (WHERE to_party_code = 'T00' AND percent <> 100) FROM went_to;
+----
+0
+
+# The two-digit party codes match ssb.statbank.storting, and the F/T codes carry the same digits.
+query I
+SELECT list(DISTINCT party_code ORDER BY party_code) FROM by_sex;
+----
+[01, 02, 03, 04, 05, 06, 07, 08, 55, 92]
+
+query I
+SELECT list(DISTINCT substr(to_party_code, 2) ORDER BY 1) FROM went_to WHERE to_party_code NOT IN ('T00', 'IS');
+----
+[01, 02, 03, 04, 05, 06, 07, 08, 55, 92]
+
+query TTI
+SELECT party, sex, percent
+FROM by_age
+WHERE year = 2025 AND age_group_code = '18-34' AND sex_code IN ('1', '2')
+ORDER BY percent DESC, party_code, sex_code
+LIMIT 3;
+----
+Progress Party	Males	38
+Labour Party	Females	22
+Labour Party	Males	17
