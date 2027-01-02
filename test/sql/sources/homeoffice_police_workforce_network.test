@@ -1,0 +1,60 @@
+# name: test/sql/sources/homeoffice_police_workforce_network.test
+# description: homeoffice.police-workforce source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require spatial
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read the sheet once and check the local copy.
+statement ok
+CREATE TEMP TABLE workforce AS FROM odd.homeoffice_police_workforce.latest.workforce;
+
+# GDAL once cut off larger Home Office ODS files without an error. The raw XML has
+# 35,640 data rows for the 2026 release; every year since 2007 must be there, 44
+# forces, no NULL headcount, and FTE NULL only for the two unpaid worker types.
+query IIIIII
+SELECT count(*) >= 35640, min(year), max(year) >= 2026, count(DISTINCT force_name), count(*) - count(headcount),
+       count(*) FILTER (fte IS NULL AND worker_type NOT IN ('Special Constable', 'Police Support Volunteer'))
+FROM workforce;
+----
+true	2007	true	44	0	0
+
+# Only British Transport Police has no area code or region.
+query T
+SELECT string_agg(DISTINCT force_name, ', ') FROM workforce WHERE geocode IS NULL OR region IS NULL;
+----
+British Transport Police
+
+# One row per year x force x sex x rank.
+query I
+SELECT count(*) FROM (SELECT year, force_name, sex, rank FROM workforce GROUP BY ALL HAVING count(*) > 1);
+----
+0
+
+# The validation pair's figures: officers and PCSOs by headcount in 2010, 2017 and 2026.
+query ITI
+SELECT year, worker_type, sum(headcount)
+FROM workforce
+WHERE year IN (2010, 2017, 2026) AND worker_type IN ('Police Officer', 'Police Community Support Officer')
+GROUP BY ALL
+ORDER BY year, worker_type;
+----
+2010	Police Community Support Officer	17545
+2010	Police Officer	148725
+2017	Police Community Support Officer	10926
+2017	Police Officer	128564
+2026	Police Community Support Officer	7759
+2026	Police Officer	150671
+
+# Headcount and FTE differ, and FTE is a number.
+query II
+SELECT sum(headcount), round(sum(fte)) FROM workforce WHERE year = 2026 AND worker_type = 'Police Officer';
+----
+150671	148702
