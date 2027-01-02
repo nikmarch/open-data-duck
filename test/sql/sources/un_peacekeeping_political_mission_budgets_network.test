@@ -1,0 +1,63 @@
+# name: test/sql/sources/un_peacekeeping_political_mission_budgets_network.test
+# description: un_peacekeeping.political-mission-budgets network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# HDX replaces the two CSVs in place about once a year, adding a batch of rows
+# with a new last_update. Pin the closed years and check floors for the rest.
+query IIIII
+SELECT count(*) >= 312, count(*) = count(DISTINCT (mission, year)), min(year), max(year) >= 2026,
+       count(*) FILTER (WHERE mission <> trim(mission))
+FROM odd.un_peacekeeping.latest.political_mission_budget;
+----
+true	true	2019	true	0
+
+query IIIII
+SELECT count(*) >= 323, count(*) = count(DISTINCT (mission, year)), min(year), max(year) >= 2025,
+       count(*) FILTER (WHERE mission <> trim(mission))
+FROM odd.un_peacekeeping.latest.political_mission_spending;
+----
+true	true	2018	true	0
+
+# Thousands of US dollars net of staff assessment: the 2025 total matches
+# table 7 of A/80/6 (Sect. 3)/Add.1 (693 041.2), and the mission rows match
+# table 1 of the 2027 cluster III report.
+query IRR
+SELECT year, round(sum(appropriation), 1), round(sum(appropriation) FILTER (WHERE mission = 'UNAMA'), 1)
+FROM odd.un_peacekeeping.latest.political_mission_budget
+WHERE year IN (2025, 2026)
+GROUP BY year
+ORDER BY year;
+----
+2025	693041.2	124695.0
+2026	536145.0	105776.1
+
+# The same mission appears under its full name early on and its acronym later.
+query ITR
+SELECT year, mission, appropriation
+FROM odd.un_peacekeeping.latest.political_mission_budget
+WHERE mission IN ('United Nations Support Mission in Libya', 'UNSMIL') AND year IN (2019, 2021, 2022, 2026)
+ORDER BY year;
+----
+2019	United Nations Support Mission in Libya	76398.9
+2021	United Nations Support Mission in Libya	69244.1
+2022	UNSMIL	69262.0
+2026	UNSMIL	78738.9
+
+# Budget and spending join on (mission, year), not id.
+query TRR
+SELECT b.mission, b.appropriation, s.expenditure
+FROM odd.un_peacekeeping.latest.political_mission_budget b
+JOIN odd.un_peacekeeping.latest.political_mission_spending s USING (mission, year)
+WHERE year = 2025
+ORDER BY b.appropriation DESC, b.mission
+LIMIT 3;
+----
+UNAMA	124695.0	111238.6
+UNTMIS	100177.3	86934.3
+UNAMI	95399.1	104657.1
