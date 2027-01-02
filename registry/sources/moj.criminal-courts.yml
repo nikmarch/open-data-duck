@@ -1,0 +1,501 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: moj.criminal-courts
+name: "England and Wales criminal court backlog - Crown Court cases received, closed and open, how long open cases have waited, trial outcomes and waiting times quarterly since 2016, and magistrates' courts cases since 2019 (Ministry of Justice, ODS)"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: state
+  code: GB-ENG
+- level: state
+  code: GB-WLS
+authority: Ministry of Justice (UK Government), which publishes Criminal Court Statistics Quarterly as official statistics from the HM Courts and Tribunals Service case systems
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Ministry of Justice, Criminal Court Statistics Quarterly (https://www.gov.uk/government/collections/criminal-court-statistics). Contains public sector information licensed under the Open Government Licence v3.0. Changes: ODD drops the title and note rows of each sheet, names the columns, and converts years, counts and averages to numbers."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - spatial
+tables:
+- id: crown_court_cases
+  ref: odd.moj_criminal_courts.latest.crown_court_cases
+  rows_estimate: 53
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Criminal cases in the Crown Court of England and Wales since 2016: cases received, cases closed and cases still open, for all cases and by case type. One row is one year or one quarter."
+  columns_hint:
+    year: "Calendar year (INTEGER), from 2016."
+    quarter: "'All' for the whole year, or 'Q1' (January to March) to 'Q4'. Filter to one kind."
+    receipts: "Cases received in the period (BIGINT)."
+    disposals: "Cases closed in the period (BIGINT)."
+    open_cases: "Cases open at the end of the period (BIGINT). This is the backlog."
+    trial_receipts: "Cases sent for trial, received (BIGINT). Trials are either-way, indictable-only and unknown-type cases."
+    trial_disposals: "Cases sent for trial, closed (BIGINT)."
+    trial_open: "Cases sent for trial, open at the end of the period (BIGINT)."
+    either_way_receipts: "Triable-either-way cases received (BIGINT). These offences could have been tried in a magistrates' court."
+    either_way_disposals: "Triable-either-way cases closed (BIGINT)."
+    either_way_open: "Triable-either-way cases open at the end of the period (BIGINT)."
+    indictable_receipts: "Indictable-only cases received (BIGINT). These offences must be tried in the Crown Court."
+    indictable_disposals: "Indictable-only cases closed (BIGINT)."
+    indictable_open: "Indictable-only cases open at the end of the period (BIGINT)."
+    sentence_receipts: "Cases committed for sentence received (BIGINT). The magistrates found the defendant guilty and sent the case up for a longer sentence."
+    sentence_disposals: "Cases committed for sentence closed (BIGINT)."
+    sentence_open: "Cases committed for sentence open at the end of the period (BIGINT)."
+    appeal_receipts: "Appeals from the magistrates' courts received (BIGINT)."
+    appeal_disposals: "Appeals closed (BIGINT)."
+    appeal_open: "Appeals open at the end of the period (BIGINT)."
+    unknown_receipts: "Trial cases with no recorded offence type received (BIGINT). Zero before 2020. Part of trial_receipts."
+    unknown_disposals: "Trial cases with no recorded offence type closed (BIGINT). Part of trial_disposals."
+    unknown_open: "Trial cases with no recorded offence type open at the end of the period (BIGINT). Part of trial_open."
+  ask_for:
+  - receipts, disposals or open cases
+  - all cases or one case type
+  - quarters or full years
+  warnings:
+  - "Annual ('All') and quarterly rows are in the same table. Filter quarter = 'All' or quarter <> 'All'. Never add them together."
+  - "Open cases are a count at the end of the period, not a flow. Do not add quarters. The annual open figure equals the Q4 figure."
+  - "The case types are parts of the total: trials, committed for sentence and appeals add up to all cases. Within trials, either-way, indictable-only and unknown add up to trials. Do not add unknown to the total a second time."
+  - "The open caseload was 83,055 at the end of September 2026, against 38,362 at the end of 2019. Courts sat less in 2020, so 2020 and 2021 are not a normal base."
+  - "The newest quarter is provisional and older quarters can be revised. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_criminal_courts_release = 'july-to-september-2026'. The sheet layout used here dates from the 2024 releases, so do not pin anything older than july-to-september-2024."
+  - "The whole 384 KB workbook is read for every query, about one second."
+  validations:
+  - id: odd.moj_criminal_courts.latest.crown_court_cases
+    description: Compare third-quarter receipts, disposals and open cases in 2019, 2025 and 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL spatial;
+      LOAD spatial;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/criminal-court-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/criminal-court-statistics-quarterly-[a-z]+-to-[a-z]+-[0-9]{4}$')
+      );
+      SET VARIABLE moj_ods = (
+        SELECT '/vsicurl/' || a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(url VARCHAR)[])'}))
+        WHERE ends_with(a.url, '.ods')
+      );
+      SELECT CAST(Field1 AS INTEGER) AS year, Field2 AS quarter, CAST(Field3 AS BIGINT) AS receipts,
+             CAST(Field4 AS BIGINT) AS disposals, CAST(Field5 AS BIGINT) AS open_cases
+      FROM st_read(getvariable('moj_ods'), layer = 'Table_C1')
+      WHERE Field1 IN ('2019', '2025', '2026') AND Field2 = 'Q3'
+      ORDER BY year
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, quarter, receipts, disposals, open_cases
+      FROM odd.moj_criminal_courts.latest.crown_court_cases
+      WHERE year IN (2019, 2025, 2026) AND quarter = 'Q3'
+      ORDER BY year
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - year
+    limit: 3
+- id: crown_court_open_duration
+  ref: odd.moj_criminal_courts.latest.crown_court_open_duration
+  rows_estimate: 43
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "How long the open Crown Court cases in England and Wales have been waiting, at the end of each quarter since 2016. One row is one quarter, with the number of open cases in each band of time since the case arrived."
+  columns_hint:
+    year: "Calendar year (INTEGER), from 2016."
+    quarter: "'Q1' (January to March) to 'Q4'. There are no annual rows."
+    open_cases_with_duration: "Open cases with a valid duration at the end of the quarter (BIGINT). The bands add up to this."
+    open_under_4_weeks: "Open for less than 4 weeks (BIGINT)."
+    open_4_to_7_weeks: "Open for 4 to 7 weeks (BIGINT)."
+    open_8_to_11_weeks: "Open for 8 to 11 weeks (BIGINT)."
+    open_12_to_15_weeks: "Open for 12 to 15 weeks (BIGINT)."
+    open_16_to_19_weeks: "Open for 16 to 19 weeks (BIGINT)."
+    open_20_to_25_weeks: "Open for 20 to 25 weeks (BIGINT)."
+    open_6_months_to_1_year: "Open for 6 months to under 1 year (BIGINT)."
+    open_1_to_2_years: "Open for 1 year to under 2 years (BIGINT)."
+    open_2_years_or_more: "Open for 2 years or more (BIGINT)."
+  ask_for:
+  - one band, or a cut such as over one year
+  - quarter or the newest quarter
+  warnings:
+  - "A row is a snapshot at the end of the quarter. Do not add quarters. For over a year, add open_1_to_2_years and open_2_years_or_more."
+  - "Only cases with a valid duration are counted: 78,519 at the end of September 2026, against 83,055 open cases in crown_court_cases. Use open_cases_with_duration, not crown_court_cases.open_cases, as the base for shares."
+  - "Cases open for two years or more rose from 948 at the end of March 2016 to 7,169 at the end of September 2026."
+  - "Older releases label the same bands with the next week ('4 to 8 weeks'). The bands did not change."
+  - "The newest quarter is provisional and older quarters can be revised. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_criminal_courts_release = 'july-to-september-2026'. The sheet layout used here dates from the 2024 releases, so do not pin anything older than july-to-september-2024."
+  validations:
+  - id: odd.moj_criminal_courts.latest.crown_court_open_duration
+    description: Compare cases open for a year or more at the end of September 2019, 2025 and 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL spatial;
+      LOAD spatial;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/criminal-court-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/criminal-court-statistics-quarterly-[a-z]+-to-[a-z]+-[0-9]{4}$')
+      );
+      SET VARIABLE moj_ods = (
+        SELECT '/vsicurl/' || a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(url VARCHAR)[])'}))
+        WHERE ends_with(a.url, '.ods')
+      );
+      SELECT CAST(Field1 AS INTEGER) AS year, CAST(Field3 AS BIGINT) AS open_cases_with_duration,
+             CAST(Field11 AS BIGINT) AS open_1_to_2_years, CAST(Field12 AS BIGINT) AS open_2_years_or_more
+      FROM st_read(getvariable('moj_ods'), layer = 'Table_O3')
+      WHERE Field1 IN ('2019', '2025', '2026') AND Field2 = 'Q3'
+      ORDER BY year
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, open_cases_with_duration, open_1_to_2_years, open_2_years_or_more
+      FROM odd.moj_criminal_courts.latest.crown_court_open_duration
+      WHERE year IN (2019, 2025, 2026) AND quarter = 'Q3'
+      ORDER BY year
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - year
+    limit: 3
+- id: crown_court_trials
+  ref: odd.moj_criminal_courts.latest.crown_court_trials
+  rows_estimate: 53
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "What happened on the day Crown Court trials in England and Wales were listed, since 2016: effective (went ahead), cracked (ended without a trial, usually a guilty plea) or ineffective (put off to another day), plus trials vacated before the day. One row is one year or one quarter."
+  columns_hint:
+    year: "Calendar year (INTEGER), from 2016."
+    quarter: "'All' for the whole year, or 'Q1' (January to March) to 'Q4'. Filter to one kind."
+    trials: "Trials listed in the period (BIGINT). Effective, cracked and ineffective add up to this."
+    effective_trials: "Trials that started on the day (BIGINT)."
+    effective_share: "Effective trials as a share of trials, 0 to 1 (DOUBLE)."
+    cracked_trials: "Trials that ended on the day without a trial, for example after a guilty plea or because the prosecution dropped the case (BIGINT)."
+    cracked_share: "Cracked trials as a share of trials, 0 to 1 (DOUBLE)."
+    ineffective_trials: "Trials that did not go ahead on the day and were listed again (BIGINT)."
+    ineffective_share: "Ineffective trials as a share of trials, 0 to 1 (DOUBLE)."
+    vacated_trials: "Trials taken out of the list before the day (BIGINT). Not part of trials."
+  ask_for:
+  - effective, cracked, ineffective or vacated
+  - counts or shares
+  - quarters or full years
+  warnings:
+  - "Annual ('All') and quarterly rows are in the same table. Filter quarter = 'All' or quarter <> 'All'. Never add them together."
+  - "The shares are fractions of 1, not percentages. Multiply by 100 to show a percentage."
+  - "Vacated trials are not in trials and not in the shares. Do not add them to the other three."
+  - "Fewer trials were listed in 2020 and 2021 because courts sat less. Ineffective trials rose to 36 percent of trials in 2022."
+  - "The newest quarter is provisional and older quarters can be revised. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_criminal_courts_release = 'july-to-september-2026'. The sheet layout used here dates from the 2024 releases, so do not pin anything older than july-to-september-2024."
+  validations:
+  - id: odd.moj_criminal_courts.latest.crown_court_trials
+    description: Compare trials listed and effective trials for the full years 2019, 2022 and 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL spatial;
+      LOAD spatial;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/criminal-court-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/criminal-court-statistics-quarterly-[a-z]+-to-[a-z]+-[0-9]{4}$')
+      );
+      SET VARIABLE moj_ods = (
+        SELECT '/vsicurl/' || a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(url VARCHAR)[])'}))
+        WHERE ends_with(a.url, '.ods')
+      );
+      SELECT CAST(Field1 AS INTEGER) AS year, CAST(Field3 AS BIGINT) AS trials,
+             CAST(Field4 AS BIGINT) AS effective_trials, CAST(Field8 AS BIGINT) AS ineffective_trials
+      FROM st_read(getvariable('moj_ods'), layer = 'Table_C2')
+      WHERE Field1 IN ('2019', '2022', '2025') AND Field2 = 'All'
+      ORDER BY year
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, trials, effective_trials, ineffective_trials
+      FROM odd.moj_criminal_courts.latest.crown_court_trials
+      WHERE year IN (2019, 2022, 2025) AND quarter = 'All'
+      ORDER BY year
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - year
+    limit: 3
+- id: crown_court_waiting_times
+  ref: odd.moj_criminal_courts.latest.crown_court_waiting_times
+  rows_estimate: 53
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "How long defendants waited in the Crown Court of England and Wales, for cases closed since 2016: the median and mean weeks from the case arriving in the Crown Court to the main hearing starting, for all cases and by case type. One row is one year or one quarter."
+  columns_hint:
+    year: "Calendar year (INTEGER), from 2016."
+    quarter: "'All' for the whole year, or 'Q1' (January to March) to 'Q4'. Filter to one kind."
+    defendants: "Defendants in cases closed in the period (BIGINT)."
+    defendants_with_wait: "Defendants with a recorded waiting time (BIGINT). The averages are over these."
+    median_weeks: "Median waiting time in weeks (DOUBLE)."
+    mean_weeks: "Mean waiting time in weeks (DOUBLE)."
+    trial_defendants: "Defendants in cases sent for trial (BIGINT)."
+    trial_defendants_with_wait: "Defendants in cases sent for trial with a recorded waiting time (BIGINT)."
+    trial_median_weeks: "Median weeks for cases sent for trial (DOUBLE)."
+    trial_mean_weeks: "Mean weeks for cases sent for trial (DOUBLE)."
+    either_way_defendants: "Defendants in triable-either-way cases (BIGINT)."
+    either_way_defendants_with_wait: "Defendants in triable-either-way cases with a recorded waiting time (BIGINT)."
+    either_way_median_weeks: "Median weeks for triable-either-way cases (DOUBLE)."
+    either_way_mean_weeks: "Mean weeks for triable-either-way cases (DOUBLE)."
+    indictable_defendants: "Defendants in indictable-only cases (BIGINT)."
+    indictable_defendants_with_wait: "Defendants in indictable-only cases with a recorded waiting time (BIGINT)."
+    indictable_median_weeks: "Median weeks for indictable-only cases (DOUBLE)."
+    indictable_mean_weeks: "Mean weeks for indictable-only cases (DOUBLE)."
+    sentence_defendants: "Defendants committed for sentence (BIGINT)."
+    sentence_defendants_with_wait: "Defendants committed for sentence with a recorded waiting time (BIGINT)."
+    sentence_median_weeks: "Median weeks for cases committed for sentence (DOUBLE)."
+    sentence_mean_weeks: "Mean weeks for cases committed for sentence (DOUBLE)."
+    appeal_defendants: "Defendants in appeals (BIGINT)."
+    appeal_defendants_with_wait: "Defendants in appeals with a recorded waiting time (BIGINT)."
+    appeal_median_weeks: "Median weeks for appeals (DOUBLE)."
+    appeal_mean_weeks: "Mean weeks for appeals (DOUBLE)."
+  ask_for:
+  - all cases or one case type
+  - median or mean
+  - quarters or full years
+  warnings:
+  - "Annual ('All') and quarterly rows are in the same table. Filter quarter = 'All' or quarter <> 'All'. Never add them together."
+  - "The waiting time is from the case reaching the Crown Court to the start of the main hearing, for cases closed in the period. It leaves out the time in the magistrates' court before that, and it says nothing about cases still open."
+  - "These are averages. Do not add or average them across periods or case types. Weight by defendants_with_wait if you must combine them."
+  - "The mean is well above the median because a few cases wait for years: 11.1 weeks median against 29.0 weeks mean for all cases closed in 2026 Q3."
+  - "Cases committed for sentence and appeals are quick, so the all-cases average is much lower than the average for trials."
+  - "The newest quarter is provisional and older quarters can be revised. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_criminal_courts_release = 'july-to-september-2026'. The sheet layout used here dates from the 2024 releases, so do not pin anything older than july-to-september-2024."
+  validations:
+  - id: odd.moj_criminal_courts.latest.crown_court_waiting_times
+    description: Compare defendants and median and mean waiting weeks for all cases closed in the full years 2019, 2022 and 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL spatial;
+      LOAD spatial;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/criminal-court-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/criminal-court-statistics-quarterly-[a-z]+-to-[a-z]+-[0-9]{4}$')
+      );
+      SET VARIABLE moj_ods = (
+        SELECT '/vsicurl/' || a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(url VARCHAR)[])'}))
+        WHERE ends_with(a.url, '.ods')
+      );
+      SELECT CAST(Field1 AS INTEGER) AS year, CAST(Field3 AS BIGINT) AS defendants,
+             round(CAST(Field5 AS DOUBLE), 1) AS median_weeks, round(CAST(Field6 AS DOUBLE), 1) AS mean_weeks
+      FROM st_read(getvariable('moj_ods'), layer = 'Table_C6')
+      WHERE Field1 IN ('2019', '2022', '2025') AND Field2 = 'All'
+      ORDER BY year
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, defendants, round(median_weeks, 1) AS median_weeks, round(mean_weeks, 1) AS mean_weeks
+      FROM odd.moj_criminal_courts.latest.crown_court_waiting_times
+      WHERE year IN (2019, 2022, 2025) AND quarter = 'All'
+      ORDER BY year
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - year
+    limit: 3
+- id: magistrates_cases
+  ref: odd.moj_criminal_courts.latest.magistrates_cases
+  rows_estimate: 38
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Criminal cases in the magistrates' courts of England and Wales since 2019: cases received, cases closed and cases still open, for all cases and by case type. One row is one year or one quarter."
+  columns_hint:
+    year: "Calendar year (INTEGER), from 2019."
+    quarter: "'All' for the whole year, or 'Q1' (January to March) to 'Q4'. Filter to one kind."
+    receipts: "Cases received in the period (BIGINT)."
+    disposals: "Cases closed in the period (BIGINT). A case sent to the Crown Court counts as closed here."
+    open_cases: "Cases open at the end of the period (BIGINT). This is the backlog."
+    trial_receipts: "'For trial' cases received (BIGINT): either-way plus indictable-only offences."
+    trial_disposals: "'For trial' cases closed (BIGINT)."
+    trial_open: "'For trial' cases open at the end of the period (BIGINT)."
+    either_way_receipts: "Triable-either-way cases received (BIGINT)."
+    either_way_disposals: "Triable-either-way cases closed (BIGINT)."
+    either_way_open: "Triable-either-way cases open at the end of the period (BIGINT)."
+    indictable_receipts: "Indictable-only cases received (BIGINT). These pass through on their way to the Crown Court."
+    indictable_disposals: "Indictable-only cases closed (BIGINT)."
+    indictable_open: "Indictable-only cases open at the end of the period (BIGINT)."
+    summary_motoring_receipts: "Summary motoring cases received (BIGINT). Summary offences can only be tried by magistrates."
+    summary_motoring_disposals: "Summary motoring cases closed (BIGINT)."
+    summary_motoring_open: "Summary motoring cases open at the end of the period (BIGINT)."
+    summary_non_motoring_receipts: "Summary non-motoring cases received (BIGINT)."
+    summary_non_motoring_disposals: "Summary non-motoring cases closed (BIGINT)."
+    summary_non_motoring_open: "Summary non-motoring cases open at the end of the period (BIGINT)."
+    breach_receipts: "Breach cases received (BIGINT), for example a broken community order."
+    breach_disposals: "Breach cases closed (BIGINT)."
+    breach_open: "Breach cases open at the end of the period (BIGINT)."
+  ask_for:
+  - receipts, disposals or open cases
+  - all cases or one case type
+  - quarters or full years
+  warnings:
+  - "Annual ('All') and quarterly rows are in the same table. Filter quarter = 'All' or quarter <> 'All'. Never add them together."
+  - "Open cases are a count at the end of the period, not a flow. Do not add quarters. The annual open figure equals the Q4 figure."
+  - "The case types are parts of the total: for trial (either-way plus indictable-only), summary motoring, summary non-motoring and breaches add up to all cases."
+  - "Magistrates' courts handle about 1.5 million cases a year, most of them summary motoring offences. Do not compare these counts with the Crown Court tables without saying so."
+  - "The series starts in 2019, when the magistrates' courts moved to the Common Platform case system. Older figures are not comparable and are not here."
+  - "The 2020 Q3 row carries a note in the source ('Q3 [note 8]'). ODD strips it, so quarter is always 'All' or 'Q1' to 'Q4'."
+  - "The newest quarter is provisional and older quarters can be revised. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_criminal_courts_release = 'july-to-september-2026'. The sheet layout used here dates from the 2024 releases, so do not pin anything older than july-to-september-2024."
+  validations:
+  - id: odd.moj_criminal_courts.latest.magistrates_cases
+    description: Compare third-quarter receipts, disposals and open cases in 2019, 2020 and 2026. The 2020 row carries a note marker in its quarter cell.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL spatial;
+      LOAD spatial;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/criminal-court-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/criminal-court-statistics-quarterly-[a-z]+-to-[a-z]+-[0-9]{4}$')
+      );
+      SET VARIABLE moj_ods = (
+        SELECT '/vsicurl/' || a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(url VARCHAR)[])'}))
+        WHERE ends_with(a.url, '.ods')
+      );
+      SELECT CAST(Field1 AS INTEGER) AS year, 'Q3' AS quarter, CAST(Field3 AS BIGINT) AS receipts,
+             CAST(Field4 AS BIGINT) AS disposals, CAST(Field5 AS BIGINT) AS open_cases
+      FROM st_read(getvariable('moj_ods'), layer = 'Table_M1')
+      WHERE Field1 IN ('2019', '2020', '2026') AND starts_with(Field2, 'Q3')
+      ORDER BY year
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, quarter, receipts, disposals, open_cases
+      FROM odd.moj_criminal_courts.latest.magistrates_cases
+      WHERE year IN (2019, 2020, 2026) AND quarter = 'Q3'
+      ORDER BY year
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - year
+    limit: 3
+release:
+  latest:
+    method: govuk-collection-newest-release
+    url: https://www.gov.uk/api/content/government/collections/criminal-court-statistics
+    # Every release has its own page. The release id is the end of the page address,
+    # for example july-to-september-2026. The newest one has the latest end month.
+    resolve_sql: |
+      SELECT arg_max(slug, strptime(regexp_extract(slug, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y')) AS release
+      FROM (
+        SELECT regexp_extract(d.base_path, '/criminal-court-statistics-quarterly-([a-z]+-to-[a-z]+-[0-9]{4})$', 1) AS slug
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/criminal-court-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(base_path VARCHAR)[])'}))
+      )
+      WHERE slug <> '';
+  pinned:
+    duckdb_setting: moj_criminal_courts_release
+    example: july-to-september-2026
+discovery:
+  namespace: odd.moj_criminal_courts.latest
+  # The ODS address carries a media hash and changes every quarter, so discovery
+  # takes the one .ods attachment of the release page. GDAL reads each sheet as
+  # text columns Field1, Field2, ... with the title, notes and header as rows.
+  # Data rows are the ones with a four-digit year in Field1. Every cast sits inside
+  # one CASE on that test: a filter the user writes on the facade is pushed down
+  # next to the row filter, and DuckDB may run it first, so a bare CAST would hit
+  # the title row. A quarter cell can carry a note marker ('Q3 [note 8]' in
+  # Table_M1), which the facade removes. The counts use CAST, so a new text marker
+  # in a data row fails the query instead of losing rows.
+  discover_sql: |
+    WITH ods AS (
+      SELECT 'st_read(''/vsicurl/' || a.url || ''', layer = ''' AS reader_prefix
+      FROM (SELECT unnest(details.attachments) AS a
+            FROM read_json('https://www.gov.uk/api/content/government/statistics/criminal-court-statistics-quarterly-{release}',
+                           columns = {'details': 'STRUCT(attachments STRUCT(url VARCHAR)[])'}))
+      WHERE ends_with(a.url, '.ods')
+    ),
+    sheets(name, layer, select_list) AS (
+      VALUES ('crown_court_cases', 'Table_C1',
+              'year: CAST(Field1 AS INTEGER), quarter: trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')),
+               receipts: CAST(Field3 AS BIGINT), disposals: CAST(Field4 AS BIGINT), open_cases: CAST(Field5 AS BIGINT),
+               trial_receipts: CAST(Field6 AS BIGINT), trial_disposals: CAST(Field7 AS BIGINT), trial_open: CAST(Field8 AS BIGINT),
+               either_way_receipts: CAST(Field9 AS BIGINT), either_way_disposals: CAST(Field10 AS BIGINT), either_way_open: CAST(Field11 AS BIGINT),
+               indictable_receipts: CAST(Field12 AS BIGINT), indictable_disposals: CAST(Field13 AS BIGINT), indictable_open: CAST(Field14 AS BIGINT),
+               sentence_receipts: CAST(Field15 AS BIGINT), sentence_disposals: CAST(Field16 AS BIGINT), sentence_open: CAST(Field17 AS BIGINT),
+               appeal_receipts: CAST(Field18 AS BIGINT), appeal_disposals: CAST(Field19 AS BIGINT), appeal_open: CAST(Field20 AS BIGINT),
+               unknown_receipts: CAST(Field21 AS BIGINT), unknown_disposals: CAST(Field22 AS BIGINT), unknown_open: CAST(Field23 AS BIGINT)'),
+             ('crown_court_open_duration', 'Table_O3',
+              'year: CAST(Field1 AS INTEGER), quarter: trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')),
+               open_cases_with_duration: CAST(Field3 AS BIGINT),
+               open_under_4_weeks: CAST(Field4 AS BIGINT), open_4_to_7_weeks: CAST(Field5 AS BIGINT),
+               open_8_to_11_weeks: CAST(Field6 AS BIGINT), open_12_to_15_weeks: CAST(Field7 AS BIGINT),
+               open_16_to_19_weeks: CAST(Field8 AS BIGINT), open_20_to_25_weeks: CAST(Field9 AS BIGINT),
+               open_6_months_to_1_year: CAST(Field10 AS BIGINT), open_1_to_2_years: CAST(Field11 AS BIGINT),
+               open_2_years_or_more: CAST(Field12 AS BIGINT)'),
+             ('crown_court_trials', 'Table_C2',
+              'year: CAST(Field1 AS INTEGER), quarter: trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')),
+               trials: CAST(Field3 AS BIGINT),
+               effective_trials: CAST(Field4 AS BIGINT), effective_share: CAST(Field5 AS DOUBLE),
+               cracked_trials: CAST(Field6 AS BIGINT), cracked_share: CAST(Field7 AS DOUBLE),
+               ineffective_trials: CAST(Field8 AS BIGINT), ineffective_share: CAST(Field9 AS DOUBLE),
+               vacated_trials: CAST(Field10 AS BIGINT)'),
+             ('crown_court_waiting_times', 'Table_C6',
+              'year: CAST(Field1 AS INTEGER), quarter: trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')),
+               defendants: CAST(Field3 AS BIGINT), defendants_with_wait: CAST(Field4 AS BIGINT),
+               median_weeks: CAST(Field5 AS DOUBLE), mean_weeks: CAST(Field6 AS DOUBLE),
+               trial_defendants: CAST(Field7 AS BIGINT), trial_defendants_with_wait: CAST(Field8 AS BIGINT),
+               trial_median_weeks: CAST(Field9 AS DOUBLE), trial_mean_weeks: CAST(Field10 AS DOUBLE),
+               either_way_defendants: CAST(Field11 AS BIGINT), either_way_defendants_with_wait: CAST(Field12 AS BIGINT),
+               either_way_median_weeks: CAST(Field13 AS DOUBLE), either_way_mean_weeks: CAST(Field14 AS DOUBLE),
+               indictable_defendants: CAST(Field15 AS BIGINT), indictable_defendants_with_wait: CAST(Field16 AS BIGINT),
+               indictable_median_weeks: CAST(Field17 AS DOUBLE), indictable_mean_weeks: CAST(Field18 AS DOUBLE),
+               sentence_defendants: CAST(Field19 AS BIGINT), sentence_defendants_with_wait: CAST(Field20 AS BIGINT),
+               sentence_median_weeks: CAST(Field21 AS DOUBLE), sentence_mean_weeks: CAST(Field22 AS DOUBLE),
+               appeal_defendants: CAST(Field23 AS BIGINT), appeal_defendants_with_wait: CAST(Field24 AS BIGINT),
+               appeal_median_weeks: CAST(Field25 AS DOUBLE), appeal_mean_weeks: CAST(Field26 AS DOUBLE)'),
+             ('magistrates_cases', 'Table_M1',
+              'year: CAST(Field1 AS INTEGER), quarter: trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')),
+               receipts: CAST(Field3 AS BIGINT), disposals: CAST(Field4 AS BIGINT), open_cases: CAST(Field5 AS BIGINT),
+               trial_receipts: CAST(Field6 AS BIGINT), trial_disposals: CAST(Field7 AS BIGINT), trial_open: CAST(Field8 AS BIGINT),
+               either_way_receipts: CAST(Field9 AS BIGINT), either_way_disposals: CAST(Field10 AS BIGINT), either_way_open: CAST(Field11 AS BIGINT),
+               indictable_receipts: CAST(Field12 AS BIGINT), indictable_disposals: CAST(Field13 AS BIGINT), indictable_open: CAST(Field14 AS BIGINT),
+               summary_motoring_receipts: CAST(Field15 AS BIGINT), summary_motoring_disposals: CAST(Field16 AS BIGINT), summary_motoring_open: CAST(Field17 AS BIGINT),
+               summary_non_motoring_receipts: CAST(Field18 AS BIGINT), summary_non_motoring_disposals: CAST(Field19 AS BIGINT), summary_non_motoring_open: CAST(Field20 AS BIGINT),
+               breach_receipts: CAST(Field21 AS BIGINT), breach_disposals: CAST(Field22 AS BIGINT), breach_open: CAST(Field23 AS BIGINT)')
+    )
+    SELECT sheets.name AS name,
+           'sql' AS reader,
+           'SELECT r.* FROM (SELECT CASE WHEN regexp_matches(Field1, ''^[0-9]{4}$'') THEN {' || sheets.select_list
+           || '} END AS r FROM ' || ods.reader_prefix || sheets.layer || ''')) WHERE r IS NOT NULL' AS path
+    FROM sheets
+    CROSS JOIN ods
+    ORDER BY name;

@@ -1,0 +1,101 @@
+# name: test/sql/sources/moj_criminal_courts_network.test
+# description: moj.criminal-courts source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require spatial
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each sheet once and check the local copies.
+statement ok
+CREATE TEMP TABLE cases AS FROM odd.moj_criminal_courts.latest.crown_court_cases;
+
+statement ok
+CREATE TEMP TABLE durations AS FROM odd.moj_criminal_courts.latest.crown_court_open_duration;
+
+statement ok
+CREATE TEMP TABLE trials AS FROM odd.moj_criminal_courts.latest.crown_court_trials;
+
+statement ok
+CREATE TEMP TABLE waits AS FROM odd.moj_criminal_courts.latest.crown_court_waiting_times;
+
+statement ok
+CREATE TEMP TABLE mags AS FROM odd.moj_criminal_courts.latest.magistrates_cases;
+
+# GDAL once cut off larger ODS files without an error, so check that every quarter
+# since the start is present, that no row lost its quarter, and that no count is NULL.
+query TIIII
+SELECT 'cases', min(year), (count(*) FILTER (quarter = 'All')) >= 10, (count(*) FILTER (quarter <> 'All')) >= 43, count(*) - count(open_cases) FROM cases
+UNION ALL
+SELECT 'durations', min(year), (count(*) FILTER (quarter = 'All')) >= 1, count(*) >= 43, count(*) - count(open_cases_with_duration) FROM durations
+UNION ALL
+SELECT 'trials', min(year), (count(*) FILTER (quarter = 'All')) >= 10, (count(*) FILTER (quarter <> 'All')) >= 43, count(*) - count(trials) FROM trials
+UNION ALL
+SELECT 'waits', min(year), (count(*) FILTER (quarter = 'All')) >= 10, (count(*) FILTER (quarter <> 'All')) >= 43, count(*) - count(median_weeks) FROM waits
+UNION ALL
+SELECT 'mags', min(year), (count(*) FILTER (quarter = 'All')) >= 7, (count(*) FILTER (quarter <> 'All')) >= 31, count(*) - count(open_cases) FROM mags;
+----
+cases	2016	true	true	0
+durations	2016	false	true	0
+trials	2016	true	true	0
+waits	2016	true	true	0
+mags	2019	true	true	0
+
+# Every quarter value is clean, with no note marker left over.
+query I
+SELECT count(*) FROM (
+  SELECT quarter FROM cases UNION ALL SELECT quarter FROM durations UNION ALL SELECT quarter FROM trials
+  UNION ALL SELECT quarter FROM waits UNION ALL SELECT quarter FROM mags
+) WHERE quarter NOT IN ('All', 'Q1', 'Q2', 'Q3', 'Q4');
+----
+0
+
+# One row per period.
+query I
+SELECT count(*) - count(DISTINCT (year, quarter)) FROM cases;
+----
+0
+
+# The case types add up to all cases, unknown is part of trials, and the annual open figure is the Q4 figure.
+query II
+SELECT count(*) FILTER (receipts <> trial_receipts + sentence_receipts + appeal_receipts),
+       count(*) FILTER (trial_open <> either_way_open + indictable_open + unknown_open)
+FROM cases;
+----
+0	0
+
+query I
+SELECT count(*)
+FROM cases a JOIN cases q ON a.year = q.year AND a.quarter = 'All' AND q.quarter = 'Q4'
+WHERE a.open_cases <> q.open_cases;
+----
+0
+
+# The duration bands add up to the cases with a duration, which is at most the open caseload.
+query II
+SELECT count(*) FILTER (open_cases_with_duration <> open_under_4_weeks + open_4_to_7_weeks + open_8_to_11_weeks + open_12_to_15_weeks
+                        + open_16_to_19_weeks + open_20_to_25_weeks + open_6_months_to_1_year + open_1_to_2_years + open_2_years_or_more),
+       count(*) FILTER (d.open_cases_with_duration > c.open_cases)
+FROM durations d JOIN cases c USING (year, quarter);
+----
+0	0
+
+# Effective, cracked and ineffective trials add up to the trials listed, and the shares are fractions.
+query II
+SELECT count(*) FILTER (trials <> effective_trials + cracked_trials + ineffective_trials),
+       count(*) FILTER (effective_share + cracked_share + ineffective_share NOT BETWEEN 0.999 AND 1.001)
+FROM trials;
+----
+0	0
+
+# The 2019 third quarter the issue was smoked on.
+query IIII
+SELECT year, receipts, disposals, open_cases FROM cases WHERE year = 2019 AND quarter = 'Q3';
+----
+2019	26117	24753	35640
