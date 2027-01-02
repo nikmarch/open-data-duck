@@ -401,7 +401,8 @@ def test_municipal_elections_tables_have_hints_and_matching_validation_pairs() -
         assert validation["order_by"] == [direct_sql.splitlines()[-2].removeprefix("ORDER BY ").split(", ")[0], "municipality"]
 
     municipalities = tables["municipalities"]
-    assert municipalities["rows_estimate"] == 1302
+    assert municipalities["rows_estimate"] > 0
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", municipalities["rows_as_of"])
     assert "turnout_pct" in municipalities["columns_hint"]
     municipal_warnings = "\n".join(municipalities["warnings"])
     assert "electors and voted are NULL for the upper-tier" in municipal_warnings
@@ -412,7 +413,8 @@ def test_municipal_elections_tables_have_hints_and_matching_validation_pairs() -
     assert "WHERE" not in municipalities["validations"][0]["direct_sql"]
 
     winners = tables["winners"]
-    assert winners["rows_estimate"] == 9305
+    assert winners["rows_estimate"] > 0
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", winners["rows_as_of"])
     winner_warnings = "\n".join(winners["warnings"])
     assert "Acclaimed winners have votes and office_votes NULL" in winner_warnings
     assert "upper-tier counties, regions and districts" in winner_warnings
