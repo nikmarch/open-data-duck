@@ -1,0 +1,76 @@
+# name: test/sql/sources/elections_bc_referendum2018_network.test
+# description: elections_bc.referendum2018 source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Elections BC 2018 referendum on electoral reform: two plain CSVs on the BC
+# Data Catalogue behind source-controlled SQL facades that read 'NA' as NULL,
+# pin the flag columns to BIGINT and derive the second-round choice on Q2.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.elections_bc_referendum2018.%';
+----
+odd.elections_bc_referendum2018.latest.ballot_patterns:sql,odd.elections_bc_referendum2018.latest.turnout_by_age:sql
+
+# 11,885 marking patterns, 1,391,423 ballots, 87 districts plus ZZZ.
+query IIII
+SELECT count(*), sum(ballot_count), count(DISTINCT ed_code), sum(ballot_count) FILTER (WHERE rejected_ballot = 1)
+FROM odd.elections_bc_referendum2018.latest.ballot_patterns;
+----
+11885	1391423	88	2461
+
+# Question 1: keep first past the post, valid votes only.
+query TI
+SELECT q1_choice, sum(ballot_count)
+FROM odd.elections_bc_referendum2018.latest.ballot_patterns
+WHERE q1_valid_vote = 1
+GROUP BY 1
+ORDER BY 2 DESC;
+----
+The current First Past the Post voting system	845235
+A proportional representation voting system	533518
+
+# Question 2: first count has no majority, the derived second count matches the published result.
+query TII
+SELECT q2_1st_choice,
+       sum(ballot_count) AS round1,
+       (SELECT sum(ballot_count) FROM odd.elections_bc_referendum2018.latest.ballot_patterns r2
+        WHERE r2.q2_round2_choice = p.q2_1st_choice) AS round2
+FROM odd.elections_bc_referendum2018.latest.ballot_patterns p
+WHERE q2_valid_vote = 1
+GROUP BY 1
+ORDER BY round1 DESC;
+----
+Mixed Member Proportional (MMP)	343038	491630
+Dual Member Proportional (DMP)	244973	288068
+Rural-Urban Proportional (RUP)	243749	NULL
+
+# The mark flags are NULL exactly on the rejected-ballot rows, never VARCHAR.
+query II
+SELECT count(*) FILTER (WHERE q1_fptp IS NULL), count(*) FILTER (WHERE q1_fptp IS NULL AND rejected_ballot = 0)
+FROM odd.elections_bc_referendum2018.latest.ballot_patterns;
+----
+88	0
+
+# Turnout by age: 87 districts x 7 age groups, the same 1,391,423 voters.
+query IIIIR
+SELECT count(*), count(DISTINCT ed_code), count(DISTINCT age_group), sum(voters), round(sum(voters) * 1.0 / sum(registered_voters), 3)
+FROM odd.elections_bc_referendum2018.latest.turnout_by_age;
+----
+609	87	7	1391423	0.422
+
+# The published rate divided by 100, as a share.
+query TIIR
+SELECT age_group, voters, registered_voters, turnout
+FROM odd.elections_bc_referendum2018.latest.turnout_by_age
+WHERE ed_code = 'ABM' AND age_group IN ('18 - 24', '75+')
+ORDER BY age_group;
+----
+18 - 24	1005	3413	0.2945
+75+	1856	3059	0.6067
