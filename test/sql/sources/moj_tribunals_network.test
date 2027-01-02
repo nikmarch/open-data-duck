@@ -1,0 +1,55 @@
+# name: test/sql/sources/moj_tribunals_network.test
+# description: moj.tribunals source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each file once and check the local copies.
+statement ok
+CREATE TEMP TABLE national AS FROM odd.moj_tribunals.latest.receipts_disposals;
+
+statement ok
+CREATE TEMP TABLE venues AS FROM odd.moj_tribunals.latest.immigration_asylum_by_venue;
+
+statement ok
+CREATE TEMP TABLE employment AS FROM odd.moj_tribunals.latest.employment_by_jurisdiction;
+
+# 48 tribunals, every quarter since 2009/10, quarter labels normalised, footnotes dropped.
+query IIIII
+SELECT min(financial_year), count(DISTINCT tribunal), count(DISTINCT (financial_year, quarter)) >= 70,
+       count(*) FILTER (quarter NOT IN ('Q1', 'Q2', 'Q3', 'Q4')), count(*) FILTER (status NOT IN ('final', 'provisional'))
+FROM national;
+----
+2009/10	48	true	0	0
+
+# One row per quarter, tribunal and measure. Both measures present. Employment receipts are large numbers.
+query III
+SELECT count(*) - count(DISTINCT (financial_year, quarter, tribunal, measure)), count(DISTINCT measure),
+       min(cases) > 10000
+FROM national
+WHERE tribunal = 'Employment Tribunals' AND measure = 'receipts';
+----
+0	2	true
+
+# Venue file: '~' and '..' became NULL, '-' became 0, the non-breaking space row was read.
+query IIIII
+SELECT min(financial_year), count(DISTINCT venue) >= 14, count(*) FILTER (pct_allowed IS NULL) > 0,
+       count(*) FILTER (open_caseload IS NULL AND financial_year < '2020/21') = count(*) FILTER (financial_year < '2020/21'),
+       count(*) FILTER (receipts < 0 OR pct_allowed > 100)
+FROM venues;
+----
+2018/19	true	true	true	0
+
+# Employment complaints: one row per quarter, type and measure, three measures, no negatives.
+query IIII
+SELECT min(financial_year), count(DISTINCT measure), count(*) - count(DISTINCT (financial_year, quarter, jurisdiction, measure)),
+       count(*) FILTER (cases < 0)
+FROM employment;
+----
+2022/23	3	0	0
