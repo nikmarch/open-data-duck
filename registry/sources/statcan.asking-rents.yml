@@ -1,0 +1,100 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.asking-rents
+name: "Canada asking rents — what landlords ask and what tenants pay, by city and number of bedrooms, every quarter from 2019 (Statistics Canada, Table 46-10-0092-01, experimental)"
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: CA
+authority: "Statistics Canada (Statistique Canada), Quarterly Rent Statistics (survey 5427) — the national statistics office of Canada, which builds these estimates from online rental listings"
+license_url: https://www.statcan.gc.ca/en/reference/licence
+attribution: "Source: Statistics Canada, Table 46-10-0092-01 Asking rent and paid rent prices, by rental unit type and number of bedrooms, experimental estimates. Reproduced and distributed on an \"as is\" basis with the permission of Statistics Canada. Changes: ODD renames the headers to snake_case, turns the quarter into a date, keeps only the city name from the geography label, casts the rent to a whole number of dollars, and leaves out columns that are constant or internal to Statistics Canada."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: rents_quarterly
+  ref: odd.statcan_asking_rents.latest.rents_quarterly
+  rows_estimate: 10031
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Average monthly rent in Canadian dollars for 42 census metropolitan areas and their total, by type of home and number of bedrooms, every quarter from the first quarter of 2019. One row is one quarter, one area, one unit type and one kind of rent: the asking rent in new online listings, or the rent that tenants actually pay. About 10,000 rows, 7,800 with a value."
+  columns_hint:
+    quarter_start: "DATE first day of the quarter, for example 2026-07-01 for July to September 2026. Statistics Canada publishes the quarter as its first month."
+    area: "VARCHAR city name as Statistics Canada writes it, without the ', Census metropolitan area (CMA)' suffix, for example 'Toronto', 'Montréal', 'St. John's', 'Kitchener - Cambridge - Waterloo'. Ottawa - Gatineau is two rows, 'Ottawa - Gatineau (Ontario part)' and 'Ottawa - Gatineau (Quebec part)'. The national total is 'All census metropolitan areas'."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2021S0503535' for Toronto. NULL for 'All census metropolitan areas'."
+    unit_type: "VARCHAR type of home and number of bedrooms: 'Apartment - No bedroom', 'Apartment - 1 bedroom', 'Apartment - 2 bedrooms', 'Apartment - 3 or more bedrooms', 'House - 2 bedrooms', 'House - 3 or more bedrooms' or 'Room'. There is no total across types."
+    estimate: "VARCHAR 'Average asking rent' (rent in new listings in the quarter) or 'Average paid rent' (rent that tenants pay, averaged over the last three quarters). Always filter to one."
+    average_rent_cad: "INTEGER average monthly rent in Canadian dollars, rounded to 10. NULL when status is '..' or 'F'."
+    status: "VARCHAR Statistics Canada quality flag: 'E' use with caution (the value is there), 'F' too unreliable to publish, '..' not available. NULL when the value is published without a flag."
+    vector: "VARCHAR Statistics Canada series id, for example 'v1869780583'. It stays the same between releases."
+  ask_for:
+  - city or 'All census metropolitan areas'
+  - type of home and number of bedrooms
+  - asking rent or paid rent
+  - quarters
+  warnings:
+  - "Always filter estimate. 'Average asking rent' and 'Average paid rent' are different measures in the same column. Asking rent is the price in new listings for one quarter. Paid rent is what sitting tenants pay, as a moving average of the last three quarters, so it moves slowly and sits well below the asking rent."
+  - "Paid rent exists for only 19 areas, mostly 'Apartment - 2 bedrooms'. Only Montréal has it for three unit types; Toronto, Vancouver, Winnipeg, Québec and the national total have two. Asking rent exists for all 43 areas and 7 unit types."
+  - "There is no total across unit types. Do not average the unit types together; the mix of homes differs by city."
+  - "Statistics Canada calls these estimates experimental. The method can change between releases; note 1 of the table links the summary of changes."
+  - "About 2,300 rows have no value: 2,222 are '..' not available and 44 are 'F' too unreliable. Small cities and rarer unit types ('House - 2 bedrooms', 'Apartment - No bedroom') are missing most often. Do not read NULL as zero. Another 680 values carry 'E' and should be used with caution."
+  - "Rents are rounded to the nearest 10 dollars and are nominal; they are not adjusted for inflation."
+  - "The ', Census metropolitan area (CMA)' suffix is removed from area. Ottawa - Gatineau is split into its Ontario and Quebec parts; there is no row for the whole metropolitan area."
+  - "Each quarterly release replaces the file. There is no dated URL, so save your result if you need to repeat it later."
+  validations:
+  - id: odd.statcan_asking_rents.latest.rents_quarterly
+    description: "Compare the two-bedroom apartment asking rent in Toronto, Vancouver and Calgary for the first and the latest quarter, through a direct zipfs read_csv and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - quarter_start
+    - area
+    limit: 6
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT CAST(REF_DATE || '-01' AS DATE) AS quarter_start, split_part(GEO, ',', 1) AS area, CAST(VALUE AS INTEGER) AS average_rent_cad
+      FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100092-eng.zip/46100092.csv', header = true, all_varchar = true)
+      WHERE split_part(GEO, ',', 1) IN ('Toronto', 'Vancouver', 'Calgary') AND "Rental unit type" = 'Apartment - 2 bedrooms'
+        AND "Estimates" = 'Average asking rent' AND REF_DATE IN ('2019-01', '2026-07')
+      ORDER BY quarter_start, area
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT quarter_start, area, average_rent_cad
+      FROM odd.statcan_asking_rents.latest.rents_quarterly
+      WHERE area IN ('Toronto', 'Vancouver', 'Calgary') AND unit_type = 'Apartment - 2 bedrooms'
+        AND estimate = 'Average asking rent' AND quarter_start IN (DATE '2019-01-01', DATE '2026-07-01')
+      ORDER BY quarter_start, area
+      LIMIT 6;
+release:
+  latest:
+    method: static-zip-member
+    url: https://www150.statcan.gc.ca/n1/tbl/csv/46100092-eng.zip
+discovery:
+  namespace: odd.statcan_asking_rents.latest
+  # Missing values are empty strings, which read_csv turns into NULL; the reason
+  # is in STATUS. The cast is strict: a text marker in VALUE must fail, not
+  # turn into NULL.
+  discover_sql: |
+    SELECT 'rents_quarterly' AS name,
+           'sql' AS reader,
+           'SELECT CAST(REF_DATE || ''-01'' AS DATE) AS quarter_start,
+                   split_part(GEO, '','', 1) AS area,
+                   DGUID AS dguid,
+                   "Rental unit type" AS unit_type,
+                   "Estimates" AS estimate,
+                   CAST(VALUE AS INTEGER) AS average_rent_cad,
+                   STATUS AS status,
+                   VECTOR AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100092-eng.zip/46100092.csv'', header = true, all_varchar = true)' AS path;
