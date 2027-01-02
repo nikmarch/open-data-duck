@@ -1,0 +1,122 @@
+# name: test/sql/sources/cso_ukraine_arrivals_network.test
+# description: cso.ukraine-arrivals source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.cso_ukraine_arrivals.latest.%'
+ORDER BY table_reference;
+----
+odd.cso_ukraine_arrivals.latest.accommodation_weekly	sql
+odd.cso_ukraine_arrivals.latest.arrivals_by_county	sql
+odd.cso_ukraine_arrivals.latest.arrivals_by_local_area	sql
+odd.cso_ukraine_arrivals.latest.jobs_by_county	sql
+odd.cso_ukraine_arrivals.latest.jobs_by_sector	sql
+odd.cso_ukraine_arrivals.latest.temporary_protection_weekly	sql
+odd.cso_ukraine_arrivals.latest.welfare_weekly	sql
+
+# CSO revises figures in place and appends new dates, so assert shape instead of values.
+
+# One row per county and date; the Ireland row equals the sum of the counties.
+query IIII
+SELECT count(*) >= 567 AS has_rows,
+       min(date) = DATE '2022-05-23' AS starts_may_2022,
+       count(DISTINCT county) = 27 AS counties_and_ireland,
+       count(*) - count(DISTINCT (date, county)) = 0 AS one_row_per_county_date
+FROM odd.cso_ukraine_arrivals.latest.arrivals_by_county;
+----
+true	true	true	true
+
+query I
+SELECT count(*)
+FROM (SELECT date, sum(arrivals) AS counties FROM odd.cso_ukraine_arrivals.latest.arrivals_by_county WHERE county <> 'Ireland' GROUP BY date)
+JOIN (SELECT date, arrivals AS ireland FROM odd.cso_ukraine_arrivals.latest.arrivals_by_county WHERE county = 'Ireland') USING (date)
+WHERE counties <> ireland;
+----
+0
+
+# recently_active is published from June 2025 only.
+query II
+SELECT min(date) FILTER (WHERE recently_active IS NOT NULL) = DATE '2025-06-03',
+       count(recently_active) FILTER (WHERE date < DATE '2025-06-03')
+FROM odd.cso_ukraine_arrivals.latest.arrivals_by_county;
+----
+true	0
+
+query IIII
+SELECT count(*) >= 3340 AS has_rows,
+       count(DISTINCT local_electoral_area) = 167 AS areas_and_total,
+       bool_and(arrivals_pct_population IS NULL) FILTER (WHERE local_electoral_area = 'All Local Electoral Areas') AS total_has_no_pct,
+       max(arrivals_pct_population) BETWEEN 0 AND 100 AS pct_in_range
+FROM odd.cso_ukraine_arrivals.latest.arrivals_by_local_area;
+----
+true	true	true	true
+
+# Weekly tables: one row per week (and type), nearly all Thursdays, running totals never fall.
+query IIII
+SELECT count(*) >= 248 AS has_rows,
+       min(date) = DATE '2022-03-17' AS starts_march_2022,
+       count(*) FILTER (WHERE dayofweek(date) <> 4) <= 4 AS mostly_thursdays,
+       count(*) - count(DISTINCT date) = 0 AS one_row_per_week
+FROM odd.cso_ukraine_arrivals.latest.temporary_protection_weekly;
+----
+true	true	true	true
+
+query I
+SELECT count(*) FILTER (WHERE granted_to_date < previous)
+FROM (SELECT granted_to_date, lag(granted_to_date) OVER (ORDER BY date) AS previous
+      FROM odd.cso_ukraine_arrivals.latest.temporary_protection_weekly);
+----
+0
+
+query IIII
+SELECT count(*) >= 976 AS has_rows,
+       count(DISTINCT accommodation_code) = 4 AS four_types,
+       count(*) - count(DISTINCT (date, accommodation_code)) = 0 AS one_row_per_type_week,
+       count(people) FILTER (WHERE accommodation_code = 40 AND date < DATE '2024-03-14') = 0 AS centres_null_before_opening
+FROM odd.cso_ukraine_arrivals.latest.accommodation_weekly;
+----
+true	true	true	true
+
+query IIII
+SELECT count(*) >= 848 AS has_rows,
+       count(DISTINCT nace_code) = 16 AS sectors_and_total,
+       min(date) = DATE '2022-06-20' AS starts_june_2022,
+       count(*) - count(DISTINCT (date, nace_code)) = 0 AS one_row_per_sector_date
+FROM odd.cso_ukraine_arrivals.latest.jobs_by_sector;
+----
+true	true	true	true
+
+# Sector rows add up to the '-' total on every date where all sectors are published.
+query I
+SELECT count(*)
+FROM (SELECT date, sum(employments) AS sectors, count(*) - count(employments) AS unpublished FROM odd.cso_ukraine_arrivals.latest.jobs_by_sector WHERE nace_code <> '-' GROUP BY date)
+JOIN (SELECT date, employments AS total FROM odd.cso_ukraine_arrivals.latest.jobs_by_sector WHERE nace_code = '-') USING (date)
+WHERE unpublished = 0 AND sectors <> total;
+----
+0
+
+query IIII
+SELECT count(*) >= 1484 AS has_rows,
+       count(DISTINCT county) = 28 AS counties_ireland_unknown,
+       count(employees) FILTER (WHERE county <> 'Ireland') = 0 AS employees_only_for_ireland,
+       bool_and(active_employments <= employments) AS active_within_all
+FROM odd.cso_ukraine_arrivals.latest.jobs_by_county;
+----
+true	true	true	true
+
+query IIII
+SELECT count(*) >= 988 AS has_rows,
+       count(DISTINCT payment_code) = 4 AS four_payment_types,
+       min(date) = DATE '2022-03-24' AS starts_march_2022,
+       count(*) - count(DISTINCT (date, payment_code)) = 0 AS one_row_per_type_week
+FROM odd.cso_ukraine_arrivals.latest.welfare_weekly;
+----
+true	true	true	true
