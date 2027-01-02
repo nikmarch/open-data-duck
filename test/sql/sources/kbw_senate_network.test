@@ -1,0 +1,112 @@
+# name: test/sql/sources/kbw_senate_network.test
+# description: kbw.senate source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Poland Senate 2019 + 2023: semicolon CSV members inside KBW ZIPs (community zipfs).
+# The candidate union and the 2019 precinct unpivot are source-controlled SQL facades,
+# the 2023 protocol is a plain read_csv row.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.kbw_senate.latest.%';
+----
+odd.kbw_senate.latest.candidates:sql,odd.kbw_senate.latest.precinct_candidate_votes_2019:sql,odd.kbw_senate.latest.precinct_turnout_2023:read_csv
+
+# Both elections in one table: 100 senators each, certified national vote totals.
+query IIIII
+SELECT election_year, count(*), count(*) FILTER (elected), sum(votes), count(DISTINCT district)
+FROM odd.kbw_senate.latest.candidates
+GROUP BY election_year
+ORDER BY election_year;
+----
+2019	278	100	18201348	100
+2023	359	100	21402998	100
+
+query TIII
+SELECT committee, count(*) AS candidates, count(*) FILTER (elected) AS seats, sum(votes)::BIGINT AS votes
+FROM odd.kbw_senate.latest.candidates
+WHERE election_year = 2023
+GROUP BY 1
+ORDER BY votes DESC, committee
+LIMIT 5;
+----
+KOMITET WYBORCZY PRAWO I SPRAWIEDLIWOŚĆ	96	34	7449875
+KOALICYJNY KOMITET WYBORCZY KOALICJA OBYWATELSKA PO .N IPL ZIELONI	49	41	6187295
+KOALICYJNY KOMITET WYBORCZY TRZECIA DROGA POLSKA 2050 SZYMONA HOŁOWNI - POLSKIE STRONNICTWO LUDOWE	28	11	2462360
+KOMITET WYBORCZY KONFEDERACJA WOLNOŚĆ I NIEPODLEGŁOŚĆ	65	0	1443836
+KOMITET WYBORCZY NOWA LEWICA	14	9	1131639
+
+# The 2019 share is published as a fraction of 1 and comes out in percent like 2023.
+query ITIIRT
+SELECT election_year, candidate_name, district, votes, vote_share_pct, elected
+FROM odd.kbw_senate.latest.candidates
+ORDER BY votes DESC
+LIMIT 2;
+----
+2023	Adam Piotr BODNAR	44	628442	76.47	true
+2019	Kazimierz Michał UJAZDOWSKI	44	308627	55.25	true
+
+# 2023 precinct protocols: 31,497 precincts, 424 abroad/ship rows without TERYT, all in district 44.
+query IIIII
+SELECT count(*), sum("Liczba wyborców uprawnionych do głosowania"), sum("Liczba głosów ważnych oddanych łącznie na wszystkich kandydatów"), count(*) FILTER ("TERYT Gminy" IS NULL), count(DISTINCT "Nr okręgu") FILTER ("TERYT Gminy" IS NULL)
+FROM odd.kbw_senate.latest.precinct_turnout_2023;
+----
+31497	29532271	21402715	424	1
+
+query IIIIII
+SELECT "Nr komisji", "TERYT Gminy", "Nr okręgu", "Liczba wyborców uprawnionych do głosowania", "Liczba kart ważnych", "Liczba głosów ważnych oddanych łącznie na wszystkich kandydatów"
+FROM odd.kbw_senate.latest.precinct_turnout_2023
+WHERE "TERYT Gminy" = 126101
+ORDER BY "Nr komisji"
+LIMIT 3;
+----
+1	126101	33	1782	1441	1396
+2	126101	33	1312	1042	1012
+3	126101	33	1445	1145	1117
+
+# 2019 precinct votes: one row per precinct x candidate across all 100 district files;
+# the 6 military-base precincts repeated in every file survive once, under district 44, with NULL votes.
+query IIIII
+SELECT count(*), count(DISTINCT district), count(DISTINCT candidate_name), sum(votes), count(*) FILTER (votes IS NULL)
+FROM odd.kbw_senate.latest.precinct_candidate_votes_2019;
+----
+77311	100	278	18200552	18
+
+query TI
+SELECT candidate_name, sum(votes) AS votes
+FROM odd.kbw_senate.latest.precinct_candidate_votes_2019
+WHERE district = 1
+GROUP BY 1
+ORDER BY votes DESC, candidate_name
+LIMIT 3;
+----
+Rafał Józef ŚLUSARZ	45420
+Władysław KOZAKIEWICZ	43529
+Piotr ROMAN	28938
+
+# Precinct turnout rides on every candidate row; the first Bolesławiec precinct.
+query IITTIII
+SELECT district, precinct_number, teryt_gmina, candidate_name, eligible_voters, valid_votes, votes
+FROM odd.kbw_senate.latest.precinct_candidate_votes_2019
+WHERE teryt_gmina = '020101' AND precinct_number = 1
+ORDER BY votes DESC;
+----
+1	1	020101	Piotr ROMAN	1522	876	375
+1	1	020101	Rafał Józef ŚLUSARZ	1522	876	276
+1	1	020101	Władysław KOZAKIEWICZ	1522	876	225
+
+# Every 2019 precinct-file candidate joins the certified register by district + name.
+query I
+SELECT count(*)
+FROM (SELECT DISTINCT district, candidate_name FROM odd.kbw_senate.latest.precinct_candidate_votes_2019) p
+LEFT JOIN odd.kbw_senate.latest.candidates c
+  ON c.election_year = 2019 AND c.district = p.district AND c.candidate_name = p.candidate_name
+WHERE c.candidate_name IS NULL;
+----
+0

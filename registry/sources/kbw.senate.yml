@@ -1,0 +1,265 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: kbw.senate
+name: Poland Senate elections 2019 and 2023 (PKW / KBW) - every candidate in all 100 single-seat districts with votes, vote share and whether the seat was won (637 candidates, 200 senators), the full 2023 voting protocol of all 31,497 polling precincts, and the 2019 votes for each candidate at each of 27,415 polling precincts unpivoted to one row per precinct x candidate; keyless ZIP CSV via httpfs + community zipfs, CC0 1.0
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: PL
+authority: Krajowe Biuro Wyborcze (KBW, National Electoral Office), the executive office of Państwowa Komisja Wyborcza (PKW, National Electoral Commission of Poland) - the body that certifies Polish election results under the Electoral Code (Kodeks wyborczy); these are the official candidate registers with certified votes and seats and the precinct protocols behind the PKW announcements of 14 October 2019 and 17 October 2023, registered by KBW on dane.gov.pl (dataset 4582, CC0 1.0)
+license_url: https://dane.gov.pl/pl/dataset/4582
+attribution: 'Source: Państwowa Komisja Wyborcza / Krajowe Biuro Wyborcze, Dane Wyborcze - Wybory do Senatu RP 2019 i 2023, CC0 1.0, https://danewyborcze.kbw.gov.pl. Changes: ODD unions the 2019 and 2023 candidate files under common English column names and unpivots the 2019 per-district precinct files to one row per precinct and candidate.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: candidates
+  ref: odd.kbw_senate.latest.candidates
+  rows_estimate: 637
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Senate candidates of the elections of 13 October 2019 and 15 October 2023, members kandydaci_senat.csv (2019) and kandydaci_senat_utf8.csv (2023) of the KBW candidate ZIPs, unioned under common English column names. One row is one registered Senate candidate in one election (637 rows: 278 in 2019, 359 in 2023) with the election year, single-seat district 1-100, ballot position, name, committee, sex, declared occupation, residence (with TERYT), party membership and endorsement, certified votes, share of the valid votes in the district in percent and whether the seat was won. Exactly one candidate per district and year is elected (100 senators each). 2023 totals: 21,402,998 votes; PiS 34 seats on 7,449,875 votes, KO 41 seats on 6,187,295, Trzecia Droga 11 on 2,462,360, Nowa Lewica 9 on 1,131,639, Konfederacja 0 on 1,443,836, independents and local committees 5. 2019: 18,201,348 votes; PiS 48 seats on 8,110,193, KO 43 on 6,490,306, PSL 3, SLD 2, independents 4."
+  columns_hint:
+    election_year: Election year, 2019 or 2023 (INTEGER). Always filter on one year unless comparing elections.
+    district: Senate single-seat electoral district 1-100 (BIGINT, Nr okręgu). District boundaries were the same in both elections (44 = central Warsaw, which also counts every precinct abroad and on ships).
+    ballot_position: Position of the candidate on the district ballot (BIGINT, Pozycja na liście); candidates are listed alphabetically.
+    candidate_name: Given names followed by the SURNAME in capitals, e.g. 'Adam Piotr BODNAR' (2023 'Nazwisko i imiona'; 2019 'Imiona' || ' ' || 'Nazwisko'). The same string heads the candidate column in precinct_candidate_votes_2019.
+    committee: Full official committee name (Nazwa komitetu), e.g. 'KOMITET WYBORCZY PRAWO I SPRAWIEDLIWOŚĆ'; 'KOMITET WYBORCZY WYBORCÓW ...' are voters' committees (independents), 'KOALICYJNY KOMITET WYBORCZY ...' are coalitions.
+    sex: "'Kobieta' (female) or 'Mężczyzna' (male) (Płeć)."
+    occupation: Declared occupation (Zawód), Polish free text.
+    residence: Declared place of residence (Miejsce zamieszkania).
+    residence_teryt: TERYT code of the residence gmina (VARCHAR, zero-padded to 6 digits, e.g. '146513' = Warszawa-Ursynów); joins the TERYT columns of the precinct tables after padding those.
+    residence_gmina: Residence gmina as written in the register (Gmina m. z.), e.g. 'm. Poznań' or 'gm. Gryfów Śląski'.
+    party_membership: "Declared party membership (Przynależność do partii), e.g. 'członek partii politycznej: Prawo i Sprawiedliwość' or 'nie należy do partii politycznej' (no party)."
+    endorsement: Party endorsement of a non-member candidate (Poparcie); NULL for almost every candidate.
+    votes: Certified valid votes for the candidate in the district (BIGINT, Liczba głosów).
+    vote_share_pct: Share of the valid votes cast in the district, in percent with two decimals (DOUBLE; 2023 is published as a decimal-comma percent, 2019 as a fraction of 1 that the facade multiplies by 100).
+    elected: True when the candidate won the district seat (BOOLEAN, from Czy przyznano mandat = 'Tak'); exactly one per district and year.
+  ask_for:
+  - election year (2019 or 2023), or both for a comparison
+  - district number (1-100) or committee name
+  - elected senators only (elected) or all candidates
+  warnings:
+  - "Always filter on election_year (or group by it): the table holds both elections, so count(*) FILTER (elected) over the whole table is 200, not 100."
+  - "The Senate uses first-past-the-post in 100 single-seat districts: the candidate with the most votes in a district is elected, so count(*) FILTER (elected) per committee is the committee's seat count and votes do not translate into seats proportionally (Konfederacja had 1,443,836 votes and 0 seats in 2023)."
+  - "committee is the full official Polish name and differs between years for the same party family (e.g. 'KOMITET WYBORCZY POLSKIE STRONNICTWO LUDOWE' in 2019 ran inside 'KOALICYJNY KOMITET WYBORCZY TRZECIA DROGA ...' in 2023); match on a substring when comparing elections. Names carry Polish diacritics."
+  - "vote_share_pct is already in percent for both years (the 2019 file publishes a fraction of 1, converted by the facade); do not divide by 100 again."
+  - "Rows name real people (public candidate registers published under the Electoral Code) with occupation and residence; do not enrich or re-identify beyond the published fields. The 2019 file also carries the district seat ('Siedziba OKW'), the registration signature and the committee type, which the facade drops because 2023 has no counterpart."
+  - "Read cost: each query streams two small ZIPs (40-60 KB each) through community zipfs, about a second. zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  - "Smoke sample (2027-01-02): 637 rows, 200 elected; 2023 - 359 candidates, 21,402,998 votes, top Adam Piotr BODNAR 628,442 (76.47 percent) in district 44; 2019 - 278 candidates, 18,201,348 votes, top Kazimierz Michał UJAZDOWSKI 308,627 (55.25 percent) in district 44; closest 2023 race district 5, Aleksander Jakub SZWED by 508 votes."
+  - Overlap - kbw.sejm2023 is the lower house (Sejm) of the same 2023 election with per-precinct list votes; europarl.elections has Poland only at national level for European Parliament elections. This is the only Polish Senate source.
+  validations:
+  - id: odd.kbw_senate.latest.candidates
+    description: Compare the five committees with the most 2023 Senate votes (candidates, seats, votes) through a direct zipfs read_csv of the 2023 candidate file and the ODD facade.
+    release: latest
+    source_release: '2023-10-17'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT "Nazwa komitetu" AS committee, count(*) AS candidates,
+             count(*) FILTER ("Czy przyznano mandat" = 'Tak') AS seats,
+             sum("Liczba głosów")::BIGINT AS votes
+      FROM read_csv('zip://https://danewyborcze.kbw.gov.pl/dane/2023/sejmsenat/kandydaci_senat_csv.zip/kandydaci_senat_utf8.csv',
+                    delim = ';', header = true, decimal_separator = ',', types = {'TERYT m. z.': 'VARCHAR'})
+      GROUP BY 1
+      ORDER BY votes DESC, committee
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT committee, count(*) AS candidates,
+             count(*) FILTER (elected) AS seats,
+             sum(votes)::BIGINT AS votes
+      FROM odd.kbw_senate.latest.candidates
+      WHERE election_year = 2023
+      GROUP BY 1
+      ORDER BY votes DESC, committee
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - votes DESC
+    - committee
+    limit: 5
+- id: precinct_turnout_2023
+  ref: odd.kbw_senate.latest.precinct_turnout_2023
+  rows_estimate: 31497
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: Senate election of 15 October 2023, member protokoly_po_obwodach_senat_utf8.csv of the KBW Senate protocol ZIP, as published. One row is one polling precinct (obwodowa komisja wyborcza) with its full Senate voting protocol - eligible voters, ballots received, issued and unused, postal packages and return envelopes, ballots taken out of the box, invalid and valid ballots, invalid votes by reason and the valid votes cast for all candidates together - but no votes per candidate (KBW's 2023 per-candidate precinct files are published empty). 31,497 precincts in 100 districts and 2,494 gminas, including 416 abroad and 8 on ships (all in district 44). National totals 29,532,271 eligible voters, 21,968,024 voters issued a ballot in person or by post (turnout 74.4 percent), 21,944,585 valid ballots and 21,402,715 valid votes for candidates.
+  columns_hint:
+    Nr komisji: Precinct number (BIGINT); unique only within a gmina, so key precincts on "TERYT Gminy" + "Nr komisji".
+    Siedziba: Precinct seat (polling-station name and address).
+    TERYT Gminy: "Gmina TERYT code (BIGINT, 6 digits without the leading zero, for example 126101 = Kraków; Warsaw is split into its city districts 146502-146519); NULL for the 424 abroad and ship precincts."
+    Gmina: Gmina (municipality) name, e.g. 'm. Bolesławiec'.
+    Powiat: Powiat (county) name.
+    Województwo: Województwo (voivodeship) name.
+    Nr okręgu: Senate single-seat district 1-100 (BIGINT); joins candidates.district for election_year 2023.
+    Liczba komisji: Number of precinct commissions in the row (BIGINT, always 1).
+    Liczba uwzględnionych komisji: Number of commissions included (BIGINT, always 1).
+    Komisja otrzymała kart do głosowania: Ballots received by the commission.
+    Liczba wyborców uprawnionych do głosowania: Eligible voters - the turnout denominator.
+    Nie wykorzystano kart do głosowania: Unused ballots.
+    Liczba wyborców, którym wydano karty do głosowania: Voters who were issued a ballot at the polling station.
+    Liczba wyborców, którym wysłano pakiety wyborcze: Voters sent a postal voting package.
+    Liczba wyborców, którym wydano karty do głosowania w lokalu wyborczym oraz w głosowaniu korespondencyjnym (łącznie): Voters issued a ballot in person or by post, together - the official turnout numerator.
+    Liczba wyborców głosujących przez pełnomocnika: Voters who voted through a proxy.
+    Liczba wyborców głosujących na podstawie zaświadczenia o prawie do głosowania: Voters who voted on a certificate of the right to vote (away from their home precinct).
+    Liczba otrzymanych kopert zwrotnych: Postal return envelopes received; the four "Liczba kopert zwrotnych, w których ..." columns count defective ones.
+    Liczba kopert na kartę do głosowania wrzuconych do urny: Postal ballot envelopes put into the ballot box.
+    Liczba kart wyjętych z urny: Ballots taken out of the ballot box.
+    W tym liczba kart wyjętych z kopert na kartę do głosowania: Of which taken out of postal ballot envelopes.
+    Liczba kart nieważnych: Invalid ballots (not the official form).
+    Liczba kart ważnych: Valid ballots.
+    Liczba głosów nieważnych: Invalid votes; the three "W tym z powodu ..." columns split them by reason (an X by two or more names, no X, an X only by a struck-off name).
+    Liczba głosów ważnych oddanych łącznie na wszystkich kandydatów: Valid votes for all candidates together; sums to 21,402,715 nationally, 283 fewer than the 21,402,998 certified in candidates.
+  ask_for:
+  - gmina (TERYT code or name), powiat, województwo, or Senate district number (Nr okręgu)
+  - whether turnout should be ballots issued (the official measure) or valid votes over eligible voters
+  - whether to aggregate precincts to gmina, district or national level
+  warnings:
+  - "This table has no votes per candidate: KBW published the 2023 Senate per-candidate precinct and gmina files (wyniki_gl_na_kandydatow_po_obwodach_senat_csv.zip, ..._po_gminach_senat_csv.zip) with every candidate column empty, so ODD does not wire them. District-level candidate votes for 2023 are in candidates; precinct-level candidate votes exist only for 2019 (precinct_candidate_votes_2019)."
+  - "Column names are long Polish strings with spaces, commas, diacritics and typographic quotes („X”); always double-quote them and copy them exactly."
+  - "Official turnout is \"Liczba wyborców, którym wydano karty do głosowania w lokalu wyborczym oraz w głosowaniu korespondencyjnym (łącznie)\" / \"Liczba wyborców uprawnionych do głosowania\" (74.4 percent nationally); sum the components before dividing when aggregating precincts."
+  - "Always key on \"TERYT Gminy\" + \"Nr komisji\"; precinct numbers repeat across gminas. Abroad (416) and ship (8) precincts have NULL \"TERYT Gminy\" and are all counted in district 44 (Warszawa). Warsaw appears as its 18 city districts (dzielnice), not as one gmina."
+  - "Read cost: the facade streams a 1.4 MB ZIP (6 MB CSV member) through community zipfs on every query, about 3-4 s. zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  - "The precinct protocols sum to 21,402,715 valid votes for candidates against 21,402,998 in the certified candidates table (0.001 percent less); the cause is not documented, so do not expect exact equality with the PKW announcement. Use candidates for certified district totals."
+  - "Smoke sample (2027-01-02): 31,497 rows, 32 columns; eligible 29,532,271; ballots issued incl. postal 21,968,024; valid ballots 21,944,585; valid votes for candidates 21,402,715; 424 rows with NULL TERYT Gminy (416 abroad, 8 ships), all in district 44; 2,494 distinct gminas."
+  - Overlap - kbw.sejm2023.precinct_list_votes is the same 31,497 precincts with the Sejm protocol and the votes for each Sejm list; join on "TERYT Gminy" + "Nr komisji" to compare the two ballots of the same precinct.
+  validations:
+  - id: odd.kbw_senate.latest.precinct_turnout_2023
+    description: Compare the first five Kraków precincts (eligible voters, valid ballots, valid votes for all candidates) through a direct zipfs read_csv and the ODD facade.
+    release: latest
+    source_release: '2023-10-17'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT "Nr komisji", "TERYT Gminy", "Nr okręgu", "Liczba wyborców uprawnionych do głosowania", "Liczba kart ważnych", "Liczba głosów ważnych oddanych łącznie na wszystkich kandydatów"
+      FROM read_csv('zip://https://danewyborcze.kbw.gov.pl/dane/2023/sejmsenat/protokoly_po_obwodach_senat_csv.zip/protokoly_po_obwodach_senat_utf8.csv',
+                    delim = ';', header = true)
+      WHERE "TERYT Gminy" = 126101
+      ORDER BY "Nr komisji"
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT "Nr komisji", "TERYT Gminy", "Nr okręgu", "Liczba wyborców uprawnionych do głosowania", "Liczba kart ważnych", "Liczba głosów ważnych oddanych łącznie na wszystkich kandydatów"
+      FROM odd.kbw_senate.latest.precinct_turnout_2023
+      WHERE "TERYT Gminy" = 126101
+      ORDER BY "Nr komisji"
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - '"Nr komisji"'
+    limit: 5
+- id: precinct_candidate_votes_2019
+  ref: odd.kbw_senate.latest.precinct_candidate_votes_2019
+  rows_estimate: 77311
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: Senate election of 13 October 2019, the 100 per-district members wyniki_gl_na_kand_po_obwodach_senat_okr_<district>.csv of the KBW results ZIP, read together and unpivoted. One row is one polling precinct x one candidate on that district's ballot (77,311 rows = 27,415 precincts x their 2 to 5 candidates) with the precinct's TERYT, type and seat, its eligible voters, ballots issued and cast, valid ballots, invalid votes and valid votes for all candidates together repeated on every candidate row, and the votes for the candidate. Covers all 100 districts and 278 candidates; sum(votes) is 18,200,552, 796 short of the certified 18,201,348 in candidates (the gap is all in district 44).
+  columns_hint:
+    district: Senate single-seat district 1-100 (BIGINT, Okręg); joins candidates.district for election_year 2019.
+    precinct_number: Precinct number (BIGINT, Numer); unique only within a gmina - key on teryt_gmina + precinct_number (27,409 distinct pairs plus the 6 NULL-TERYT precincts, which have unique numbers within district 44).
+    teryt_gmina: Gmina TERYT code (VARCHAR, zero-padded to 6 digits, e.g. '020101' = Bolesławiec, '126101' = Kraków); the 314 precincts abroad share the pseudo-code '149901' (gmina 'zagranica'), the 5 ships '149801', and the 6 military-base precincts abroad have NULL. Matches precinct_turnout_2023."TERYT Gminy" after lpad(..., 6, '0') and candidates.residence_teryt.
+    area_type: "'miasto' (town), 'wieś' (village) or 'zagranica' (abroad) (Typ obszaru)."
+    precinct_type: "Precinct type (Typ obwodu): 'stały' (regular, 25,420), 'zakład leczniczy' (hospital, 846), 'dom pomocy społecznej' (care home, 641), 'zagranica' (abroad, 320), 'zakład karny' (prison, 94), 'areszt śledczy' (remand centre, 45), 'oddział zewnętrzny aresztu śledczego' (remand-centre branch, 19), 'oddział zewnętrzny zakładu karnego' (prison branch, 15), 'dom studencki' (student hall, 6), 'zespół domów studenckich' (student-hall complex, 4), 'statek' (ship, 5); 27,415 precincts in total."
+    precinct_seat: Precinct seat (polling-station name and address) (Siedziba).
+    gmina: Gmina (municipality) name, e.g. 'm. Bolesławiec'; 'zagranica' abroad, 'statki' on ships, NULL for the 6 military-base precincts.
+    powiat: Powiat (county) name; 'zagranica' abroad, 'statki' on ships, NULL for the 6 military-base precincts.
+    wojewodztwo: Województwo (voivodeship) name; 'mazowieckie' for the precincts abroad and on ships (they belong to Warsaw's district 44), NULL for the 6 military-base precincts.
+    eligible_voters: Eligible voters in the precinct (BIGINT) - the turnout denominator. Repeated on every candidate row of the precinct.
+    ballots_issued: Voters who were issued a ballot at the polling station (BIGINT). Repeated on every candidate row.
+    ballots_cast: Ballots taken out of the ballot box (BIGINT). Repeated on every candidate row.
+    valid_ballots: Valid ballots (BIGINT). Repeated on every candidate row.
+    invalid_votes: Invalid votes (BIGINT). Repeated on every candidate row.
+    valid_votes: Valid votes for all candidates together (BIGINT); equals sum(votes) over the precinct's candidate rows. Repeated on every candidate row.
+    candidate_name: Given names followed by the SURNAME in capitals, exactly as in candidates.candidate_name for 2019 (the source column header), e.g. 'Kazimierz Michał UJAZDOWSKI'.
+    votes: Valid votes for the candidate in the precinct (BIGINT); NULL for the 6 military-base precincts abroad in district 44 whose protocol was published as '-'.
+  ask_for:
+  - district number (1-100) - read the district first, then filter further
+  - gmina (teryt_gmina or name), powiat, województwo, precinct type (e.g. abroad) or the national total
+  - candidate (candidate_name) or all candidates of the district
+  warnings:
+  - "Turnout columns (eligible_voters, ballots_issued, ballots_cast, valid_ballots, invalid_votes, valid_votes) are precinct totals repeated on every candidate row. Aggregate them from one candidate row per precinct (e.g. WHERE candidate_name = one name of the district, or any_value() per precinct) - sum(eligible_voters) over all rows multiplies the total by the number of candidates. sum(votes) is safe."
+  - "Always key on teryt_gmina + precinct_number, with district + precinct_number for the 6 NULL-TERYT precincts; precinct_number repeats across gminas, so district + precinct_number is not a key (7,605 distinct pairs for 27,415 precincts). district + precinct_seat is not a key either: several precincts share one building (24,726 distinct pairs)."
+  - "KBW's source file for every district repeats 6 district-44 precincts at Polish military bases abroad (Bagram, Al Asad, At-Taji, Irbil, Novo Selo, Craiova) with '-' in every count; the facade keeps each once under district 44 with NULL votes and turnout, so count(*) FILTER (votes IS NULL) is 18 (6 precincts x 3 candidates)."
+  - "The precinct files sum to 18,200,552 votes against 18,201,348 in the certified candidates table; the 796-vote gap is only in district 44 (UJAZDOWSKI 199, RUDNICKI 512, KASPRZAK 85 fewer) and the other 99 districts match the candidates table exactly. Use candidates for certified district totals."
+  - "Only 2019 has per-candidate precinct votes: the 2023 per-candidate precinct files were published empty (see precinct_turnout_2023). The 2019 election has no precinct protocol table of its own, and these rows keep only 6 of the 22 protocol counts (eligible_voters, ballots_issued, ballots_cast, valid_ballots, invalid_votes, valid_votes). The other 16 are dropped - ballots received by the commission and left unused (Komisja otrzymała kart do głosowania, Nie wykorzystano kart do głosowania), proxy voters (Liczba wyborców głosujących przez pełnomocnika), certificate voters (Liczba wyborców głosujących na podstawie zaświadczenia o prawie do głosowania), postal voting (packages sent, return envelopes received, the four defective-return-envelope counts, ballot envelopes put in the box, ballots taken out of envelopes), invalid ballots (Liczba kart nieważnych) and the three invalid-vote reasons (X next to two or more names, no X at all, X only next to a struck-out name). For those, read the district members of wyniki_gl_na_kand_po_obwodach_senat_csv.zip directly with read_csv."
+  - "Read cost: every query streams all 100 CSV members of a 2.5 MB ZIP through community zipfs with union_by_name and unpivots about 28,000 wide rows, about 4-6 s; filter on district in the query rather than reading it file by file. zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  - "Smoke sample (2027-01-02): 77,311 rows, 27,415 precincts, 100 districts, 278 candidates, sum(votes) 18,200,552, sum(eligible_voters) over one row per precinct 30,252,694; district 1 - Rafał Józef ŚLUSARZ 45,420, Władysław KOZAKIEWICZ 43,529, Piotr ROMAN 28,938 (matches candidates); 320 precincts abroad and 5 on ships, all in district 44."
+  - Overlap - candidates has the certified district totals for 2019 and 2023; kbw.sejm2023.precinct_list_votes has 2023 Sejm precinct results on the same TERYT + precinct-number keys (different election year, so precinct numbers may differ).
+  validations:
+  - id: odd.kbw_senate.latest.precinct_candidate_votes_2019
+    description: Compare the district 1 (Legnica) totals of its three candidates through a direct zipfs read_csv + UNPIVOT of the district 1 member and the ODD facade.
+    release: latest
+    source_release: '2023-10-17'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT candidate_name, sum(CAST(votes AS BIGINT)) AS votes
+      FROM (UNPIVOT (
+              SELECT "Okręg", "Władysław KOZAKIEWICZ", "Piotr ROMAN", "Rafał Józef ŚLUSARZ"
+              FROM read_csv('zip://https://danewyborcze.kbw.gov.pl/dane/2019/sejmsenat/wyniki_gl_na_kand_po_obwodach_senat_csv.zip/wyniki_gl_na_kand_po_obwodach_senat_okr_1.csv',
+                            delim = ';', header = true, all_varchar = true)
+              WHERE "Okręg" = '1')
+            ON "Władysław KOZAKIEWICZ", "Piotr ROMAN", "Rafał Józef ŚLUSARZ" INTO NAME candidate_name VALUE votes)
+      GROUP BY 1
+      ORDER BY votes DESC, candidate_name
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT candidate_name, sum(votes) AS votes
+      FROM odd.kbw_senate.latest.precinct_candidate_votes_2019
+      WHERE district = 1
+      GROUP BY 1
+      ORDER BY votes DESC, candidate_name
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - votes DESC
+    - candidate_name
+    limit: 3
+release:
+  latest:
+    method: static-url
+    url: https://danewyborcze.kbw.gov.pl/indexc6e4.html?title=Parlament_2023
+    source_release: '2023-10-17'
+discovery:
+  namespace: odd.kbw_senate.latest
+  # All members are semicolon-delimited CSVs inside keyless ZIPs on
+  # danewyborcze.kbw.gov.pl, read through community zipfs. Native validation
+  # rejects any semicolon in source SQL, hence delim = chr(59) in the nested
+  # reader SQL and chr(59) spliced into the read_csv reader_options JSON.
+  # candidates unions the 2019 file (Nazwisko + Imiona, decimal point, vote
+  # share as a fraction of 1) and the 2023 file (Nazwisko i imiona, decimal
+  # comma, percent) under English names; code columns are pinned so sample
+  # inference cannot drift (TERYT keeps its leading zero).
+  # precinct_candidate_votes_2019 reads the 100 per-district members through
+  # an explicit list (globbing the ZIP directory takes 40 s, the list 4 s),
+  # keeps only rows whose district matches the file (6 abroad precincts are
+  # repeated in every file with '-' counts), and unpivots the candidate
+  # columns, which are every column not in the fixed protocol header.
+  discover_sql: |
+    SELECT 'candidates' AS name,
+           'sql' AS reader,
+           'SELECT 2023 AS election_year, "Nr okręgu" AS district, "Pozycja na liście" AS ballot_position, "Nazwisko i imiona" AS candidate_name, "Nazwa komitetu" AS committee, "Płeć" AS sex, "Zawód" AS occupation, "Miejsce zamieszkania" AS residence, "TERYT m. z." AS residence_teryt, "Gmina m. z." AS residence_gmina, "Przynależność do partii" AS party_membership, "Poparcie" AS endorsement, "Liczba głosów" AS votes, "Procent głosów oddanych w okręgu" AS vote_share_pct, "Czy przyznano mandat" = ''Tak'' AS elected FROM read_csv(''zip://https://danewyborcze.kbw.gov.pl/dane/2023/sejmsenat/kandydaci_senat_csv.zip/kandydaci_senat_utf8.csv'', delim = chr(59), header = true, decimal_separator = '','', types = {''Nr okręgu'': ''BIGINT'', ''Pozycja na liście'': ''BIGINT'', ''TERYT m. z.'': ''VARCHAR'', ''Liczba głosów'': ''BIGINT'', ''Procent głosów oddanych w okręgu'': ''DOUBLE''}) UNION ALL SELECT 2019, "Nr okręgu", "Pozycja na liście", "Imiona" || '' '' || "Nazwisko", "Nazwa komitetu", "Płeć", "Zawód", "Miejsce zamieszkania", "TERYT m. z.", "Gmina m.z.", "Przynależność do partii", "Poparcie", "Liczba głosów", round("Procent głosów oddanych w okręgu" * 100, 2), "Czy przyznano mandat" = ''Tak'' FROM read_csv(''zip://https://danewyborcze.kbw.gov.pl/dane/2019/sejmsenat/kandydaci_senat_csv.zip/kandydaci_senat.csv'', delim = chr(59), header = true, types = {''Nr okręgu'': ''BIGINT'', ''Pozycja na liście'': ''BIGINT'', ''TERYT m. z.'': ''VARCHAR'', ''Liczba głosów'': ''BIGINT'', ''Procent głosów oddanych w okręgu'': ''DOUBLE''})' AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    UNION ALL
+    SELECT 'precinct_turnout_2023',
+           'read_csv',
+           'zip://https://danewyborcze.kbw.gov.pl/dane/2023/sejmsenat/protokoly_po_obwodach_senat_csv.zip/protokoly_po_obwodach_senat_utf8.csv',
+           NULL,
+           '{"header":true,"delim":"' || chr(59) || '"}'
+    UNION ALL
+    SELECT 'precinct_candidate_votes_2019',
+           'sql',
+           'SELECT CAST("Okręg" AS BIGINT) AS district, CAST("Numer" AS BIGINT) AS precinct_number, "Kod TERYT" AS teryt_gmina, "Typ obszaru" AS area_type, "Typ obwodu" AS precinct_type, "Siedziba" AS precinct_seat, "Gmina" AS gmina, "Powiat" AS powiat, "Województwo" AS wojewodztwo, TRY_CAST("Liczba wyborców uprawnionych do głosowania" AS BIGINT) AS eligible_voters, TRY_CAST("Liczba wyborców, którym wydano karty do głosowania" AS BIGINT) AS ballots_issued, TRY_CAST("Liczba kart wyjętych z urny" AS BIGINT) AS ballots_cast, TRY_CAST("Liczba kart ważnych" AS BIGINT) AS valid_ballots, TRY_CAST("Liczba głosów nieważnych" AS BIGINT) AS invalid_votes, TRY_CAST("Liczba głosów ważnych oddanych łącznie na wszystkich kandydatów" AS BIGINT) AS valid_votes, candidate_name, TRY_CAST(votes_raw AS BIGINT) AS votes FROM (UNPIVOT (SELECT * FROM read_csv(list_transform(range(1, 101), lambda i: ''zip://https://danewyborcze.kbw.gov.pl/dane/2019/sejmsenat/wyniki_gl_na_kand_po_obwodach_senat_csv.zip/wyniki_gl_na_kand_po_obwodach_senat_okr_'' || i || ''.csv''), delim = chr(59), header = true, union_by_name = true, all_varchar = true, filename = true) WHERE CAST("Okręg" AS BIGINT) = CAST(regexp_extract(filename, ''okr_([0-9]+)[.]csv$'', 1) AS BIGINT)) ON COLUMNS(* EXCLUDE ("Symbol kontrolny", "Kod TERYT", "Okręg", "Numer", "Typ obszaru", "Typ obwodu", "Siedziba", "Gmina", "Powiat", "Województwo", "Komisja otrzymała kart do głosowania", "Liczba wyborców uprawnionych do głosowania", "Nie wykorzystano kart do głosowania", "Liczba wyborców, którym wydano karty do głosowania", "Liczba wyborców głosujących przez pełnomocnika", "Liczba wyborców głosujących na podstawie zaświadczenia o prawie do głosowania", "Liczba wyborców, którym wysłano pakiety wyborcze", "Liczba otrzymanych kopert zwrotnych", "Liczba kopert zwrotnych, w których nie było oświadczenia o osobistym i tajnym oddaniu głosu", "Liczba kopert zwrotnych, w których oświadczenie nie było podpisane", "Liczba kopert zwrotnych, w których nie było koperty na kartę do głosowania", "Liczba kopert zwrotnych, w których znajdowała się niezaklejona koperta na kartę do głosowania", "Liczba kopert na kartę do głosowania wrzuconych do urny", "Liczba kart wyjętych z urny", "W tym liczba kart wyjętych z kopert na kartę do głosowania", "Liczba kart nieważnych", "Liczba kart ważnych", "Liczba głosów nieważnych", "W tym z powodu postawienia znaku „X” obok nazwiska dwóch lub większej liczby kandydatów", "W tym z powodu niepostawienia znaku „X” obok nazwiska żadnego kandydata", "W tym z powodu postawienia znaku „X” wyłącznie obok skreślonego nazwiska kandydata", "Liczba głosów ważnych oddanych łącznie na wszystkich kandydatów", "filename")) INTO NAME candidate_name VALUE votes_raw)',
+           NULL,
+           NULL;
