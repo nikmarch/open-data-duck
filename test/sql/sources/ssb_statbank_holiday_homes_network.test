@@ -1,0 +1,144 @@
+# name: test/sql/sources/ssb_statbank_holiday_homes_network.test
+# description: ssb.statbank.holiday-homes source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# SSB allows 30 requests per minute, so read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE stock AS FROM odd.ssb_statbank.latest.holiday_home_stock;
+
+statement ok
+CREATE TEMP TABLE sales_yearly AS FROM odd.ssb_statbank.latest.holiday_home_sales_yearly;
+
+statement ok
+CREATE TEMP TABLE sales_quarterly AS FROM odd.ssb_statbank.latest.holiday_home_sales_quarterly;
+
+statement ok
+CREATE TEMP TABLE building AS FROM odd.ssb_statbank.latest.holiday_home_building;
+
+# Full cubes, one row per key, every code labelled.
+query TIIII
+SELECT 'stock', count(*) >= 28391,
+       count(*) = count(DISTINCT (region_code, year)),
+       count(*) = count(DISTINCT region_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE region IS NULL OR area_level IS NULL OR holiday_homes IS NULL)
+FROM stock
+UNION ALL
+SELECT 'sales_yearly', count(*) >= 18430,
+       count(*) = count(DISTINCT (region_code, year)),
+       count(*) = count(DISTINCT region_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE region IS NULL OR area_level IS NULL)
+FROM sales_yearly
+UNION ALL
+SELECT 'sales_quarterly', count(*) >= 3531,
+       count(*) = count(DISTINCT (region_code, quarter)),
+       count(*) = count(DISTINCT region_code) * count(DISTINCT quarter),
+       count(*) FILTER (WHERE region IS NULL OR area_level IS NULL OR transfers IS NULL OR year <> CAST(left(quarter, 4) AS INTEGER))
+FROM sales_quarterly
+UNION ALL
+SELECT 'building', count(*) >= 15664,
+       count(*) = count(DISTINCT (region_code, year)),
+       count(*) = count(DISTINCT region_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE region IS NULL OR area_level IS NULL)
+FROM building;
+----
+stock	true	true	true	0
+sales_yearly	true	true	true	0
+sales_quarterly	true	true	true	0
+building	true	true	true	0
+
+# Municipalities add up to the counties in every year.
+query I
+SELECT bool_and(counties = municipalities)
+FROM (
+  SELECT year,
+         sum(holiday_homes) FILTER (WHERE area_level = 'county') AS counties,
+         sum(holiday_homes) FILTER (WHERE area_level = 'municipality') AS municipalities
+  FROM stock
+  GROUP BY year
+);
+----
+true
+
+# Counties and the Oslo groups add up to the country in every year and quarter.
+query II
+SELECT
+  (SELECT bool_and(country = counties)
+   FROM (SELECT year,
+                sum(transfers) FILTER (WHERE area_level = 'country') AS country,
+                sum(transfers) FILTER (WHERE area_level IN ('county', 'county_group')) AS counties
+         FROM sales_yearly GROUP BY year)),
+  (SELECT bool_and(country = counties)
+   FROM (SELECT quarter,
+                sum(transfers) FILTER (WHERE area_level = 'country') AS country,
+                sum(transfers) FILTER (WHERE area_level IN ('county', 'county_group')) AS counties
+         FROM sales_quarterly GROUP BY quarter));
+----
+true	true
+
+# Permits and completions add up from municipalities to the country in every year.
+query I
+SELECT bool_and(country = counties AND country = municipalities)
+FROM (
+  SELECT year,
+         sum(dwellings_permitted + dwellings_completed) FILTER (WHERE area_level = 'country') AS country,
+         sum(dwellings_permitted + dwellings_completed) FILTER (WHERE area_level = 'county') AS counties,
+         sum(dwellings_permitted + dwellings_completed) FILTER (WHERE area_level = 'municipality') AS municipalities
+  FROM building
+  GROUP BY year
+);
+----
+true
+
+# The freehold and leasehold columns add up where all three are published.
+query I
+SELECT count(*)
+FROM sales_yearly
+WHERE transfers <> transfers_freehold + transfers_leasehold;
+----
+0
+
+query TII
+SELECT region, year, holiday_homes
+FROM stock
+WHERE region_code IN ('0', '3411') AND year IN (1998, 2026)
+ORDER BY region_code, year;
+----
+The whole country	1998	338973
+The whole country	2026	452150
+Ringsaker	1998	0
+Ringsaker	2026	7251
+
+query TIIII
+SELECT region, year, transfers, total_price_nok_thousand, average_price_nok_thousand
+FROM sales_yearly
+WHERE region_code = '0' AND year IN (2007, 2021)
+ORDER BY year;
+----
+The whole country	2007	13422	16492883	1229
+The whole country	2021	16707	38603011	2311
+
+query TTIIIIII
+SELECT region, quarter, transfers, total_price_nok_million, average_price_nok_thousand, transfers_leasehold, total_price_leasehold_nok_million, average_price_leasehold_nok_thousand
+FROM sales_quarterly
+WHERE (region_code = '0' AND quarter = '2000K1') OR (region_code = '19' AND quarter = '2000K1')
+ORDER BY region_code;
+----
+The whole country	2000K1	1465	680	464	435	221	507
+Troms - Romsa (-2019)	2000K1	34	6	163	0	0	NULL
+
+query TIIRIR
+SELECT region, year, dwellings_permitted, permitted_avg_floor_area_m2, dwellings_completed, completed_avg_floor_area_m2
+FROM building
+WHERE region_code IN ('0', '34') AND year IN (2010, 2025)
+ORDER BY region_code, year;
+----
+The whole country	2010	5034	95.4	3988	96.1
+The whole country	2025	1973	100.8	2950	98.9
+Innlandet	2010	NULL	NULL	NULL	NULL
+Innlandet	2025	396	110.2	598	103.3
