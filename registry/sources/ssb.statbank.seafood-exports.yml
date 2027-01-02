@@ -1,0 +1,298 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ssb.statbank.seafood-exports
+name: "Statistics Norway (SSB) seafood exports - weekly export volume and price per kg of farmed salmon 2000-2026, and exports of fish, crustaceans and molluscs by species and destination country, yearly 2007-2025 and monthly 2026 (PxWebApi v2 tables 03024, 09283, 14720)"
+status: candidate
+source_type: other
+categories:
+- trade
+- agriculture-food
+geography:
+- level: country
+  code: 'NO'
+authority: "Statistics Norway (SSB, Statistisk sentralbyrå), the national statistical office. The figures are its external trade in goods statistics, compiled from customs declarations (TVINN) and published in StatBank through PxWebApi v2"
+license_url: https://www.ssb.no/en/diverse/lisens
+attribution: "Source: Statistics Norway (SSB), StatBank tables 03024 / 09283 / 14720, CC BY 4.0. Changes: ODD renames the columns to English, adds the published product, species and partner names, a partner level column, and year, week and month numbers split from the period code."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: salmon_exports_weekly
+  ref: odd.ssb_statbank.latest.salmon_exports_weekly
+  rows_estimate: 2816
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Norway's exports of farmed salmon by week, 2000U01-2026U52, SSB table 03024: tonnes exported and the average export price in NOK per kg, for fresh or chilled salmon and for frozen salmon. One row is one product and one week. 2 x 1,408 = 2,816 rows, every one with a weight and a price."
+  columns_hint:
+    product_code: "SSB commodity group code (VARCHAR): '01' fresh or chilled farmed salmon, '02' frozen farmed salmon."
+    product: "Product name as published (VARCHAR), 'Fresh or chilled fish-farm bred salmon' or 'Frozen fish-farm bred salmon'."
+    week: "Week as published (VARCHAR), 'YYYYUww' from '2000U01' to '2026U52'. U is the Norwegian uke. Sorts correctly as text."
+    year: "Added by ODD (INTEGER): the year part of the week code, 2000 to 2026."
+    week_number: "Added by ODD (INTEGER): the week part of the week code, 1 to 53."
+    tonnes: "Weight exported in the week in tonnes (BIGINT), product weight as declared."
+    nok_per_kg: "Average export price in NOK per kg (DOUBLE, two decimals): the export value divided by the weight, at the border, excluding freight and insurance abroad."
+  ask_for:
+  - "fresh or frozen salmon"
+  - "week or period (2000U01 onward), or a year"
+  - "tonnes or price per kg"
+  warnings:
+  - "The price is an average of what was actually shipped that week in NOK, so it moves with the exchange rate as much as with the salmon market, and a price per kg cannot be summed: weight it by tonnes or take the tonnes only."
+  - "Fresh salmon is about 97 percent of the volume. Frozen salmon is a thin series of 60-1,900 tonnes a week with a more erratic price."
+  - "Weeks are SSB statistical weeks, not calendar months: 2004, 2009, 2015, 2020 and 2026 have a week 53, the other years 52 (2026U53, 28 December 2026 to 3 January 2027, was not yet published on 2027-01-02, so 2026 is not complete at U52), so a year of weeks does not add up to the calendar-year tonnes in seafood_exports_yearly (1,101,187 tonnes fresh plus 30,857 frozen here against 1,413,572 tonnes of all salmon products there for 2025, which also has smoked, fillets and wild salmon)."
+  - "SSB publishes each week on the following Wednesday at 08:00 and calls the weekly figures final; the yearly and monthly tables, on the other hand, are revised."
+  - "Only whole farmed salmon, fresh or chilled and frozen (Norwegian customs numbers under HS 0302.14 and 0303.13 from 2012); fillets, smoked salmon, wild salmon and trout are not in this table."
+  - "The price is the FOB value at the Norwegian border, that is including transport and insurance to the border but not duties, VAT or freight abroad, divided by the net mass."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names), so copy the table into a local table for repeated queries."
+  - "Overlap: seafood_exports_yearly and seafood_exports_monthly in the same namespace have all salmon products by destination country in NOK million; fao_fishstat sources have the production side."
+  - "Smoke sample on 2027-01-02: fresh salmon sold for NOK 30.98 per kg in 2000U01 and NOK 89.85 in 2026U52; the record week price was NOK 125.36 in 2025U01, the lowest NOK 17.46 in 2003U28; 2026U39 had the largest volume, 32,385 tonnes of fresh salmon in one week; the yearly average price went from NOK 32.04 in 2000 to NOK 94.44 in 2024 and NOK 78.82 in 2026."
+  validations:
+  - id: odd.ssb_statbank.latest.salmon_exports_weekly
+    description: "Compare weight and price per kg for fresh and frozen salmon in the first week of 2000 and the last week of 2026, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT VareGrupper2 AS product_code, Tid AS week,
+             CAST(left(Tid, 4) AS INTEGER) AS year, CAST(right(Tid, 2) AS INTEGER) AS week_number,
+             Vekt AS tonnes, Kilopris AS nok_per_kg
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/03024/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BVareGrupper2%5D=01,02&valueCodes%5BTid%5D=2000U01,2026U52&valueCodes%5BContentsCode%5D=%2A&stub=VareGrupper2,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'VareGrupper2': 'VARCHAR', 'Tid': 'VARCHAR', 'Vekt': 'BIGINT', 'Kilopris': 'DOUBLE'}
+      )
+      ORDER BY product_code, week
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT product_code, week, year, week_number, tonnes, nok_per_kg
+      FROM odd.ssb_statbank.latest.salmon_exports_weekly
+      WHERE product_code IN ('01', '02')
+        AND week IN ('2000U01', '2026U52')
+      ORDER BY product_code, week
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - product_code
+    - week
+    limit: 4
+- id: seafood_exports_yearly
+  ref: odd.ssb_statbank.latest.seafood_exports_yearly
+  rows_estimate: 79230
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Norway's exports of fish, crustaceans, molluscs and preparations thereof (SITC 03) by species group and destination, yearly 2007-2025, SSB table 09283: value in NOK million and quantity in tonnes. One row is one species group, one partner (the world, a trade region or continent, or a country) and one year. 15 x 278 x 19 = 79,230 rows, 15,587 of them with a value above zero."
+  columns_hint:
+    species_code: "SSB commodity group code (VARCHAR): '000' all fish, crustaceans and molluscs; '110' salmon, '120' cod, '130' herring, '140' mackerel, '150' coalfish (saithe), '160' trout, '170' haddock, '180' ling, '190' cusk, '200' redfish, '210' halibut, '299' other fish and preparations, '310' shrimps, '399' crustaceans, molluscs and other aquatic invertebrates."
+    species: "Species group name as published (VARCHAR), for example 'Salmon' or 'Total fish, crustaceans, molluscs and preparations thereof'."
+    partner_code: "SSB destination code (VARCHAR): '00' all countries; other 2-digit codes are trade regions and continents ('01' Nordic countries, '02' EFTA, '03' EU, '04' OECD, '06' developing countries, '10' Europe, '17' least developed countries, '20' Africa, '40' Asia, '60' Northern and Central America and the Caribbean, '70' South America, '80' Oceania, '90' and '97' unspecified); letter codes are ISO 3166 alpha-2 countries ('PL' Poland, 'US'), with SSB's own 'XC' Ceuta and Melilla, 'CS_' Czechoslovakia and 'ZZ' international organisations."
+    partner: "Destination name as published (VARCHAR), for example 'Poland' or 'EU'. Former names carry their last year, for example 'Yugoslavia (-2003)'."
+    partner_level: "Added by ODD (VARCHAR): 'world' for '00', 'group' for the other 2-digit codes, 'country' for letter codes (which includes SSB's 'XC', 'CS_' and 'ZZ')."
+    year: "Year (INTEGER), 2007 to 2025."
+    value_nok_million: "Export value in NOK million (BIGINT), FOB at the Norwegian border. 0 where SSB prints 0 (under NOK 0.5 million: rounded down when tonnes is above 0, otherwise also 0 tonnes) and where it prints '-' (no exports). NULL where SSB prints ':' (confidential, the shrimp rows from 2013) or '.' (not applicable, the former Comecon group from 2012)."
+    tonnes: "Quantity exported in tonnes (BIGINT), product weight. 0 where SSB prints 0 or '-', NULL for ':' and '.' in the same cells as the value."
+  ask_for:
+  - "species group, or the total '000'"
+  - "destination: a country, a region such as the EU, or the world total '00'"
+  - "year or period (2007-2025)"
+  - "value in NOK million or tonnes"
+  warnings:
+  - "Rows mix the world total, regions and countries, and the regions overlap (the EU is inside Europe and the OECD, the Nordic countries inside both). Filter partner_level to one value before you sum, and sum regions only when they do not overlap: the six continents ('10', '20', '40', '60', '70', '80') add up to the world total within rounding."
+  - "species_code '000' is the total of all species groups. Sum the other 14 codes with '000' excluded and you get the total within NOK 4 million from rounding each cell to whole millions; the NULL shrimp rows drop out of the sum on their own because shrimps are inside '399' from 2013."
+  - "Shrimps ('310') are confidential from 2013: NULL wherever there were exports, 0 where SSB prints '-' for no exports at all (201 rows). They are counted inside '399' crustaceans, molluscs and other aquatic invertebrates, which jumps from NOK 263 million in 2012 to 827 million in 2013 for that reason, so '399' is not comparable across 2013."
+  - "A value of 0 has three cases: a rounded-down value with a real weight (3,091 rows have value 0 with tonnes above 0, so NOK 0.5 million or less), no exports at all (SSB prints '-', 29,985 rows, read as 0 in both columns), or a printed 0 in both value and tonnes (about 26,957 rows, under NOK 0.5 million and under 0.5 tonnes). NULL is not zero: 3,400 cells are confidential and 210 are not applicable (partner '05', the former Comecon, from 2012)."
+  - "Countries add up to the world total within NOK 8 million a year; the small rest is in the unspecified codes or rounding. The EU ('03') changes membership over time: Croatia is counted from 2014, and the United Kingdom leaves it from 2021; '16' EU without the United Kingdom is 0 in every year of this table."
+  - "Yearly figures are published in January, revised in May of the next year and final in May of the year after, so 2025 is preliminary until May 2027."
+  - "Value is in NOK million and moves with the exchange rate: Norway's seafood exports grew from NOK 35.7 billion in 2007 to 173.9 billion in 2025 while the tonnes grew from 1.89 to 2.33 million. Volume, value per kg and exchange rate all change independently."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names), so copy the table into a local table for repeated queries."
+  - "Overlap: seafood_exports_monthly in the same namespace has the same layout by month for 2026; trade_by_country_sitc has all goods by SITC group for the newest twelve months in NOK 1,000; salmon_exports_weekly has the weekly price of fresh and frozen salmon."
+  - "Smoke sample on 2027-01-02: all seafood exports were NOK 173,930 million and 2,329,250 tonnes in 2025, salmon NOK 124,315 million and 1,413,572 tonnes; the largest salmon buyers in 2025 were Poland (NOK 16,460 million), the United States (11,325), France (9,708), the Netherlands (8,705) and Spain (8,222); in 2007 it was France (2,904), Denmark (1,945), Poland (1,419) and Russia (1,346)."
+  validations:
+  - id: odd.ssb_statbank.latest.seafood_exports_yearly
+    description: "Compare the value and tonnes of salmon exports to all countries, Poland and the United States in 2023 and 2024, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT VareGrupper1 AS species_code, Land AS partner_code, Tid AS year,
+             CASE WHEN Verdi = '-' THEN 0 ELSE CAST(Verdi AS BIGINT) END AS value_nok_million,
+             CASE WHEN Mengde1 = '-' THEN 0 ELSE CAST(Mengde1 AS BIGINT) END AS tonnes
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/09283/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BVareGrupper1%5D=110&valueCodes%5BLand%5D=00,PL,US&valueCodes%5BTid%5D=2023,2024&valueCodes%5BContentsCode%5D=%2A&stub=VareGrupper1,Land,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'VareGrupper1': 'VARCHAR', 'Land': 'VARCHAR', 'Tid': 'INTEGER', 'Verdi': 'VARCHAR', 'Mengde1': 'VARCHAR'}
+      )
+      ORDER BY species_code, partner_code, year
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT species_code, partner_code, year, value_nok_million, tonnes
+      FROM odd.ssb_statbank.latest.seafood_exports_yearly
+      WHERE species_code IN ('110')
+        AND partner_code IN ('00', 'PL', 'US')
+        AND year IN (2023, 2024)
+      ORDER BY species_code, partner_code, year
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - species_code
+    - partner_code
+    - year
+    limit: 6
+- id: seafood_exports_monthly
+  ref: odd.ssb_statbank.latest.seafood_exports_monthly
+  rows_estimate: 45870
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Norway's exports of fish, crustaceans, molluscs and preparations thereof (SITC 03) by species group and destination, monthly from 2026M01, SSB table 14720: value in NOK million and quantity in tonnes. Same species and partner codes as seafood_exports_yearly. One row is one species group, one partner and one month. 15 x 278 x 11 = 45,870 rows on 2027-01-02 (2026M01-2026M11), 5,552 of them with a value above zero."
+  columns_hint:
+    species_code: "SSB commodity group code (VARCHAR), the same 15 codes as seafood_exports_yearly: '000' all species, '110' salmon, '120' cod, '130' herring, '140' mackerel, '160' trout, '310' shrimps (always confidential), '399' crustaceans and molluscs."
+    species: "Species group name as published (VARCHAR), for example 'Salmon'."
+    partner_code: "SSB destination code (VARCHAR), the same codes as seafood_exports_yearly: '00' all countries, other 2-digit codes for regions and continents, ISO 3166 alpha-2 letters for countries."
+    partner: "Destination name as published (VARCHAR), for example 'Poland'."
+    partner_level: "Added by ODD (VARCHAR): 'world' for '00', 'group' for the other 2-digit codes, 'country' for letter codes."
+    month: "Month as published (VARCHAR), 'YYYYMmm' from '2026M01'. Sorts correctly as text."
+    year: "Added by ODD (INTEGER): the year part of the month code."
+    month_number: "Added by ODD (INTEGER): the month part of the month code, 1 to 12."
+    value_nok_million: "Export value in NOK million (BIGINT), FOB at the Norwegian border. 0 where SSB prints 0 (under NOK 0.5 million). NULL where SSB prints ':' (confidential, the shrimp rows) or '.' (not applicable: partners '05' former Comecon and '16' EU without the United Kingdom)."
+    tonnes: "Quantity exported in tonnes (BIGINT), product weight. 0 where SSB prints 0, NULL for ':' and '.' in the same cells as the value."
+  ask_for:
+  - "species group, or the total '000'"
+  - "destination: a country, a region such as the EU, or the world total '00'"
+  - "month or months of 2026"
+  - "value in NOK million or tonnes"
+  warnings:
+  - "The table holds 2026 only (2026M01 to 2026M11 on 2027-01-02): SSB opens a new monthly table each year and keeps the older years in the yearly table 09283 (seafood_exports_yearly). Whether SSB adds 2027 to table 14720 or opens a new one is not known; check the month range before a year-over-year comparison."
+  - "Monthly figures are preliminary and revised in the following months, and the calendar year is revised again in May of the next year, so the eleven months here (NOK 160,354 million) will not add up exactly to the final 2026 figure in the yearly table."
+  - "Rows mix the world total, regions and countries, and the regions overlap. Filter partner_level to one value before you sum; the six continents add up to the world total within rounding, and countries add up to within about NOK 50 million a month (the difference is small shipments SSB cannot place)."
+  - "species_code '000' is the total of all species groups; the other 14 codes add up to it within NOK 8 million. Shrimps ('310') are confidential and NULL wherever there were exports (143 rows are 0 instead); they are inside '399'."
+  - "Unlike the yearly table, SSB prints no '-' here: a cell with no exports is 0 (a '-' would also be read as 0). 37,095 of the 45,870 rows have a value of 0. 2,893 cells are confidential (':') and 330 are not applicable ('.', partners '05' and '16'), both read as NULL."
+  - "Value is in NOK million and moves with the exchange rate. The summer months have the most salmon: 2026M09 was the largest month with NOK 12,738 million of salmon and 163,852 tonnes, 2026M02 the smallest with 9,113 million and 96,500 tonnes."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names), so copy the table into a local table for repeated queries."
+  - "Overlap: seafood_exports_yearly in the same namespace has 2007-2025 in the same layout; trade_by_country_sitc has all goods by SITC group for the newest twelve months in NOK 1,000, including SITC 03; salmon_exports_weekly has the weekly price of fresh and frozen salmon."
+  - "Smoke sample on 2027-01-02: Norway exported NOK 15,771 million of seafood in 2026M11, of which salmon NOK 11,453 million and 139,747 tonnes; the largest buyers of all seafood that month were Poland (NOK 2,188 million), China (1,078), the Netherlands (1,050), France (1,048) and the United States (1,024); January to November 2026 salmon exports were NOK 117,936 million."
+  validations:
+  - id: odd.ssb_statbank.latest.seafood_exports_monthly
+    description: "Compare the value and tonnes of all seafood and of salmon exported to all countries and Poland in 2026M01 and 2026M11, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT VareGrupper1 AS species_code, Land AS partner_code, Tid AS month,
+             CAST(left(Tid, 4) AS INTEGER) AS year, CAST(right(Tid, 2) AS INTEGER) AS month_number,
+             CASE WHEN Verdi = '-' THEN 0 ELSE CAST(Verdi AS BIGINT) END AS value_nok_million,
+             CASE WHEN Mengde1 = '-' THEN 0 ELSE CAST(Mengde1 AS BIGINT) END AS tonnes
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/14720/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BVareGrupper1%5D=000,110&valueCodes%5BLand%5D=00,PL&valueCodes%5BTid%5D=2026M01,2026M11&valueCodes%5BContentsCode%5D=%2A&stub=VareGrupper1,Land,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'VareGrupper1': 'VARCHAR', 'Land': 'VARCHAR', 'Tid': 'VARCHAR', 'Verdi': 'VARCHAR', 'Mengde1': 'VARCHAR'}
+      )
+      ORDER BY species_code, partner_code, month
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT species_code, partner_code, month, year, month_number, value_nok_million, tonnes
+      FROM odd.ssb_statbank.latest.seafood_exports_monthly
+      WHERE species_code IN ('000', '110')
+        AND partner_code IN ('00', 'PL')
+        AND month IN ('2026M01', '2026M11')
+      ORDER BY species_code, partner_code, month
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - species_code
+    - partner_code
+    - month
+    limit: 8
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://data.ssb.no/api/pxwebapi/v2/tables/03024
+discovery:
+  namespace: odd.ssb_statbank.latest
+  # One metadata request with the English names and one data request with codes per table.
+  # The largest cube (09283) has 158,460 cells, far below SSB's limit of 800,000 per request.
+  # SSB writes '.' (not applicable), '..' (not available) and ':' (confidential) in numeric
+  # cells, which are read as NULL; 09283 also writes '-' (nil), which is read as 0 (in 14720 too, should it appear).
+  discover_sql: |
+    SELECT 'salmon_exports_weekly' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/03024/metadata?lang=en'')
+    ),
+    products AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.VareGrupper2.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.product_code,
+           products.label AS product,
+           d.week,
+           CAST(left(d.week, 4) AS INTEGER) AS year,
+           CAST(right(d.week, 2) AS INTEGER) AS week_number,
+           d.tonnes,
+           d.nok_per_kg
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/03024/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BVareGrupper2%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=VareGrupper2,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''product_code'': ''VARCHAR'', ''week'': ''VARCHAR'', ''tonnes'': ''BIGINT'', ''nok_per_kg'': ''DOUBLE''}) AS d
+    LEFT JOIN products ON products.code = d.product_code' AS path
+    UNION ALL
+    SELECT 'seafood_exports_yearly' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/09283/metadata?lang=en'')
+    ),
+    species AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.VareGrupper1.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    partners AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Land.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.species_code,
+           species.label AS species,
+           d.partner_code,
+           partners.label AS partner,
+           CASE WHEN d.partner_code = ''00'' THEN ''world'' WHEN d.partner_code SIMILAR TO ''[0-9]{2}'' THEN ''group'' ELSE ''country'' END AS partner_level,
+           d.year,
+           CASE WHEN d.value_nok_million = ''-'' THEN 0 ELSE CAST(d.value_nok_million AS BIGINT) END AS value_nok_million,
+           CASE WHEN d.tonnes = ''-'' THEN 0 ELSE CAST(d.tonnes AS BIGINT) END AS tonnes
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/09283/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BVareGrupper1%5D=%2A&valueCodes%5BLand%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=VareGrupper1,Land,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''species_code'': ''VARCHAR'', ''partner_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''value_nok_million'': ''VARCHAR'', ''tonnes'': ''VARCHAR''}) AS d
+    LEFT JOIN species ON species.code = d.species_code
+    LEFT JOIN partners ON partners.code = d.partner_code' AS path
+    UNION ALL
+    SELECT 'seafood_exports_monthly' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/14720/metadata?lang=en'')
+    ),
+    species AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.VareGrupper1.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    partners AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Land.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.species_code,
+           species.label AS species,
+           d.partner_code,
+           partners.label AS partner,
+           CASE WHEN d.partner_code = ''00'' THEN ''world'' WHEN d.partner_code SIMILAR TO ''[0-9]{2}'' THEN ''group'' ELSE ''country'' END AS partner_level,
+           d.month,
+           CAST(left(d.month, 4) AS INTEGER) AS year,
+           CAST(right(d.month, 2) AS INTEGER) AS month_number,
+           CASE WHEN d.value_nok_million = ''-'' THEN 0 ELSE CAST(d.value_nok_million AS BIGINT) END AS value_nok_million,
+           CASE WHEN d.tonnes = ''-'' THEN 0 ELSE CAST(d.tonnes AS BIGINT) END AS tonnes
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/14720/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BVareGrupper1%5D=%2A&valueCodes%5BLand%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=VareGrupper1,Land,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''species_code'': ''VARCHAR'', ''partner_code'': ''VARCHAR'', ''month'': ''VARCHAR'', ''value_nok_million'': ''VARCHAR'', ''tonnes'': ''VARCHAR''}) AS d
+    LEFT JOIN species ON species.code = d.species_code
+    LEFT JOIN partners ON partners.code = d.partner_code' AS path;
