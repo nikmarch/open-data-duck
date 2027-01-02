@@ -1,0 +1,115 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.homeless-shelters
+name: "Canada homeless shelters — number of shelters and beds in every community, by type of shelter and who it serves, yearly 2016–2025 (Statistics Canada Table 14-10-0353-01)"
+status: candidate
+source_type: other
+categories:
+- property-housing
+- demographics
+geography:
+- level: country
+  code: CA
+authority: "Statistics Canada, with data from Housing, Infrastructure and Communities Canada's National Service Provider List — the federal register of emergency shelters, transitional housing and domestic violence shelters, updated every year"
+license_url: https://www.statcan.gc.ca/en/reference/licence
+attribution: "Source: Statistics Canada, Table 14-10-0353-01 Shelter capacity, by type of shelter and target population. Reproduced and distributed on an 'as is' basis with the permission of Statistics Canada. Changes: ODD renames the headers to snake_case, casts the year and counts to numbers, puts the number of shelters and the number of beds side by side in one row, and leaves out columns that are constant or internal to Statistics Canada."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: shelter_capacity
+  ref: odd.statcan_homeless_shelters.latest.shelter_capacity
+  rows_estimate: 63515
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "How many shelters and shelter beds each Canadian community has, and for whom. One row is one year (2016 to 2025), one area (Canada, a province or territory, or one of about 460 communities), one type of shelter (emergency shelter, transitional housing or domestic violence shelter) and one target population (total, all genders, men, women, youth or families), with the number of shelters and the number of beds side by side. Every row has both counts; about three quarters of them are zero."
+  columns_hint:
+    year: "INTEGER calendar year, 2016 to 2025. The count is a snapshot of the shelters on the list that year."
+    geography: "VARCHAR area name. 'Canada', a province or territory such as 'Ontario', or a community with its province, for example 'Toronto, Ontario', 'Montréal, Quebec', 'Sydney, Nova Scotia'."
+    dguid: "VARCHAR Statistics Canada geography identifier, for example '2021A000235' for Ontario or '2021A00053520005' for Toronto. NULL for 55 small communities and reserves that have no census subdivision id."
+    shelter_type: "VARCHAR 'Emergency shelter', 'Transitional housing' or 'Domestic violence shelter'. There is no total row across types."
+    target_population: "VARCHAR who the shelter serves: 'Total, target population', 'General - all genders', 'General - men', 'General - women', 'Youth' or 'Family'."
+    shelters: "BIGINT number of shelters. 0 is a real zero: the community had no shelter of that type for that group."
+    beds: "BIGINT number of beds (or units) in those shelters. 0 is a real zero."
+    shelters_vector: "VARCHAR Statistics Canada series id for the shelter count, for example 'v1462661955'. It stays the same between releases."
+    beds_vector: "VARCHAR Statistics Canada series id for the bed count, for example 'v1462661956'."
+    series_ended: "BOOLEAN true for communities that Statistics Canada stopped publishing separately, usually because they were merged into a larger municipality; their rows end in 2021 or 2022."
+  ask_for:
+  - community, province or Canada
+  - years
+  - type of shelter
+  - target population, or the total
+  - shelters or beds
+  warnings:
+  - "This is shelter capacity: how many shelters exist and how many beds they have. It is not the number of homeless people, and it does not say how full the shelters are."
+  - "Always filter target_population. 'Total, target population' already adds up the five groups, so summing all rows double counts."
+  - "Do not sum across geographies. 'Canada' contains the provinces, and a province contains its communities. Filter to one level."
+  - "From 2021, domestic violence shelters for women with or without children moved from 'General - women' to 'Family'. At the national level 'General - women' goes from 497 shelters in 2020 to 5 in 2021 while 'Family' goes from 3 to 589. Compare only the total, or the two groups together, across 2020 and 2021."
+  - "Before 2020, domestic violence shelters are only reported for 'General - women' and the total. The other four groups start in 2020."
+  - "Many communities were merged, split or renamed in 2022. For example 'Wallaceburg, Ontario' ends in 2021 and its shelters are counted in 'Chatham-Kent, Ontario' from 2022. Rows with series_ended = true are such ended series. The metadata file in the ZIP lists the changes."
+  - "'Pontiac, Quebec' appears twice in 2020 and 2021 with different dguid values (one NULL); they are two different places with the same name. Group by dguid as well as geography when you need one row per place."
+  - "A community is in the file only for years when it had a shelter or was on the list; 2016 has 370 areas and 2025 has 399. A missing community is not a zero row."
+  - "The total does not always equal the sum of the five groups. In 2025, transitional housing beds for Canada are 12,144 in the total but 12,138 summed over the groups."
+  - "About 90 rows have shelters > 0 and beds = 0; the shelter did not report its bed count."
+  - "Coverage depends on what service providers report to the National Service Provider List, so small year-to-year changes can be reporting changes."
+  - "Each yearly release replaces the file and can revise earlier years."
+  - "Statistics Canada Open Licence allows use, reproduction, publication, distribution and sale with attribution; reproduce the required attribution statement."
+  - "zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  - "Overlap: statcan.housing covers house prices and construction, not shelters; prefer this source for emergency, transitional and domestic violence shelter capacity."
+  validations:
+  - id: odd.statcan_homeless_shelters.latest.shelter_capacity
+    description: "Compare national shelter beds by type of shelter for 2016 and 2025, through a direct zipfs read_csv and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - year
+    - shelter_type
+    limit: 6
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT CAST(REF_DATE AS INTEGER) AS year, "Type of shelter" AS shelter_type, CAST(VALUE AS BIGINT) AS beds
+      FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/14100353-eng.zip/14100353.csv', header = true, all_varchar = true)
+      WHERE GEO = 'Canada' AND "Target population" = 'Total, target population'
+        AND "Statistics" = 'Number of beds' AND REF_DATE IN ('2016', '2025')
+      ORDER BY year, shelter_type
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, shelter_type, beds
+      FROM odd.statcan_homeless_shelters.latest.shelter_capacity
+      WHERE geography = 'Canada' AND target_population = 'Total, target population' AND year IN (2016, 2025)
+      ORDER BY year, shelter_type
+      LIMIT 6;
+release:
+  latest:
+    method: static-zip-member
+    url: https://www150.statcan.gc.ca/n1/tbl/csv/14100353-eng.zip
+discovery:
+  namespace: odd.statcan_homeless_shelters.latest
+  # The publisher's file has one row per statistic (Number of shelters, Number
+  # of beds). The facade puts the two side by side with a FILTER aggregate over
+  # the other dimensions, so one row is one year, area, shelter type and target
+  # population. Every row in the file has a value; the casts are strict so a
+  # text marker would fail instead of becoming NULL.
+  discover_sql: |
+    SELECT 'shelter_capacity' AS name,
+           'sql' AS reader,
+           'SELECT CAST(REF_DATE AS INTEGER) AS year,
+                   GEO AS geography,
+                   DGUID AS dguid,
+                   "Type of shelter" AS shelter_type,
+                   "Target population" AS target_population,
+                   max(CAST(VALUE AS BIGINT)) FILTER ("Statistics" = ''Number of shelters'') AS shelters,
+                   max(CAST(VALUE AS BIGINT)) FILTER ("Statistics" = ''Number of beds'') AS beds,
+                   max(VECTOR) FILTER ("Statistics" = ''Number of shelters'') AS shelters_vector,
+                   max(VECTOR) FILTER ("Statistics" = ''Number of beds'') AS beds_vector,
+                   coalesce(bool_or(TERMINATED = ''t''), false) AS series_ended
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/14100353-eng.zip/14100353.csv'', header = true, all_varchar = true)
+            GROUP BY ALL' AS path;
