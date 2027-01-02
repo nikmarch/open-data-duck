@@ -1,0 +1,168 @@
+# name: test/sql/sources/scb_european_elections_network.test
+# description: scb.european-elections source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.scb_european_elections.latest.%'
+ORDER BY table_reference;
+----
+odd.scb_european_elections.latest.ep_results	read_csv
+odd.scb_european_elections.latest.ep_seats	read_csv
+odd.scb_european_elections.latest.ep_turnout	read_csv
+
+# Read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE results AS FROM odd.scb_european_elections.latest.ep_results;
+
+statement ok
+CREATE TEMP TABLE turnout AS FROM odd.scb_european_elections.latest.ep_turnout;
+
+statement ok
+CREATE TEMP TABLE seats AS FROM odd.scb_european_elections.latest.ep_seats;
+
+# The explicit columns schema renames the SCB codes, keeps region codes as text with
+# their leading zero, and makes the year an integer. Reading the whole table also proves
+# the latin-1 binding works (ÖVRIGA has a non-ASCII byte that fails as UTF-8).
+query TTTTT
+SELECT typeof(region_code), typeof(party_code), typeof(election_year), typeof(votes), typeof(vote_share)
+FROM results
+LIMIT 1;
+----
+VARCHAR	VARCHAR	INTEGER	BIGINT	DOUBLE
+
+# One row per key, Sweden plus 290 municipalities, 14 party codes, seven elections from 1995,
+# and every vote that is not '..' is filled.
+query I
+SELECT count(*) = count(DISTINCT (region_code, party_code, election_year))
+   AND count(DISTINCT region_code) = 291
+   AND bool_or(region_code = '00')
+   AND count(DISTINCT party_code) = 14
+   AND bool_or(party_code = 'ÖVRIGA')
+   AND bool_or(party_code = 'VALSKOLKARE')
+   AND min(election_year) = 1995
+   AND max(election_year) >= 2024
+   AND count(DISTINCT election_year) >= 7
+FROM results;
+----
+true
+
+# 2024 is final; pin the three largest parties for Sweden and Stockholm.
+query TTIIR
+SELECT region_code, party_code, election_year, votes, vote_share
+FROM results
+WHERE region_code IN ('00', '0180') AND election_year = 2024 AND party_code IN ('S', 'M', 'SD')
+ORDER BY region_code, party_code;
+----
+00	M	2024	736079	17.5
+00	S	2024	1039676	24.8
+00	SD	2024	552920	13.2
+0180	M	2024	82092	17.4
+0180	S	2024	91697	19.4
+0180	SD	2024	33199	7.0
+
+# Invalid ballots and non-voters have no share, the municipalities sum to the Sweden row,
+# and SD is '..' before 2014 (so it must stay NULL, not 0).
+query I
+SELECT count(*) FILTER (WHERE party_code IN ('OGILTIGA', 'VALSKOLKARE') AND vote_share IS NOT NULL) = 0
+   AND sum(votes) FILTER (WHERE region_code <> '00' AND party_code = 'S' AND election_year = 2024)
+       = sum(votes) FILTER (WHERE region_code = '00' AND party_code = 'S' AND election_year = 2024)
+   AND count(*) FILTER (WHERE party_code = 'SD' AND election_year < 2014 AND votes IS NOT NULL) = 0
+   AND count(*) FILTER (WHERE party_code = 'SD' AND election_year >= 2014 AND votes IS NULL) = 0
+FROM results;
+----
+true
+
+# Turnout: Sweden and 290 municipalities, no NULLs, the published rate equals
+# (valid + invalid) / (valid + invalid + non-voters) from the results table.
+query TTT
+SELECT typeof(region_code), typeof(election_year), typeof(turnout)
+FROM turnout
+LIMIT 1;
+----
+VARCHAR	INTEGER	DOUBLE
+
+query TIR
+SELECT region_code, election_year, turnout
+FROM turnout
+WHERE region_code IN ('00', '0180') AND election_year IN (2019, 2024)
+ORDER BY region_code, election_year;
+----
+00	2019	55.3
+00	2024	53.4
+0180	2019	63.0
+0180	2024	63.4
+
+query I
+SELECT count(DISTINCT region_code) = 291
+   AND count(*) FILTER (WHERE turnout IS NULL) = 0
+   AND min(election_year) = 1995
+FROM turnout;
+----
+true
+
+query I
+SELECT bool_and(abs(computed - turnout) <= 0.05)
+FROM (
+  SELECT r.region_code, r.election_year,
+         round(100.0 * sum(r.votes) FILTER (WHERE r.party_code <> 'VALSKOLKARE') / sum(r.votes), 1) AS computed,
+         max(t.turnout) AS turnout
+  FROM results r
+  JOIN turnout t USING (region_code, election_year)
+  WHERE r.election_year = 2024
+  GROUP BY ALL
+);
+----
+true
+
+# Seats: 12 party codes, no NULLs, and Sweden's seat total per election.
+query TTT
+SELECT typeof(party_code), typeof(election_year), typeof(seats)
+FROM seats
+LIMIT 1;
+----
+VARCHAR	INTEGER	BIGINT
+
+query II
+SELECT election_year, sum(seats)
+FROM seats
+GROUP BY election_year
+ORDER BY election_year;
+----
+1995	22
+1999	22
+2004	19
+2009	18
+2014	20
+2019	20
+2024	21
+
+query TII
+SELECT party_code, election_year, seats
+FROM seats
+WHERE election_year = 2024 AND seats > 0
+ORDER BY seats DESC, party_code;
+----
+S	2024	5
+M	2024	4
+MP	2024	3
+SD	2024	3
+C	2024	2
+V	2024	2
+FP	2024	1
+KD	2024	1
+
+query I
+SELECT count(DISTINCT party_code) = 12
+   AND count(*) FILTER (WHERE seats IS NULL) = 0
+   AND bool_or(party_code = 'ÖVRIGA')
+FROM seats;
+----
+true
