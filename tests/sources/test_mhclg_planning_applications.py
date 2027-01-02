@@ -10,6 +10,7 @@ import duckdb
 import pytest
 
 from odd.registry import load_registry
+from odd.source_coverage import classify_source, load_plan
 from odd.source_sql_policy import check_source_sql
 
 SOURCE_ID = "mhclg.planning-applications"
@@ -36,6 +37,19 @@ TITLE_LINES = {
         "England, 1 April 1996 - 30 September 2026",
         "The category shown as ‘Retail and sui generis to residential’ was redefined",
     ],
+}
+# A part of the published column names. Columns that the facade reads and a test does not name come from the SQL.
+HEADERS = {
+    "decisions": [
+        "Total decisions; grand total (all)",
+        "Total granted; grand total (all)",
+        "Total refused; grand total (all)",
+        "Total decisions in time; grand total (excluding PAs)",
+        "Total decisions in time; grand total (PAs only)",
+        "Total decisions; major dwellings (all)",
+        "Total granted; (other) householder developments (all)",
+    ],
+    "applications": ["Application decisions delegated", "Applications given an extension of time"],
 }
 IDENTITY = {"Region": "South East", "LPANM": "Adur", "LPACD": "E07000223", "Quarter": "2026 Q3", "F_Year": "2026-27"}
 
@@ -66,8 +80,9 @@ def _read(tmp_path: Path, table: str, *rows: dict[str, str]) -> list[dict]:
     Columns that a row does not give hold their position in the file, so a swapped column shows up.
     """
     path = _paths(tmp_path)[table]
-    headers = list(dict.fromkeys(re.findall(r'"([^"]+)"', path)))
-    headers = ["Region", "LPANM", "LPACD", *headers, "F_Year"]
+    headers = [*IDENTITY, *HEADERS[table]]
+    known = {re.sub(r"[^a-z0-9]+", "_", header.lower()).strip("_") for header in headers}
+    headers += [name for name in dict.fromkeys(re.findall(r"nullif\((\w+), '\.\.'\)", path)) if name not in known]
     defaults = {header: str(position) for position, header in enumerate(headers)} | IDENTITY
     text = io.StringIO()
     writer = csv.writer(text)
@@ -98,6 +113,7 @@ def test_source_metadata() -> None:
     assert "Changes:" in source["attribution"]
     assert "open-government-licence/version/3" in source["license_url"]
     assert source["discovery"]["namespace"] == NAMESPACE
+    assert classify_source(SOURCE_ID, source["categories"], load_plan().classify) == ("property-housing", "developed-national")
 
 
 def test_validation_pairs_use_the_facades() -> None:
@@ -114,9 +130,13 @@ def test_validation_pairs_use_the_facades() -> None:
 
 
 def test_source_sql_is_allowed(tmp_path: Path) -> None:
-    check_source_sql(SOURCE_ID, _source()["discovery"]["discover_sql"])
+    discover_sql = _source()["discovery"]["discover_sql"]
+    check_source_sql(SOURCE_ID, discover_sql)
+    assert discover_sql.count(";") == 1
     for path in _paths(tmp_path).values():
         check_source_sql(SOURCE_ID, path)
+        # The native check rejects any semicolon, and the published column names contain them.
+        assert ";" not in path
 
 
 def test_each_table_reads_its_own_district_file(tmp_path: Path) -> None:
