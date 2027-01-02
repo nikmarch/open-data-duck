@@ -1,0 +1,60 @@
+# name: test/sql/sources/ibz_election_results_network.test
+# description: ibz.election-results source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ibz_election_results.latest.%';
+----
+odd.ibz_election_results.latest.areas:sql,odd.ibz_election_results.latest.party_results:sql
+
+# Read the 9.6 MB area file once and check the local copy.
+statement ok
+CREATE TEMP TABLE ibz_areas AS FROM odd.ibz_election_results.latest.areas;
+
+# 136 elections of 9 types from 1848 to 2024, every row has a Dutch name, area ids are unique.
+query IIIIII
+SELECT count(DISTINCT (election_type, election_date)), count(DISTINCT election_type), min(election_date), max(election_date),
+       count(*) FILTER (area_name_nl IS NULL), count(*) - count(DISTINCT area_id)
+FROM ibz_areas;
+----
+136	9	1848-06-13	2024-06-09	0	0
+
+# Chamber 2024: one country row, 11 constituencies with the same valid votes, municipalities without registered voters.
+query IIIII
+SELECT count(*) FILTER (area_level = 'Country'),
+       count(*) FILTER (area_level = 'Constituency'),
+       sum(valid_votes) FILTER (area_level = 'Country') = sum(valid_votes) FILTER (area_level = 'Constituency'),
+       max(eligible_voters) FILTER (area_level = 'Municipality'),
+       max(valid_votes) FILTER (area_level = 'Country') > 6000000
+FROM ibz_areas
+WHERE election_type = 'Chamber' AND election_date = DATE '2024-06-09';
+----
+1	11	true	0	true
+
+# Provincial and municipal results stop in 2000, the Senate in 2010; nis codes start in 2004.
+query TTTT
+SELECT max(election_date) FILTER (election_type = 'Province'),
+       max(election_date) FILTER (election_type = 'Municipality'),
+       max(election_date) FILTER (election_type = 'Senate'),
+       min(election_date) FILTER (nis_code IS NOT NULL)
+FROM ibz_areas;
+----
+2000-10-08	2000-10-08	2010-06-13	2004-06-13
+
+# Party lists of one election through the facade: the 2024 Chamber country row has 150 seats over 25 lists.
+query IIII
+SELECT count(*), count(DISTINCT party_id), sum(seats), sum(votes) = any_value(area_valid_votes)
+FROM odd.ibz_election_results.latest.party_results
+WHERE election_type = 'Chamber' AND election_date = DATE '2024-06-09' AND area_level = 'Country';
+----
+25	25	150	true
