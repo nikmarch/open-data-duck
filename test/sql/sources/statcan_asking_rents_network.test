@@ -1,0 +1,57 @@
+# name: test/sql/sources/statcan_asking_rents_network.test
+# description: statcan.asking-rents network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read the table once and check the local copy.
+statement ok
+CREATE TEMP TABLE rents AS FROM odd.statcan_asking_rents.latest.rents_quarterly;
+
+# The first quarter of 2019 is old enough to be stable.
+query TTI
+SELECT quarter_start, area, average_rent_cad
+FROM rents
+WHERE quarter_start = DATE '2019-01-01' AND unit_type = 'Apartment - 2 bedrooms'
+  AND estimate = 'Average asking rent' AND area IN ('Toronto', 'Vancouver', 'Calgary')
+ORDER BY area;
+----
+2019-01-01	Calgary	1360
+2019-01-01	Toronto	2560
+2019-01-01	Vancouver	2490
+
+# Paid rent sits below asking rent and exists for the national total.
+query TII
+SELECT estimate, average_rent_cad, average_rent_cad < 1520
+FROM rents
+WHERE quarter_start = DATE '2019-01-01' AND area = 'All census metropolitan areas'
+  AND unit_type = 'Apartment - 2 bedrooms'
+ORDER BY estimate;
+----
+Average asking rent	1520	false
+Average paid rent	1090	true
+
+# Quarters start in 2019-01 and are three months apart; every quarter has both estimates.
+query TIII
+SELECT min(quarter_start), count(DISTINCT quarter_start) >= 31,
+       count(DISTINCT quarter_start) = date_diff('quarter', min(quarter_start), max(quarter_start)) + 1,
+       (SELECT count(*) FROM (SELECT quarter_start FROM rents GROUP BY quarter_start
+                              HAVING count(DISTINCT estimate) < 2))
+FROM rents;
+----
+2019-01-01	true	true	0
+
+# 43 areas (42 metropolitan areas and their total), 7 unit types, no CMA suffix left in area,
+# and a rent is NULL exactly when status is '..' or 'F'.
+query IIIII
+SELECT count(DISTINCT area), count(DISTINCT unit_type),
+       count(*) FILTER (area LIKE '%Census metropolitan area%'),
+       count(*) FILTER (status IN ('..', 'F')) > 0,
+       count(*) FILTER ((average_rent_cad IS NULL) <> coalesce(status IN ('..', 'F'), false))
+FROM rents;
+----
+43	7	0	true	0
