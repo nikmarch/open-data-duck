@@ -31,7 +31,7 @@ tables:
     receipts: "Cases received in the period (BIGINT)."
     disposals: "Cases closed in the period (BIGINT)."
     open_cases: "Cases open at the end of the period (BIGINT). This is the backlog."
-    trial_receipts: "Cases sent for trial, received (BIGINT). Trials are either-way plus indictable-only cases."
+    trial_receipts: "Cases sent for trial, received (BIGINT). Trials are either-way, indictable-only and unknown-type cases."
     trial_disposals: "Cases sent for trial, closed (BIGINT)."
     trial_open: "Cases sent for trial, open at the end of the period (BIGINT)."
     either_way_receipts: "Triable-either-way cases received (BIGINT). These offences could have been tried in a magistrates' court."
@@ -46,9 +46,9 @@ tables:
     appeal_receipts: "Appeals from the magistrates' courts received (BIGINT)."
     appeal_disposals: "Appeals closed (BIGINT)."
     appeal_open: "Appeals open at the end of the period (BIGINT)."
-    unknown_receipts: "Cases with no recorded type received (BIGINT). Zero before 2020."
-    unknown_disposals: "Cases with no recorded type closed (BIGINT)."
-    unknown_open: "Cases with no recorded type open at the end of the period (BIGINT)."
+    unknown_receipts: "Trial cases with no recorded offence type received (BIGINT). Zero before 2020. Part of trial_receipts."
+    unknown_disposals: "Trial cases with no recorded offence type closed (BIGINT). Part of trial_disposals."
+    unknown_open: "Trial cases with no recorded offence type open at the end of the period (BIGINT). Part of trial_open."
   ask_for:
   - receipts, disposals or open cases
   - all cases or one case type
@@ -56,7 +56,7 @@ tables:
   warnings:
   - "Annual ('All') and quarterly rows are in the same table. Filter quarter = 'All' or quarter <> 'All'. Never add them together."
   - "Open cases are a count at the end of the period, not a flow. Do not add quarters. The annual open figure equals the Q4 figure."
-  - "The case types are parts of the total: trials (either-way plus indictable-only), committed for sentence, appeals and unknown add up to all cases."
+  - "The case types are parts of the total: trials, committed for sentence and appeals add up to all cases. Within trials, either-way, indictable-only and unknown add up to trials. Do not add unknown to the total a second time."
   - "The open caseload was 83,055 at the end of September 2026, against 38,362 at the end of 2019. Courts sat less in 2020, so 2020 and 2021 are not a normal base."
   - "The newest quarter is provisional and older quarters can be revised. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_criminal_courts_release = 'july-to-september-2026'. The sheet layout used here dates from the 2024 releases, so do not pin anything older than july-to-september-2024."
   - "The whole 384 KB workbook is read for every query, about one second."
@@ -429,13 +429,15 @@ discovery:
   # The ODS address carries a media hash and changes every quarter, so discovery
   # takes the one .ods attachment of the release page. GDAL reads each sheet as
   # text columns Field1, Field2, ... with the title, notes and header as rows.
-  # Data rows are the ones with a four-digit year in Field1. A quarter cell can
-  # carry a note marker ('Q3 [note 8]' in Table_M1), which the facade removes.
-  # The counts use CAST, so a new text marker fails the query instead of losing rows.
+  # Data rows are the ones with a four-digit year in Field1. Every cast sits inside
+  # one CASE on that test: a filter the user writes on the facade is pushed down
+  # next to the row filter, and DuckDB may run it first, so a bare CAST would hit
+  # the title row. A quarter cell can carry a note marker ('Q3 [note 8]' in
+  # Table_M1), which the facade removes. The counts use CAST, so a new text marker
+  # in a data row fails the query instead of losing rows.
   discover_sql: |
     WITH ods AS (
-      SELECT 'st_read(''/vsicurl/' || a.url || ''', layer = ''' AS reader_prefix,
-             ''') WHERE regexp_matches(Field1, ''^[0-9]{4}$'')' AS reader_suffix
+      SELECT 'st_read(''/vsicurl/' || a.url || ''', layer = ''' AS reader_prefix
       FROM (SELECT unnest(details.attachments) AS a
             FROM read_json('https://www.gov.uk/api/content/government/statistics/criminal-court-statistics-quarterly-{release}',
                            columns = {'details': 'STRUCT(attachments STRUCT(url VARCHAR)[])'}))
@@ -443,56 +445,57 @@ discovery:
     ),
     sheets(name, layer, select_list) AS (
       VALUES ('crown_court_cases', 'Table_C1',
-              'CAST(Field1 AS INTEGER) AS year, trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')) AS quarter,
-               CAST(Field3 AS BIGINT) AS receipts, CAST(Field4 AS BIGINT) AS disposals, CAST(Field5 AS BIGINT) AS open_cases,
-               CAST(Field6 AS BIGINT) AS trial_receipts, CAST(Field7 AS BIGINT) AS trial_disposals, CAST(Field8 AS BIGINT) AS trial_open,
-               CAST(Field9 AS BIGINT) AS either_way_receipts, CAST(Field10 AS BIGINT) AS either_way_disposals, CAST(Field11 AS BIGINT) AS either_way_open,
-               CAST(Field12 AS BIGINT) AS indictable_receipts, CAST(Field13 AS BIGINT) AS indictable_disposals, CAST(Field14 AS BIGINT) AS indictable_open,
-               CAST(Field15 AS BIGINT) AS sentence_receipts, CAST(Field16 AS BIGINT) AS sentence_disposals, CAST(Field17 AS BIGINT) AS sentence_open,
-               CAST(Field18 AS BIGINT) AS appeal_receipts, CAST(Field19 AS BIGINT) AS appeal_disposals, CAST(Field20 AS BIGINT) AS appeal_open,
-               CAST(Field21 AS BIGINT) AS unknown_receipts, CAST(Field22 AS BIGINT) AS unknown_disposals, CAST(Field23 AS BIGINT) AS unknown_open'),
+              'year: CAST(Field1 AS INTEGER), quarter: trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')),
+               receipts: CAST(Field3 AS BIGINT), disposals: CAST(Field4 AS BIGINT), open_cases: CAST(Field5 AS BIGINT),
+               trial_receipts: CAST(Field6 AS BIGINT), trial_disposals: CAST(Field7 AS BIGINT), trial_open: CAST(Field8 AS BIGINT),
+               either_way_receipts: CAST(Field9 AS BIGINT), either_way_disposals: CAST(Field10 AS BIGINT), either_way_open: CAST(Field11 AS BIGINT),
+               indictable_receipts: CAST(Field12 AS BIGINT), indictable_disposals: CAST(Field13 AS BIGINT), indictable_open: CAST(Field14 AS BIGINT),
+               sentence_receipts: CAST(Field15 AS BIGINT), sentence_disposals: CAST(Field16 AS BIGINT), sentence_open: CAST(Field17 AS BIGINT),
+               appeal_receipts: CAST(Field18 AS BIGINT), appeal_disposals: CAST(Field19 AS BIGINT), appeal_open: CAST(Field20 AS BIGINT),
+               unknown_receipts: CAST(Field21 AS BIGINT), unknown_disposals: CAST(Field22 AS BIGINT), unknown_open: CAST(Field23 AS BIGINT)'),
              ('crown_court_open_duration', 'Table_O3',
-              'CAST(Field1 AS INTEGER) AS year, trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')) AS quarter,
-               CAST(Field3 AS BIGINT) AS open_cases_with_duration,
-               CAST(Field4 AS BIGINT) AS open_under_4_weeks, CAST(Field5 AS BIGINT) AS open_4_to_7_weeks,
-               CAST(Field6 AS BIGINT) AS open_8_to_11_weeks, CAST(Field7 AS BIGINT) AS open_12_to_15_weeks,
-               CAST(Field8 AS BIGINT) AS open_16_to_19_weeks, CAST(Field9 AS BIGINT) AS open_20_to_25_weeks,
-               CAST(Field10 AS BIGINT) AS open_6_months_to_1_year, CAST(Field11 AS BIGINT) AS open_1_to_2_years,
-               CAST(Field12 AS BIGINT) AS open_2_years_or_more'),
+              'year: CAST(Field1 AS INTEGER), quarter: trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')),
+               open_cases_with_duration: CAST(Field3 AS BIGINT),
+               open_under_4_weeks: CAST(Field4 AS BIGINT), open_4_to_7_weeks: CAST(Field5 AS BIGINT),
+               open_8_to_11_weeks: CAST(Field6 AS BIGINT), open_12_to_15_weeks: CAST(Field7 AS BIGINT),
+               open_16_to_19_weeks: CAST(Field8 AS BIGINT), open_20_to_25_weeks: CAST(Field9 AS BIGINT),
+               open_6_months_to_1_year: CAST(Field10 AS BIGINT), open_1_to_2_years: CAST(Field11 AS BIGINT),
+               open_2_years_or_more: CAST(Field12 AS BIGINT)'),
              ('crown_court_trials', 'Table_C2',
-              'CAST(Field1 AS INTEGER) AS year, trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')) AS quarter,
-               CAST(Field3 AS BIGINT) AS trials,
-               CAST(Field4 AS BIGINT) AS effective_trials, CAST(Field5 AS DOUBLE) AS effective_share,
-               CAST(Field6 AS BIGINT) AS cracked_trials, CAST(Field7 AS DOUBLE) AS cracked_share,
-               CAST(Field8 AS BIGINT) AS ineffective_trials, CAST(Field9 AS DOUBLE) AS ineffective_share,
-               CAST(Field10 AS BIGINT) AS vacated_trials'),
+              'year: CAST(Field1 AS INTEGER), quarter: trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')),
+               trials: CAST(Field3 AS BIGINT),
+               effective_trials: CAST(Field4 AS BIGINT), effective_share: CAST(Field5 AS DOUBLE),
+               cracked_trials: CAST(Field6 AS BIGINT), cracked_share: CAST(Field7 AS DOUBLE),
+               ineffective_trials: CAST(Field8 AS BIGINT), ineffective_share: CAST(Field9 AS DOUBLE),
+               vacated_trials: CAST(Field10 AS BIGINT)'),
              ('crown_court_waiting_times', 'Table_C6',
-              'CAST(Field1 AS INTEGER) AS year, trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')) AS quarter,
-               CAST(Field3 AS BIGINT) AS defendants, CAST(Field4 AS BIGINT) AS defendants_with_wait,
-               CAST(Field5 AS DOUBLE) AS median_weeks, CAST(Field6 AS DOUBLE) AS mean_weeks,
-               CAST(Field7 AS BIGINT) AS trial_defendants, CAST(Field8 AS BIGINT) AS trial_defendants_with_wait,
-               CAST(Field9 AS DOUBLE) AS trial_median_weeks, CAST(Field10 AS DOUBLE) AS trial_mean_weeks,
-               CAST(Field11 AS BIGINT) AS either_way_defendants, CAST(Field12 AS BIGINT) AS either_way_defendants_with_wait,
-               CAST(Field13 AS DOUBLE) AS either_way_median_weeks, CAST(Field14 AS DOUBLE) AS either_way_mean_weeks,
-               CAST(Field15 AS BIGINT) AS indictable_defendants, CAST(Field16 AS BIGINT) AS indictable_defendants_with_wait,
-               CAST(Field17 AS DOUBLE) AS indictable_median_weeks, CAST(Field18 AS DOUBLE) AS indictable_mean_weeks,
-               CAST(Field19 AS BIGINT) AS sentence_defendants, CAST(Field20 AS BIGINT) AS sentence_defendants_with_wait,
-               CAST(Field21 AS DOUBLE) AS sentence_median_weeks, CAST(Field22 AS DOUBLE) AS sentence_mean_weeks,
-               CAST(Field23 AS BIGINT) AS appeal_defendants, CAST(Field24 AS BIGINT) AS appeal_defendants_with_wait,
-               CAST(Field25 AS DOUBLE) AS appeal_median_weeks, CAST(Field26 AS DOUBLE) AS appeal_mean_weeks'),
+              'year: CAST(Field1 AS INTEGER), quarter: trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')),
+               defendants: CAST(Field3 AS BIGINT), defendants_with_wait: CAST(Field4 AS BIGINT),
+               median_weeks: CAST(Field5 AS DOUBLE), mean_weeks: CAST(Field6 AS DOUBLE),
+               trial_defendants: CAST(Field7 AS BIGINT), trial_defendants_with_wait: CAST(Field8 AS BIGINT),
+               trial_median_weeks: CAST(Field9 AS DOUBLE), trial_mean_weeks: CAST(Field10 AS DOUBLE),
+               either_way_defendants: CAST(Field11 AS BIGINT), either_way_defendants_with_wait: CAST(Field12 AS BIGINT),
+               either_way_median_weeks: CAST(Field13 AS DOUBLE), either_way_mean_weeks: CAST(Field14 AS DOUBLE),
+               indictable_defendants: CAST(Field15 AS BIGINT), indictable_defendants_with_wait: CAST(Field16 AS BIGINT),
+               indictable_median_weeks: CAST(Field17 AS DOUBLE), indictable_mean_weeks: CAST(Field18 AS DOUBLE),
+               sentence_defendants: CAST(Field19 AS BIGINT), sentence_defendants_with_wait: CAST(Field20 AS BIGINT),
+               sentence_median_weeks: CAST(Field21 AS DOUBLE), sentence_mean_weeks: CAST(Field22 AS DOUBLE),
+               appeal_defendants: CAST(Field23 AS BIGINT), appeal_defendants_with_wait: CAST(Field24 AS BIGINT),
+               appeal_median_weeks: CAST(Field25 AS DOUBLE), appeal_mean_weeks: CAST(Field26 AS DOUBLE)'),
              ('magistrates_cases', 'Table_M1',
-              'CAST(Field1 AS INTEGER) AS year, trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')) AS quarter,
-               CAST(Field3 AS BIGINT) AS receipts, CAST(Field4 AS BIGINT) AS disposals, CAST(Field5 AS BIGINT) AS open_cases,
-               CAST(Field6 AS BIGINT) AS trial_receipts, CAST(Field7 AS BIGINT) AS trial_disposals, CAST(Field8 AS BIGINT) AS trial_open,
-               CAST(Field9 AS BIGINT) AS either_way_receipts, CAST(Field10 AS BIGINT) AS either_way_disposals, CAST(Field11 AS BIGINT) AS either_way_open,
-               CAST(Field12 AS BIGINT) AS indictable_receipts, CAST(Field13 AS BIGINT) AS indictable_disposals, CAST(Field14 AS BIGINT) AS indictable_open,
-               CAST(Field15 AS BIGINT) AS summary_motoring_receipts, CAST(Field16 AS BIGINT) AS summary_motoring_disposals, CAST(Field17 AS BIGINT) AS summary_motoring_open,
-               CAST(Field18 AS BIGINT) AS summary_non_motoring_receipts, CAST(Field19 AS BIGINT) AS summary_non_motoring_disposals, CAST(Field20 AS BIGINT) AS summary_non_motoring_open,
-               CAST(Field21 AS BIGINT) AS breach_receipts, CAST(Field22 AS BIGINT) AS breach_disposals, CAST(Field23 AS BIGINT) AS breach_open')
+              'year: CAST(Field1 AS INTEGER), quarter: trim(regexp_replace(Field2, ''\s*\[note [0-9]+\]'', '''', ''g'')),
+               receipts: CAST(Field3 AS BIGINT), disposals: CAST(Field4 AS BIGINT), open_cases: CAST(Field5 AS BIGINT),
+               trial_receipts: CAST(Field6 AS BIGINT), trial_disposals: CAST(Field7 AS BIGINT), trial_open: CAST(Field8 AS BIGINT),
+               either_way_receipts: CAST(Field9 AS BIGINT), either_way_disposals: CAST(Field10 AS BIGINT), either_way_open: CAST(Field11 AS BIGINT),
+               indictable_receipts: CAST(Field12 AS BIGINT), indictable_disposals: CAST(Field13 AS BIGINT), indictable_open: CAST(Field14 AS BIGINT),
+               summary_motoring_receipts: CAST(Field15 AS BIGINT), summary_motoring_disposals: CAST(Field16 AS BIGINT), summary_motoring_open: CAST(Field17 AS BIGINT),
+               summary_non_motoring_receipts: CAST(Field18 AS BIGINT), summary_non_motoring_disposals: CAST(Field19 AS BIGINT), summary_non_motoring_open: CAST(Field20 AS BIGINT),
+               breach_receipts: CAST(Field21 AS BIGINT), breach_disposals: CAST(Field22 AS BIGINT), breach_open: CAST(Field23 AS BIGINT)')
     )
     SELECT sheets.name AS name,
            'sql' AS reader,
-           'SELECT ' || sheets.select_list || ' FROM ' || ods.reader_prefix || sheets.layer || ods.reader_suffix AS path
+           'SELECT r.* FROM (SELECT CASE WHEN regexp_matches(Field1, ''^[0-9]{4}$'') THEN {' || sheets.select_list
+           || '} END AS r FROM ' || ods.reader_prefix || sheets.layer || ''')) WHERE r IS NOT NULL' AS path
     FROM sheets
     CROSS JOIN ods
     ORDER BY name;
