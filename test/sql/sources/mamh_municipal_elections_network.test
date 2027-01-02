@@ -1,0 +1,91 @@
+# name: test/sql/sources/mamh_municipal_elections_network.test
+# description: mamh.municipal-elections source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Quebec municipal general elections 2005-2025: six yearly CSVs with changing
+# column names stacked behind one source-controlled SQL facade, plus the two
+# small MRC (préfet) files.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.mamh_municipal_elections.%';
+----
+odd.mamh_municipal_elections.latest.candidates:sql,odd.mamh_municipal_elections.latest.county_heads:sql
+
+# Six elections, about 1,100 municipalities each; the 2021 header row is dropped.
+query III
+SELECT count(*), count(DISTINCT election_year), count(*) FILTER (WHERE municipality_code IS NULL)
+FROM odd.mamh_municipal_elections.latest.candidates;
+----
+76617	6	0
+
+# Row and municipality counts per election match the published files.
+query III
+SELECT election_year, count(*), count(DISTINCT municipality_code)
+FROM odd.mamh_municipal_elections.latest.candidates
+GROUP BY election_year
+ORDER BY election_year;
+----
+2005	12047	1106
+2009	13049	1104
+2013	13583	1103
+2017	12995	1100
+2021	12285	1102
+2025	12658	1091
+
+# Post labels fold to four values across all six files.
+query T
+SELECT string_agg(post_type, '|' ORDER BY post_type)
+FROM (SELECT DISTINCT post_type FROM odd.mamh_municipal_elections.latest.candidates);
+----
+Conseiller|Conseiller d'arrondissement|Maire|Maire d'arrondissement
+
+# Montréal's elected mayor in every election, with the harmonised incumbency label.
+query ITTI
+SELECT election_year, last_name, incumbent, votes
+FROM odd.mamh_municipal_elections.latest.candidates
+WHERE municipality_code = 66023 AND post_type = 'Maire' AND status = 'Élu'
+ORDER BY election_year;
+----
+2005	Tremblay	NULL	202302
+2009	Tremblay	Sortant	159020
+2013	CODERRE	Nouveau candidat	149467
+2017	PLANTE	Nouveau candidat	243594
+2021	Plante	Sortant (même poste)	217986
+2025	Martinez Ferrada	Nouveau candidat	178618
+
+# Acclaimed mayors carry 0 votes (NULL in 2005), so winners come from status, not votes.
+query III
+SELECT election_year, count(*) FILTER (WHERE status = 'Élu sans opposition'), count(*) FILTER (WHERE status IN ('Élu', 'Élu sans opposition'))
+FROM odd.mamh_municipal_elections.latest.candidates
+WHERE post_type = 'Maire' AND election_year IN (2005, 2025)
+GROUP BY election_year
+ORDER BY election_year;
+----
+2005	605	1100
+2025	568	1082
+
+# 2021 values with embedded line breaks are collapsed; placeholders become NULL.
+query I
+SELECT count(*)
+FROM odd.mamh_municipal_elections.latest.candidates
+WHERE election_year = 2021
+  AND (party LIKE '%' || chr(10) || '%' OR status LIKE '%' || chr(10) || '%' OR mrc_code = ' ' OR borough_code = '.');
+----
+0
+
+# The préfet files: 38 candidates in 2021 and 44 in 2025, codes as 3-digit text.
+query IIIT
+SELECT election_year, count(*), count(DISTINCT mrc_code), min(mrc_code)
+FROM odd.mamh_municipal_elections.latest.county_heads
+GROUP BY election_year
+ORDER BY election_year;
+----
+2021	38	18	020
+2025	44	21	020
