@@ -1,0 +1,77 @@
+# name: test/sql/sources/elections_canada_transposition_2023_network.test
+# description: elections_canada.transposition-2023 source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Elections Canada transposition of the 2021 (44th GE) vote onto the 343 ridings
+# of the 2023 Representation Orders: two plain CSVs on open.canada.ca behind
+# source-controlled SQL facades with snake_case aliases.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.elections_canada.transposition_2023.%';
+----
+odd.elections_canada.transposition_2023.party_votes:sql,odd.elections_canada.transposition_2023.riding_summary:sql
+
+# 24 parties x 343 ridings; the Rejected_Ballots pseudo-party is filtered out and NA is NULL.
+query IIIII
+SELECT count(*), count(votes), count(DISTINCT riding_number), count(DISTINCT party_en), sum(votes)
+FROM odd.elections_canada.transposition_2023.party_votes;
+----
+8232	2232	343	24	17034177
+
+query TII
+SELECT party_en, count(votes) AS ridings_contested, sum(votes)::BIGINT AS votes
+FROM odd.elections_canada.transposition_2023.party_votes
+GROUP BY party_en
+ORDER BY votes DESC, party_en
+LIMIT 3;
+----
+Conservative Party of Canada	343	5747401
+Liberal Party of Canada	343	5556628
+New Democratic Party	343	3036352
+
+query TTTIR
+SELECT riding_name_en, riding_name_fr, party_en, votes, vote_pct
+FROM odd.elections_canada.transposition_2023.party_votes
+WHERE riding_number = 35075
+ORDER BY votes DESC NULLS LAST
+LIMIT 2;
+----
+Oakville East	Oakville-Est	Liberal Party of Canada	22709	45.92
+Oakville East	Oakville-Est	Conservative Party of Canada	19376	39.18
+
+query IIIIIII
+SELECT count(*), count(DISTINCT province), sum(population), sum(registered_electors), sum(ballots_cast), sum(rejected_ballots), sum(valid_votes)
+FROM odd.elections_canada.transposition_2023.riding_summary;
+----
+343	13	36991990	27509971	17209762	175585	17034177
+
+query TI
+SELECT first_place_party_en, count(*) AS ridings
+FROM odd.elections_canada.transposition_2023.riding_summary
+GROUP BY first_place_party_en
+ORDER BY ridings DESC, first_place_party_en
+LIMIT 5;
+----
+Liberal Party of Canada	157
+Conservative Party of Canada	126
+Bloc Québécois	34
+New Democratic Party	24
+Green Party of Canada	2
+
+# valid_votes in the summary equals the sum of party votes in every riding.
+query I
+SELECT count(*)
+FROM odd.elections_canada.transposition_2023.riding_summary s
+JOIN (SELECT riding_number, sum(votes) AS votes
+      FROM odd.elections_canada.transposition_2023.party_votes
+      GROUP BY riding_number) p USING (riding_number)
+WHERE s.valid_votes = p.votes;
+----
+343

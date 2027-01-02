@@ -1,0 +1,152 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: elections_canada.transposition-2023
+name: Canada 2021 federal election (44th general election) transposed onto the 343 ridings of the 2023 Representation Orders - estimated party votes per new riding and a per-riding summary with population, electors, turnout and the estimated leading party (Elections Canada CSV on open.canada.ca)
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: CA
+authority: Elections Canada (Office of the Chief Electoral Officer of Canada). The Canada Elections Act requires the Chief Electoral Officer to transpose the results of the previous general election onto new electoral boundaries after a redistribution; this is the official transposition of the 44th general election (20 September 2021) onto the 343 federal electoral districts proclaimed by the Representation Orders of 22 September 2023 and first used at the 45th general election (28 April 2025). Published on open.canada.ca under the Open Government Licence - Canada (ca-ogl-lgo), dataset 08c4ffbc-c513-41a4-b741-d35b41b50c22.
+license_url: https://open.canada.ca/en/open-government-licence-canada
+attribution: 'Contains information licensed under the Open Government Licence – Canada. Source: Elections Canada, Transposition of the Vote from the 44th General Election to the 2023 Representation Orders (https://open.canada.ca/data/en/dataset/08c4ffbc-c513-41a4-b741-d35b41b50c22). Changes: ODD renames the columns to snake_case, trims riding names, turns the percent strings into numbers, reads NA as NULL, leaves the Rejected_Ballots pseudo-party out of party_votes (it is rejected_ballots in riding_summary) and adds valid_votes to riding_summary.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: party_votes
+  ref: odd.elections_canada.transposition_2023.party_votes
+  rows_estimate: 8232
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: Estimated 2021 vote of each political party in each of the 343 new federal electoral districts (ridings), file transposition_343_fed.csv. One row is one party in one riding - 24 parties (including 'Independent' and 'No Affiliation', which pool several candidates) x 343 ridings = 8,232 rows; 2,232 rows carry a vote count, the rest are NULL because the party ran no candidate in the area of that riding. The votes are Elections Canada's proportional reassignment of the 2021 polling-station, advance-poll and special-ballot results to the new boundaries, 17,034,177 valid votes in all. The 343 'Rejected_Ballots' rows of the file are left out here and appear as rejected_ballots in riding_summary.
+  columns_hint:
+    province_code: Two-digit Statistics Canada province or territory code (BIGINT), the first two digits of riding_number (10 NL, 11 PE, 12 NS, 13 NB, 24 QC, 35 ON, 46 MB, 47 SK, 48 AB, 59 BC, 60 YT, 61 NT, 62 NU).
+    province: Two-letter province or territory abbreviation, for example 'ON', 'QC', 'BC'.
+    riding_number: Five-digit federal electoral district number of the 2023 Representation Orders (BIGINT), for example 35075; joins riding_summary.riding_number and odd.elections_canada.ge45.candidate_results.district_number.
+    riding_name_en: English riding name, trimmed, for example 'Oakville East', 'Abitibi—Baie-James—Nunavik—Eeyou' (em dashes as published).
+    riding_name_fr: French riding name, trimmed, for example 'Oakville-Est'.
+    party_en: "Party name in English as published, for example 'Liberal Party of Canada', 'Conservative Party of Canada', 'New Democratic Party', 'Bloc Québécois', 'People''s Party of Canada', 'Green Party of Canada'; also 'Independent' and 'No Affiliation' for candidates without a party."
+    party_fr: Party name in French as published, for example 'Parti libéral du Canada'.
+    votes: Estimated number of 2021 valid votes for the party within the new riding (BIGINT). NULL when the party had no candidate in any of the 2021 polls that make up the riding (the file says NA).
+    vote_pct: "Share of the riding's transposed ballots in percent (DOUBLE), as published; the denominator includes rejected ballots, so the party shares of a riding add up to about 99 percent, not 100. NULL when votes is NULL."
+  ask_for:
+  - riding (riding_number or riding_name_en) or province (province)
+  - party (party_en), or all parties
+  warnings:
+  - "These are estimates, not votes counted in these ridings. The 2021 election was run on the 338 ridings of the 2013 Representation Order; Elections Canada reassigned the polling-station results proportionally to the 343 new ridings so that 2021 can be compared with 2025 riding by riding."
+  - "votes is NULL, not 0, where a party ran nobody in the polls that make up the riding (6,000 of the 8,232 rows). count(votes) or FILTER (WHERE votes IS NOT NULL) to count ridings contested; sum() skips the NULLs."
+  - "'Independent' and 'No Affiliation' pool every such candidate in the riding into one row, so their votes are not one candidate's result."
+  - "vote_pct uses all transposed ballots including rejected ones as its denominator (riding_summary.ballots_cast). Compute shares of valid votes as 100.0 * votes / riding_summary.valid_votes instead."
+  - "Rejected ballots are not in this table; the file carries them as a pseudo-party 'Rejected_Ballots' (175,585 in all) which the facade filters out. Use riding_summary.rejected_ballots."
+  - "Read cost: one 1 MB CSV per query, about 1-2 s."
+  - "Smoke sample (2027-01-02, DuckDB 2.0.1): 8,232 rows, 343 ridings, 24 parties, sum(votes) = 17,034,177; national totals Conservative 5,747,401, Liberal 5,556,628, New Democratic 3,036,352, Bloc Québécois 1,301,614, People's Party 840,997; riding 35075 Oakville East: Liberal 22,709 (45.92%), Conservative 19,376 (39.18%)."
+  - Overlap - odd.elections_canada.ge45 holds the actual 2025 results on the same 343 ridings (join on riding_number = district_number); it has no 2021 data, and the official 2021 results elsewhere use the old 338 ridings.
+  validations:
+  - id: odd.elections_canada.transposition_2023.party_votes
+    description: Compare the five parties with the most transposed 2021 votes nationally through a direct read_csv of the Elections Canada file and the ODD facade.
+    release: transposition_2023
+    source_release: '2025-04-15'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT party_en, count(votes) AS ridings_contested, sum(votes)::BIGINT AS votes
+      FROM (SELECT Political_Party_EN AS party_en, Transposed_Votes AS votes
+            FROM read_csv('https://open.canada.ca/data/dataset/08c4ffbc-c513-41a4-b741-d35b41b50c22/resource/0f8be6d9-d975-4022-b11f-8cd31e41c8f9/download/transposition_343_fed.csv',
+                          header = true, nullstr = 'NA')
+            WHERE Political_Party_EN <> 'Rejected_Ballots')
+      GROUP BY party_en
+      ORDER BY votes DESC, party_en
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT party_en, count(votes) AS ridings_contested, sum(votes)::BIGINT AS votes
+      FROM odd.elections_canada.transposition_2023.party_votes
+      GROUP BY party_en
+      ORDER BY votes DESC, party_en
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - votes DESC
+    - party_en
+    limit: 5
+- id: riding_summary
+  ref: odd.elections_canada.transposition_2023.riding_summary
+  rows_estimate: 343
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: One row per new federal electoral district (riding) of the 2023 Representation Orders, file transposition_343_fed_summary.csv - 343 rows - with the 2021 census population transposed onto the riding, the registered electors, the ballots cast (valid plus rejected) and rejected ballots transposed from the 2021 election, an estimated turnout, and the party that would have placed first. valid_votes is added by ODD as ballots_cast - rejected_ballots and equals the sum of party_votes.votes for the riding. Totals over all ridings - population 36,991,990, electors 27,509,971, ballots 17,209,762, rejected 175,585.
+  columns_hint:
+    province_code: Two-digit Statistics Canada province or territory code (BIGINT), the first two digits of riding_number.
+    province: Two-letter province or territory abbreviation, for example 'ON' (122 ridings), 'QC' (78), 'BC' (43), 'AB' (37).
+    riding_number: Five-digit federal electoral district number of the 2023 Representation Orders (BIGINT); joins party_votes.riding_number and odd.elections_canada.ge45.candidate_results.district_number.
+    riding_name_en: English riding name, trimmed.
+    riding_name_fr: French riding name, trimmed.
+    population: 2021 Census population transposed onto the new riding (BIGINT; source column Transposed_Population).
+    registered_electors: Electors registered for the 2021 election, transposed onto the new riding (BIGINT).
+    ballots_cast: "Transposed 2021 ballots in the riding (BIGINT; source column Transposed_Votes). Includes the rejected ballots: it equals the sum of party_votes.votes plus rejected_ballots in every riding, although the publisher's data dictionary calls it valid votes."
+    rejected_ballots: Transposed rejected ballots (BIGINT).
+    valid_votes: ballots_cast minus rejected_ballots (BIGINT), added by ODD; equals the sum of party_votes.votes for the riding.
+    turnout_pct: Estimated turnout in percent (DOUBLE), as published (source column Estimated_Turnout, a text with a percent sign); equals 100 * ballots_cast / registered_electors to within 0.03 points (341 of 343 ridings match to two decimals).
+    first_place_party_en: "Party estimated to have placed first in the riding on the 2021 vote, in English (source column Estimated_First_Place_EN): Liberal Party of Canada 157, Conservative Party of Canada 126, Bloc Québécois 34, New Democratic Party 24, Green Party of Canada 2."
+    first_place_party_fr: The same party in French.
+  ask_for:
+  - riding (riding_number or riding_name_en) or province (province)
+  warnings:
+  - "These are estimates of how the 2021 vote would have fallen on the 2025 boundaries, not an election result; first_place_party_en is the notional 2021 winner of a riding that did not exist in 2021."
+  - "ballots_cast includes rejected ballots even though the publisher's data dictionary describes the source column Transposed_Votes as valid votes; use valid_votes for a valid-vote denominator. turnout_pct is computed from ballots_cast."
+  - "Read cost: one 47 KB CSV per query, about 1 s."
+  - "Smoke sample (2027-01-02, DuckDB 2.0.1): 343 rows; 13 provinces and territories; sum(population) 36,991,990, sum(registered_electors) 27,509,971, sum(ballots_cast) 17,209,762, sum(rejected_ballots) 175,585; riding 35075 Oakville East: population 108,745, electors 73,701, ballots 49,453, rejected 316, valid 49,137, turnout 67.1, first place Liberal Party of Canada."
+  - Overlap - odd.elections_canada.ge45.candidate_results has the real 2025 winners of the same ridings (the row with a non-NULL majority); compare first_place_party_en with it to see seats that changed hands.
+  validations:
+  - id: odd.elections_canada.transposition_2023.riding_summary
+    description: Compare the number of new ridings each party would have won on the 2021 vote through a direct read_csv of the Elections Canada summary file and the ODD facade.
+    release: transposition_2023
+    source_release: '2025-04-15'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT first_place_party_en, count(*) AS ridings
+      FROM (SELECT Estimated_First_Place_EN AS first_place_party_en
+            FROM read_csv('https://open.canada.ca/data/dataset/08c4ffbc-c513-41a4-b741-d35b41b50c22/resource/7657696a-1dc4-44ed-a992-61c49ed76740/download/transposition_343_fed_summary.csv',
+                          header = true))
+      GROUP BY first_place_party_en
+      ORDER BY ridings DESC, first_place_party_en
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT first_place_party_en, count(*) AS ridings
+      FROM odd.elections_canada.transposition_2023.riding_summary
+      GROUP BY first_place_party_en
+      ORDER BY ridings DESC, first_place_party_en
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - ridings DESC
+    - first_place_party_en
+    limit: 5
+release:
+  latest:
+    method: static-url
+    url: https://open.canada.ca/data/en/dataset/08c4ffbc-c513-41a4-b741-d35b41b50c22
+    source_release: '2025-04-15'
+discovery:
+  namespace: odd.elections_canada.transposition_2023
+  # Two plain UTF-8 (BOM) comma CSVs on open.canada.ca behind source-controlled
+  # SQL facades. The party file writes NA where a party ran no candidate, hence
+  # nullstr = 'NA'; the percent columns are text with a trailing '%' and are
+  # cast to DOUBLE; French (and a few English) riding names carry a trailing
+  # space and are trimmed. Code and count columns are pinned so inference
+  # cannot drift. The party file's 'Rejected_Ballots' pseudo-party is filtered
+  # out of party_votes; the summary file carries the same numbers as
+  # Rejected_Ballots, and valid_votes is derived from it there.
+  discover_sql: |
+    SELECT 'party_votes' AS name,
+           'sql' AS reader,
+           'SELECT PROV_ID AS province_code, PROV_NAME AS province, FED_NUM AS riding_number, trim(FED_EN) AS riding_name_en, trim(FED_FR) AS riding_name_fr, Political_Party_EN AS party_en, Political_Party_FR AS party_fr, Transposed_Votes AS votes, CAST(rtrim(Percent, ''%'') AS DOUBLE) AS vote_pct FROM read_csv(''https://open.canada.ca/data/dataset/08c4ffbc-c513-41a4-b741-d35b41b50c22/resource/0f8be6d9-d975-4022-b11f-8cd31e41c8f9/download/transposition_343_fed.csv'', header = true, nullstr = ''NA'', types = {''PROV_ID'': ''BIGINT'', ''FED_NUM'': ''BIGINT'', ''Transposed_Votes'': ''BIGINT'', ''Percent'': ''VARCHAR''}) WHERE Political_Party_EN <> ''Rejected_Ballots''' AS path
+    UNION ALL
+    SELECT 'riding_summary',
+           'sql',
+           'SELECT PROV_ID AS province_code, PROV_NAME AS province, FED_NUM AS riding_number, trim(FED_EN) AS riding_name_en, trim(FED_FR) AS riding_name_fr, Transposed_Population AS population, Registered_Electors AS registered_electors, Transposed_Votes AS ballots_cast, Rejected_Ballots AS rejected_ballots, Transposed_Votes - Rejected_Ballots AS valid_votes, CAST(rtrim(Estimated_Turnout, ''%'') AS DOUBLE) AS turnout_pct, Estimated_First_Place_EN AS first_place_party_en, Estimated_First_Place_FR AS first_place_party_fr FROM read_csv(''https://open.canada.ca/data/dataset/08c4ffbc-c513-41a4-b741-d35b41b50c22/resource/7657696a-1dc4-44ed-a992-61c49ed76740/download/transposition_343_fed_summary.csv'', header = true, types = {''PROV_ID'': ''BIGINT'', ''FED_NUM'': ''BIGINT'', ''Transposed_Population'': ''BIGINT'', ''Registered_Electors'': ''BIGINT'', ''Transposed_Votes'': ''BIGINT'', ''Rejected_Ballots'': ''BIGINT'', ''Estimated_Turnout'': ''VARCHAR''})';
