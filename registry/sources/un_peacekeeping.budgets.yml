@@ -1,0 +1,100 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: un_peacekeeping.budgets
+name: "UN Peace and Security Data Hub - peacekeeping budgets approved and spent by mission and cost line, budget years July 2010-June 2025"
+status: candidate
+source_type: ckan
+categories:
+- conflict-humanitarian
+geography:
+- level: global
+authority: United Nations Peace and Security Pillar (DPPA / DPO), Peace and Security Data Hub (https://psdata.un.org); figures from the Secretary-General's peacekeeping budget and budget performance reports to the General Assembly; published on OCHA's Humanitarian Data Exchange (HDX) under the unpeacesecurity organization
+license_url: https://creativecommons.org/licenses/by/3.0/igo/legalcode
+attribution: "United Nations Peace and Security Data Hub (https://psdata.un.org), via HDX (https://data.humdata.org/dataset/dpo-pkbudget and https://data.humdata.org/dataset/dpo-pkexp), CC BY-IGO 3.0. Changes: ODD joins the approved-budget and expenditure files on their shared row ID into one table, trims cost line names and converts dates and amounts to typed columns."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: budget_lines
+  ref: odd.un_peacekeeping.latest.budget_lines
+  rows_estimate: 4934
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "What each UN peacekeeping mission was given and what it spent, by cost line and budget year. One row is one cost line (for example military contingents, international staff, air operations) of one mission or support unit in one budget year, which runs 1 July to 30 June. The approved amount comes from the HDX budget file and the spent amount from the HDX expenditure file; the two files have the same 4,934 rows and join one to one on ID. 21 missions and 3 support units (Support Account, UNLB, RSCE), 15 budget years from 2010/11 (start_date 2010-07-01) to 2024/25 (start_date 2024-07-01), 238 source documents."
+  columns_hint:
+    id: "Row number shared by the two published files (BIGINT); unique, not stable across refreshes."
+    document_symbol: "UN document the figures were taken from, for example A/80/624 (VARCHAR). Look it up at https://documents.un.org to check a figure."
+    mission_acronym: "Mission acronym, for example MONUSCO, UNMISS, UNIFIL, or a support unit: Support Account, UNLB (Logistics Base at Brindisi) or RSCE (Regional Service Centre at Entebbe)."
+    start_date: "First day of the budget year, always 1 July (DATE). 2024-07-01 is the 2024/25 budget year."
+    end_date: "Last day of the budget year, always 30 June of the next year (DATE)."
+    budget_class: "Cost group: Civilian personnel, Military and police personnel, Operational costs; the Support Account uses Post resources, Non-post resources and Other."
+    budget_subclass: "Cost line within the class, for example Military contingents, International staff, Air operations, Facilities and infrastructure (VARCHAR, trimmed)."
+    appropriation: "Amount approved by the General Assembly for the budget year, gross, in US dollars (DOUBLE); NULL on 487 rows."
+    expenditure: "Amount actually spent in the budget year, gross, in US dollars (DOUBLE); NULL on 463 rows."
+    last_update: "Date the publisher last updated the row (DATE)."
+  ask_for:
+  - mission or support unit (mission_acronym)
+  - budget year (start_date, 1 July)
+  - approved (appropriation) or spent (expenditure)
+  warnings:
+  - "Amounts are current US dollars, not adjusted for inflation, and gross: staff assessment income and budgeted voluntary contributions in kind are left out."
+  - "The budget year runs July to June. start_date 2024-07-01 means the 2024/25 budget year; filter one start_date to get one year."
+  - "Each row is one cost line, so a mission's total is sum(appropriation) or sum(expenditure) over its rows for one start_date. Both columns are NULL on 453 rows and only one of them on 44 more; sum() skips NULLs."
+  - "Five MINURSO cost lines appear twice with the same amount, IDs 2107/2108, 2508/2509, 2881/2882, 3199/3200 (Government-provided personnel, 2016/17 to 2019/20) and 3211/3212 (Consultants and consulting services, 2019/20). Summing MINURSO without dropping one of each pair overstates it; check document_symbol against the report."
+  - "Support Account, UNLB and RSCE are support units, not missions. The Support Account uses the classes Post resources, Non-post resources and Other instead of the three mission classes."
+  - "Cost line names changed over time: Communications and Information technology became Communications and information technology in 2017/18, Air transportation became Air operations in 2016/17, National staff was split into National Professional Officers and National General Service staff in 2022/23. One UNSOS 2018/19 row is named only technology. Group by budget_class, or map names, for a long series."
+  - "The publisher extracted the figures from UN report tables with an AI model and checked a sample. 37 amounts carry fractional cents such as 1042199.9375 that the reports do not have; round to whole dollars, and use document_symbol to check an important figure against the report."
+  - "Updated about once a year after the budget performance reports; the newest complete budget year is 2024/25."
+  - "Each query downloads both CSVs (about 0.5 MB each) through HDX redirects to short-lived signed S3 URLs; the facade stores only the stable HDX resource URLs. The expenditure file is left-joined, so a budget line with no matching expenditure row keeps its appropriation and shows NULL expenditure."
+  - "Overlap: un_peacekeeping.uniformed_personnel has the troops and police these budgets pay for, by contributing country and month; un_peacekeeping.fatalities lists peacekeeper deaths."
+  validations:
+  - id: odd.un_peacekeeping.latest.budget_lines
+    description: Compare MONUSCO's approved and spent amounts by cost group in the 2024/25 budget year through a direct read_csv join of the two HDX resources and the ODD facade.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      SELECT b.budget_class, CAST(sum(CAST(b.appropriation AS DOUBLE)) AS BIGINT) AS approved_usd, CAST(sum(CAST(e.expenditure AS DOUBLE)) AS BIGINT) AS spent_usd
+      FROM read_csv('https://data.humdata.org/dataset/0f9e2923-847e-45f1-bfc2-5d9f75dc8f3e/resource/6d5e265d-9f03-4c6e-9d9e-4339454f6657/download/dpo-pkbudget.csv', header = true, all_varchar = true) b
+      JOIN read_csv('https://data.humdata.org/dataset/d0eab416-ed0f-41f3-8cf6-215af1da5591/resource/f25d7b83-4c8b-4e8b-8450-81903f6fa061/download/dpo-pkexp.csv', header = true, all_varchar = true) e USING ("ID")
+      WHERE b.mission_acronym = 'MONUSCO' AND CAST(b.start_date AS DATE) = DATE '2024-07-01'
+      GROUP BY b.budget_class
+      ORDER BY b.budget_class
+      LIMIT 3;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT budget_class, CAST(sum(appropriation) AS BIGINT) AS approved_usd, CAST(sum(expenditure) AS BIGINT) AS spent_usd
+      FROM odd.un_peacekeeping.latest.budget_lines
+      WHERE mission_acronym = 'MONUSCO' AND start_date = DATE '2024-07-01'
+      GROUP BY budget_class
+      ORDER BY budget_class
+      LIMIT 3;
+    compare: exact
+    order_by:
+    - budget_class
+    limit: 3
+release:
+  latest:
+    method: static-url
+    url: https://data.humdata.org/dataset/0f9e2923-847e-45f1-bfc2-5d9f75dc8f3e/resource/6d5e265d-9f03-4c6e-9d9e-4339454f6657/download/dpo-pkbudget.csv
+discovery:
+  namespace: odd.un_peacekeeping.latest
+  # Two rolling CSVs with the same rows: dpo-pkbudget.csv (appropriation) and
+  # dpo-pkexp.csv (expenditure). Left join on ID from the budget file. Amounts
+  # are written as 45594000.0, so pin types instead of trusting auto-detect.
+  discover_sql: |
+    SELECT 'budget_lines' AS name,
+           'sql' AS reader,
+           'SELECT CAST(b."ID" AS BIGINT) AS id,
+                   b.document_symbol,
+                   b.mission_acronym,
+                   CAST(b.start_date AS DATE) AS start_date,
+                   CAST(b.end_date AS DATE) AS end_date,
+                   trim(b.budget_class) AS budget_class,
+                   trim(b.budget_subclass) AS budget_subclass,
+                   CAST(b.appropriation AS DOUBLE) AS appropriation,
+                   CAST(e.expenditure AS DOUBLE) AS expenditure,
+                   CAST(b.last_update AS DATE) AS last_update
+            FROM read_csv(''https://data.humdata.org/dataset/0f9e2923-847e-45f1-bfc2-5d9f75dc8f3e/resource/6d5e265d-9f03-4c6e-9d9e-4339454f6657/download/dpo-pkbudget.csv'', header = true, all_varchar = true) b
+            LEFT JOIN read_csv(''https://data.humdata.org/dataset/d0eab416-ed0f-41f3-8cf6-215af1da5591/resource/f25d7b83-4c8b-4e8b-8450-81903f6fa061/download/dpo-pkexp.csv'', header = true, all_varchar = true) e ON e."ID" = b."ID"' AS path;
