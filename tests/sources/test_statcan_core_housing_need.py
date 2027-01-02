@@ -138,8 +138,8 @@ def test_warnings_cover_the_easy_misreadings() -> None:
         assert "no pinned release" in warnings[table_id].lower()
     assert "Do not sum across area" in warnings["need_by_area"]
     assert "leaves out Yukon" in warnings["need_by_area"]
-    # One column holds fourteen population lists with different totals.
-    assert "14 lists in one column" in warnings["need_by_group"]
+    # One column holds thirteen population lists with different totals.
+    assert "13 lists in one column" in warnings["need_by_group"]
     assert "counts people, not households" in warnings["need_by_group"]
     assert "never sum across lists" in warnings["need_by_group"]
     assert "not the group's share of everyone in need" in warnings["need_by_group"]
