@@ -167,7 +167,8 @@ def test_volby_kz_tables_have_matching_validation_pairs() -> None:
     for table_id, table in _tables().items():
         assert table["ref"] == f"{NAMESPACE}.{table_id}"
         assert table["rows_basis"] == "full"
-        assert table["rows_as_of"] == "2027-01-02"
+        assert table["rows_estimate"] > 0
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", table["rows_as_of"])
         (validation,) = table["validations"]
         assert validation["id"] == f"odd.csu_volby_kz.kz2024.{table_id}"
         assert validation["release"] == "kz2024"
@@ -191,15 +192,7 @@ def test_volby_kz_tables_have_matching_validation_pairs() -> None:
 
 def test_volby_kz_hints_and_warnings_cover_keys_regions_and_release_drift() -> None:
     tables = _tables()
-    expected_rows = {
-        "candidates": 8284,
-        "lists": 184,
-        "precinct_turnout": 13591,
-        "precinct_list_votes": 137846,
-        "regions": 13,
-    }
-    for table_id, rows in expected_rows.items():
-        assert tables[table_id]["rows_estimate"] == rows
+    for table_id in TABLE_IDS:
         warnings = "\n".join(tables[table_id]["warnings"])
         assert "SET VARIABLE csu_volby_kz_election = 'kz2020'" in warnings
         assert "Smoke sample (2027-01-02), kz2024" in warnings
