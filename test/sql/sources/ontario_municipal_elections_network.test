@@ -1,0 +1,112 @@
+# name: test/sql/sources/ontario_municipal_elections_network.test
+# description: ontario.municipal-elections source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Ontario municipal elections 2014, 2018 and 2022: six plain CSVs on
+# data.ontario.ca (municipal data and successful candidates per election)
+# stacked behind two source-controlled SQL facades with one schema per table.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.ontario_municipal_elections.%';
+----
+odd.ontario_municipal_elections.latest.municipalities:sql,odd.ontario_municipal_elections.latest.winners:sql
+
+# 444 municipalities in 2014 and 2018 (upper tiers included), 414 in 2022; the
+# upper tiers and a few townships report no electors.
+query IIIIII
+SELECT election_year, count(*), count(electors), sum(electors), sum(voted), count(*) FILTER (WHERE internet_voting)
+FROM odd.ontario_municipal_elections.latest.municipalities
+GROUP BY election_year
+ORDER BY election_year;
+----
+2014	444	406	8327965	3214904	98
+2018	444	416	10426858	3984153	180
+2022	414	409	10274194	3236487	231
+
+# The validation pair: the five biggest electorates of 2022, none of them online.
+query TIIB
+SELECT municipality, electors, voted, internet_voting
+FROM odd.ontario_municipal_elections.latest.municipalities
+WHERE election_year = 2022
+ORDER BY electors DESC, municipality
+LIMIT 5;
+----
+Toronto C	1893091	563124	false
+Ottawa C	722227	316254	false
+Mississauga C	491260	107310	false
+Hamilton C	405228	143375	false
+Brampton C	354884	87155	false
+
+# Toronto across the three elections: 2014 electors were not reported, so turnout is NULL there.
+query IIIR
+SELECT election_year, electors, voted, turnout_pct
+FROM odd.ontario_municipal_elections.latest.municipalities
+WHERE municipality = 'Toronto C'
+ORDER BY election_year;
+----
+2014	NULL	NULL	NULL
+2018	1676236	755493	45.07
+2022	1893091	563124	29.75
+
+# Ballot questions are rare and the text comes through the thousands-separator years intact.
+query ITII
+SELECT election_year, ballot_question, question_yes_votes, question_no_votes
+FROM odd.ontario_municipal_elections.latest.municipalities
+WHERE municipality = 'Kingston C' AND ballot_question IS NOT NULL
+ORDER BY election_year;
+----
+2014	Are you in favour of a casino being located in the City of Kingston?	11580	23607
+2018	Are you in favour of using Ranked Ballot Voting to elect the Mayor and District Councillors in the City of Kingston?	20642	12161
+
+# Winners: elected, acclaimed (no vote) and the upper-tier rows of 2014 and 2018 with no result.
+query IIIIII
+SELECT election_year, count(*), count(votes),
+       count(*) FILTER (WHERE result = 'ELECTED'),
+       count(*) FILTER (WHERE result = 'ACCLAIMED'),
+       count(*) FILTER (WHERE result IS NULL)
+FROM odd.ontario_municipal_elections.latest.winners
+GROUP BY election_year
+ORDER BY election_year;
+----
+2014	3289	2412	2463	403	423
+2018	3218	2384	2385	471	362
+2022	2798	2252	2252	544	2
+
+# The validation pair: the five mayors with the most votes in 2022.
+query TTTII
+SELECT municipality, last_name, first_name, votes, office_votes
+FROM odd.ontario_municipal_elections.latest.winners
+WHERE election_year = 2022 AND office = 'MAYOR'
+ORDER BY votes DESC, municipality
+LIMIT 5;
+----
+Toronto C	Tory	John	342158	551890
+Ottawa C	Sutcliffe	Mark	161677	314754
+Mississauga C	Crombie	Bonnie	82736	105432
+Hamilton C	Horwath	Andrea	59216	142058
+Brampton C	Brown	Patrick	50652	84919
+
+# The 2014 and 2018 files are Latin-1 with thousands separators and upper-case names; one mayor across the years.
+query ITTIIBBB
+SELECT election_year, last_name, first_name, votes, office_votes, council_incumbent, office_incumbent, recount
+FROM odd.ontario_municipal_elections.latest.winners
+WHERE municipality = 'Toronto C' AND office = 'MAYOR'
+ORDER BY election_year;
+----
+2014	TORY	JOHN	395124	981053	false	NULL	NULL
+2018	Tory	John	479659	755493	true	NULL	false
+2022	Tory	John	342158	551890	true	true	false
+
+query T
+SELECT last_name
+FROM odd.ontario_municipal_elections.latest.winners
+WHERE election_year = 2014 AND municipality = 'Champlain Tp' AND first_name = 'MARC';
+----
+SÉGUIN
