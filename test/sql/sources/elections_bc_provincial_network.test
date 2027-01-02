@@ -1,0 +1,116 @@
+# name: test/sql/sources/elections_bc_provincial_network.test
+# description: elections_bc.provincial source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# British Columbia provincial elections (Elections BC, BC Data Catalogue): three
+# read_csv facades with pinned columns (VA_CODE stays text, M/D/YYYY dates parse,
+# the voting-area file is Latin-1) and one source-controlled SQL reader that
+# strips the thousands commas from the age-group counts.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.elections_bc.provincial.%';
+----
+odd.elections_bc.provincial.registered_voters:read_csv,odd.elections_bc.provincial.results_by_voting_area:read_csv,odd.elections_bc.provincial.results_by_voting_place:read_csv,odd.elections_bc.provincial.turnout_by_age:sql
+
+# 2020 General Election: party votes and seats (the validation pair). Closed
+# elections do not change.
+query TII
+SELECT AFFILIATION AS party, sum(VOTES_CONSIDERED)::BIGINT AS votes,
+       count(DISTINCT ED_NAME) FILTER (ELECTED = 'Y') AS seats
+FROM odd.elections_bc.provincial.results_by_voting_area
+WHERE EVENT_NAME = '2020 General Election' AND VOTE_CATEGORY = 'Valid' AND AFFILIATION IS NOT NULL
+GROUP BY AFFILIATION
+ORDER BY votes DESC, party
+LIMIT 3;
+----
+BC NDP	898384	57
+BC Liberal Party	636148	28
+BC Green Party	284151	2
+
+# VA_CODE is pinned to text: plain numbers and suffixed site-based codes coexist,
+# and the Latin-1 names decode.
+query TTT
+SELECT typeof(VA_CODE), count(*) FILTER (WHERE VA_CODE SIMILAR TO '[0-9]{3}[A-Z]') > 20000, count(DISTINCT CANDIDATE) FILTER (WHERE CANDIDATE IN ('Raunet, Françoise', 'Gagné, Eli', 'Buday, Gölök Z'))
+FROM odd.elections_bc.provincial.results_by_voting_area
+WHERE EVENT_YEAR <= 2020;
+----
+VARCHAR	true	3
+
+# 2024 Provincial General Election: party votes and seats (the validation pair).
+query TII
+SELECT AFFILIATION AS party, sum(VOTES_CONSIDERED)::BIGINT AS votes,
+       count(DISTINCT ED_NAME) FILTER (ELECTED = 'Y') AS seats
+FROM odd.elections_bc.provincial.results_by_voting_place
+WHERE EVENT_NAME = '2024 Provincial General Election' AND VOTE_CATEGORY = 'Valid' AND AFFILIATION IS NOT NULL
+GROUP BY AFFILIATION
+ORDER BY votes DESC, party
+LIMIT 3;
+----
+BC NDP	944579	47
+Conservative Party	911153	44
+BC Green Party	173377	2
+
+# Voting places, not voting areas: the voting-area columns are empty and the
+# row ID is unique.
+query IIII
+SELECT count(*) FILTER (WHERE VA_CODE IS NOT NULL), count(*) FILTER (WHERE EDVA_CODE IS NOT NULL), count(DISTINCT ID) = count(*), count(*) FILTER (WHERE EVENT_NAME = '2024 Provincial General Election')
+FROM odd.elections_bc.provincial.results_by_voting_place;
+----
+0	0	true	9541
+
+# Registered voters at the 2024 General Election: the five largest districts (the
+# validation pair), and the event date parsed from M/D/YYYY text.
+query TII
+SELECT ED_NAME, sum(REGISTERED_VOTERS)::BIGINT AS registered_voters, count(*) AS voting_areas
+FROM odd.elections_bc.provincial.registered_voters
+WHERE EVENT_NAME = '2024 General Election'
+GROUP BY ED_NAME
+ORDER BY registered_voters DESC, ED_NAME
+LIMIT 2;
+----
+Salmon Arm-Shuswap	51806	93
+Courtenay-Comox	50583	81
+
+query TIII
+SELECT EVENT_DATE_TEXT::VARCHAR, sum(REGISTERED_VOTERS), count(*), count(DISTINCT ED_NAME)
+FROM odd.elections_bc.provincial.registered_voters
+WHERE EVENT_NAME = '2024 General Election'
+GROUP BY EVENT_DATE_TEXT;
+----
+2024-10-19	3609288	6364	93
+
+# Turnout by age at the 2024 General Election: the SQL reader returns BIGINT
+# counts, and province-wide participation equals valid plus rejected ballots in
+# the results table and registered voters in the voter file.
+query TTT
+SELECT typeof(PARTICIPATION), typeof(REGISTERED_VOTERS), typeof(EVENT_DATE_TEXT)
+FROM odd.elections_bc.provincial.turnout_by_age
+LIMIT 1;
+----
+BIGINT	BIGINT	DATE
+
+query TIIR
+SELECT AGE_GROUP, sum(PARTICIPATION)::BIGINT AS voted, sum(REGISTERED_VOTERS)::BIGINT AS registered,
+       round(100.0 * sum(PARTICIPATION) / sum(REGISTERED_VOTERS), 1) AS turnout_pct
+FROM odd.elections_bc.provincial.turnout_by_age
+WHERE EVENT_NAME = '2024 General Election'
+GROUP BY AGE_GROUP
+ORDER BY AGE_GROUP
+LIMIT 2;
+----
+18-24	116354	222344	52.3
+25-34	252754	547093	46.2
+
+query II
+SELECT sum(PARTICIPATION), sum(REGISTERED_VOTERS)
+FROM odd.elections_bc.provincial.turnout_by_age
+WHERE EVENT_NAME = '2024 General Election';
+----
+2109658	3609288
