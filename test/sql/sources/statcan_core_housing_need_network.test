@@ -1,0 +1,98 @@
+# name: test/sql/sources/statcan_core_housing_need_network.test
+# description: statcan.core-housing-need network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT count(*)
+FROM odd.tables
+WHERE starts_with(table_reference, 'odd.statcan_core_housing_need.latest.');
+----
+3
+
+# The first survey year, because each release can revise recent ones.
+query TR
+SELECT tenure, value
+FROM odd.statcan_core_housing_need.latest.need_by_area
+WHERE year = 2018
+  AND area = 'Canada (provinces only)'
+  AND statistic = 'Percentage of households in core housing need'
+ORDER BY tenure;
+----
+Owner	6.1
+Owner who is a first-time homebuyer	6.4
+Owner who is not a first-time homebuyer	6.1
+Renter	22.0
+Renter in social and affordable housing	32.0
+Renter not in social and affordable housing	21.0
+Total, tenure	11.3
+
+# A hidden first-time buyer cell: NULL with a status, not zero.
+query RT
+SELECT value, status
+FROM odd.statcan_core_housing_need.latest.need_by_area
+WHERE year = 2021
+  AND area = 'Toronto, Ontario'
+  AND tenure = 'Owner who is a first-time homebuyer'
+  AND statistic = 'Percentage of households in core housing need';
+----
+NULL	x
+
+# People in core housing need by income quintile: the top quintile has none, and its share is not available.
+query TRT
+SELECT population_group, value, status
+FROM odd.statcan_core_housing_need.latest.need_by_group
+WHERE year = 2018
+  AND tenure = 'Total, by tenure'
+  AND population_group IN ('Lowest income quintile', 'Highest income quintile')
+  AND housing_need = 'In core housing need'
+  AND statistic = 'Percentage of persons'
+ORDER BY population_group;
+----
+Highest income quintile	NULL	..
+Lowest income quintile	48.0	NULL
+
+# The overall person total in need_by_group equals the Canada total in need_by_area.
+query I
+SELECT g.value = a.value
+FROM odd.statcan_core_housing_need.latest.need_by_group AS g
+JOIN odd.statcan_core_housing_need.latest.need_by_area AS a ON a.year = g.year
+WHERE g.year = 2024
+  AND g.tenure = 'Total, by tenure'
+  AND g.population_group = 'Total, by gender'
+  AND g.housing_need = 'In core housing need'
+  AND g.statistic = 'Number of persons'
+  AND a.area = 'Canada (provinces only)'
+  AND a.tenure = 'Total, tenure'
+  AND a.statistic = 'Number of persons in core housing need';
+----
+true
+
+query TR
+SELECT waitlist_status, value
+FROM odd.statcan_core_housing_need.latest.social_housing_waitlist
+WHERE year = 2018
+  AND area = 'Canada (provinces only)'
+  AND tenure = 'Total, tenure'
+  AND statistic = 'Number of households'
+ORDER BY waitlist_status;
+----
+Household on a waiting list for less than two years	100600.0
+Household on a waiting list for two years or longer	153600.0
+No, household is not on a waiting list	14360500.0
+Total, waitlist status	14626400.0
+Yes, household is on a waiting list	262000.0
+
+# Territories appear only in 2018.
+query I
+SELECT count(*)
+FROM odd.statcan_core_housing_need.latest.social_housing_waitlist
+WHERE area IN ('Yukon', 'Northwest Territories', 'Nunavut')
+  AND year > 2018;
+----
+0

@@ -1,0 +1,278 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.core-housing-need
+name: "Canada core housing need — households and people whose home is too expensive, too small or in need of major repairs and who cannot afford a better one nearby, by city, province, tenure, age, immigration, ethnic group and income, plus social housing waiting lists, survey years 2018–2024 (Statistics Canada, Tables 46-10-0085-01, 46-10-0074-01 and 46-10-0058-01)"
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: CA
+authority: "Statistics Canada, Canadian Housing Survey — the national statistics office of Canada, which runs the survey every two or three years and publishes these estimates (https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=4610008501)"
+license_url: https://open.canada.ca/en/open-government-licence-canada
+attribution: "Source: Statistics Canada, Table 46-10-0085-01 Core housing need, by tenure including first-time homebuyer and social and affordable housing status; Table 46-10-0074-01 Persons in core housing need, by tenure and other selected sociodemographic characteristics; Table 46-10-0058-01 Waitlist status including length of time, by tenure including social and affordable housing. Contains information licensed under the Open Government Licence – Canada. Changes: ODD renames the headers to snake_case, casts the year and the value to numbers, and leaves out columns that are constant or internal to Statistics Canada."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: need_by_area
+  ref: odd.statcan_core_housing_need.latest.need_by_area
+  rows_estimate: 32298
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Households and people in core housing need, as a count and as a share, with 95% confidence limits, for Canada, each province, the 16 largest metropolitan areas and groups of smaller places, by tenure: owners, first-time buyers, renters, and renters in social and affordable housing. One row is one survey year, area, tenure and statistic, for 2018, 2021, 2022 and 2024. Table 46-10-0085-01."
+  columns_hint:
+    year: "INTEGER survey year: 2018, 2021, 2022 or 2024. There are no rows for other years."
+    area: "VARCHAR 'Canada (provinces only)', a province such as 'Ontario', a metropolitan area with its province such as 'Toronto, Ontario', a group of places inside a province such as 'Rural areas, Ontario' or 'Census agglomerations, Ontario', or a national group such as 'Total, census metropolitan areas'. 97 values. No territories."
+    dguid: "VARCHAR Statistics Canada geography identifier: '2021A000011124' for Canada, '2021A0002' plus the province code for a province, '2021S0503' plus the area code for a metropolitan area. NULL for the groups of places."
+    tenure: "VARCHAR 'Total, tenure', 'Owner', 'Owner who is a first-time homebuyer', 'Owner who is not a first-time homebuyer', 'Renter', 'Renter in social and affordable housing' or 'Renter not in social and affordable housing'."
+    statistic: "VARCHAR 'Number of households in core housing need', 'Percentage of households in core housing need', 'Number of persons in core housing need', 'Percentage of persons in core housing need', or the 'Low 95% confidence interval, ...' and 'High 95% confidence interval, ...' of each of those four."
+    unit: "VARCHAR unit of the value: Number or Percent."
+    value: "DOUBLE the count or the percentage, depending on statistic. NULL when status is '..' or 'x'."
+    status: "VARCHAR why a value is missing: '..' not available, 'x' hidden for confidentiality. Otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1596531910'. It stays the same between releases."
+  ask_for:
+  - "survey years, out of 2018, 2021, 2022 and 2024"
+  - "Canada, a province, a metropolitan area or a group of smaller places"
+  - "owners, renters, first-time buyers, social housing renters, or the total"
+  - "households or people, and count or percentage"
+  warnings:
+  - "Always filter statistic. Counts and percentages, for households and for people, and their confidence limits are separate rows with the same dimensions, all in the value column."
+  - "Only 2018, 2021, 2022 and 2024 exist. These are survey years, not a yearly series. Each release can revise earlier years."
+  - "Percentages are the share of that area and tenure group that is in core housing need. The base is the households or people assessed, not all residents."
+  - "Core housing need means the home fails the affordability, suitability or adequacy standard and the household would need 30% or more of its income for an acceptable home in the area. Households that spend all their income on shelter, have no income, or are students living alone are not assessed."
+  - "tenure is a tree: 'Total, tenure' holds 'Owner' and 'Renter'; 'Owner' splits into first-time and not first-time buyers; 'Renter' splits into social and affordable housing and the rest. Fix tenure to one value, never sum it."
+  - "area mixes levels. Provinces contain the population centre groups and rural areas of that province; the national totals for metropolitan areas, census agglomerations, population centres and rural areas each cover the whole country. 'Toronto, Ontario' is inside 'Ontario' and inside 'Total, census metropolitan areas'. Do not sum across area."
+  - "'Canada (provinces only)' leaves out Yukon, the Northwest Territories and Nunavut, and 'Rural areas' and population centre groups leave out reserves."
+  - "Estimates are rounded, counts to the nearest hundred and many percentages to a whole number. Confidence limits show how uncertain a value is; small areas and small tenure groups are wide."
+  - "value is NULL in 1,103 of 32,298 rows: 560 '..' not available, mostly first-time homebuyers in small areas for 2018 to 2022, and 543 'x' hidden for confidentiality. For 2024, 24 areas have no first-time homebuyer rows at all. NULL is not zero."
+  - "Statistics Canada replaces the file with each release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_core_housing_need.latest.need_by_area
+    description: "Compare the share of renter households in core housing need in Canada and Toronto, in every survey year, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT year, area, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "GEO" AS area, "Tenure including first-time homebuyer and social and affordable housing status" AS tenure, "Core housing need statistics" AS statistic, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100085-eng.zip/46100085.csv', header = true, all_varchar = true)
+      )
+      WHERE area IN ('Canada (provinces only)', 'Toronto, Ontario')
+        AND tenure = 'Renter'
+        AND statistic = 'Percentage of households in core housing need'
+      ORDER BY year, area
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, area, value
+      FROM odd.statcan_core_housing_need.latest.need_by_area
+      WHERE area IN ('Canada (provinces only)', 'Toronto, Ontario')
+        AND tenure = 'Renter'
+        AND statistic = 'Percentage of households in core housing need'
+      ORDER BY year, area
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - year
+    - area
+    limit: 8
+- id: need_by_group
+  ref: odd.statcan_core_housing_need.latest.need_by_group
+  rows_estimate: 77616
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "People in core housing need in Canada by who they are: gender, age, immigration status and years in Canada, visible minority group, Indigenous identity, veteran status, language, education, main activity, household income quintile, household type, household size and size of community, by tenure, and by which housing standard the home fails. Counts and shares of people, with 95% confidence limits. One row is one survey year, tenure, population group, housing need category and statistic, for 2018, 2021, 2022 and 2024. Canada without the territories only. Table 46-10-0074-01."
+  columns_hint:
+    year: "INTEGER survey year: 2018, 2021, 2022 or 2024. There are no rows for other years."
+    area: "VARCHAR always 'Canada (excluding territories)'."
+    dguid: "VARCHAR always '2021A000011124'."
+    tenure: "VARCHAR 'Total, by tenure', 'Owner household' or 'Renter household'. The tenure of the household the person lives in."
+    population_group: "VARCHAR 98 values from 13 lists in one column, each list with its own total row: gender ('Total, by gender', 'Men+', 'Women+'), age group ('Total, by age group', '0 to 14 years', '15 to 24 years', '25 to 34 years', '25 to 54 years', '35 to 44 years', '45 to 54 years', '55 to 64 years', '65 years and over', '65 to 74 years', '75 years and over'), immigrant status ('Total, by immigrant status', 'Non-immigrants', 'Immigrants', 'Immigrants, 5 years or less in Canada', 'Immigrants, 10 years or less in Canada', 'Immigrants, more than 5 years to 10 years in Canada', 'Immigrants, more than 10 years in Canada', 'Immigrants, years in Canada not stated', 'Non-permanent residents'), visible minority group ('Total, by visible minority group', 'Visible minority population', 'South Asian', 'Chinese', 'Black', 'Filipino', 'Arab', 'Latin American', 'Southeast Asian', 'West Asian', 'Korean', 'Japanese', 'Visible minority, not included elsewhere', 'Multiple visible minorities', 'Not a visible minority'), Indigenous identity ('Total, by Indigenous identity', 'Indigenous identity', 'Single Indigenous identity', 'First Nations', 'Métis', 'Inuk (Inuit)', 'Multiple Indigenous identities', 'Non-Indigenous identity'), veteran status, first official language spoken, highest certificate, diploma or degree, main activity, household income quintile ('Total, by household income quintile', 'Lowest income quintile', 'Second income quintile', 'Third income quintile', 'Fourth income quintile', 'Highest income quintile'), household type of person ('Total, by household type of person', 'One-person households', 'Men+ living alone', 'Women+ living alone', 'Couple households', 'Couples without children', 'Couples with children', 'Couples with other related or unrelated persons', 'One-parent households', 'Male one-parent households', 'Female one-parent households', 'Other households with related or unrelated persons'), size of household ('One person' to 'Four or more persons'), and population centre size ('Total, all population centres and rural areas', 'Population centres', 'Large urban population centres', 'Medium population centres', 'Small population centres', 'Rural areas')."
+    housing_need: "VARCHAR 'In core housing need', 'Not in core housing need', or which standards the home of a person in core housing need fails: 'Below one standard', 'Below two standards', 'Below all three standards', 'Below affordability only', 'Below suitability only', 'Dwelling in need of major repairs only', 'Below affordability and suitability', 'Below affordability and dwelling in need of major repairs', 'Below suitability and dwelling in need of major repairs'."
+    statistic: "VARCHAR 'Number of persons', 'Percentage of persons', or the 'Lower bound of 95% confidence interval, ...' and 'Upper bound of 95% confidence interval, ...' of each."
+    unit: "VARCHAR unit of the value: Number or Percent."
+    value: "DOUBLE the count or the percentage, depending on statistic. NULL when status is '..', 'x' or '0s'."
+    status: "VARCHAR why a value is missing: '..' not available, 'x' hidden for confidentiality, '0s' rounds to zero. Otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1544315562'. It stays the same between releases."
+  ask_for:
+  - "survey years, out of 2018, 2021, 2022 and 2024"
+  - "which population list: age, immigration, visible minority group, Indigenous identity, income quintile, household type, education, language, veteran status, main activity, household size or community size"
+  - "owners, renters, or both"
+  - "in core housing need, or which standard the home fails"
+  - "count or percentage of people"
+  warnings:
+  - "Always filter statistic. Counts, percentages and their confidence limits are separate rows with the same dimensions, all in the value column."
+  - "Only 2018, 2021, 2022 and 2024 exist. These are survey years, not a yearly series. Each release can revise earlier years."
+  - "This table counts people, not households. A family of four in core housing need is four persons here and one household in need_by_area."
+  - "population_group holds 13 lists in one column, and every person is in each list. Use one list at a time and never sum across lists. Each list has its own total row, and the totals differ: veteran status, main activity and education leave out people under 15, and the immigrant, visible minority and Indigenous totals leave out people whose answer is unknown. Use the total of the list you group by. 'Total, by gender' is the overall total."
+  - "Lists also nest: '25 to 54 years' contains three ten-year groups, '65 years and over' contains two, 'Immigrants' contains the years-in-Canada groups, 'Indigenous identity' contains the single and multiple identity rows, 'Couple households' and 'One-parent households' contain their parts. Do not sum a list that contains its own subtotals."
+  - "housing_need is also layered. 'In core housing need' and 'Not in core housing need' add to the group. The 'Below one standard', 'Below two standards' and 'Below all three standards' rows split the people in core housing need, and the six detailed rows split the first two of those. Percentages of all these rows are shares of the whole group, so the six detailed rows plus 'Below all three standards' add up to 'In core housing need', apart from rounding and hidden values."
+  - "Percentage of persons is the share of that population group and tenure who are in core housing need, for example 47% of renters in the lowest income quintile in 2024. It is not the group's share of everyone in need."
+  - "The fourth and highest income quintiles have 0 persons in core housing need in every year, by how the measure is built, and their percentage rows are '..'. The immigrant groups are '..' in 2018 and the language groups are '..' in 2024. NULL is not zero; '0s' means the estimate rounds to zero."
+  - "Canada (excluding territories) only, and no one living on a reserve. The publisher says the survey is not designed for Indigenous populations, so Inuit and First Nations estimates can swing between years; check the confidence limits."
+  - "'Men+' and 'Women+' include non-binary people, distributed between the two to protect confidentiality."
+  - "Estimates are rounded, counts to the nearest hundred and many percentages to a whole number. value is NULL in 11,370 of 77,616 rows."
+  - "On 2024-03-18 the publisher corrected the 2018 and 2021 education rows. Statistics Canada replaces the file with each release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_core_housing_need.latest.need_by_group
+    description: "Compare the share of renters in core housing need in 2024 by age group, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT population_group, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "Tenure" AS tenure, "Sociodemographic characteristics" AS population_group, "Core housing need" AS housing_need, "Statistics" AS statistic, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100074-eng.zip/46100074.csv', header = true, all_varchar = true)
+      )
+      WHERE year = 2024
+        AND tenure = 'Renter household'
+        AND population_group IN ('0 to 14 years', '15 to 24 years', '25 to 34 years', '35 to 44 years', '45 to 54 years', '55 to 64 years', '65 years and over', 'Total, by age group')
+        AND housing_need = 'In core housing need'
+        AND statistic = 'Percentage of persons'
+      ORDER BY population_group
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT population_group, value
+      FROM odd.statcan_core_housing_need.latest.need_by_group
+      WHERE year = 2024
+        AND tenure = 'Renter household'
+        AND population_group IN ('0 to 14 years', '15 to 24 years', '25 to 34 years', '35 to 44 years', '45 to 54 years', '55 to 64 years', '65 years and over', 'Total, by age group')
+        AND housing_need = 'In core housing need'
+        AND statistic = 'Percentage of persons'
+      ORDER BY population_group
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - population_group
+    limit: 8
+- id: social_housing_waitlist
+  ref: odd.statcan_core_housing_need.latest.social_housing_waitlist
+  rows_estimate: 14100
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Households with someone on a waiting list for social and affordable housing, and for how long, as counts and shares of households and of people, with 95% confidence limits, for Canada and each province and territory, by tenure. One row is one survey year, area, tenure, waiting list status and statistic, for 2018, 2021, 2022 and 2024. Table 46-10-0058-01."
+  columns_hint:
+    year: "INTEGER survey year: 2018, 2021, 2022 or 2024. There are no rows for other years."
+    area: "VARCHAR 'Canada (provinces only)', one of the ten provinces, or for 2018 only 'Yukon', 'Northwest Territories' or 'Nunavut'."
+    dguid: "VARCHAR Statistics Canada geography identifier: '2021A000011124' for Canada, '2021A0002' plus the province or territory code otherwise."
+    tenure: "VARCHAR 'Total, tenure', 'Owner', 'Renter', 'Renter in social and affordable housing' or 'Renter not in social and affordable housing'."
+    waitlist_status: "VARCHAR 'Total, waitlist status', 'Yes, household is on a waiting list', 'No, household is not on a waiting list', 'Household on a waiting list for less than two years' or 'Household on a waiting list for two years or longer'."
+    statistic: "VARCHAR 'Number of households', 'Percentage of households', 'Number of persons', 'Percentage of persons', or the 'Low 95% confidence interval, ...' and 'High 95% confidence interval, ...' of each."
+    unit: "VARCHAR unit of the value: Number or Percent."
+    value: "DOUBLE the count or the percentage, depending on statistic. NULL when status is '..' or 'x'."
+    status: "VARCHAR why a value is missing: '..' not available, 'x' hidden for confidentiality. Otherwise NULL."
+    vector: "VARCHAR Statistics Canada series identifier, for example 'v1375263846'. It stays the same between releases."
+  ask_for:
+  - "survey years, out of 2018, 2021, 2022 and 2024"
+  - "Canada, a province, or for 2018 a territory"
+  - "owners, renters, social housing renters, or the total"
+  - "on a waiting list, not on one, or by length of time"
+  - "households or people, and count or percentage"
+  warnings:
+  - "Always filter statistic. Counts and percentages, for households and for people, and their confidence limits are separate rows with the same dimensions, all in the value column."
+  - "Only 2018, 2021, 2022 and 2024 exist. These are survey years, not a yearly series. Each release can revise earlier years."
+  - "The waiting list status is the household's: someone in the household is on a list. Persons statistics count everyone living in such a household, not the people on the list."
+  - "waitlist_status is a tree: 'Total, waitlist status' holds yes, no and unknown; 'Yes, household is on a waiting list' holds the two length-of-time rows and those with unknown length. Fix it to one value, never sum it. Percentages are shares of the area and tenure group, so the total row is 100."
+  - "tenure is a tree too: 'Total, tenure' holds 'Owner' and 'Renter', and 'Renter' splits into social and affordable housing and the rest. Renters already in social housing can be on a list for another unit."
+  - "'Canada (provinces only)' leaves out the territories in every year. Yukon, the Northwest Territories and Nunavut appear only for 2018; the 2018 Northwest Territories rows come from the Northwest Territories Community Survey 2019 and did not collect length of time, so its two length-of-time rows hold 0 where NULL would be honest. Provinces are in the table in every year."
+  - "Estimates are rounded to the nearest hundred households and often to a whole percent. Waiting list households are a small share, 1.5% to 1.8% nationally, so provincial counts for owners and small provinces have wide confidence limits."
+  - "value is NULL in 370 of 14,100 rows: 277 '..' not available, mostly territories and small provinces, and 93 'x' hidden for confidentiality. NULL is not zero."
+  - "Statistics Canada replaces the file with each release and can revise earlier years. There is no pinned release."
+  validations:
+  - id: odd.statcan_core_housing_need.latest.social_housing_waitlist
+    description: "Compare the number of renter households on a social housing waiting list in 2024, for Canada and every province, through a direct zipfs CSV read and the ODD facade."
+    release: latest
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT area, value
+      FROM (
+        SELECT CAST("REF_DATE" AS INTEGER) AS year, "GEO" AS area, "Tenure including social and affordable housing" AS tenure, "Waitlist status including length of time" AS waitlist_status, "Statistics" AS statistic, CAST("VALUE" AS DOUBLE) AS value
+        FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100058-eng.zip/46100058.csv', header = true, all_varchar = true)
+      )
+      WHERE year = 2024
+        AND tenure = 'Renter'
+        AND waitlist_status = 'Yes, household is on a waiting list'
+        AND statistic = 'Number of households'
+      ORDER BY area
+      LIMIT 11;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area, value
+      FROM odd.statcan_core_housing_need.latest.social_housing_waitlist
+      WHERE year = 2024
+        AND tenure = 'Renter'
+        AND waitlist_status = 'Yes, household is on a waiting list'
+        AND statistic = 'Number of households'
+      ORDER BY area
+      LIMIT 11;
+    compare: exact
+    order_by:
+    - area
+    limit: 11
+release:
+  latest:
+    method: static-zip-member
+    url: https://www150.statcan.gc.ca/n1/tbl/csv/46100085-eng.zip
+discovery:
+  namespace: odd.statcan_core_housing_need.latest
+  # Every column is read as text, then year and value are cast. The casts are strict:
+  # a new text marker in the value must fail, not turn into NULL.
+  discover_sql: |
+    SELECT 'need_by_area' AS name,
+           'sql' AS reader,
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS area,
+                   "DGUID" AS dguid,
+                   "Tenure including first-time homebuyer and social and affordable housing status" AS tenure,
+                   "Core housing need statistics" AS statistic,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100085-eng.zip/46100085.csv'', header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'need_by_group',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS area,
+                   "DGUID" AS dguid,
+                   "Tenure" AS tenure,
+                   "Sociodemographic characteristics" AS population_group,
+                   "Core housing need" AS housing_need,
+                   "Statistics" AS statistic,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100074-eng.zip/46100074.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'social_housing_waitlist',
+           'sql',
+           'SELECT CAST("REF_DATE" AS INTEGER) AS year,
+                   "GEO" AS area,
+                   "DGUID" AS dguid,
+                   "Tenure including social and affordable housing" AS tenure,
+                   "Waitlist status including length of time" AS waitlist_status,
+                   "Statistics" AS statistic,
+                   "UOM" AS unit,
+                   CAST("VALUE" AS DOUBLE) AS value,
+                   "STATUS" AS status,
+                   "VECTOR" AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/46100058-eng.zip/46100058.csv'', header = true, all_varchar = true)';
