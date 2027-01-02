@@ -1,0 +1,115 @@
+# name: test/sql/sources/homeoffice_modern_slavery_network.test
+# description: homeoffice.modern-slavery network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require excel
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query I
+SELECT regexp_matches(open_data_release('homeoffice.modern-slavery'), '^year-(ending|to)-[a-z]+-[0-9]{4}$');
+----
+true
+
+# Pin the September 2026 workbook so the values below stay exact after revisions.
+statement ok
+SET VARIABLE homeoffice_modern_slavery_release = 'year-ending-september-2026';
+
+# Read each sheet once and check the local copy.
+statement ok
+CREATE TEMP TABLE referrals AS FROM odd.homeoffice_modern_slavery.latest.referrals;
+
+statement ok
+CREATE TEMP TABLE rg AS FROM odd.homeoffice_modern_slavery.latest.reasonable_grounds_decisions;
+
+statement ok
+CREATE TEMP TABLE cg AS FROM odd.homeoffice_modern_slavery.latest.conclusive_grounds_decisions;
+
+statement ok
+CREATE TEMP TABLE dtn AS FROM odd.homeoffice_modern_slavery.latest.duty_to_notify_reports;
+
+# 151,223 referrals from 2014 Q1 to 2026 Q3, as the workbook's Pivot 1 and Pivot 2 both total.
+query IITT
+SELECT count(*), sum(referrals), min(quarter), max(quarter)
+FROM referrals;
+----
+100764	151223	2014 Q1	2026 Q3
+
+# 2025: 23,406 referrals, UK nationals the largest group, labour the most common type.
+query TII
+SELECT nationality, sum(referrals), count(DISTINCT exploitation_type)
+FROM referrals
+WHERE year = 2025
+GROUP BY ALL
+ORDER BY 2 DESC
+LIMIT 3;
+----
+UK	5105	23
+Eritrean	3085	15
+Vietnamese	1996	16
+
+# County lines is a flag since 2020; before 2019 Q4 only five single exploitation types exist;
+# 46 police forces plus 'Not specified or unknown'.
+query III
+SELECT sum(referrals) FILTER (county_lines = 'County Lines' AND year = 2025),
+       count(DISTINCT exploitation_type) FILTER (year < 2019),
+       count(DISTINCT police_force)
+FROM referrals;
+----
+2124	5	47
+
+query IITT
+SELECT count(*), sum(decisions), min(quarter), max(quarter)
+FROM rg;
+----
+82094	145817	2014 Q1	2026 Q3
+
+# Positive decisions never carry a negative reason.
+query TII
+SELECT decision, sum(decisions), count(*) FILTER (negative_reason IS NOT NULL)
+FROM rg
+WHERE year = 2025
+GROUP BY ALL
+ORDER BY decision;
+----
+Negative reasonable grounds	8982	5793
+Positive reasonable grounds	14220	0
+
+query IITT
+SELECT count(*), sum(decisions), min(quarter), max(quarter)
+FROM cg;
+----
+51890	89206	2014 Q1	2026 Q3
+
+query ITI
+SELECT year, decision, sum(decisions)
+FROM cg
+WHERE year IN (2024, 2025)
+GROUP BY ALL
+ORDER BY year, decision;
+----
+2024	Negative conclusive grounds	7428
+2024	Positive conclusive grounds	9703
+2025	Negative conclusive grounds	8406
+2025	Positive conclusive grounds	16813
+
+query IITT
+SELECT count(*), sum(reports), min(quarter), max(quarter)
+FROM dtn;
+----
+13156	32873	2020 Q1	2026 Q3
+
+query II
+SELECT sum(reports) FILTER (year = 2025), count(DISTINCT first_responder_type)
+FROM dtn;
+----
+7130	5
+
+statement ok
+RESET VARIABLE homeoffice_modern_slavery_release;
