@@ -1,0 +1,102 @@
+# name: test/sql/sources/ons_housing_affordability_network.test
+# description: ons.housing-affordability source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require excel
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read the workbook once per table and check the local copies.
+statement ok
+CREATE TEMP TABLE la AS FROM odd.ons_housing_affordability.latest.affordability_by_local_authority;
+
+statement ok
+CREATE TEMP TABLE reg AS FROM odd.ons_housing_affordability.latest.affordability_by_region;
+
+# Every local authority has one row for every year since 1997, and every code has one name.
+query IITT
+SELECT min(year), count(DISTINCT year) >= 29, count(*) = count(DISTINCT (area_code, year)),
+       count(*) = count(DISTINCT area_code) * count(DISTINCT year)
+FROM la;
+----
+1997	true	true	true
+
+query I
+SELECT count(*) FROM (SELECT area_code FROM la GROUP BY area_code HAVING count(DISTINCT area_name) > 1);
+----
+0
+
+# England's 9 regions and Wales, and only those, group the local authorities.
+query TI
+SELECT region_name, count(DISTINCT area_code) > 0
+FROM la
+GROUP BY ALL
+ORDER BY region_name;
+----
+East Midlands	true
+East of England	true
+London	true
+North East	true
+North West	true
+South East	true
+South West	true
+Wales	true
+West Midlands	true
+Yorkshire and The Humber	true
+
+# Prices are never missing; a ratio is missing exactly when its pay figure is.
+query III
+SELECT count(*) FILTER (WHERE median_price_gbp IS NULL OR lower_quartile_price_gbp IS NULL),
+       count(*) FILTER (WHERE (median_pay_gbp IS NULL) <> (median_price_to_pay_ratio IS NULL)),
+       count(*) FILTER (WHERE (lower_quartile_pay_gbp IS NULL) <> (lower_quartile_price_to_pay_ratio IS NULL))
+FROM la;
+----
+0	0	0
+
+# The ratio is the price divided by the pay, to the 2 decimals ONS publishes.
+query I
+SELECT count(*)
+FROM la
+WHERE abs(median_price_to_pay_ratio - median_price_gbp / median_pay_gbp) > 0.006
+   OR abs(lower_quartile_price_to_pay_ratio - lower_quartile_price_gbp / lower_quartile_pay_gbp) > 0.006;
+----
+0
+
+# Kensington and Chelsea is the least affordable local authority in every year since 2010.
+query I
+SELECT count(*)
+FROM (SELECT year, arg_max(area_name, median_price_to_pay_ratio) AS area_name FROM la WHERE year >= 2010 GROUP BY year)
+WHERE area_name <> 'Kensington and Chelsea';
+----
+0
+
+# The region table has England and Wales, England, Wales and the 9 English regions, with no gaps.
+query TI
+SELECT area_type, count(DISTINCT area_code)
+FROM reg
+GROUP BY ALL
+ORDER BY area_type;
+----
+country	2
+england and wales	1
+region	9
+
+query II
+SELECT count(*) = count(DISTINCT area_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE median_price_gbp IS NULL OR median_pay_gbp IS NULL OR median_price_to_pay_ratio IS NULL
+                           OR lower_quartile_price_gbp IS NULL OR lower_quartile_pay_gbp IS NULL OR lower_quartile_price_to_pay_ratio IS NULL)
+FROM reg;
+----
+true	0
+
+# The England and Wales median home cost 3.55 years of median pay in 1997.
+query R
+SELECT median_price_to_pay_ratio FROM reg WHERE area_code = 'K04000001' AND year = 1997;
+----
+3.55
