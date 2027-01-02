@@ -171,7 +171,7 @@ def test_volby_kv_hints_and_warnings_cover_keys_votes_and_release_drift() -> Non
     tables = _tables()
 
     lists = tables["lists"]
-    assert list(lists["columns_hint"]) == ["DATUMVOLEB", *LIST_COLUMNS]
+    assert list(lists["columns_hint"]) == LIST_COLUMNS
     list_warnings = "\n".join(lists["warnings"])
     assert "Votes are not voters" in list_warnings
     assert "VSTRANA 80 (NK) and 90 (SNK) are not parties" in list_warnings
@@ -185,7 +185,7 @@ def test_volby_kv_hints_and_warnings_cover_keys_votes_and_release_drift() -> Non
     assert any("kv2022" in item for item in lists["ask_for"])
 
     candidates = tables["candidates"]
-    assert list(candidates["columns_hint"]) == ["DATUMVOLEB", *CANDIDATE_COLUMNS]
+    assert list(candidates["columns_hint"]) == CANDIDATE_COLUMNS
     candidate_warnings = "\n".join(candidates["warnings"])
     assert "real people" in candidate_warnings
     assert "MANDAT = 'A' marks the 61,677 elected" in candidate_warnings
@@ -193,7 +193,7 @@ def test_volby_kv_hints_and_warnings_cover_keys_votes_and_release_drift() -> Non
     assert "KODZASTUP + COBVODU + POR_STR_HL" in candidate_warnings
 
     turnout = tables["precinct_turnout"]
-    assert list(turnout["columns_hint"]) == ["DATUMVOLEB", *TURNOUT_COLUMNS_2026[:4], "KRAJ", *TURNOUT_COLUMNS_2026[4:]]
+    assert list(turnout["columns_hint"]) == TURNOUT_COLUMNS_2026
     turnout_warnings = "\n".join(turnout["warnings"])
     assert "VYD_OBALKY / VOL_SEZNAM on TYPZASTUP = 1" in turnout_warnings
     assert "counts them twice" in turnout_warnings
@@ -206,8 +206,10 @@ def test_volby_kv_hints_and_warnings_cover_keys_votes_and_release_drift() -> Non
     assert hlasy == [f"HLASY_{n:02d}" for n in range(1, 71)]
     for column in ("OBEC", "OKRSEK", "TYPZASTUP", "POR_STR_HL", "POC_HLASU", "POSL_KAND", "KC_SUM"):
         assert column in votes["columns_hint"]
+    assert "DATUMVOLEB" not in votes["columns_hint"] and "KRAJ" not in votes["columns_hint"]
     vote_warnings = "\n".join(votes["warnings"])
     assert "Always key on OBEC + OKRSEK + TYPZASTUP" in vote_warnings
     assert "do not add them to POC_HLASU" in vote_warnings
     assert "precinct_turnout.KODZASTUP" in vote_warnings
+    assert "KODZASTUP + COBVODU + POR_STR_HL" in vote_warnings
     assert "2018-11-30 repeat elections" in vote_warnings
