@@ -1,0 +1,102 @@
+# name: test/sql/sources/scb_turnout_background_network.test
+# description: scb.turnout-background source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# The API is slow, so read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE riksdag AS FROM odd.scb_turnout.latest.riksdag_turnout;
+
+statement ok
+CREATE TEMP TABLE regional AS FROM odd.scb_turnout.latest.regional_turnout;
+
+statement ok
+CREATE TEMP TABLE municipal AS FROM odd.scb_turnout.latest.municipal_turnout;
+
+statement ok
+CREATE TEMP TABLE ep AS FROM odd.scb_turnout.latest.ep_turnout_background;
+
+# One row per key, every code labelled and classified, both elections read.
+query TIIIT
+SELECT 'riksdag', count(*) >= 39312, count(*) = count(DISTINCT (election_year, region_code, sex_code, group_code)),
+       count(*) FILTER (WHERE region IS NULL OR sex IS NULL OR grouping IS NULL OR group_label IS NULL),
+       string_agg(DISTINCT election_year::VARCHAR, ',' ORDER BY election_year::VARCHAR)
+FROM riksdag
+UNION ALL
+SELECT 'regional', count(*) >= 44784, count(*) = count(DISTINCT (election_year, region_code, sex_code, group_code)),
+       count(*) FILTER (WHERE region IS NULL OR sex IS NULL OR grouping IS NULL OR group_label IS NULL),
+       string_agg(DISTINCT election_year::VARCHAR, ',' ORDER BY election_year::VARCHAR)
+FROM regional
+UNION ALL
+SELECT 'municipal', count(*) >= 44928, count(*) = count(DISTINCT (election_year, region_code, sex_code, group_code)),
+       count(*) FILTER (WHERE region IS NULL OR sex IS NULL OR grouping IS NULL OR group_label IS NULL),
+       string_agg(DISTINCT election_year::VARCHAR, ',' ORDER BY election_year::VARCHAR)
+FROM municipal
+UNION ALL
+SELECT 'ep', count(*) >= 39312, count(*) = count(DISTINCT (election_year, region_code, sex_code, group_code)),
+       count(*) FILTER (WHERE region IS NULL OR sex IS NULL OR grouping IS NULL OR group_label IS NULL),
+       string_agg(DISTINCT election_year::VARCHAR, ',' ORDER BY election_year::VARCHAR)
+FROM ep;
+----
+riksdag	true	true	0	2018,2022
+regional	true	true	0	2018,2022
+municipal	true	true	0	2018,2022
+ep	true	true	0	2019,2024
+
+# Only the council tables split by citizenship; every grouping has exactly one total code.
+query TI
+SELECT grouping, count(DISTINCT group_code) FILTER (WHERE is_total)
+FROM municipal GROUP BY ALL ORDER BY ALL;
+----
+age	1
+citizenship	1
+country_of_birth	1
+education	1
+first_time	1
+income	1
+
+query I
+SELECT count(*) FROM riksdag WHERE grouping = 'citizenship';
+----
+0
+
+# Eligible voters are persons, not thousands, and the 290 municipalities add up to Sweden.
+query II
+SELECT sum(eligible_voters) FILTER (WHERE length(region_code) = 4) = max(eligible_voters) FILTER (WHERE region_code = '00'),
+       max(eligible_voters) FILTER (WHERE region_code = '00') > 7000000
+FROM municipal
+WHERE election_year = 2018 AND sex_code = '1+2' AND group_code = 'samald';
+----
+true	true
+
+# Gotland has no regional council.
+query I
+SELECT count(*) FILTER (WHERE turnout_percent IS NOT NULL) FROM regional WHERE region_code = '0980';
+----
+0
+
+# Latin-1 codes decode.
+query TT
+SELECT DISTINCT group_code, group_label FROM ep WHERE grouping = 'first_time' ORDER BY ALL;
+----
+ejförsta	not first-time voters
+förstagang	first-time voters
+samväljare	all voters
+
+query ITTII
+SELECT election_year, region, group_label, eligible_voters, turnout_percent
+FROM municipal
+WHERE region_code = '00' AND sex_code = '1+2' AND group_code IN ('inrfodd', 'utrfodd', 'utlmed')
+ORDER BY election_year, group_code;
+----
+2018	Sweden	born in Sweden	6352634	89
+2018	Sweden	foreign citizenship	535858	39
+2018	Sweden	foreign born	1508915	61
+2022	Sweden	born in Sweden	6402847	88
+2022	Sweden	foreign citizenship	603131	30
+2022	Sweden	foreign born	1793595	54
