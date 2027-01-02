@@ -1,0 +1,364 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ssb.statbank.party-finance
+name: "Statistics Norway (SSB) political party finance - income, state support, donations, costs and result by party 2005-2025, costs by activity 2015-2025, central government support with the youth organisation share 2013-2025, and election campaign donations by party branch and donor type every second year 2013-2025 (PxWebApi v2 tables 11233, 11319, 10601, 10198)"
+status: candidate
+source_type: other
+categories:
+- elections
+- finance-fiscal
+geography:
+- level: country
+  code: 'NO'
+authority: "Statistics Norway (SSB, Statistisk sentralbyrå), the national statistical office. The four tables are official statistics built from the accounts that Norwegian political parties and party branches must report under the Political Parties Act (partiloven), published in StatBank through PxWebApi v2"
+license_url: https://www.ssb.no/en/diverse/lisens
+attribution: "Source: Statistics Norway (SSB), StatBank tables 11233 / 11319 / 10601 / 10198, CC BY 4.0. Changes: ODD renames the columns to English, adds the published labels, reads the SSB symbols for nil as 0 and for missing as NULL, keeps the symbol in a status column, and adds level columns for the item tree and the party branch codes."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: party_accounts
+  ref: odd.ssb_statbank.latest.party_accounts
+  rows_estimate: 15708
+  rows_as_of: '2027-01-01'
+  rows_basis: full
+  description: "Where Norwegian political parties get their money and what they spend: income, government support, own business, contributions, costs and result by accounting item and party, 2005-2025, SSB table 11233. One row is one accounting item, one party and one year, with the amount in NOK and the share of total income. 22 x 34 x 21 = 15,708 rows, of which 8,790 carry no number and 194 are nil."
+  columns_hint:
+    item_code: "Accounting item (VARCHAR), a tree: 'A' income, 'A.1' government support, 'A.1.1' central, 'A.1.2' municipal and county, 'A.1.3' other; 'A.2' own business, 'A.2.1' membership fees, 'A.2.2' lotteries, 'A.2.3' capital income, 'A.2.4' business activity, 'A.2.5' other; 'A.3' contributions, 'A.3.1' private persons, 'A.3.2' commercial enterprises, 'A.3.3' employers' and labour organisations, 'A.3.4' other organisations, 'A.3.5' other donors; 'B' costs, 'B.1' salaries, 'B.2' other operating costs, 'B.3' finance costs; 'C' result."
+    item: "Accounting item as published (VARCHAR), for example 'Contributions from employers' and labour organizations'."
+    item_level: "Depth in the item tree (INTEGER): 1 for 'A', 'B' and 'C', 2 for 'A.1', 3 for 'A.1.1'. Added by ODD. Filter on one level before you sum."
+    party_code: "SSB party code (VARCHAR): '00' all parties, '01' Labour, '02' Progress, '03' Conservative, '04' Christian Democratic, '05' Centre, '06' Socialist Left, '07' Liberal, '08' Green, '55' Red, '10' Pensioners', '09' Communist, and 23 more small parties. The same codes are used in costs_by_activity and state_support."
+    party: "Party as published (VARCHAR), for example 'Labour Party'. '00' is 'Total'."
+    year: "Accounting year (INTEGER), 2005 to 2025."
+    amount_nok: "Amount in NOK of that year (BIGINT). 0 where SSB prints '-' (nil), NULL where SSB prints '.', '..' or ':' (see value_status). Negative for a deficit in 'C'."
+    percent_of_income: "Amount as a share of the party's total income 'A' in that year (DOUBLE, one decimal). 100.0 for 'A', more than 100 for costs above income. 0.0 where SSB prints '-', NULL where the amount is NULL."
+    value_status: "Why amount_nok is 0 or NULL (VARCHAR), from the SSB symbol: 'nil' for '-' (the amount is 0), 'not_applicable' for '.', 'not_available' for '..', 'confidential' for ':'. NULL when SSB published a number. Added by ODD."
+  ask_for:
+  - "party, or all parties ('00')"
+  - "accounting item, for example income, government support, contributions or costs"
+  - "year or period (2005-2025)"
+  warnings:
+  - "The items are a tree: 'A' contains 'A.1', 'A.2' and 'A.3', and 'A.1' contains 'A.1.1' to 'A.1.3'. Never sum over all items. Filter on item_level or on one item_code."
+  - "party_code '00' is the total of the parties. Leave it out when you sum over parties. Since 2018 the '00' income is a little larger than the sum of the parties, because small parties with a confidential or missing value are in the total but not in their own row."
+  - "More than half of the rows have no number. Small parties that did not exist, did not report, or whose figures SSB withholds are printed as '.', '..' or ':'. ODD reads them as NULL and names the reason in value_status. '-' means nil and becomes 0."
+  - "Amounts are NOK of that year, not adjusted for inflation. 'C' result equals 'A' minus 'B'."
+  - "Costs by activity in costs_by_activity can differ from 'B' here. SSB says party units report them inconsistently."
+  - "Smoke sample on 2027-01-01: all parties took in 1,046,991,741 NOK in 2025, 60.6% of it government support; the Labour Party received 47,612,043 NOK from employers' and labour organisations and the Conservative Party 18,301,549 NOK from commercial enterprises."
+  validations:
+  - id: odd.ssb_statbank.latest.party_accounts
+    description: "Compare government support and contributions from employers' and labour organisations for Labour, Conservative and Red in 2005 and 2025, including the Red Party's missing 2005 values, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Regnskapsp AS item_code, PolitParti AS party_code, Tid AS year,
+             CASE WHEN Partifinans = '-' THEN 0 WHEN Partifinans IN ('.', '..', ':') THEN NULL ELSE CAST(Partifinans AS BIGINT) END AS amount_nok,
+             CASE WHEN Finansiering = '-' THEN 0.0 WHEN Finansiering IN ('.', '..', ':') THEN NULL ELSE CAST(Finansiering AS DOUBLE) END AS percent_of_income
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/11233/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegnskapsp%5D=A.1,A.3.3&valueCodes%5BPolitParti%5D=01,03,55&valueCodes%5BTid%5D=2005,2025&valueCodes%5BContentsCode%5D=%2A&stub=Regnskapsp,PolitParti,Tid&heading=ContentsCode',
+        header = true,
+        columns = {'Regnskapsp': 'VARCHAR', 'PolitParti': 'VARCHAR', 'Tid': 'INTEGER', 'Partifinans': 'VARCHAR', 'Finansiering': 'VARCHAR'}
+      )
+      ORDER BY item_code, party_code, year
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT item_code, party_code, year, amount_nok, percent_of_income
+      FROM odd.ssb_statbank.latest.party_accounts
+      WHERE item_code IN ('A.1', 'A.3.3')
+        AND party_code IN ('01', '03', '55')
+        AND year IN (2005, 2025)
+      ORDER BY item_code, party_code, year
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - item_code
+    - party_code
+    - year
+    limit: 12
+- id: costs_by_activity
+  ref: odd.ssb_statbank.latest.costs_by_activity
+  rows_estimate: 1496
+  rows_as_of: '2027-01-01'
+  rows_basis: full
+  description: "What Norwegian political parties spend their money on: costs split into administration, general political work and election campaigns, by party, 2015-2025, SSB table 11319. One row is one activity, one party and one year. 4 x 34 x 11 = 1,496 rows, of which 784 carry no number and 25 are nil."
+  columns_hint:
+    activity_code: "Activity (VARCHAR): 'D' total, 'D.1' administration, 'D.2' general political party activity, 'D.3' election campaign."
+    activity: "Activity as published (VARCHAR), for example 'Election campaign's costs'."
+    party_code: "SSB party code (VARCHAR), the same codes as party_accounts: '00' all parties, '01' Labour, '03' Conservative, '02' Progress, '05' Centre."
+    party: "Party as published (VARCHAR). '00' is 'Total'."
+    year: "Accounting year (INTEGER), 2015 to 2025."
+    amount_nok: "Costs in NOK of that year (BIGINT). 0 where SSB prints '-' (nil), NULL where SSB prints '.', '..' or ':' (see value_status)."
+    value_status: "Why amount_nok is 0 or NULL (VARCHAR): 'nil', 'not_applicable', 'not_available' or 'confidential', from the SSB symbol. NULL when SSB published a number. Added by ODD."
+  ask_for:
+  - "party, or all parties ('00')"
+  - "activity, or the total 'D'"
+  - "year or period (2015-2025)"
+  warnings:
+  - "'D' is the sum of 'D.1', 'D.2' and 'D.3'. Never sum over all activities."
+  - "party_code '00' is the total of the parties. Leave it out when you sum over parties."
+  - "Election campaign costs are much higher in election years (2015, 2017, 2019, 2021, 2023, 2025) than in the years between. Compare election years with election years."
+  - "The total 'D' can differ from total costs 'B' in party_accounts for the same party and year, usually by less than one percent. SSB says party units report the split by activity inconsistently."
+  - "Amounts are NOK of that year, not adjusted for inflation."
+  - "Smoke sample on 2027-01-01: all parties spent 1,099,153,032 NOK in 2025, of it 355,741,209 NOK on election campaigns; the Labour Party spent 70,058,225 NOK on its 2025 campaign and the Conservative Party 62,487,478 NOK."
+  validations:
+  - id: odd.ssb_statbank.latest.costs_by_activity
+    description: "Compare election campaign costs of Labour and Conservative in 2021 and 2025, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Aktivitet AS activity_code, PolitParti AS party_code, Tid AS year,
+             CASE WHEN Partifinans = '-' THEN 0 WHEN Partifinans IN ('.', '..', ':') THEN NULL ELSE CAST(Partifinans AS BIGINT) END AS amount_nok
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/11319/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BAktivitet%5D=D.3&valueCodes%5BPolitParti%5D=01,03&valueCodes%5BTid%5D=2021,2025&valueCodes%5BContentsCode%5D=%2A&stub=Aktivitet,PolitParti,Tid&heading=ContentsCode',
+        header = true,
+        columns = {'Aktivitet': 'VARCHAR', 'PolitParti': 'VARCHAR', 'Tid': 'INTEGER', 'Partifinans': 'VARCHAR'}
+      )
+      ORDER BY activity_code, party_code, year
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT activity_code, party_code, year, amount_nok
+      FROM odd.ssb_statbank.latest.costs_by_activity
+      WHERE activity_code IN ('D.3')
+        AND party_code IN ('01', '03')
+        AND year IN (2021, 2025)
+      ORDER BY activity_code, party_code, year
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - activity_code
+    - party_code
+    - year
+    limit: 4
+- id: state_support
+  ref: odd.ssb_statbank.latest.state_support
+  rows_estimate: 416
+  rows_as_of: '2027-01-01'
+  rows_basis: full
+  description: "Central government support paid to each Norwegian political party, and how much of it went to the party's youth organisation, 2013-2025, SSB table 10601. One row is one party and one year. 32 x 13 = 416 rows, of which 148 carry no support figure and 21 are nil."
+  columns_hint:
+    party_code: "SSB party code (VARCHAR), the same codes as party_accounts: '00' all parties, '01' Labour, '03' Conservative, '02' Progress, '05' Centre, '08' Green."
+    party: "Party as published (VARCHAR). '00' is 'Total'."
+    year: "Year of payment (INTEGER), 2013 to 2025."
+    support_nok: "Central government support in NOK, total (BIGINT): the basic and vote-based support to the party and its county and municipal branches, plus the youth organisation part. 0 where SSB prints '-', NULL where SSB prints '.', '..' or ':' (see value_status)."
+    youth_support_nok: "The part of support_nok paid to the party's youth organisation (BIGINT). 0 where SSB prints '-', NULL where SSB prints '.', '..' or ':'. Can be NULL while support_nok is a number, for example for every party in 2018."
+    value_status: "Why support_nok is 0 or NULL (VARCHAR): 'nil', 'not_applicable', 'not_available' or 'confidential', from the SSB symbol. NULL when SSB published a number. It describes support_nok, not youth_support_nok. Added by ODD."
+  ask_for:
+  - "party, or all parties ('00')"
+  - "year or period (2013-2025)"
+  warnings:
+  - "party_code '00' is the total of the parties. Leave it out when you sum over parties. In 2018 and 2022 the total is a little larger than the sum of the parties' rows."
+  - "youth_support_nok is part of support_nok, not on top of it."
+  - "This is what the state paid. It is not equal to 'A.1.1' central government subsidy in party_accounts, which is what the party units booked as income in their accounts. The two differ for most parties and years."
+  - "Amounts are NOK of that year, not adjusted for inflation."
+  - "Smoke sample on 2027-01-01: 564,707,701 NOK to all parties in 2025, of it 46,303,274 NOK to youth organisations; the Labour Party received 134,757,939 NOK and the Green Party 26,742,974 NOK, up from 2,140,251 NOK in 2013."
+  validations:
+  - id: odd.ssb_statbank.latest.state_support
+    description: "Compare government support and its youth organisation part for Labour, Conservative and Green in 2013 and 2025, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT PolitParti AS party_code, Tid AS year,
+             CASE WHEN GrunnOgStemmestotte = '-' THEN 0 WHEN GrunnOgStemmestotte IN ('.', '..', ':') THEN NULL ELSE CAST(GrunnOgStemmestotte AS BIGINT) END AS support_nok,
+             CASE WHEN StotteUngdomsorg = '-' THEN 0 WHEN StotteUngdomsorg IN ('.', '..', ':') THEN NULL ELSE CAST(StotteUngdomsorg AS BIGINT) END AS youth_support_nok
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/10601/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BPolitParti%5D=01,03,08&valueCodes%5BTid%5D=2013,2025&valueCodes%5BContentsCode%5D=%2A&stub=PolitParti,Tid&heading=ContentsCode',
+        header = true,
+        columns = {'PolitParti': 'VARCHAR', 'Tid': 'INTEGER', 'GrunnOgStemmestotte': 'VARCHAR', 'StotteUngdomsorg': 'VARCHAR'}
+      )
+      ORDER BY party_code, year
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT party_code, year, support_nok, youth_support_nok
+      FROM odd.ssb_statbank.latest.state_support
+      WHERE party_code IN ('01', '03', '08')
+        AND year IN (2013, 2025)
+      ORDER BY party_code, year
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - party_code
+    - year
+    limit: 6
+- id: campaign_donations
+  ref: odd.ssb_statbank.latest.campaign_donations
+  rows_estimate: 3864
+  rows_as_of: '2027-01-01'
+  rows_basis: full
+  description: "Who paid for Norwegian election campaigns: donations reported by each party, party branch and youth organisation in the election year, by type of donor (private persons, employers' and labour organisations, commercial enterprises, others), every second year 2013-2025, SSB table 10198. One row is one party unit and one election year, with one column per donor type. 552 x 7 = 3,864 rows, 991 of them with donations above 0."
+  columns_hint:
+    unit_code: "SSB code of the party unit (VARCHAR, 7 digits): first digit 9 for totals, 0 for a party unit, 1 for a youth organisation; digits 2-3 the party; digits 4-5 the county, 00 for the national level; digits 6-7 the municipality, 00 for the county level. '9000000' is all parties, '9040000' Labour total, '0040000' Labour main organisation, '0040300' Labour Party Oslo, '1040000' Labour Youth."
+    unit: "Party unit as published (VARCHAR), for example 'Labour Party, total', 'Akershus Labour Party', 'Rød Ungdom'. Some labels are in Norwegian."
+    unit_level: "Level of the unit (VARCHAR): 'all_parties' for '9000000', 'party' for the other totals, 'national' for a main or youth organisation, 'county' for a county branch, 'local' for a municipal branch. Added by ODD from unit_code. Use one level at a time."
+    youth: "TRUE for a youth organisation (unit_code starts with 1), FALSE otherwise (BOOLEAN). Added by ODD."
+    party_number: "Digits 2-3 of unit_code (VARCHAR): '04' Labour, '06' Conservative, '05' Progress, '07' Centre, '03' Socialist Left, '02' Liberal, '01' Christian Democratic, '08' Red, '13' Green. Added by ODD to group branches under their party. This numbering is not party_code in the other three tables, where Labour is '01' and Conservative '03'."
+    year: "Election year (INTEGER): 2013, 2015, 2017, 2019, 2021, 2023, 2025. Storting elections in 2013, 2017, 2021 and 2025, local elections in 2015, 2019 and 2023."
+    total_nok: "Campaign donations received in NOK (BIGINT), the sum of the four donor columns. 0 where SSB prints '-'."
+    private_nok: "Donations from private persons (BIGINT, NOK). 0 where SSB prints '-'."
+    employer_labour_org_nok: "Donations from employers' and labour organisations (BIGINT, NOK), mostly trade unions to Labour and Socialist Left. 0 where SSB prints '-'."
+    commercial_nok: "Donations from commercial enterprises (BIGINT, NOK). 0 where SSB prints '-'."
+    other_nok: "Donations from other donors, including other organisations (BIGINT, NOK). 0 where SSB prints '-'."
+  ask_for:
+  - "party, or all parties"
+  - "level: party total, national organisation, county or local branch"
+  - "election year (2013, 2015, 2017, 2019, 2021, 2023 or 2025)"
+  warnings:
+  - "Use one unit_level at a time. '9000000' is all parties, the other 9 codes are party totals and already include the national, county, local and youth rows of that party. Summing over all rows counts every donation three times."
+  - "In 2021 the party totals add up to 95,042,516 NOK, 65,000 NOK more than the all-parties row 94,977,516 NOK. The other years match."
+  - "party_number is not the party_code of party_accounts, costs_by_activity or state_support. Labour is '04' here and '01' there. Join on the party name, not on the code."
+  - "Only donations in the election year and above the reporting threshold are here, and only the donor type, not the donor. There are no donor names in SSB data. Every unit has a row in every year, so most rows are 0."
+  - "Some labels are in Norwegian, and some branches appear twice with old and new county codes after the county reforms of 2020 and 2024."
+  - "Amounts are NOK of that year, not adjusted for inflation."
+  - "Smoke sample on 2027-01-01: 163,129,088 NOK to all parties in 2025, of it 56,807,048 NOK from employers' and labour organisations and 51,823,535 NOK from commercial enterprises; the Labour Party total got 38,602,863 NOK from organisations and the Conservative Party total 17,187,018 NOK from enterprises."
+  validations:
+  - id: odd.ssb_statbank.latest.campaign_donations
+    description: "Compare all parties, the Labour total and the Conservative total by donor type in 2013 and 2025, through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT PolitPartiLag AS unit_code, Tid AS year,
+             CASE WHEN BidragIalt = '-' THEN 0 ELSE CAST(BidragIalt AS BIGINT) END AS total_nok,
+             CASE WHEN Privatpersoner = '-' THEN 0 ELSE CAST(Privatpersoner AS BIGINT) END AS private_nok,
+             CASE WHEN OrganisasjonArbLiv = '-' THEN 0 ELSE CAST(OrganisasjonArbLiv AS BIGINT) END AS employer_labour_org_nok,
+             CASE WHEN BidragKommersielle = '-' THEN 0 ELSE CAST(BidragKommersielle AS BIGINT) END AS commercial_nok,
+             CASE WHEN BidragAndre = '-' THEN 0 ELSE CAST(BidragAndre AS BIGINT) END AS other_nok
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/10198/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BPolitPartiLag%5D=9000000,9040000,9060000&valueCodes%5BTid%5D=2013,2025&valueCodes%5BContentsCode%5D=%2A&stub=PolitPartiLag,Tid&heading=ContentsCode',
+        header = true,
+        columns = {'PolitPartiLag': 'VARCHAR', 'Tid': 'INTEGER', 'BidragIalt': 'VARCHAR', 'Privatpersoner': 'VARCHAR', 'OrganisasjonArbLiv': 'VARCHAR', 'BidragKommersielle': 'VARCHAR', 'BidragAndre': 'VARCHAR'}
+      )
+      ORDER BY unit_code, year
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT unit_code, year, total_nok, private_nok, employer_labour_org_nok, commercial_nok, other_nok
+      FROM odd.ssb_statbank.latest.campaign_donations
+      WHERE unit_code IN ('9000000', '9040000', '9060000')
+        AND year IN (2013, 2025)
+      ORDER BY unit_code, year
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - unit_code
+    - year
+    limit: 6
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://data.ssb.no/api/pxwebapi/v2/tables/11233
+discovery:
+  namespace: odd.ssb_statbank.latest
+  # One data request with codes and one metadata request with the English labels per table.
+  # SSB prints '-' for nil (read as 0) and '.', '..' or ':' for a missing value (read as NULL), so the value columns are read as text and cast here.
+  discover_sql: |
+    SELECT 'party_accounts' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/11233/metadata?lang=en'')
+    ),
+    items AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Regnskapsp.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    parties AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.PolitParti.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.item_code,
+           items.label AS item,
+           CAST((length(d.item_code) + 1) / 2 AS INTEGER) AS item_level,
+           d.party_code,
+           parties.label AS party,
+           d.year,
+           CASE WHEN d.amount = ''-'' THEN 0 WHEN d.amount IN (''.'', ''..'', '':'') THEN NULL ELSE CAST(d.amount AS BIGINT) END AS amount_nok,
+           CASE WHEN d.percent = ''-'' THEN 0.0 WHEN d.percent IN (''.'', ''..'', '':'') THEN NULL ELSE CAST(d.percent AS DOUBLE) END AS percent_of_income,
+           CASE d.amount WHEN ''-'' THEN ''nil'' WHEN ''.'' THEN ''not_applicable'' WHEN ''..'' THEN ''not_available'' WHEN '':'' THEN ''confidential'' END AS value_status
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/11233/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegnskapsp%5D=%2A&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Regnskapsp,PolitParti,Tid&heading=ContentsCode'',
+      header = true,
+      columns = {''item_code'': ''VARCHAR'', ''party_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''amount'': ''VARCHAR'', ''percent'': ''VARCHAR''}) AS d
+    LEFT JOIN items ON items.code = d.item_code
+    LEFT JOIN parties ON parties.code = d.party_code' AS path
+    UNION ALL
+    SELECT 'costs_by_activity' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/11319/metadata?lang=en'')
+    ),
+    activities AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Aktivitet.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    parties AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.PolitParti.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.activity_code,
+           activities.label AS activity,
+           d.party_code,
+           parties.label AS party,
+           d.year,
+           CASE WHEN d.amount = ''-'' THEN 0 WHEN d.amount IN (''.'', ''..'', '':'') THEN NULL ELSE CAST(d.amount AS BIGINT) END AS amount_nok,
+           CASE d.amount WHEN ''-'' THEN ''nil'' WHEN ''.'' THEN ''not_applicable'' WHEN ''..'' THEN ''not_available'' WHEN '':'' THEN ''confidential'' END AS value_status
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/11319/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BAktivitet%5D=%2A&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Aktivitet,PolitParti,Tid&heading=ContentsCode'',
+      header = true,
+      columns = {''activity_code'': ''VARCHAR'', ''party_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''amount'': ''VARCHAR''}) AS d
+    LEFT JOIN activities ON activities.code = d.activity_code
+    LEFT JOIN parties ON parties.code = d.party_code' AS path
+    UNION ALL
+    SELECT 'state_support' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/10601/metadata?lang=en'')
+    ),
+    parties AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.PolitParti.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.party_code,
+           parties.label AS party,
+           d.year,
+           CASE WHEN d.support = ''-'' THEN 0 WHEN d.support IN (''.'', ''..'', '':'') THEN NULL ELSE CAST(d.support AS BIGINT) END AS support_nok,
+           CASE WHEN d.youth = ''-'' THEN 0 WHEN d.youth IN (''.'', ''..'', '':'') THEN NULL ELSE CAST(d.youth AS BIGINT) END AS youth_support_nok,
+           CASE d.support WHEN ''-'' THEN ''nil'' WHEN ''.'' THEN ''not_applicable'' WHEN ''..'' THEN ''not_available'' WHEN '':'' THEN ''confidential'' END AS value_status
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/10601/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BPolitParti%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=PolitParti,Tid&heading=ContentsCode'',
+      header = true,
+      columns = {''party_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''support'': ''VARCHAR'', ''youth'': ''VARCHAR''}) AS d
+    LEFT JOIN parties ON parties.code = d.party_code' AS path
+    UNION ALL
+    SELECT 'campaign_donations' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/10198/metadata?lang=en'')
+    ),
+    units AS (
+      SELECT e."key" AS code, e."value" AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.PolitPartiLag.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.unit_code,
+           units.label AS unit,
+           CASE WHEN d.unit_code = ''9000000'' THEN ''all_parties'' WHEN d.unit_code LIKE ''9%'' THEN ''party'' WHEN d.unit_code LIKE ''___0000'' THEN ''national'' WHEN d.unit_code LIKE ''_____00'' THEN ''county'' ELSE ''local'' END AS unit_level,
+           d.unit_code LIKE ''1%'' AS youth,
+           substr(d.unit_code, 2, 2) AS party_number,
+           d.year,
+           CASE WHEN d.total = ''-'' THEN 0 ELSE CAST(d.total AS BIGINT) END AS total_nok,
+           CASE WHEN d.private = ''-'' THEN 0 ELSE CAST(d.private AS BIGINT) END AS private_nok,
+           CASE WHEN d.organisations = ''-'' THEN 0 ELSE CAST(d.organisations AS BIGINT) END AS employer_labour_org_nok,
+           CASE WHEN d.commercial = ''-'' THEN 0 ELSE CAST(d.commercial AS BIGINT) END AS commercial_nok,
+           CASE WHEN d.other = ''-'' THEN 0 ELSE CAST(d.other AS BIGINT) END AS other_nok
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/10198/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BPolitPartiLag%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=PolitPartiLag,Tid&heading=ContentsCode'',
+      header = true,
+      columns = {''unit_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''total'': ''VARCHAR'', ''private'': ''VARCHAR'', ''organisations'': ''VARCHAR'', ''commercial'': ''VARCHAR'', ''other'': ''VARCHAR''}) AS d
+    LEFT JOIN units ON units.code = d.unit_code' AS path;
