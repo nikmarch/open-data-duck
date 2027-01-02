@@ -1,0 +1,163 @@
+# name: test/sql/sources/csu_volby_kz_network.test
+# description: csu.volby_kz source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Regional councils 2024 (default release): two data-ZIP members, two
+# register-ZIP members and one code-list member on volby.cz behind community zipfs.
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.csu_volby_kz.latest.%';
+----
+odd.csu_volby_kz.latest.candidates:read_csv:kz2024,odd.csu_volby_kz.latest.lists:read_csv:kz2024,odd.csu_volby_kz.latest.precinct_list_votes:read_csv:kz2024,odd.csu_volby_kz.latest.precinct_turnout:read_csv:kz2024,odd.csu_volby_kz.latest.regions:read_csv:kz2024
+
+# Regions: 13 rows, 685 seats, Jihomoravský is election region 10 / ČSÚ code 6200.
+query ITII
+SELECT KRZAST, NAZEVKRZ, MANDATYKRZ, KRAJ
+FROM odd.csu_volby_kz.latest.regions
+WHERE KRZAST = 10;
+----
+10	Jihomoravský	65	6200
+
+query II
+SELECT count(*), sum(MANDATYKRZ)
+FROM odd.csu_volby_kz.latest.regions;
+----
+13	685
+
+# Register: 8,284 candidates, 685 elected; list numbers resolve to names per region.
+query III
+SELECT count(*), count(*) FILTER (WHERE MANDAT = 'A'), sum(POCHLASU)
+FROM odd.csu_volby_kz.latest.candidates;
+----
+8284	685	1703785
+
+query IITTI
+SELECT KRZAST, KSTRANA, JMENO, PRIJMENI, POCHLASU
+FROM odd.csu_volby_kz.latest.candidates
+WHERE MANDAT = 'A'
+ORDER BY POCHLASU DESC, KRZAST, KSTRANA, PORCISLO
+LIMIT 2;
+----
+10	90	Jan	Grolich	46854
+2	85	Martin	Kuba	38544
+
+query IIII
+SELECT count(*), count(DISTINCT KSTRANA), count(DISTINCT KRZAST), count(DISTINCT KRZAST || '|' || KSTRANA)
+FROM odd.csu_volby_kz.latest.lists;
+----
+184	95	13	184
+
+query TT
+SELECT typeof(SLOZENI), SLOZENI
+FROM odd.csu_volby_kz.latest.lists
+WHERE KRZAST = 10 AND KSTRANA = 10;
+----
+VARCHAR	714,1114,1227,1265
+
+# The issue's question: who runs Jihomoravský - seats per list from candidates x lists x regions.
+query TTI
+SELECT r.NAZEVKRZ AS region_name, l.ZKRATKAK30 AS list_name, count(*) AS seats
+FROM odd.csu_volby_kz.latest.candidates c
+JOIN odd.csu_volby_kz.latest.lists l USING (KRZAST, KSTRANA)
+JOIN odd.csu_volby_kz.latest.regions r USING (KRZAST)
+WHERE c.MANDAT = 'A' AND KRZAST = 10
+GROUP BY ALL
+ORDER BY seats DESC, list_name
+LIMIT 3;
+----
+Jihomoravský	SPOLU - ODS, KDU-ČSL, TOP 09	31
+Jihomoravský	ANO 2011	22
+Jihomoravský	SPD, Trikolora, PRO a Svobodní	4
+
+# Polling-station turnout: the valid-vote total matches the list-vote file.
+# ZAKRSTRANA stays a 99-character text.
+query IIIIII
+SELECT count(*), count(DISTINCT OBEC), sum(VOL_SEZNAM), sum(VYD_OBALKY), sum(PL_HL_CELK), count(*) FILTER (WHERE OPRAVA = 1)
+FROM odd.csu_volby_kz.latest.precinct_turnout;
+----
+13591	6331	7325529	2410892	2382422	12
+
+query TI
+SELECT typeof(ZAKRSTRANA), length(ZAKRSTRANA)
+FROM odd.csu_volby_kz.latest.precinct_turnout
+WHERE OBEC = 550973 AND OKRSEK = 23002;
+----
+VARCHAR	99
+
+query IIIII
+SELECT count(*), count(DISTINCT OBEC || '|' || OKRSEK), count(DISTINCT KSTRANA), sum(POC_HLASU), max(POSL_KAND)
+FROM odd.csu_volby_kz.latest.precinct_list_votes;
+----
+137846	13591	94	2382422	70
+
+query IIIII
+SELECT OBEC, OKRSEK, KSTRANA, POC_HLASU, HLASY_01
+FROM odd.csu_volby_kz.latest.precinct_list_votes
+WHERE OBEC = 550973 AND OKRSEK = 23001
+ORDER BY POC_HLASU DESC, KSTRANA
+LIMIT 2;
+----
+550973	23001	90	58	21
+550973	23001	39	33	8
+
+# Older elections are the same scheme under their own dated ZIPs; reach them
+# through the exact-release reference or the pinned variable. kz2020 members are
+# semicolon-delimited at the ZIP root and its register is Windows-1250.
+query III
+SELECT count(*), count(*) FILTER (WHERE MANDAT = 'A'), sum(POCHLASU)
+FROM odd.csu_volby_kz.kz2020.candidates;
+----
+9726	675	1800011
+
+query TTI
+SELECT JMENO, PRIJMENI, POCHLASU
+FROM odd.csu_volby_kz.kz2020.candidates
+ORDER BY POCHLASU DESC
+LIMIT 1;
+----
+Martin	Kupka	13434
+
+query IIII
+SELECT count(*), count(DISTINCT KSTRANA), sum(POC_HLASU), count(DISTINCT OBEC || '|' || OKRSEK)
+FROM odd.csu_volby_kz.kz2020.precinct_list_votes;
+----
+162723	85	2769361	13656
+
+query TI
+SELECT NAZEVKRZ, MANDATYKRZ
+FROM odd.csu_volby_kz.kz2020.regions
+WHERE KRZAST = 3;
+----
+Plzeňský	45
+
+statement ok
+SET VARIABLE csu_volby_kz_election = 'kz2012';
+
+# 2012 and 2016 polling-station files carry a KRAJ column and no control sums.
+query IIIII
+SELECT count(*), sum(VOL_SEZNAM), sum(VYD_OBALKY), sum(PL_HL_CELK), count(DISTINCT KRAJ)
+FROM odd.csu_volby_kz.latest.precinct_turnout;
+----
+13670	7491806	2763464	2637115	13
+
+query ITI
+SELECT KRZAST, ZKRATKAK30, count(*) AS seats
+FROM odd.csu_volby_kz.latest.candidates c
+JOIN odd.csu_volby_kz.latest.lists l USING (KRZAST, KSTRANA)
+WHERE c.MANDAT = 'A' AND KRZAST = 10
+GROUP BY ALL
+ORDER BY seats DESC, ZKRATKAK30
+LIMIT 2;
+----
+10	Česká str.sociálně demokrat.	23
+10	Komunistická str.Čech a Moravy	16
+
+statement ok
+RESET VARIABLE csu_volby_kz_election;
