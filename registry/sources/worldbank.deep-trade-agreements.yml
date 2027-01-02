@@ -1,0 +1,330 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: worldbank.deep-trade-agreements
+name: What is inside trade agreements - 400 deals with members, dates, status and whether they cover labour, environment, data, investment and 48 other policy areas, 1,071 detailed provisions per agreement, and which pairs of economies were in a deal each year 1958-2023 (World Bank Content of Deep Trade Agreements version 2, XLSX)
+status: candidate
+source_type: other
+categories:
+- trade
+geography:
+- level: global
+authority: World Bank, whose trade economists coded the legal texts of every regional trade agreement notified to the WTO, with the list of agreements and their members taken from the WTO Regional Trade Agreements Database
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Source: World Bank, Content of Deep Trade Agreements (Version 2, January 2024), https://datacatalog.worldbank.org/search/dataset/0065624, CC BY 4.0. Cite Mattoo, Rocha and Ruta (eds.), Handbook of Deep Trade Agreements, World Bank 2020. Changes: ODD renames the columns, converts Excel day numbers to dates, turns the four policy-area sheets and the 400 agreement columns of the provisions sheet into long tables, and writes blank cells as NULL."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - excel
+tables:
+- id: agreements
+  ref: odd.worldbank_deep_trade_agreements.v2.agreements
+  rows_estimate: 400
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "The 400 regional trade agreements in the World Bank Deep Trade Agreements database, version 2. One row is one agreement, unique on wb_id, with its type, status, dates of signature, notification, entry into force and end, region and the list of its members."
+  columns_hint:
+    wb_id: "World Bank agreement id (INTEGER), 1 to 400. Joins policy_areas, country_pairs and provisions."
+    rta_id: "WTO Regional Trade Agreements Database id as VARCHAR, for example '1087'. Three agreements not in the WTO database have ids like '999A1'."
+    agreement: "Name of the agreement, for example 'United States-Mexico-Canada Agreement (USMCA/CUSMA/T-MEC)', 'EU - Canada', 'EFTA - Türkiye'. Most bilateral names are 'A - B'."
+    coverage: "'Goods', 'Services' or 'Goods & Services'."
+    type: "WTO type: 'FTA' (free trade agreement), 'CU' (customs union), 'PSA' (partial scope agreement), 'EIA' (economic integration agreement on services), or combinations such as 'FTA & EIA'."
+    status: "'In Force' (381), 'Inactive' (16), 'In force for at least one Party' (2) or 'Early Announcement' (1)."
+    signed_goods: "Date the goods part was signed (DATE). NULL for the two services-only agreements."
+    signed_services: "Date the services part was signed (DATE). NULL for goods-only agreements."
+    notified_goods: "Date the goods part was notified to the WTO (DATE)."
+    notified_services: "Date the services part was notified to the WTO (DATE)."
+    in_force_goods: "Date the goods part entered into force (DATE), 1958-01-01 to 2023-05-31. NULL for the two services-only agreements and for EU - MERCOSUR, which is not yet in force."
+    in_force_services: "Date the services part entered into force (DATE)."
+    inactive_date: "Date the agreement ended (DATE), for the 16 inactive agreements; NULL for the rest."
+    implementation_end_goods: "Year (INTEGER) by which the goods tariff cuts are fully in place, 1965 to 2054; NULL when not known."
+    implementation_end_services: "Year (INTEGER) by which the services commitments are fully in place; NULL on most rows."
+    accession: "true when the agreement is the accession of a new member to an existing agreement (24 rows)."
+    composition: "'Bilateral', 'Plurilateral', 'Bilateral; One Party is an RTA', 'Plurilateral; One Party is an RTA' or 'Bilateral; All Parties are RTAs'."
+    region: "WTO regions of the parties separated by '; ', for example 'South America; North America'."
+    cross_regional: "true when the parties are in different WTO regions."
+    all_parties_wto_members: "true when every party is a WTO member; NULL on 3 rows."
+    current_signatories: "Members today, separated by '; ', for example 'Canada; Mexico; United States of America'. A bloc is named as one member ('European Union')."
+    original_signatories: "Members when the agreement was signed, separated by '; '."
+    entry_exit_dates: "Members that joined or left later, with the date, for example 'Venezuela, Bolivarian Republic of( - 22-Apr-2006)'. NULL on most rows."
+  ask_for:
+  - agreement name or member country
+  - status (in force or inactive)
+  - date range
+  warnings:
+  - "Version 2 is from January 2024. Agreements signed or ended after that are missing, and statuses are as of that date."
+  - "Names are free text. 'EU - Canada' is the CETA; search with ILIKE on agreement or on current_signatories."
+  - "current_signatories names a bloc as one member. To find a country inside the EU or EFTA, use country_pairs, which lists every member economy."
+  - "The EU appears under 'European Union' in current_signatories but under the member states in original_signatories of older agreements. Check both."
+  - "Two agreements, EFTA - Türkiye (wb_id 23, inactive) and EFTA - Türkiye (wb_id 393, in force), share a name; wb_id tells them apart."
+  - "An agreement superseded by another, such as NAFTA by USMCA, has status 'Inactive' and an inactive_date."
+  - "Every query downloads the whole 11 MB workbook, about 1 second. For repeated work, copy it into a local table first."
+  validations:
+  - id: odd.worldbank_deep_trade_agreements.v2.agreements
+    description: Compare the dates and status of NAFTA, CPTPP, CETA, USMCA and RCEP.
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SELECT CAST("WB ID" AS INTEGER) AS wb_id, trim(Agreement) AS agreement, Status AS status,
+             DATE '1899-12-30' + CAST("Date of Signature (G)" AS INTEGER) AS signed_goods,
+             DATE '1899-12-30' + CAST("Date of Entry into Force (G)" AS INTEGER) AS in_force_goods,
+             DATE '1899-12-30' + CAST(nullif("Inactive Date", '') AS INTEGER) AS inactive_date
+      FROM read_xlsx('https://datacatalogfiles.worldbank.org/ddh-published/0065624/2/DR0093615/DTA%201.0%20-%20Horizontal%20Content%20(v2).xlsx', sheet = 'Agreements', header = true, all_varchar = true)
+      WHERE "WB ID" IN ('27', '281', '286', '291', '395')
+      ORDER BY wb_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT wb_id, agreement, status, signed_goods, in_force_goods, inactive_date
+      FROM odd.worldbank_deep_trade_agreements.v2.agreements
+      WHERE wb_id IN (27, 281, 286, 291, 395)
+      ORDER BY wb_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - wb_id
+    limit: 5
+- id: policy_areas
+  ref: odd.worldbank_deep_trade_agreements.v2.policy_areas
+  rows_estimate: 20332
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Which of 52 policy areas each trade agreement covers, and whether the commitment can be enforced. One row is one agreement x one policy area: 391 agreements x 52 areas. 14 areas are WTO+ (already under WTO rules, such as tariffs, customs, SPS, TBT, anti-dumping, public procurement, services and intellectual property) and 38 are WTO-X (outside WTO rules, such as competition policy, environmental laws, labour market regulation, investment, movement of capital, data protection, anti-corruption, human rights, energy and visa and asylum)."
+  columns_hint:
+    wb_id: "World Bank agreement id (INTEGER). Joins agreements."
+    rta_id: "WTO Regional Trade Agreements Database id as VARCHAR. Unique per row together with policy_area."
+    agreement: "Name of the agreement, as in agreements."
+    wto_plus: "true for the 14 WTO+ areas, false for the 38 WTO-X areas."
+    policy_area: "Area name as the World Bank writes it, without spaces: 'FTAIndustrial', 'FTAAgriculture', 'Customs', 'ExportTaxes', 'SPS', 'TBT', 'STE', 'AD', 'CVM', 'StateAid', 'PublicProcurement', 'TRIMs', 'GATS', 'TRIPs' (WTO+); 'AntiCorruption', 'CompetitionPolicy', 'EnvironmentalLaws', 'IPR', 'Investment', 'LabourMarketRegulation', 'MovementofCapital', 'ConsumerProtection', 'DataProtection', 'Agriculture', 'ApproximationofLegislation', 'AudioVisual', 'CivilProtection', 'InnovationPolicies', 'CulturalCooperation', 'EconomicPolicyDialogue', 'EducationandTraining', 'Energy', 'FinancialAssistance', 'Health', 'HumanRights', 'IllegalImmigration', 'IllicitDrugs', 'IndustrialCooperation', 'InformationSociety', 'Mining', 'MoneyLaundering', 'NuclearSafety', 'PoliticalDialogue', 'PublicAdministration', 'RegionalCooperation', 'ResearchandTechnology', 'SME', 'SocialMatters', 'Statistics', 'Taxation', 'Terrorism', 'VisaandAsylum' (WTO-X)."
+    covered: "1 when the agreement has a provision on the area, 0 when not (INTEGER)."
+    enforceability: "0 = not legally enforceable or not covered, 1 = legally enforceable but excluded from dispute settlement, 2 = legally enforceable (INTEGER)."
+  ask_for:
+  - agreement or member country
+  - policy area
+  - whether coverage or enforceability matters
+  warnings:
+  - "Count covered = 1 or filter enforceability = 2; do not sum enforceability."
+  - "10 rows have covered = 0 and enforceability = 2, as published. Filter on covered when the question is about coverage."
+  - "EFTA - Türkiye appears twice with wb_id 23 (the 1992 agreement, inactive) and 393 (the 2021 agreement, in force). 9 agreements with wb_id 364 to 400, mostly United Kingdom deals from 2021 onward, have no rows here but do in provisions."
+  - "Coverage says that the text has a provision on the area, not how deep or how strict it is. provisions has the detailed questions."
+  - "Every query downloads the whole 11 MB workbook and reads five sheets, about 1 second. For repeated work, copy it into a local table first."
+  validations:
+  - id: odd.worldbank_deep_trade_agreements.v2.policy_areas
+    description: Compare the enforceability of environmental and labour provisions in NAFTA, CPTPP, CETA, USMCA and RCEP.
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SELECT CAST(WBID AS INTEGER) AS wb_id, trim(Agreement) AS agreement,
+             CAST(EnvironmentalLaws AS INTEGER) AS environmental_laws,
+             CAST(LabourMarketRegulation AS INTEGER) AS labour_market_regulation
+      FROM read_xlsx('https://datacatalogfiles.worldbank.org/ddh-published/0065624/2/DR0093615/DTA%201.0%20-%20Horizontal%20Content%20(v2).xlsx', sheet = 'WTO-X LE', header = true, all_varchar = true)
+      WHERE WBID IN ('27', '281', '286', '291', '395')
+      ORDER BY wb_id
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT wb_id, agreement,
+             max(enforceability) FILTER (policy_area = 'EnvironmentalLaws') AS environmental_laws,
+             max(enforceability) FILTER (policy_area = 'LabourMarketRegulation') AS labour_market_regulation
+      FROM odd.worldbank_deep_trade_agreements.v2.policy_areas
+      WHERE wb_id IN (27, 281, 286, 291, 395)
+      GROUP BY ALL
+      ORDER BY wb_id
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - wb_id
+    limit: 5
+- id: country_pairs
+  ref: odd.worldbank_deep_trade_agreements.v2.country_pairs
+  rows_estimate: 294165
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Which pairs of economies were in a trade agreement together in each year, 1958-2023. One row is one ordered pair of economies x one agreement x one year in which the agreement was in force between them: 211 economies, 398 agreements. Both directions are present, so Canada-United States and United States-Canada are two rows."
+  columns_hint:
+    iso1: "ISO 3166-1 alpha-3 code of the first economy, for example 'CAN'. 'XKX' is Kosovo, 'TWN' Taiwan, 'PSE' West Bank and Gaza, 'YUG' the former Yugoslavia."
+    iso2: "ISO 3166-1 alpha-3 code of the second economy."
+    economy1: "Name of the first economy, for example 'Canada', 'United States', 'Taiwan, China'."
+    economy2: "Name of the second economy."
+    wb_id: "World Bank agreement id (INTEGER). Joins agreements."
+    agreement: "Name of the agreement, as in agreements."
+    type: "WTO type of the agreement, as in agreements."
+    year: "Year (INTEGER) in which the agreement was in force between the two economies, 1958 to 2023. NULL on the 216 rows of EU - MERCOSUR, which is not in force."
+  ask_for:
+  - pair of countries or one country
+  - year or year range
+  - whether to count agreements or partners
+  warnings:
+  - "Every pair is present in both directions. Filter iso1 < iso2 to count each pair once, or filter iso1 to one country to list its partners."
+  - "A pair can be in several agreements in one year; Canada and the United States are in both NAFTA and USMCA in 2020. Count DISTINCT (iso1, iso2) for partners, not rows."
+  - "A year is present only while the agreement was in force, so NAFTA rows end in 2020 and USMCA rows start in 2020."
+  - "EU members appear as single economies, so one EU agreement gives one row per member per partner per year."
+  - "2 agreements in agreements have no rows here (EFTA - Accession of Iceland, EU - Croatia), and the 216 rows of EU - MERCOSUR have NULL year."
+  - "Every query downloads the whole 11 MB workbook and parses the 294,165-row sheet, about 1-2 seconds. For repeated work, copy it into a local table first."
+  validations:
+  - id: odd.worldbank_deep_trade_agreements.v2.country_pairs
+    description: Compare the agreements between Canada and the United States from 2019 to 2023.
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SELECT iso1, iso2, CAST(year AS INTEGER) AS year, CAST(WBID AS INTEGER) AS wb_id, rta_name AS agreement
+      FROM read_xlsx('https://datacatalogfiles.worldbank.org/ddh-published/0065624/2/DR0093615/DTA%201.0%20-%20Horizontal%20Content%20(v2).xlsx', sheet = 'Bilateral Information', header = true, all_varchar = true)
+      WHERE iso1 = 'CAN' AND iso2 = 'USA' AND year >= '2019'
+      ORDER BY year, wb_id
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT iso1, iso2, year, wb_id, agreement
+      FROM odd.worldbank_deep_trade_agreements.v2.country_pairs
+      WHERE iso1 = 'CAN' AND iso2 = 'USA' AND year >= 2019
+      ORDER BY year, wb_id
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - year
+    - wb_id
+    limit: 6
+- id: provisions
+  ref: odd.worldbank_deep_trade_agreements.v2.provisions
+  rows_estimate: 389116
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Detailed coding of the text of each trade agreement: 1,071 questions in 18 areas (export restrictions, services, investment, movement of capital, intellectual property, visa and asylum, rules of origin, trade facilitation and customs, SPS, TBT, anti-dumping, countervailing duties, subsidies, state-owned enterprises, public procurement, competition policy, environmental laws, labour market regulations), answered for 369 agreements. One row is one question x one agreement with a non-blank answer."
+  columns_hint:
+    area: "Area of the question, for example 'Environmental Laws', 'Labor Market Regulations', 'Services', 'Rules of Origin'. 18 values."
+    code: "Question code, unique, for example 'Environmental Laws - prov_02', 'Services - s_lib_app', 'Rules of Origin - roo_cer_rec'."
+    question: "Text of the question or heading, for example 'Does the agreement specify an objective of environmental protection or sustainable development?'. Headings such as 'I. Environmental Goals/Objectives' are questions too and are answered 0 or 1. Not unique: 34 texts repeat under different codes."
+    wb_id: "World Bank agreement id (INTEGER). Joins agreements."
+    answer: "Answer as text. '1' means yes and '0' means no on 98.9% of rows; the rest are letters of multiple-choice options ('A', 'B', 'B or C'), numbers ('5', '1500') or short text ('5 years', 'NR')."
+  ask_for:
+  - agreement or member country
+  - area or question
+  - which answer counts as yes
+  warnings:
+  - "answer is VARCHAR. Compare with answer = '1', or CAST(answer AS INTEGER) after filtering area or code to yes/no questions; letters and free text in other questions fail the cast."
+  - "Blank cells are dropped, so a missing row is not a 'no'. 31 agreements (wb_id 354 to 392, United Kingdom continuity deals) have no rows at all."
+  - "Questions are nested: a heading row such as 'II. Substance-related labor provisions' is 1 when any question under it is 1. Use code to pick the exact question."
+  - "The question text of 34 questions repeats, for example '- Are there specified existing standards to which countries shall harmonize?' under SPS prov_20 and prov_38. Filter on code, not question."
+  - "Every query downloads the whole 14 MB workbook and unpivots 400 columns, about 1 second. For repeated work, copy it into a local table first."
+  validations:
+  - id: odd.worldbank_deep_trade_agreements.v2.provisions
+    description: Compare the environmental and labour objectives of NAFTA and USMCA.
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL excel;
+      LOAD excel;
+      SET force_download = true;
+      SELECT Coding AS code, 27 AS wb_id, agree_27 AS answer
+      FROM read_xlsx('https://datacatalogfiles.worldbank.org/ddh-published/0065624/2/DR0093616/DTA%202.0%20-%20Vertical%20Content%20(v2).xlsx', sheet = 'STATA', header = true, all_varchar = true)
+      WHERE Coding IN ('Environmental Laws - prov_02', 'Labor Market Regulations - prov_02')
+      UNION ALL
+      SELECT Coding AS code, 291 AS wb_id, agree_291 AS answer
+      FROM read_xlsx('https://datacatalogfiles.worldbank.org/ddh-published/0065624/2/DR0093616/DTA%202.0%20-%20Vertical%20Content%20(v2).xlsx', sheet = 'STATA', header = true, all_varchar = true)
+      WHERE Coding IN ('Environmental Laws - prov_02', 'Labor Market Regulations - prov_02')
+      ORDER BY wb_id, code
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT code, wb_id, answer
+      FROM odd.worldbank_deep_trade_agreements.v2.provisions
+      WHERE wb_id IN (27, 291) AND code IN ('Environmental Laws - prov_02', 'Labor Market Regulations - prov_02')
+      ORDER BY wb_id, code
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - wb_id
+    - code
+    limit: 4
+release:
+  latest:
+    method: static-xlsx
+    url: https://datacatalog.worldbank.org/search/dataset/0065624/content-of-deep-trade-agreements-version-2
+    source_release: "2"
+discovery:
+  namespace: odd.worldbank_deep_trade_agreements.v2
+  # The World Bank file host does not answer range requests in useful time:
+  # without force_download a read did not finish in 200 seconds, with it the
+  # whole 11-14 MB file arrives in about a second.
+  force_download: true
+  # Two workbooks. The horizontal one has one sheet per measure (WTO+ and WTO-X
+  # areas, coverage AC and enforceability LE) with one column per policy area;
+  # ODD unpivots the four sheets and joins coverage to enforceability on
+  # RTAID + area, because WBID 23 appears twice there. The vertical one has one
+  # column per agreement (agree_1 ... agree_400); ODD unpivots those and keeps
+  # the answers as text. all_varchar keeps read_xlsx from typing codes as DOUBLE
+  # and dates as numbers it would not recognise; the facade converts them.
+  discover_sql: |
+    WITH files AS (
+      SELECT 'read_xlsx(''https://datacatalogfiles.worldbank.org/ddh-published/0065624/2/DR0093615/DTA%201.0%20-%20Horizontal%20Content%20(v2).xlsx'', sheet = ''' AS horizontal,
+             'read_xlsx(''https://datacatalogfiles.worldbank.org/ddh-published/0065624/2/DR0093616/DTA%202.0%20-%20Vertical%20Content%20(v2).xlsx'', sheet = ''' AS vertical,
+             ''', header = true, all_varchar = true)' AS options
+    )
+    SELECT 'agreements' AS name, 'sql' AS reader,
+           'SELECT CAST("WB ID" AS INTEGER) AS wb_id, "RTA ID" AS rta_id, trim(Agreement) AS agreement, Coverage AS coverage, Type AS type, Status AS status,
+       DATE ''1899-12-30'' + CAST(nullif("Date of Signature (G)", '''') AS INTEGER) AS signed_goods,
+       DATE ''1899-12-30'' + CAST(nullif("Date of Signature (S)", '''') AS INTEGER) AS signed_services,
+       DATE ''1899-12-30'' + CAST(nullif("Date of Notification (G)", '''') AS INTEGER) AS notified_goods,
+       DATE ''1899-12-30'' + CAST(nullif("Date of Notification (S)", '''') AS INTEGER) AS notified_services,
+       DATE ''1899-12-30'' + CAST(nullif("Date of Entry into Force (G)", '''') AS INTEGER) AS in_force_goods,
+       DATE ''1899-12-30'' + CAST(nullif("Date of Entry into Force (S)", '''') AS INTEGER) AS in_force_services,
+       DATE ''1899-12-30'' + CAST(nullif("Inactive Date", '''') AS INTEGER) AS inactive_date,
+       CAST(nullif("End of implementation period (G)", '''') AS INTEGER) AS implementation_end_goods,
+       CAST(nullif("End of implementation period (S)", '''') AS INTEGER) AS implementation_end_services,
+       "Accession?" = ''Yes'' AS accession, "RTA Composition" AS composition, Region AS region,
+       trim("Cross-regional") = ''Yes'' AS cross_regional,
+       CASE "All Parties WTO members?" WHEN ''Yes'' THEN true WHEN ''No'' THEN false END AS all_parties_wto_members,
+       nullif("Current signatories", '''') AS current_signatories, nullif("Original signatories", '''') AS original_signatories,
+       nullif("Specific Entry/Exit dates", '''') AS entry_exit_dates
+    FROM '
+           || horizontal || 'Agreements' || options AS path
+    FROM files
+    UNION ALL
+    SELECT 'country_pairs' AS name, 'sql' AS reader,
+           'SELECT iso1, iso2, Economy1 AS economy1, Economy2 AS economy2, CAST(WBID AS INTEGER) AS wb_id, rta_name AS agreement, type,
+       CAST(nullif(year, '''') AS INTEGER) AS year
+    FROM '
+           || horizontal || 'Bilateral Information' || options AS path
+    FROM files
+    UNION ALL
+    SELECT 'policy_areas' AS name, 'sql' AS reader,
+           'SELECT CAST(a."WB ID" AS INTEGER) AS wb_id, c.RTAID AS rta_id, trim(a.Agreement) AS agreement, c.wto_plus, c.policy_area,
+       CAST(c.covered AS INTEGER) AS covered, CAST(e.enforceability AS INTEGER) AS enforceability
+    FROM (SELECT true AS wto_plus, * FROM (UNPIVOT (SELECT * EXCLUDE (WBID, Agreement) FROM '
+           || horizontal || 'WTO+ AC' || options
+           || ') ON COLUMNS(* EXCLUDE (RTAID)) INTO NAME policy_area VALUE covered)
+      UNION ALL SELECT false AS wto_plus, * FROM (UNPIVOT (SELECT * EXCLUDE (WBID, Agreement) FROM '
+           || horizontal || 'WTO-X AC' || options
+           || ') ON COLUMNS(* EXCLUDE (RTAID)) INTO NAME policy_area VALUE covered)) c
+    JOIN (SELECT * FROM (UNPIVOT (SELECT * EXCLUDE (WBID, Agreement) FROM '
+           || horizontal || 'WTO+ LE' || options
+           || ') ON COLUMNS(* EXCLUDE (RTAID)) INTO NAME policy_area VALUE enforceability)
+      UNION ALL SELECT * FROM (UNPIVOT (SELECT * EXCLUDE (WBID, Agreement) FROM '
+           || horizontal || 'WTO-X LE' || options
+           || ') ON COLUMNS(* EXCLUDE (RTAID)) INTO NAME policy_area VALUE enforceability)) e USING (RTAID, policy_area)
+    JOIN '
+           || horizontal || 'Agreements' || options
+           || ' a ON a."RTA ID" = c.RTAID' AS path
+    FROM files
+    UNION ALL
+    SELECT 'provisions' AS name, 'sql' AS reader,
+           'SELECT Area AS area, Coding AS code, trim(Provision, '' '' || chr(10) || chr(13)) AS question,
+       CAST(substr(agreement, 7) AS INTEGER) AS wb_id, answer
+    FROM (UNPIVOT (SELECT * FROM '
+           || vertical || 'STATA' || options
+           || ') ON COLUMNS(''^agree_[0-9]+$'') INTO NAME agreement VALUE answer)
+    WHERE answer <> ''''' AS path
+    FROM files
+    ORDER BY name;
