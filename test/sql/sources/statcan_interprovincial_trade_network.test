@@ -1,0 +1,83 @@
+# name: test/sql/sources/statcan_interprovincial_trade_network.test
+# description: statcan.interprovincial-trade network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.statcan_interprovincial_trade.latest.%';
+----
+odd.statcan_interprovincial_trade.latest.trade_flows_detail,odd.statcan_interprovincial_trade.latest.trade_flows_summary
+
+# The first year is the natural pin; it is the oldest and least likely to be revised.
+query ITTRT
+SELECT year, area, flow, value, scale
+FROM odd.statcan_interprovincial_trade.latest.trade_flows_summary
+WHERE year = 2007 AND area = 'Ontario' AND product = 'Total products' AND flow IN ('To Quebec', 'To Alberta')
+ORDER BY flow;
+----
+2007	Ontario	To Alberta	23898.1	millions
+2007	Ontario	To Quebec	40357.9	millions
+
+# Every row of the summary file has a value, and no row has a status.
+query II
+SELECT count(*) FILTER (value IS NULL), count(*) FILTER (status IS NOT NULL)
+FROM odd.statcan_interprovincial_trade.latest.trade_flows_summary;
+----
+0	0
+
+# Sales to every other province add up to interprovincial exports, and a
+# province's own 'To <itself>' row is the trade inside it, not between provinces.
+query IR
+SELECT count(*) FILTER (abs(sum_to_others - ipx) > 0.5),
+       max(own) FILTER (area = 'Ontario')
+FROM (
+  SELECT area,
+         sum(value) FILTER (flow LIKE 'To %' AND flow <> 'To ' || area) AS sum_to_others,
+         max(value) FILTER (flow = 'Interprovincial exports') AS ipx,
+         max(value) FILTER (flow = 'To ' || area) AS own
+  FROM odd.statcan_interprovincial_trade.latest.trade_flows_summary
+  WHERE year = 2023 AND product = 'Total products' AND area <> 'Canada'
+  GROUP BY area
+);
+----
+0	1631156.2
+
+# Canada's interprovincial exports equal its interprovincial imports, every year.
+query I
+SELECT count(*) FILTER (x <> m)
+FROM (
+  SELECT year,
+         max(value) FILTER (flow = 'Interprovincial exports') AS x,
+         max(value) FILTER (flow = 'Interprovincial imports') AS m
+  FROM odd.statcan_interprovincial_trade.latest.trade_flows_summary
+  WHERE area = 'Canada' AND product = 'Total products'
+  GROUP BY year
+);
+----
+0
+
+# The detail file says the same thing in thousands instead of millions.
+query TII
+SELECT scale, value, (value / 1000)::BIGINT
+FROM odd.statcan_interprovincial_trade.latest.trade_flows_detail
+WHERE year = 2010 AND area = 'Ontario' AND flow = 'To Quebec' AND product = 'Total products';
+----
+thousands	39856433	39856
+
+# Missing values in the detail file are NULL with status '..', only in 2013 to 2016,
+# and the terminated products all end in 2021.
+query IIII
+SELECT count(*) FILTER ((value IS NULL) <> (status IS NOT NULL)),
+       min(year) FILTER (status = '..'),
+       max(year) FILTER (status = '..'),
+       max(year) FILTER (terminated = 't')
+FROM odd.statcan_interprovincial_trade.latest.trade_flows_detail;
+----
+0	2013	2016	2021
