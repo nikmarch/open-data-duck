@@ -188,6 +188,7 @@ def test_ssb_seafood_exports_monthly_facade_splits_the_month_code(tmp_path: Path
             '"000","16","2026M01",.,.',
             '"310","00","2026M11",:,:',
             '"110","00","2026M12",0,0',
+            '"310","PL","2026M12",-,-',
         ],
     )
 
@@ -201,6 +202,7 @@ def test_ssb_seafood_exports_monthly_facade_splits_the_month_code(tmp_path: Path
     assert (by_key[("000", "16", "2026M01")]["value_nok_million"], by_key[("000", "16", "2026M01")]["tonnes"]) == (None, None)
     assert (by_key[("310", "00", "2026M11")]["species"], by_key[("310", "00", "2026M11")]["value_nok_million"]) == ("Shrimps", None)
     assert (by_key[("110", "00", "2026M12")]["value_nok_million"], by_key[("110", "00", "2026M12")]["tonnes"]) == (0, 0)
+    assert (by_key[("310", "PL", "2026M12")]["value_nok_million"], by_key[("310", "PL", "2026M12")]["tonnes"]) == (0, 0)
 
 
 def test_ssb_seafood_exports_validation_pairs_select_the_same_slice() -> None:
