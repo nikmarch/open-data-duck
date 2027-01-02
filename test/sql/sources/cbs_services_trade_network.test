@@ -1,0 +1,87 @@
+# name: test/sql/sources/cbs_services_trade_network.test
+# description: cbs.services-trade source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# opendata.cbs.nl answers GET but returns 404 to HEAD.
+statement ok
+SET force_download = true;
+
+query I
+SELECT count(*)
+FROM odd.tables
+WHERE table_reference IN (
+  'odd.cbs_services_trade.latest.services_by_country',
+  'odd.cbs_services_trade.latest.export_earnings',
+  'odd.cbs_services_trade.latest.services_trade_codes'
+)
+  AND reader = 'sql';
+----
+3
+
+# Full cube over all 41 services, every period and partner classified, and
+# the 12 level-1 services add up to all services. CBS revises provisional
+# figures in place, so assert invariants instead of exact values.
+query I
+SELECT min(year) = 2020
+   AND max(year) >= 2026
+   AND count(*) = count(DISTINCT (period_code, service_code, partner_code))
+   AND count(*) = count(DISTINCT period_code) * 41 * count(DISTINCT partner_code)
+   AND count(DISTINCT service_code) FILTER (WHERE service_level = 1) = 12
+   AND count(DISTINCT partner_code) FILTER (WHERE partner_group = 'world') = 1
+   AND bool_and(service_level IS NOT NULL AND partner_group IS NOT NULL)
+   AND bool_and((quarter IS NULL) = (period_code LIKE '%JJ00'))
+FROM odd.cbs_services_trade.latest.services_by_country;
+----
+true
+
+query I
+SELECT max(abs(t.exports_eur_million - p.exports)) <= 5
+FROM odd.cbs_services_trade.latest.services_by_country t
+JOIN (
+  SELECT period_code, partner_code, sum(exports_eur_million) AS exports
+  FROM odd.cbs_services_trade.latest.services_by_country
+  WHERE service_level = 1 AND partner_group = 'world'
+  GROUP BY ALL
+) p USING (period_code, partner_code)
+WHERE t.service_level = 0;
+----
+true
+
+# Five flows per year, every flow labelled, and goods plus services is the total.
+query I
+SELECT min(year) = 2010
+   AND max(year) >= 2025
+   AND count(*) = count(DISTINCT year) * 5
+   AND bool_and(flow IS NOT NULL)
+FROM odd.cbs_services_trade.latest.export_earnings;
+----
+true
+
+query I
+SELECT max(abs(t.exports_eur_billion - g.exports_eur_billion - s.exports_eur_billion)) <= 0.5
+FROM odd.cbs_services_trade.latest.export_earnings t
+JOIN odd.cbs_services_trade.latest.export_earnings g USING (year)
+JOIN odd.cbs_services_trade.latest.export_earnings s USING (year)
+WHERE t.flow = 'total' AND g.flow = 'goods' AND s.flow = 'services';
+----
+true
+
+# Every partner and service code has a label.
+query I
+SELECT count(*)
+FROM (
+  SELECT DISTINCT 'partner_code' AS dimension, partner_code AS code FROM odd.cbs_services_trade.latest.services_by_country
+  UNION ALL
+  SELECT DISTINCT 'service_code' AS dimension, service_code AS code FROM odd.cbs_services_trade.latest.services_by_country
+) f
+ANTI JOIN odd.cbs_services_trade.latest.services_trade_codes c USING (dimension, code);
+----
+0

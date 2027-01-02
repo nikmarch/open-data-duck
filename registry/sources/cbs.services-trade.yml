@@ -1,0 +1,311 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cbs.services-trade
+name: Netherlands trade in services - imports and exports by partner country and type of service, quarterly 2020-2026Q3, and what exports add to GDP and jobs, 2010-2025 (CBS OData 84765ENG, 86068ENG)
+status: candidate
+source_type: other
+categories:
+- trade
+geography:
+- level: country
+  code: NL
+authority: Centraal Bureau voor de Statistiek (CBS, Statistics Netherlands)
+license_url: https://creativecommons.org/licenses/by/4.0/
+attribution: "Source: CBS StatLine 84765ENG and 86068ENG, https://opendata.cbs.nl/, CC BY 4.0."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: services_by_country
+  ref: odd.cbs_services_trade.latest.services_by_country
+  rows_estimate: 136653
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Dutch imports and exports of services by partner country and type of service, quarterly from 2020 Q1 plus yearly totals (CBS 84765ENG). One row is one period x partner x type of service, in million euros."
+  columns_hint:
+    year: "Calendar year as INTEGER."
+    quarter: "1 to 4 for a quarter, NULL for the yearly total. Filter on it so you do not sum quarters and years together."
+    period_code: "CBS period code: '2025KW01' for 2025 Q1, '2025JJ00' for the year 2025."
+    service_code: "CBS code for the type of service, trimmed: 'T001039' all services, 'A007793' transport, 'A007823' travel, 'A007867' other business services. Titles with the EBOPS code are in services_trade_codes."
+    service_level: "0 for all services, 1 for the 12 main EBOPS categories (SA to SL), 2 and 3 for sub-types. Level 1 adds up to level 0."
+    partner_code: "CBS partner code, trimmed: 'T001047' all countries, 'L008592' Germany, 'L008776' United Kingdom, 'L008778' United States. Names are in services_trade_codes."
+    partner_group: "'world', 'continent' (Europe excl. the Netherlands, Africa, America, Asia, Oceania), 'sub_continent' (parts of Africa, America and Asia, such as North America),'country' (81 countries), 'eu' (EU and non-EU), 'eurozone' (eurozone and non-eurozone) or 'other' (EU institutions, other international organisations, not specified). Filter to one."
+    imports_eur_million: "Services bought from non-residents, million euros (BIGINT). NULL is unknown or confidential, not zero."
+    exports_eur_million: "Services sold to non-residents, million euros (BIGINT). NULL is unknown or confidential, not zero."
+    net_eur_million: "exports_eur_million minus imports_eur_million, million euros (BIGINT). Can be present when one of the two parts is NULL."
+  ask_for:
+  - "partner country or group"
+  - "type of service, and how detailed"
+  - "quarter or year"
+  warnings:
+  - "Every figure is in several rows. Filter quarter IS NULL for years or quarter IS NOT NULL for quarters, pick one service_level, and pick one partner_group before you sum. The year row equals the sum of its four quarters."
+  - "Level 1 services add up to level 0 ('T001039'). Level 2 and 3 are parts of their level 1 parent, so do not add them to level 1."
+  - "'eu' and 'eurozone' partners each add up to the world. Sub-continents are parts of their continent, so do not add them to 'continent'. The five continents plus the three 'other' groups add up to about the world total, not exactly."
+  - "NULL means unknown or confidential, not zero. Small partners such as Timor-Leste or Saint Maarten have no values at all."
+  - "2020 to 2024 are final. 2025 and 2026 are provisional and change when CBS revises them. The last quarter is the most provisional."
+  - "Values are million euros. export_earnings is in billion euros."
+  - "Every query downloads the whole table in 41 requests (one per type of service), about 5 seconds. The API returns HTTP 500 for more than 10,000 records per request."
+  - "Overlap: cbs.trade has Dutch trade in goods. eurostat.its, unctad.trade_services and oecd.batis have yearly services trade for many countries."
+  validations:
+  - id: odd.cbs_services_trade.latest.services_by_country
+    description: "Compare total services trade in 2024 with the world, Germany, the United Kingdom and the United States through a direct one-year OData read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Countries) AS partner_code,
+             CAST(v.ImportsOfServices_1 AS BIGINT) AS imports_eur_million,
+             CAST(v.ExportsOfServices_2 AS BIGINT) AS exports_eur_million,
+             CAST(v.NetServices_3 AS BIGINT) AS net_eur_million
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Periods%20eq%20%272024JJ00%27')
+      )
+      WHERE trim(v.Services) = 'T001039'
+        AND partner_code IN ('T001047', 'L008592', 'L008778', 'L008776')
+      ORDER BY partner_code
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT partner_code, imports_eur_million, exports_eur_million, net_eur_million
+      FROM odd.cbs_services_trade.latest.services_by_country
+      WHERE period_code = '2024JJ00'
+        AND service_code = 'T001039'
+        AND partner_code IN ('T001047', 'L008592', 'L008778', 'L008776')
+      ORDER BY partner_code
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - partner_code
+    limit: 4
+- id: export_earnings
+  ref: odd.cbs_services_trade.latest.export_earnings
+  rows_estimate: 80
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "What Dutch exports earn and employ, yearly 2010-2025 (CBS 86068ENG). One row is one year x export flow: total, goods, Dutch products, re-exports or services. Export value, value added, share of GDP, imports used and labour years."
+  columns_hint:
+    year: "Calendar year as INTEGER."
+    period_code: "CBS period code, for example '2025JJ00'."
+    flow_code: "CBS code: 'T001295' total, 'A051717' goods, 'A041807' Dutch products, 'A041808' re-exports, 'A041809' services."
+    flow: "'total', 'goods', 'dutch_products', 're_exports' or 'services'. goods = dutch_products + re_exports; total = goods + services."
+    exports_eur_billion: "Export value, billion euros (DOUBLE)."
+    value_added_eur_billion: "Value added earned in the Netherlands from these exports, billion euros."
+    value_added_pct_gdp: "value_added_eur_billion as a percentage of Dutch GDP."
+    value_added_pct_exports: "value_added_eur_billion as a percentage of exports_eur_billion."
+    intermediate_imports_eur_billion: "Imported goods and services used to produce the exports, billion euros."
+    imports_for_re_exports_eur_billion: "Imports that leave the country again as re-exports, billion euros. 0 for Dutch products."
+    labour_years_thousand: "Full-time labour years used to produce the exports, in thousands."
+    labour_pct_total: "labour_years_thousand as a percentage of all Dutch labour years."
+  ask_for:
+  - "year"
+  - "export flow"
+  warnings:
+  - "Totals sit next to their parts. Use flow = 'total' for the economy, or flow <> 'total' for the parts. goods = dutch_products + re_exports and total = goods + services."
+  - "Values are billion euros. services_by_country is in million euros, and its export figures are balance-of-payments services trade, not the same concept as the value added here."
+  - "2010 to 2024 are final, 2025 is provisional."
+  - "Re-exports have a large export value but little value added: in 2025, 343 billion euros of exports earned 44 billion."
+  validations:
+  - id: odd.cbs_services_trade.latest.export_earnings
+    description: "Compare the five export flows for 2025 through the direct OData read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.ExportFlows) AS flow_code,
+             v.ExportValue_1 AS exports_eur_billion,
+             v.ValueAddedDueToExports_2 AS value_added_eur_billion,
+             v.LabourVolume_7 AS labour_years_thousand
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/86068ENG/TypedDataSet?$format=json')
+      )
+      WHERE v.Periods = '2025JJ00'
+      ORDER BY flow_code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT flow_code, exports_eur_billion, value_added_eur_billion, labour_years_thousand
+      FROM odd.cbs_services_trade.latest.export_earnings
+      WHERE period_code = '2025JJ00'
+      ORDER BY flow_code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - flow_code
+    limit: 5
+- id: services_trade_codes
+  ref: odd.cbs_services_trade.latest.services_trade_codes
+  rows_estimate: 147
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "English labels for the codes in the other two tables. One row is one code of one column."
+  columns_hint:
+    dimension: "Column the code belongs to: 'partner_code', 'service_code' or 'flow_code'."
+    code: "Code, trimmed, as used in that column."
+    title: "English label, for example 'Germany' or 'SC1 Sea transport'. Service titles start with the EBOPS code."
+    description: "CBS explanation; for countries the ISO 3166 codes, for groups the member countries. Empty for some codes."
+  ask_for:
+  - "dimension"
+  warnings:
+  - "Filter on dimension when you join, for example partner_code to code where dimension = 'partner_code'."
+  - "CBS cuts some service titles off at 40 characters, for example 'SC13 Sea transport: supporting and auxil'."
+  - "The country description has the ISO 3166-1 alpha-2 code after 'alpha-2 code:'. Match on CBS codes, not names."
+  validations:
+  - id: odd.cbs_services_trade.latest.services_trade_codes
+    description: "Compare the five export flow codes through the direct OData read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET force_download = true;
+      SELECT trim(v.Key) AS code,
+             trim(v.Title) AS title
+      FROM (
+        SELECT unnest(value) AS v
+        FROM read_json_auto('https://opendata.cbs.nl/ODataApi/odata/86068ENG/ExportFlows?$format=json')
+      )
+      ORDER BY code
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT code, title
+      FROM odd.cbs_services_trade.latest.services_trade_codes
+      WHERE dimension = 'flow_code'
+      ORDER BY code
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - code
+    limit: 5
+release:
+  latest:
+    method: static-api-sample
+    url: https://opendata.cbs.nl/ODataApi/odata/84765ENG
+discovery:
+  namespace: odd.cbs_services_trade.latest
+  force_download: true
+  # GET-only CBS OData v3 API, capped at 10,000 records per response.
+  # services_by_country: one request per type of service (41 requests of
+  # 3,333 rows each today). A slice grows by 505 rows a year (5 periods x
+  # 101 partners), so it reaches the cap around 2039. A slice above the cap
+  # fails the query. It never drops rows silently.
+  discover_sql: |
+    SELECT 'services_by_country' AS name,
+           'sql' AS reader,
+           'SELECT CAST(left(v.Periods, 4) AS INTEGER) AS year,
+                   CASE WHEN v.Periods LIKE ''%JJ00'' THEN NULL ELSE CAST(substr(v.Periods, 7, 2) AS INTEGER) END AS quarter,
+                   v.Periods AS period_code,
+                   trim(v.Services) AS service_code,
+                   CASE WHEN trim(v.Services) = ''T001039'' THEN 0
+                        WHEN trim(v.Services) IN (''A007794'', ''A007798'', ''A007802'', ''A007822'', ''A007824'', ''A007827'', ''A007857'', ''A007858'', ''A007864'', ''A007868'', ''A007873'', ''A007879'', ''A007892'', ''A007898'') THEN 2
+                        WHEN trim(v.Services) IN (''A007795'', ''A007796'', ''A007797'', ''A007799'', ''A007800'', ''A007801'', ''A007803'', ''A007804'', ''A007805'', ''A007825'', ''A007826'', ''A007828'', ''A007829'', ''A007830'') THEN 3
+                        ELSE 1 END AS service_level,
+                   trim(v.Countries) AS partner_code,
+                   CASE WHEN trim(v.Countries) = ''T001047'' THEN ''world''
+                        WHEN trim(v.Countries) IN (''L007933'', ''L008519'', ''L008520'', ''L008524'', ''L008531'') THEN ''continent''
+                        WHEN trim(v.Countries) IN (''L009506'', ''L009507'', ''L008521'', ''L008522'', ''L008523'', ''L009505'', ''L009508'') THEN ''sub_continent''
+                        WHEN trim(v.Countries) IN (''L007935'', ''L006998'') THEN ''eu''
+                        WHEN trim(v.Countries) IN (''L009510'', ''L009511'') THEN ''eurozone''
+                        WHEN trim(v.Countries) IN (''L009514'', ''L008821'', ''L009512'') THEN ''other''
+                        ELSE ''country'' END AS partner_group,
+                   CAST(v.ImportsOfServices_1 AS BIGINT) AS imports_eur_million,
+                   CAST(v.ExportsOfServices_2 AS BIGINT) AS exports_eur_million,
+                   CAST(v.NetServices_3 AS BIGINT) AS net_eur_million
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto([
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27T001039%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007791%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007792%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007793%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007794%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007795%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007796%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007797%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007798%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007799%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007800%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007801%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007802%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007803%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007804%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007805%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007822%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007823%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007824%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007825%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007826%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007827%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007828%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007829%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007830%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007831%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007834%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007844%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007847%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007856%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007857%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007858%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007864%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007867%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007868%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007873%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007879%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007891%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007892%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007898%27'',
+                ''https://opendata.cbs.nl/ODataApi/odata/84765ENG/TypedDataSet?$format=json&$filter=Services%20eq%20%27A007903%27''
+              ])
+            )' AS path
+    UNION ALL
+    SELECT 'export_earnings' AS name,
+           'sql' AS reader,
+           'SELECT CAST(left(v.Periods, 4) AS INTEGER) AS year,
+                   v.Periods AS period_code,
+                   trim(v.ExportFlows) AS flow_code,
+                   k.flow,
+                   v.ExportValue_1 AS exports_eur_billion,
+                   v.ValueAddedDueToExports_2 AS value_added_eur_billion,
+                   v.ValueAddedAsPercentageOfGdp_3 AS value_added_pct_gdp,
+                   v.ValueAddedAsAPercentageOfExport_4 AS value_added_pct_exports,
+                   v.ImportsIntermediateGoodsAndServices_5 AS intermediate_imports_eur_billion,
+                   v.ImportsForReExports_6 AS imports_for_re_exports_eur_billion,
+                   v.LabourVolume_7 AS labour_years_thousand,
+                   v.ShareInDutchLabourVolume_8 AS labour_pct_total
+            FROM (
+              SELECT unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/86068ENG/TypedDataSet?$format=json'')
+            )
+            LEFT JOIN (VALUES
+              (''T001295'', ''total''),
+              (''A051717'', ''goods''),
+              (''A041807'', ''dutch_products''),
+              (''A041808'', ''re_exports''),
+              (''A041809'', ''services'')
+            ) AS k(code, flow) ON k.code = trim(v.ExportFlows)' AS path
+    UNION ALL
+    SELECT 'services_trade_codes' AS name,
+           'sql' AS reader,
+           'SELECT dimension,
+                   trim(v.Key) AS code,
+                   trim(v.Title) AS title,
+                   v.Description AS description
+            FROM (
+              SELECT ''partner_code'' AS dimension, unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/84765ENG/Countries?$format=json'')
+              UNION ALL
+              SELECT ''service_code'' AS dimension, unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/84765ENG/Services?$format=json'')
+              UNION ALL
+              SELECT ''flow_code'' AS dimension, unnest(value) AS v
+              FROM read_json_auto(''https://opendata.cbs.nl/ODataApi/odata/86068ENG/ExportFlows?$format=json'')
+            )' AS path;
