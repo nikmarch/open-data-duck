@@ -1,0 +1,86 @@
+# name: test/sql/sources/destatis_protection_seekers_network.test
+# description: destatis.protection-seekers source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query II
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference LIKE 'odd.destatis_protection_seekers.latest.%'
+ORDER BY table_reference;
+----
+odd.destatis_protection_seekers.latest.benefit_recipients_by_housing	sql
+odd.destatis_protection_seekers.latest.benefit_recipients_by_status	sql
+odd.destatis_protection_seekers.latest.country_groups	sql
+odd.destatis_protection_seekers.latest.permits	sql
+odd.destatis_protection_seekers.latest.protection_seekers_by_land	sql
+odd.destatis_protection_seekers.latest.protection_seekers_by_permit	sql
+odd.destatis_protection_seekers.latest.protection_seekers_by_status	sql
+odd.destatis_protection_seekers.latest.protection_statuses	sql
+
+# Land codes keep their leading zero, the reference date is a DATE, and
+# male + female = total for Nordrhein-Westfalen on 2025-12-31.
+query I
+SELECT max(persons) FILTER (WHERE sex = '%TOTAL%') = 792500
+   AND sum(persons) FILTER (WHERE sex <> '%TOTAL%') = 792500
+   AND max(land_name) = 'Nordrhein-Westfalen'
+   AND typeof(max(land)) = 'VARCHAR'
+   AND typeof(max(reference_date)) = 'DATE'
+FROM odd.destatis_protection_seekers.latest.protection_seekers_by_land
+WHERE land = '05' AND reference_date = DATE '2025-12-31' AND country_group = '%TOTAL%';
+----
+true
+
+# 16 Länder from 2007; '-' cells are 0 and there are no NULLs in this cube.
+query I
+SELECT count(DISTINCT land) = 16
+   AND min(reference_date) = DATE '2007-12-31'
+   AND count(*) FILTER (WHERE persons IS NULL) = 0
+   AND max(persons) FILTER (WHERE status = '-') = 0
+FROM odd.destatis_protection_seekers.latest.protection_seekers_by_land;
+----
+true
+
+# The status cube has no total members: five continents x both sexes x three
+# top-level statuses over all Länder is within 2% of the by_land national total.
+query I
+SELECT sum(persons) = 3176930
+FROM odd.destatis_protection_seekers.latest.protection_seekers_by_status
+WHERE reference_date = DATE '2025-12-31'
+  AND protection_status IN ('SCHUTZST-OF', 'SCHUTZST-AK-1', 'SCHUTZST-X')
+  AND country_group IN ('EUROPA', 'AFRIKA', 'AMERIKA', 'ASIEN', 'AUSTRALIEN');
+----
+true
+
+# The 43 permits are disjoint and sum to the national figure (within rounding to 5).
+query I
+SELECT sum(persons) = 3236385 AND count(DISTINCT permit) = 43
+FROM odd.destatis_protection_seekers.latest.protection_seekers_by_permit
+WHERE reference_date = DATE '2025-12-31' AND sex = '%TOTAL%';
+----
+true
+
+# Benefit recipients: the two 22221 cubes agree on the 2025 total.
+query I
+SELECT (SELECT recipients FROM odd.destatis_protection_seekers.latest.benefit_recipients_by_status
+        WHERE reference_date = DATE '2025-12-31' AND sex = '%TOTAL%' AND residence_status = '%TOTAL%') = 399640
+   AND (SELECT recipients FROM odd.destatis_protection_seekers.latest.benefit_recipients_by_housing
+        WHERE reference_date = DATE '2025-12-31' AND housing = '%TOTAL%' AND age_group = '%TOTAL%') = 399640;
+----
+true
+
+# Every cube code has a label in its lookup table (except the '%TOTAL%' member).
+query I
+SELECT (SELECT count(*) FROM odd.destatis_protection_seekers.latest.protection_seekers_by_land
+        WHERE country_group <> '%TOTAL%'
+          AND country_group NOT IN (SELECT country_group FROM odd.destatis_protection_seekers.latest.country_groups)) = 0
+   AND (SELECT count(*) FROM odd.destatis_protection_seekers.latest.protection_seekers_by_permit
+        WHERE permit NOT IN (SELECT permit FROM odd.destatis_protection_seekers.latest.permits)) = 0
+   AND (SELECT count(*) FROM odd.destatis_protection_seekers.latest.protection_statuses) = 10;
+----
+true
