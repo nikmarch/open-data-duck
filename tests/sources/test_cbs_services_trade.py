@@ -112,7 +112,8 @@ def test_cbs_services_trade_discovery_is_safe_and_covers_every_service() -> None
 def test_cbs_services_trade_services_path_flattens_periods_levels_and_groups(tmp_path: Path) -> None:
     sql = _discovery_paths()["services_by_country"]
     partners = {
-        "T001047": "world", "L007933": "continent", "L009506": "continent", "L008592": "country",
+        "T001047": "world", "L007933": "continent", "L009506": "sub_continent", "L008521": "sub_continent",
+        "L008592": "country",
         "L007935": "eu", "L009511": "eurozone", "L009514": "other", "L999999": "country",
     }
     periods = ["2024KW04", "2024JJ00", "2026KW03"]
