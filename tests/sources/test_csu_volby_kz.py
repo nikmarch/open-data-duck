@@ -36,6 +36,16 @@ LIST_COLUMNS = [
     "SLOZENI", "STAVREG", "PLAT_STR", "SLOZNEPLAT",
 ]
 REGION_COLUMNS = ["KRZAST", "NAZEVKRZ", "MANDATYKRZ", "KRAJ"]
+TURNOUT_COLUMNS = [
+    "ID_OKRSKY", "TYP_FORM", "OPRAVA", "CHYBA", "OKRES", "OBEC", "OKRSEK", "KC_1", "VOL_SEZNAM", "VYD_OBALKY",
+    "ODEVZ_OBAL", "PL_HL_CELK", "KC_2", "ZAKRSTRANA",
+]
+# Keys IsSafeReaderOption (src/open_data_duck_extension.cpp) accepts for read_csv members.
+NATIVE_READ_CSV_OPTIONS = {
+    "all_varchar", "auto_detect", "columns", "compression", "dateformat", "delim", "encoding", "escape", "header",
+    "ignore_errors", "max_line_size", "names", "new_line", "null_padding", "nullstr", "quote", "sample_size", "sep",
+    "skip", "timestampformat",
+}
 BLOCKED_TOKENS = {
     "attach", "detach", "load", "install", "create", "drop", "alter", "insert", "update", "delete",
     "copy", "export", "import", "call", "pragma", "set", "reset", "vacuum", "checkpoint",
@@ -110,13 +120,25 @@ def test_volby_kz_discovery_sql_is_safe_and_maps_each_election_to_its_zips() -> 
         delim = ";" if release == "kz2020" else ","
         options_by_table = {}
         for table_id, (name, reader, path, layer, options) in rows.items():
-            assert name == table_id and reader == "read_csv" and layer is None
+            assert name == table_id and layer is None
+            if release == "kz2020" and table_id == "candidates":
+                # Fields the strict sniffer rejects need strict_mode = false, which is
+                # not a whitelisted reader option, so the member goes through the sql reader.
+                assert reader == "sql" and options is None
+                assert path == (
+                    f"SELECT * FROM read_csv('zip://{REG_ZIPS[release]}/kzrk.csv', header = true, delim = chr(59), "
+                    "quote = '\"', escape = '\"', encoding = 'windows-1250', strict_mode = false)"
+                )
+                continue
+            assert reader == "read_csv"
             parsed = json.loads(options)
+            assert set(parsed) <= NATIVE_READ_CSV_OPTIONS
             assert parsed["header"] is True and parsed["delim"] == delim
             assert parsed["quote"] == '"' and parsed["escape"] == '"'
             options_by_table[table_id] = parsed
 
-        assert rows["candidates"][2] == f"zip://{REG_ZIPS[release]}/{folder}kzrk.csv"
+        if release != "kz2020":
+            assert rows["candidates"][2] == f"zip://{REG_ZIPS[release]}/{folder}kzrk.csv"
         assert rows["lists"][2] == f"zip://{REG_ZIPS[release]}/{folder}kzrkl.csv"
         assert rows["precinct_turnout"][2] == f"zip://{DATA_ZIPS[release]}/{folder}kzt6.csv"
         assert rows["precinct_list_votes"][2] == f"zip://{DATA_ZIPS[release]}/{folder}kzt6p.csv"
@@ -124,18 +146,20 @@ def test_volby_kz_discovery_sql_is_safe_and_maps_each_election_to_its_zips() -> 
 
         # Column sets differ by release (BYDLISTEK, the 2016/2012 KRAJ column,
         # control sums), so the register and data members rely on the header.
-        candidates = options_by_table["candidates"]
-        assert "columns" not in candidates and "types" not in candidates
+        if release != "kz2020":
+            assert "columns" not in options_by_table["candidates"]
         votes = options_by_table["precinct_list_votes"]
-        assert "columns" not in votes and "types" not in votes and "encoding" not in votes
+        assert "columns" not in votes and "encoding" not in votes
 
         turnout = options_by_table["precinct_turnout"]
-        assert "encoding" not in turnout and "columns" not in turnout
+        assert "encoding" not in turnout
         if release in {"kz2024", "kz2020"}:
             # The 99-character 0/1 bitmask must stay text; 2016 and 2012 have no such column.
-            assert turnout["types"] == {"ZAKRSTRANA": "VARCHAR"}
+            assert list(turnout["columns"]) == TURNOUT_COLUMNS
+            assert turnout["columns"]["ZAKRSTRANA"] == "VARCHAR"
+            assert all(kind == "BIGINT" for column, kind in turnout["columns"].items() if column != "ZAKRSTRANA")
         else:
-            assert "types" not in turnout
+            assert "columns" not in turnout
 
         lists = options_by_table["lists"]
         assert list(lists["columns"]) == LIST_COLUMNS
@@ -144,18 +168,14 @@ def test_volby_kz_discovery_sql_is_safe_and_maps_each_election_to_its_zips() -> 
         assert list(regions["columns"]) == REGION_COLUMNS
         assert regions["columns"]["NAZEVKRZ"] == "VARCHAR"
 
-        # kz2020: Windows-1250 register and code-list members; the candidate
-        # file has fields the strict sniffer rejects. The data ZIP is UTF-8.
+        # kz2020: Windows-1250 register and code-list members. The data ZIP is UTF-8.
         for table_id in ("candidates", "lists", "regions"):
+            if table_id not in options_by_table:
+                continue
             if release == "kz2020":
                 assert options_by_table[table_id]["encoding"] == "windows-1250"
             else:
                 assert "encoding" not in options_by_table[table_id]
-        if release == "kz2020":
-            assert candidates["strict_mode"] is False
-        else:
-            assert "strict_mode" not in candidates
-        assert "strict_mode" not in lists and "strict_mode" not in regions
 
     # An unknown election id yields NULL paths so the facade reports "no table" instead of a 404.
     unknown = _discovery_rows("kz2008")

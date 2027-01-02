@@ -332,10 +332,12 @@ discovery:
   # under csv_od/. kz2020 has every member semicolon-delimited at the ZIP root
   # (chr(59) because source SQL may not contain a semicolon); its register and
   # code-list members are Windows-1250 and the candidate file has fields the
-  # strict sniffer rejects, so it reads with strict_mode false. Column sets differ by release, so only the
-  # small members with leading-zero text (SLOZENI) or a 99-character bitmask
-  # (ZAKRSTRANA) pin `columns`/`types`; the wide members rely on the header and
-  # the sniffer. An unknown election id yields NULL paths, so the facade reports
+  # strict sniffer rejects, which only a non-strict read_csv accepts;
+  # strict_mode is not a whitelisted reader option, so that single member goes
+  # through the `sql` reader. Column sets differ by release, so only the small
+  # members with leading-zero text (SLOZENI) or a 99-character bitmask
+  # (ZAKRSTRANA, kz2024 and kz2020 turnout) pin `columns`; the wide members rely
+  # on the header and the sniffer. An unknown election id yields NULL paths, so the facade reports
   # "no table" instead of a 404.
   discover_sql: |
     WITH release AS (
@@ -361,14 +363,16 @@ discovery:
              CASE WHEN '{release}' = 'kz2020' THEN '' ELSE 'csv_od/' END AS folder,
              CASE WHEN '{release}' = 'kz2020' THEN chr(59) ELSE ',' END AS delim,
              CASE WHEN '{release}' = 'kz2020' THEN ',"encoding":"windows-1250"' ELSE '' END AS reg_encoding,
-             CASE WHEN '{release}' IN ('kz2024', 'kz2020') THEN ',"types":{"ZAKRSTRANA":"VARCHAR"}' ELSE '' END AS turnout_types
+             CASE WHEN '{release}' IN ('kz2024', 'kz2020') THEN ',"columns":{"ID_OKRSKY":"BIGINT","TYP_FORM":"BIGINT","OPRAVA":"BIGINT","CHYBA":"BIGINT","OKRES":"BIGINT","OBEC":"BIGINT","OKRSEK":"BIGINT","KC_1":"BIGINT","VOL_SEZNAM":"BIGINT","VYD_OBALKY":"BIGINT","ODEVZ_OBAL":"BIGINT","PL_HL_CELK":"BIGINT","KC_2":"BIGINT","ZAKRSTRANA":"VARCHAR"}' ELSE '' END AS turnout_columns
     )
     SELECT 'candidates' AS name,
-           'read_csv' AS reader,
-           'zip://' || reg_zip || '/' || folder || 'kzrk.csv' AS path,
+           CASE WHEN election = 'kz2020' THEN 'sql' ELSE 'read_csv' END AS reader,
+           CASE WHEN election = 'kz2020'
+                THEN 'SELECT * FROM read_csv(''zip://' || reg_zip || '/kzrk.csv'', header = true, delim = chr(59), quote = ''"'', escape = ''"'', encoding = ''windows-1250'', strict_mode = false)'
+                ELSE 'zip://' || reg_zip || '/' || folder || 'kzrk.csv'
+           END AS path,
            NULL AS layer,
-           '{"header":true,"delim":"' || delim || '","quote":"\"","escape":"\""' || reg_encoding
-             || CASE WHEN election = 'kz2020' THEN ',"strict_mode":false' ELSE '' END || '}' AS reader_options
+           CASE WHEN election = 'kz2020' THEN NULL ELSE '{"header":true,"delim":",","quote":"\"","escape":"\""}' END AS reader_options
     FROM release
     UNION ALL
     SELECT 'lists',
@@ -383,7 +387,7 @@ discovery:
            'read_csv',
            'zip://' || data_zip || '/' || folder || 'kzt6.csv',
            NULL,
-           '{"header":true,"delim":"' || delim || '","quote":"\"","escape":"\""' || turnout_types || '}'
+           '{"header":true,"delim":"' || delim || '","quote":"\"","escape":"\""' || turnout_columns || '}'
     FROM release
     UNION ALL
     SELECT 'precinct_list_votes',
