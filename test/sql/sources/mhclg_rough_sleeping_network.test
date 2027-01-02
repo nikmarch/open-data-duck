@@ -1,0 +1,64 @@
+# name: test/sql/sources/mhclg_rough_sleeping_network.test
+# description: mhclg.rough-sleeping source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require spatial
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each sheet once and check the local copies.
+statement ok
+CREATE TEMP TABLE snapshot AS FROM odd.mhclg_rough_sleeping.latest.snapshot;
+
+statement ok
+CREATE TEMP TABLE approach AS FROM odd.mhclg_rough_sleeping.latest.approach;
+
+# Every council has every year, and there are no England or region total rows.
+query IIIII
+SELECT min(year), max(year) >= 2025, count(*) = count(DISTINCT local_authority_code) * count(DISTINCT year),
+       count(DISTINCT region), count(*) FILTER (local_authority_code NOT LIKE 'E0%')
+FROM snapshot;
+----
+2010	true	true	9	0
+
+# The council rows add up to the published England totals.
+query II
+SELECT year, sum(people) FROM snapshot WHERE year IN (2010, 2017, 2025) GROUP BY year ORDER BY year;
+----
+2010	1768
+2017	4751
+2025	4793
+
+# The validation pair's figures.
+query TIII
+SELECT local_authority, max(people) FILTER (year = 2010), max(people) FILTER (year = 2017), max(people) FILTER (year = 2025) AS y2025
+FROM snapshot
+GROUP BY local_authority
+ORDER BY y2025 DESC, local_authority
+LIMIT 5;
+----
+Westminster	128	217	360
+Camden	11	127	134
+Somerset	32	57	103
+City of London	20	36	83
+Bristol, City of	8	86	70
+
+query TI
+SELECT approach, count(*) FROM approach WHERE year = 2025 GROUP BY approach ORDER BY approach;
+----
+Count	51
+Estimate	70
+Estimate including spotlight	175
+
+# Both tables have the same councils and years.
+query I
+SELECT count(*) FROM snapshot FULL JOIN approach USING (local_authority_code, year)
+WHERE snapshot.local_authority IS NULL OR approach.local_authority IS NULL;
+----
+0
