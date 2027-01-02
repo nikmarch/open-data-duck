@@ -1,0 +1,181 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: mhclg.rough-sleeping
+name: "People sleeping rough in England - homeless people sleeping outside on one autumn night in each of the 296 councils, every year 2010-2025, and whether the council counted or estimated (MHCLG, ODS)"
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: state
+  code: GB-ENG
+authority: Ministry of Housing, Communities and Local Government (UK Government), which collects the annual rough sleeping snapshot from every council in England and publishes it as official statistics
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Ministry of Housing, Communities and Local Government, Rough sleeping snapshot in England (https://www.gov.uk/government/statistical-data-sets/tables-on-rough-sleeping). Contains public sector information licensed under the Open Government Licence v3.0. Changes: ODD turns the year columns into rows, leaves out the England and region total rows, and writes the publisher's markers '[x]', '[z]' and '[n]' as NULL."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - spatial
+tables:
+- id: snapshot
+  ref: odd.mhclg_rough_sleeping.latest.snapshot
+  rows_estimate: 4736
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Estimated number of people sleeping rough (homeless people sleeping outside, in tents, doorways, cars or other places not meant for living in) on a single autumn night. One row is one council (local authority) in England and one year, from 2010."
+  columns_hint:
+    local_authority_code: "ONS code of the council, for example 'E09000033' for Westminster."
+    local_authority: "Council name as MHCLG prints it, for example 'Westminster', 'Bristol, City of', 'Cornwall'. 296 councils."
+    region_code: "ONS region code, for example 'E12000007' for London."
+    region: "'East Midlands', 'East of England', 'London', 'North East', 'North West', 'South East', 'South West', 'West Midlands' or 'Yorkshire and The Humber'."
+    year: "Year of the autumn snapshot (INTEGER), from 2010."
+    people: "Estimated people sleeping rough on the chosen night (INTEGER). Zero means the council reported nobody. NULL means the publisher has no figure."
+  ask_for:
+  - one council, a region or all of England
+  - year or range of years
+  warnings:
+  - "This is a snapshot of one night, chosen by each council between 1 October and 30 November. It is not the number of people who slept rough during the year, so do not sum across years."
+  - "Each council chooses between a count and an evidence-based estimate, and can change from year to year. Join the approach table on local_authority_code and year before you compare councils."
+  - "People in hostels and shelters are not included. This is not the total number of homeless people."
+  - "The table has councils only. Sum people for a region or England: the council rows add up to the published England totals, 1,768 in 2010, 4,751 in 2017 and 4,793 in 2025."
+  - "Figures are numbers of people, not rates. Join a population table before you compare councils of different sizes."
+  - "Councils are on the 2025 map. Eleven councils created since 2019 (Somerset, North Yorkshire, Cumberland, Buckinghamshire and others) also have figures for the years before they existed, and the councils they replaced are not listed."
+  - "Many councils report very few people, so a large percentage change can be two or three people."
+  - "ODD reads the newest snapshot linked on GOV.UK, which covers every year since 2010. MHCLG publishes one each winter. Save your result if you need to repeat it."
+  validations:
+  - id: odd.mhclg_rough_sleeping.latest.snapshot
+    description: Compare the five councils with the most people sleeping rough in 2025, with their 2010 and 2017 figures.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL spatial;
+      LOAD spatial;
+      SET VARIABLE mhclg_rough_sleeping_ods = (
+        SELECT '/vsicurl/' || max_by(a.url, a.title)
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/tables-on-rough-sleeping',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(trim(a.title), 'Rough sleeping snapshot in England: autumn ')
+      );
+      SELECT Field2 AS local_authority, CAST(Field5 AS INTEGER) AS y2010, CAST(Field12 AS INTEGER) AS y2017, CAST(Field20 AS INTEGER) AS y2025
+      FROM st_read(getvariable('mhclg_rough_sleeping_ods'), layer = 'Table_1_Total', open_options = ['HEADERS=DISABLE', 'FIELD_TYPES=STRING'])
+      WHERE Field1 LIKE 'E0%'
+      ORDER BY y2025 DESC, local_authority
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT local_authority,
+             max(people) FILTER (year = 2010) AS y2010,
+             max(people) FILTER (year = 2017) AS y2017,
+             max(people) FILTER (year = 2025) AS y2025
+      FROM odd.mhclg_rough_sleeping.latest.snapshot
+      WHERE year IN (2010, 2017, 2025)
+      GROUP BY local_authority
+      ORDER BY y2025 DESC, local_authority
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - y2025 DESC
+    - local_authority
+    limit: 5
+- id: approach
+  ref: odd.mhclg_rough_sleeping.latest.approach
+  rows_estimate: 4736
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "How each council in England arrived at its rough sleeping figure: a street count, an evidence-based estimate, or an estimate with a spotlight count in some areas. One row is one council and one year, from 2010."
+  columns_hint:
+    local_authority_code: "ONS code of the council. Matches the snapshot table."
+    local_authority: "Council name, for example 'Westminster'."
+    region_code: "ONS region code, for example 'E12000007' for London."
+    region: "Region name, with the same nine values as the snapshot table."
+    year: "Year of the autumn snapshot (INTEGER), from 2010."
+    approach: "'Count' (count-based estimate of visible rough sleeping), 'Estimate' (evidence-based estimate agreed with local partners) or 'Estimate including spotlight' (the same with a street count in specific areas). NULL for years before the council was created."
+  ask_for:
+  - one council, a region or all of England
+  - year or range of years
+  warnings:
+  - "approach is NULL for 120 rows: the years before the eleven councils created since 2019 existed. The snapshot table still has a number of people for those years."
+  - "'Estimate including spotlight' first appears in 2018. Use approach LIKE 'Estimate%' for all estimates."
+  - "MHCLG describes all three approaches as estimates. A count covers visible rough sleeping only, so a change of approach can change the figure."
+  validations:
+  - id: odd.mhclg_rough_sleeping.latest.approach
+    description: Compare the number of councils by approach in 2025.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL spatial;
+      LOAD spatial;
+      SET VARIABLE mhclg_rough_sleeping_ods = (
+        SELECT '/vsicurl/' || max_by(a.url, a.title)
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/tables-on-rough-sleeping',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(trim(a.title), 'Rough sleeping snapshot in England: autumn ')
+      );
+      SELECT Field20 AS approach, count(*) AS councils
+      FROM st_read(getvariable('mhclg_rough_sleeping_ods'), layer = 'Table_3_Approach', open_options = ['HEADERS=DISABLE', 'FIELD_TYPES=STRING'])
+      WHERE Field1 LIKE 'E0%'
+      GROUP BY ALL
+      ORDER BY approach
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT approach, count(*) AS councils
+      FROM odd.mhclg_rough_sleeping.latest.approach
+      WHERE year = 2025
+      GROUP BY ALL
+      ORDER BY approach
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - approach
+    limit: 5
+release:
+  latest:
+    method: govuk-statistics-page-attachment
+    url: https://www.gov.uk/api/content/government/statistical-data-sets/tables-on-rough-sleeping
+discovery:
+  namespace: odd.mhclg_rough_sleeping.latest
+  # Each yearly release has its own GOV.UK page and the ODS address carries a media
+  # hash, so discovery starts from the standing page "Tables on rough sleeping", which
+  # links the newest snapshot next to two other files that are not read. On 2027-01-02
+  # that copy was byte-identical to the one on the autumn 2025 page.
+  # Title rows sit above the header, so GDAL reads every row as text in Field1, Field2,
+  # ... and the years come from the header row, which lets a new year appear by itself.
+  # The source SQL policy does not allow st_read open_options. GDAL's defaults return the
+  # same cells as HEADERS=DISABLE and FIELD_TYPES=STRING here, which direct_sql sets.
+  # Only the three markers the workbook documents become NULL: any other text in the
+  # people column fails the query. DuckDB may run a caller's filter on year or people
+  # before the Field1 filters, so each cast sits in a CASE that checks Field1 itself.
+  discover_sql: |
+    WITH ods AS (
+      SELECT max_by(a.url, a.title) AS url
+      FROM (SELECT unnest(details.attachments) AS a
+            FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/tables-on-rough-sleeping',
+                           columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+      WHERE starts_with(trim(a.title), 'Rough sleeping snapshot in England: autumn ')
+    ), sheets AS (
+      SELECT * FROM (VALUES ('snapshot', 'Table_1_Total', 'people', 'INTEGER'),
+                            ('approach', 'Table_3_Approach', 'approach', 'VARCHAR')) AS t(name, layer, measure, type)
+    )
+    SELECT name,
+           'sql' AS reader,
+           'WITH cells AS (
+              FROM (SELECT * EXCLUDE (OGC_FID)
+                    FROM st_read(''/vsicurl/' || url || ''', layer = ''' || layer || '''))
+              UNPIVOT INCLUDE NULLS (cell FOR field IN (COLUMNS(* EXCLUDE (Field1, Field2, Field3, Field4))))
+            ), years AS (
+              SELECT field, CASE WHEN Field1 = ''Local Authority Code'' THEN CAST(left(cell, 4) AS INTEGER) END AS year
+              FROM cells WHERE Field1 = ''Local Authority Code'' AND cell IS NOT NULL
+            )
+            SELECT Field1 AS local_authority_code, Field2 AS local_authority, Field3 AS region_code, Field4 AS region, year,
+                   CAST(CASE WHEN Field1 LIKE ''E0%'' AND cell NOT IN (''[x]'', ''[z]'', ''[n]'') THEN cell END AS ' || type || ') AS ' || measure || '
+            FROM cells JOIN years USING (field)
+            WHERE Field1 LIKE ''E0%''' AS path
+    FROM sheets, ods
+    WHERE url IS NOT NULL;
