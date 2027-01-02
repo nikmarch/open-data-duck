@@ -1,0 +1,100 @@
+# name: test/sql/sources/csu_volby_senat_network.test
+# description: csu.volby_senat source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Two source-controlled SELECTs over four volby.cz ZIP members behind community
+# zipfs: the cumulative 1996-2025 files and the 2026 election's own files.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.csu_volby_senat.latest.%';
+----
+odd.csu_volby_senat.latest.candidates:sql,odd.csu_volby_senat.latest.precinct_results:sql
+
+# Read each facade once and check the local copies.
+statement ok
+CREATE TEMP TABLE candidates AS FROM odd.csu_volby_senat.latest.candidates;
+
+statement ok
+CREATE TEMP TABLE precincts AS FROM odd.csu_volby_senat.latest.precinct_results;
+
+# 31 election dates from 1996 to 2026, one winner per race, both ZIP families joined.
+query IITTI
+SELECT count(*), count(DISTINCT election_date), min(election_date), max(election_date), count(*) FILTER (WHERE elected)
+FROM candidates;
+----
+3784	31	1996-11-16	2026-10-09	502
+
+query I
+SELECT count(*)
+FROM (SELECT election_date, seat, count(*) FILTER (WHERE elected) AS winners FROM candidates GROUP BY ALL)
+WHERE winners <> 1;
+----
+0
+
+query ITTIII
+SELECT seat, first_name, last_name, votes_round_1, votes_round_2, elected
+FROM candidates
+WHERE election_date = DATE '2024-09-20' AND seat = 26
+ORDER BY votes_round_1 DESC, last_name
+LIMIT 2;
+----
+26	Marek	Hilšer	5617	5298	false
+26	Miroslav	Bárta	5255	6352	true
+
+# 2026 comes from its own register ZIP with the date added by ODD.
+query IIITI
+SELECT count(*), count(DISTINCT seat), count(*) FILTER (WHERE elected), any_value(typeof(election_date)), count(*) FILTER (WHERE party IS NULL)
+FROM candidates
+WHERE election_date = DATE '2026-10-09';
+----
+154	27	27	DATE	0
+
+# Polling stations: both rounds, no abroad stations, English column names.
+query IIIIII
+SELECT count(*), count(DISTINCT election_date), count(DISTINCT seat), count(DISTINCT round), sum(valid_votes), count(*) FILTER (WHERE municipality_code = 999997)
+FROM precincts;
+----
+177982	31	81	2	28067811	0
+
+# Candidate votes add up to the polling station totals in every race and round.
+query I
+SELECT count(*)
+FROM (SELECT election_date, seat, sum(votes_round_1) AS r1, sum(votes_round_2) AS r2 FROM candidates GROUP BY ALL) c
+JOIN (SELECT election_date, seat,
+             sum(valid_votes) FILTER (WHERE round = 1) AS r1,
+             coalesce(sum(valid_votes) FILTER (WHERE round = 2), 0) AS r2
+      FROM precincts GROUP BY ALL) p USING (election_date, seat)
+WHERE c.r1 <> p.r1 OR c.r2 <> p.r2;
+----
+0
+
+query IIIIII
+SELECT round, count(*), sum(registered_voters), sum(envelopes_issued), sum(valid_votes), sum(votes_01)
+FROM precincts
+WHERE election_date = DATE '2026-10-09'
+GROUP BY round
+ORDER BY round;
+----
+1	5021	2781935	1204983	1154407	198230
+2	3971	2252325	475714	473245	51822
+
+# Ballot-number votes unpivot and join the register on election_date, seat and candidate_number.
+query ITII
+SELECT c.candidate_number, c.last_name, c.votes_round_1, sum(u.votes)
+FROM (UNPIVOT precincts ON COLUMNS('votes_\d\d') INTO NAME n VALUE votes) u
+JOIN candidates c
+  ON c.election_date = u.election_date AND c.seat = u.seat AND c.candidate_number = CAST(substr(u.n, 7) AS BIGINT)
+WHERE u.election_date = DATE '2026-10-09' AND u.seat = 3 AND u.round = 1
+GROUP BY ALL
+ORDER BY c.votes_round_1 DESC
+LIMIT 2;
+----
+1	Plevný	13659	13659
+4	Tsoukernik	9227	9227
