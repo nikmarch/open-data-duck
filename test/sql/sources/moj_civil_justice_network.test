@@ -1,0 +1,62 @@
+# name: test/sql/sources/moj_civil_justice_network.test
+# description: moj.civil-justice source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each file once and check the local copies.
+statement ok
+CREATE TEMP TABLE workload AS FROM odd.moj_civil_justice.latest.county_court_workload;
+
+statement ok
+CREATE TEMP TABLE timeliness AS FROM odd.moj_civil_justice.latest.county_court_timeliness;
+
+statement ok
+CREATE TEMP TABLE progression AS FROM odd.moj_civil_justice.latest.claim_progression;
+
+statement ok
+CREATE TEMP TABLE reviews AS FROM odd.moj_civil_justice.latest.judicial_reviews;
+
+# The Windows-1252 read keeps the dash and the pound signs are repaired.
+query IIIII
+SELECT min(year), count(DISTINCT (year, quarter)) >= 111, count(*) FILTER (cases IS NULL),
+       count(*) FILTER (detail LIKE '%Â£%'), count(*) FILTER (court LIKE '%(CNBC) – WALES')  > 0
+FROM workload;
+----
+1999	true	0	0	true
+
+query IIII
+SELECT min(year), count(*) FILTER (court = 'NATIONAL') >= 232, count(*) FILTER (weeks IS NULL OR weeks <= 0), count(*) FILTER (court_code IS NULL AND court <> 'NATIONAL')
+FROM timeliness;
+----
+2017	true	0	0
+
+query III
+SELECT min(year), count(DISTINCT stage), count(*) FILTER (claims IS NULL OR detail LIKE '%Â£%')
+FROM progression;
+----
+2009	4	0
+
+# One row per case; the flags are booleans and NA became NULL.
+query IIIII
+SELECT min(year), count(*) >= 154000, count(*) FILTER (closed IS NULL), count(*) FILTER (NOT closed) > 0, count(*) FILTER (paper_or_oral = '' OR substantive_decision = '')
+FROM reviews;
+----
+2000	true	0	true	0
+
+# Possession claims here match the claims in moj.possession to within one percent.
+query I
+SELECT count(*)
+FROM (SELECT year, quarter, sum(cases) AS claims FROM workload
+      WHERE stage = '01. Claim' AND case_type = '04. Mortgage and Landlord possession' AND year >= 2010 GROUP BY ALL)
+JOIN (SELECT year, CAST(replace(quarter, 'Q', '') AS BIGINT) AS quarter, sum(value) AS possession_claims
+      FROM odd.moj_possession.latest.by_court WHERE possession_action = 'Claims' GROUP BY ALL) USING (year, quarter)
+WHERE abs(claims - possession_claims) > 0.01 * possession_claims;
+----
+0
