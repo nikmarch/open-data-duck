@@ -1,0 +1,278 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: cfpb.mortgage-performance
+name: "US late mortgage payments - share of home loans 30-89 days and 90 or more days late, by state, metro area and county, every month since January 2008 (CFPB Mortgage Performance Trends, CSV)"
+status: candidate
+source_type: other
+categories:
+- property-housing
+- finance-fiscal
+geography:
+- level: country
+  code: US
+authority: Consumer Financial Protection Bureau (CFPB), the US federal consumer finance regulator, which publishes Mortgage Performance Trends from the National Mortgage Database (NMDB), a 5 percent sample of all outstanding first-lien home mortgages that it runs jointly with the Federal Housing Finance Agency
+license_url: https://www.consumerfinance.gov/privacy/website-privacy-policy/
+attribution: "Source: Consumer Financial Protection Bureau, Mortgage Performance Trends (https://www.consumerfinance.gov/data-research/mortgage-performance-trends/). Information created by the CFPB is in the public domain. Changes: ODD turns the one-column-per-month CSVs into one row per area, month and stage of lateness, stacks the 30-89 days and 90+ days files into one table with a days_late column, converts the month to a DATE, converts the percent to a number, and returns NULL for the code ----- of the national row."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: late_payments_by_state
+  ref: odd.cfpb_mortgage_performance.latest.late_payments_by_state
+  rows_estimate: 22776
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Share of home mortgages behind on payments in each state and in the whole country, every month since January 2008. One row is one area (50 states, the District of Columbia or the United States), one month and one stage of lateness (30-89 days late or 90 or more days late), with the percent of outstanding mortgages in that stage. 52 areas x 219 months x 2 stages."
+  columns_hint:
+    region_type: "'State' for the 50 states and the District of Columbia, 'National' for the one United States row."
+    area_name: "State name, for example 'Florida', 'District of Columbia', or 'United States' for the national row."
+    fips_code: "Two-digit state FIPS code as text with its leading zero, for example '01' (Alabama), '12' (Florida), '11' (District of Columbia). NULL on the national row (upstream '-----')."
+    month: "First day of the month (DATE), 2008-01-01 to the newest month of the release, 2026-03-01 in the March 2026 release."
+    days_late: "'30-89' for mortgages 30 to 89 days past due (one or two missed payments), '90+' for mortgages 90 or more days past due but not in foreclosure. Added by ODD from the file name."
+    percent_late: "Percent of outstanding mortgages in the area that are in this stage of lateness (DOUBLE, one decimal), for example 4.9 means 4.9 percent. Not a number of mortgages."
+  ask_for:
+  - state or the whole country
+  - month or period
+  - 30-89 days late or 90+ days late
+  warnings:
+  - "The values are percents of outstanding mortgages, not counts of mortgages or of people."
+  - "The national row (region_type 'National', area_name 'United States') is in the table. Filter it out before averaging or ranking states."
+  - "The two stages do not overlap, so the 30-89 and 90+ percents of the same area and month can be added for a total behind-on-payments share."
+  - "The data is a 5 percent sample of mortgages from one credit bureau. Published rates are revised in later releases as credit data is updated, and ODD reads the newest release, so save your result if you need to repeat it."
+  - "During public emergencies such as the COVID-19 pandemic, servicers often reported loans in forbearance as current or not at all, so the rates for 2020 and 2021 understate missed payments."
+  - "The 30-89 rate is seasonal and jumps with short shocks; the 90+ rate moves slowly and shows serious distress. Compare the same month across years, or use the 90+ rate, for trends."
+  validations:
+  - id: odd.cfpb_mortgage_performance.latest.late_payments_by_state
+    description: Compare the share of mortgages 90 or more days late in Florida and the United States in January 2008, January 2010 and March 2026.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET VARIABLE cfpb_mortgage_performance_csv = (
+        SELECT 'https://files.consumerfinance.gov/data/mortgage-performance/downloads/StateMortgagesPercent-90-plusDaysLate-thru-' || max(m) || '.csv'
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'thru-([0-9]{4}-[0-9]{2})\.csv', 1)) AS m
+          FROM read_text('https://www.consumerfinance.gov/data-research/mortgage-performance-trends/download-the-data/')
+        )
+      );
+      SELECT CAST(month || '-01' AS DATE) AS month, "Name" AS area_name, CAST(percent_late AS DOUBLE) AS percent_late
+      FROM (
+        UNPIVOT (
+          SELECT "Name", "2008-01", "2010-01", "2026-03"
+          FROM read_csv(getvariable('cfpb_mortgage_performance_csv'), header = true, all_varchar = true)
+        ) ON "2008-01", "2010-01", "2026-03" INTO NAME month VALUE percent_late
+      )
+      WHERE "Name" IN ('United States', 'Florida')
+      ORDER BY month, area_name
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month, area_name, percent_late
+      FROM odd.cfpb_mortgage_performance.latest.late_payments_by_state
+      WHERE days_late = '90+' AND area_name IN ('United States', 'Florida')
+        AND month IN (DATE '2008-01-01', DATE '2010-01-01', DATE '2026-03-01')
+      ORDER BY month, area_name
+      LIMIT 6;
+    compare: exact
+    order_by:
+    - month
+    - area_name
+    limit: 6
+- id: late_payments_by_metro
+  ref: odd.cfpb_mortgage_performance.latest.late_payments_by_metro
+  rows_estimate: 150672
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Share of home mortgages behind on payments in each metropolitan statistical area, in the non-metro rest of each state, and in the whole country, every month since January 2008. One row is one area, one month and one stage of lateness (30-89 days late or 90 or more days late), with the percent of outstanding mortgages in that stage. 310 metro areas, 33 non-metro areas and the United States x 219 months x 2 stages; only areas with at least 1,000 sampled mortgages are listed."
+  columns_hint:
+    region_type: "'MetroArea' for a metropolitan statistical area, 'NonMetroArea' for the counties of a state outside any metro area, 'National' for the one United States row."
+    area_name: "Metro area name as the Office of Management and Budget defines it, for example 'Miami-Fort Lauderdale-West Palm Beach, FL' or 'New York-Newark-Jersey City, NY-NJ'; the state name, for example 'Texas', on a non-metro row; 'United States' on the national row."
+    cbsa_code: "Five-digit core based statistical area code as text, for example '33100' (Miami), '35620' (New York). Non-metro rows carry the two-digit state FIPS code plus '-non', for example '48-non' (non-metro Texas). NULL on the national row (upstream '-----')."
+    month: "First day of the month (DATE), 2008-01-01 to the newest month of the release, 2026-03-01 in the March 2026 release."
+    days_late: "'30-89' for mortgages 30 to 89 days past due (one or two missed payments), '90+' for mortgages 90 or more days past due but not in foreclosure. Added by ODD from the file name."
+    percent_late: "Percent of outstanding mortgages in the area that are in this stage of lateness (DOUBLE, one decimal). Not a number of mortgages."
+  ask_for:
+  - metro area (name or CBSA code), non-metro part of a state, or the whole country
+  - month or period
+  - 30-89 days late or 90+ days late
+  warnings:
+  - "The values are percents of outstanding mortgages, not counts of mortgages or of people."
+  - "The table mixes metro areas, non-metro state remainders and the national row. Filter region_type before averaging or ranking."
+  - "Only metro areas with at least 1,000 mortgages in the 5 percent sample are listed: 310 of the roughly 390 metro areas, and non-metro rows for 33 states. A missing area is too small for the sample, not zero."
+  - "Metro area names and codes follow the Office of Management and Budget definitions used by the release; cbsa_code is text, keep it quoted."
+  - "The two stages do not overlap, so the 30-89 and 90+ percents of the same area and month can be added."
+  - "Published rates are revised in later releases, and ODD reads the newest release, so save your result if you need to repeat it. Rates for 2020 and 2021 understate missed payments because loans in pandemic forbearance were often reported as current."
+  validations:
+  - id: odd.cfpb_mortgage_performance.latest.late_payments_by_metro
+    description: Compare both stages of lateness in the Miami and New York metro areas in January 2010 and March 2026.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET VARIABLE cfpb_mortgage_performance_release = (
+        SELECT max(m)
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'thru-([0-9]{4}-[0-9]{2})\.csv', 1)) AS m
+          FROM read_text('https://www.consumerfinance.gov/data-research/mortgage-performance-trends/download-the-data/')
+        )
+      );
+      WITH stages AS (
+        SELECT "CBSACode" AS cbsa_code, "Name" AS area_name, '30-89' AS days_late, "2010-01", "2026-03"
+        FROM read_csv('https://files.consumerfinance.gov/data/mortgage-performance/downloads/MetroAreaMortgagesPercent-30-89DaysLate-thru-' || getvariable('cfpb_mortgage_performance_release') || '.csv', header = true, all_varchar = true)
+        UNION ALL
+        SELECT "CBSACode", "Name", '90+', "2010-01", "2026-03"
+        FROM read_csv('https://files.consumerfinance.gov/data/mortgage-performance/downloads/MetroAreaMortgagesPercent-90-plusDaysLate-thru-' || getvariable('cfpb_mortgage_performance_release') || '.csv', header = true, all_varchar = true)
+      )
+      SELECT CAST(month || '-01' AS DATE) AS month, area_name, days_late, CAST(percent_late AS DOUBLE) AS percent_late
+      FROM (UNPIVOT stages ON "2010-01", "2026-03" INTO NAME month VALUE percent_late)
+      WHERE cbsa_code IN ('33100', '35620')
+      ORDER BY month, area_name, days_late
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month, area_name, days_late, percent_late
+      FROM odd.cfpb_mortgage_performance.latest.late_payments_by_metro
+      WHERE cbsa_code IN ('33100', '35620') AND month IN (DATE '2010-01-01', DATE '2026-03-01')
+      ORDER BY month, area_name, days_late
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - month
+    - area_name
+    - days_late
+    limit: 8
+- id: late_payments_by_county
+  ref: odd.cfpb_mortgage_performance.latest.late_payments_by_county
+  rows_estimate: 223380
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Share of home mortgages behind on payments in each large county and in the whole country, every month since January 2008. One row is one area, one month and one stage of lateness (30-89 days late or 90 or more days late), with the percent of outstanding mortgages in that stage. 509 counties in 50 states plus the United States x 219 months x 2 stages; only counties with at least 1,000 sampled mortgages are listed."
+  columns_hint:
+    region_type: "'County' for a county or county equivalent, 'National' for the one United States row."
+    state: "Two-letter postal abbreviation of the county's state, for example 'CA', 'FL', 'TX'. NULL on the national row."
+    area_name: "County name as in the release, for example 'Los Angeles County', 'Miami-Dade County', 'Capitol Planning Region' (Connecticut); 'United States' on the national row. Names repeat across states (8 Washington Counties), so filter with state or fips_code."
+    fips_code: "Five-digit county FIPS code as text with its leading zero, for example '06037' (Los Angeles County), '12086' (Miami-Dade County). Connecticut uses the planning region codes introduced in 2022 ('09110' to '09190'). NULL on the national row (upstream '-----')."
+    month: "First day of the month (DATE), 2008-01-01 to the newest month of the release, 2026-03-01 in the March 2026 release."
+    days_late: "'30-89' for mortgages 30 to 89 days past due (one or two missed payments), '90+' for mortgages 90 or more days past due but not in foreclosure. Added by ODD from the file name."
+    percent_late: "Percent of outstanding mortgages in the county that are in this stage of lateness (DOUBLE, one decimal). Not a number of mortgages. 0.0 is a real rounded value in a few low-delinquency counties such as Marin and Napa, CA, in 2018 and 2019."
+  ask_for:
+  - county (name and state, or FIPS code) or the whole country
+  - month or period
+  - 30-89 days late or 90+ days late
+  warnings:
+  - "The values are percents of outstanding mortgages, not counts of mortgages or of people."
+  - "Only counties with at least 1,000 mortgages in the 5 percent sample are listed: 509 of more than 3,100 counties, none in the District of Columbia. The table is the large counties, not the whole country. A missing county is too small for the sample, not zero."
+  - "The national row (region_type 'National', area_name 'United States') is in the table. Filter it out before averaging or ranking counties."
+  - "County names repeat across states; filter with state or fips_code, and keep fips_code as text because 7 states (01 Alabama to 09 Connecticut) have codes that start with 0."
+  - "Connecticut rows are the nine planning regions with FIPS codes 09110 to 09190 that replaced its counties in 2022, applied to the whole history since 2008. Eight of the nine are listed."
+  - "The two stages do not overlap, so the 30-89 and 90+ percents of the same county and month can be added."
+  - "Published rates are revised in later releases, and ODD reads the newest release, so save your result if you need to repeat it. Rates for 2020 and 2021 understate missed payments because loans in pandemic forbearance were often reported as current."
+  validations:
+  - id: odd.cfpb_mortgage_performance.latest.late_payments_by_county
+    description: Compare both stages of lateness in Los Angeles County and Miami-Dade County in January 2010 and March 2026.
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      SET VARIABLE cfpb_mortgage_performance_release = (
+        SELECT max(m)
+        FROM (
+          SELECT unnest(regexp_extract_all(content, 'thru-([0-9]{4}-[0-9]{2})\.csv', 1)) AS m
+          FROM read_text('https://www.consumerfinance.gov/data-research/mortgage-performance-trends/download-the-data/')
+        )
+      );
+      WITH stages AS (
+        SELECT "FIPSCode" AS fips_code, "State" AS state, "Name" AS area_name, '30-89' AS days_late, "2010-01", "2026-03"
+        FROM read_csv('https://files.consumerfinance.gov/data/mortgage-performance/downloads/CountyMortgagesPercent-30-89DaysLate-thru-' || getvariable('cfpb_mortgage_performance_release') || '.csv', header = true, all_varchar = true)
+        UNION ALL
+        SELECT "FIPSCode", "State", "Name", '90+', "2010-01", "2026-03"
+        FROM read_csv('https://files.consumerfinance.gov/data/mortgage-performance/downloads/CountyMortgagesPercent-90-plusDaysLate-thru-' || getvariable('cfpb_mortgage_performance_release') || '.csv', header = true, all_varchar = true)
+      )
+      SELECT CAST(month || '-01' AS DATE) AS month, state, area_name, days_late, CAST(percent_late AS DOUBLE) AS percent_late
+      FROM (UNPIVOT stages ON "2010-01", "2026-03" INTO NAME month VALUE percent_late)
+      WHERE fips_code IN ('06037', '12086')
+      ORDER BY month, area_name, days_late
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month, state, area_name, days_late, percent_late
+      FROM odd.cfpb_mortgage_performance.latest.late_payments_by_county
+      WHERE fips_code IN ('06037', '12086') AND month IN (DATE '2010-01-01', DATE '2026-03-01')
+      ORDER BY month, area_name, days_late
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - month
+    - area_name
+    - days_late
+    limit: 8
+release:
+  latest:
+    method: html-listing
+    url: https://www.consumerfinance.gov/data-research/mortgage-performance-trends/download-the-data/
+    # The release is the last month in the file name, yyyy-mm, for example
+    # 2026-03. The download page lists the current release and every archived
+    # one back to 2017-03, so the newest yyyy-mm on the page is the release.
+    # Archived releases keep the same columns and do not include later revisions.
+    resolve_sql: |
+      SELECT max(m) AS release
+      FROM (
+        SELECT unnest(regexp_extract_all(content, 'thru-([0-9]{4}-[0-9]{2})\.csv', 1)) AS m
+        FROM read_text('https://www.consumerfinance.gov/data-research/mortgage-performance-trends/download-the-data/')
+      );
+  pinned:
+    duckdb_setting: cfpb_mortgage_performance_release
+    example: '2025-12'
+discovery:
+  namespace: odd.cfpb_mortgage_performance.latest
+  # Six CSVs per release: {State,MetroArea,County}MortgagesPercent-{30-89DaysLate,90-plusDaysLate}-thru-{release}.csv.
+  # Each has the area columns (RegionType, Name, FIPSCode or CBSACode, and State
+  # on the county file) then one column per month from 2008-01. Every value is a
+  # percent with one decimal and there are no blanks. Each table unpivots the
+  # month columns (matched by the yyyy-mm pattern, so a new month needs no
+  # change here) and stacks the two stages with a days_late column. The national
+  # row's code ----- becomes NULL. The page links older releases on other hosts
+  # (s3.amazonaws.com, files.consumerfinance.gov.s3.amazonaws.com), but every
+  # release back to 2017-03 is also served from files.consumerfinance.gov.
+  discover_sql: |
+    SELECT 'late_payments_by_state' AS name,
+           'sql' AS reader,
+           'SELECT "RegionType" AS region_type, "Name" AS area_name, nullif("FIPSCode", ''-----'') AS fips_code,
+                   CAST(month || ''-01'' AS DATE) AS month, ''30-89'' AS days_late, CAST(percent_late AS DOUBLE) AS percent_late
+            FROM (UNPIVOT (SELECT * FROM read_csv(''https://files.consumerfinance.gov/data/mortgage-performance/downloads/StateMortgagesPercent-30-89DaysLate-thru-{release}.csv'', header = true, all_varchar = true))
+                  ON COLUMNS(''^[0-9][0-9][0-9][0-9]-[0-9][0-9]$'') INTO NAME month VALUE percent_late)
+            UNION ALL
+            SELECT "RegionType", "Name", nullif("FIPSCode", ''-----''),
+                   CAST(month || ''-01'' AS DATE), ''90+'', CAST(percent_late AS DOUBLE)
+            FROM (UNPIVOT (SELECT * FROM read_csv(''https://files.consumerfinance.gov/data/mortgage-performance/downloads/StateMortgagesPercent-90-plusDaysLate-thru-{release}.csv'', header = true, all_varchar = true))
+                  ON COLUMNS(''^[0-9][0-9][0-9][0-9]-[0-9][0-9]$'') INTO NAME month VALUE percent_late)' AS path
+    UNION ALL
+    SELECT 'late_payments_by_metro',
+           'sql',
+           'SELECT "RegionType" AS region_type, "Name" AS area_name, nullif("CBSACode", ''-----'') AS cbsa_code,
+                   CAST(month || ''-01'' AS DATE) AS month, ''30-89'' AS days_late, CAST(percent_late AS DOUBLE) AS percent_late
+            FROM (UNPIVOT (SELECT * FROM read_csv(''https://files.consumerfinance.gov/data/mortgage-performance/downloads/MetroAreaMortgagesPercent-30-89DaysLate-thru-{release}.csv'', header = true, all_varchar = true))
+                  ON COLUMNS(''^[0-9][0-9][0-9][0-9]-[0-9][0-9]$'') INTO NAME month VALUE percent_late)
+            UNION ALL
+            SELECT "RegionType", "Name", nullif("CBSACode", ''-----''),
+                   CAST(month || ''-01'' AS DATE), ''90+'', CAST(percent_late AS DOUBLE)
+            FROM (UNPIVOT (SELECT * FROM read_csv(''https://files.consumerfinance.gov/data/mortgage-performance/downloads/MetroAreaMortgagesPercent-90-plusDaysLate-thru-{release}.csv'', header = true, all_varchar = true))
+                  ON COLUMNS(''^[0-9][0-9][0-9][0-9]-[0-9][0-9]$'') INTO NAME month VALUE percent_late)'
+    UNION ALL
+    SELECT 'late_payments_by_county',
+           'sql',
+           'SELECT "RegionType" AS region_type, "State" AS state, "Name" AS area_name, nullif("FIPSCode", ''-----'') AS fips_code,
+                   CAST(month || ''-01'' AS DATE) AS month, ''30-89'' AS days_late, CAST(percent_late AS DOUBLE) AS percent_late
+            FROM (UNPIVOT (SELECT * FROM read_csv(''https://files.consumerfinance.gov/data/mortgage-performance/downloads/CountyMortgagesPercent-30-89DaysLate-thru-{release}.csv'', header = true, all_varchar = true))
+                  ON COLUMNS(''^[0-9][0-9][0-9][0-9]-[0-9][0-9]$'') INTO NAME month VALUE percent_late)
+            UNION ALL
+            SELECT "RegionType", "State", "Name", nullif("FIPSCode", ''-----''),
+                   CAST(month || ''-01'' AS DATE), ''90+'', CAST(percent_late AS DOUBLE)
+            FROM (UNPIVOT (SELECT * FROM read_csv(''https://files.consumerfinance.gov/data/mortgage-performance/downloads/CountyMortgagesPercent-90-plusDaysLate-thru-{release}.csv'', header = true, all_varchar = true))
+                  ON COLUMNS(''^[0-9][0-9][0-9][0-9]-[0-9][0-9]$'') INTO NAME month VALUE percent_late)';
