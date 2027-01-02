@@ -1,0 +1,244 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: statcan.services-trade
+name: "Canada trade in services — by partner country and type of service, yearly 2010–2025, by main partner quarterly 1997–2026, and monthly totals 2007–2026 (Statistics Canada, Tables 12-10-0145-01, 12-10-0157-01, 12-10-0144-01)"
+status: candidate
+source_type: other
+categories:
+- trade
+geography:
+- level: country
+  code: CA
+authority: "Statistics Canada, International Accounts and Trade Division — the national statistics office of Canada, which compiles the official balance of payments these services figures belong to"
+license_url: https://www.statcan.gc.ca/en/reference/licence
+attribution: "Source: Statistics Canada, Table 12-10-0145-01 International transactions in commercial services by country; Table 12-10-0157-01 International transactions in services, by principal trading partners, quarterly; Table 12-10-0144-01 International transactions in services, monthly. Reproduced and distributed on an 'as is' basis with the permission of Statistics Canada, under the Statistics Canada Open Licence. Changes: ODD renames the headers to snake_case, casts the period and values to numbers, turns the seasonal adjustment label into a boolean, and leaves out columns that are constant or internal to Statistics Canada."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: commercial_services_by_country
+  ref: odd.statcan_services_trade.latest.commercial_services_by_country
+  rows_estimate: 45696
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Commercial services Canada sells to and buys from each partner country, by type of service, yearly. One row is one year, one flow (Exports or Imports), one partner (All countries plus 83 countries and territories) and one service category (the total plus 16 categories such as financial, computer, management or advertising services), from 2010. Values are millions of Canadian dollars."
+  columns_hint:
+    year: "INTEGER calendar year, 2010 onwards."
+    flow: "VARCHAR 'Exports' or 'Imports'."
+    partner: "VARCHAR partner country or territory, for example 'United States', 'India', 'Korea, South', 'South Africa, Republic of'. 'All countries' is the world total."
+    service: "VARCHAR category of commercial service, for example 'Commercial services, total', 'Financial services', 'Computer and information services', 'Charges for the use of intellectual property'. The total is a row of this column."
+    value_cad_million: "BIGINT value in millions of Canadian dollars. NULL when status is x (suppressed); 0 is a real zero."
+    status: "VARCHAR 'x' when Statistics Canada suppressed the value for confidentiality. NULL when there is a value."
+    preliminary: "BOOLEAN true for the newest year, which Statistics Canada marks as preliminary (symbol p) and revises in the next release."
+    vector: "VARCHAR Statistics Canada series id, for example 'v1210640868' for total commercial services exports to all countries. It stays the same between releases."
+  ask_for:
+  - partner country, or All countries
+  - type of service, or 'Commercial services, total'
+  - exports or imports
+  - years
+  warnings:
+  - "Commercial services only. Travel, transportation and government services are not in this table; they are part of total services in the quarterly and monthly tables of this source."
+  - "Filter service. 'Commercial services, total' and its 16 categories are rows of the same column, so a sum over all rows counts every value twice."
+  - "Filter partner. 'All countries' is the world total; the other 83 partners do not add up to it because many countries are not listed."
+  - "Do not read NULL as zero. 454 rows have no value and status x, mostly for small partners such as Malta, Luxembourg or Guatemala."
+  - "From 2020, imports of advertising services cover more online advertising. Imports of 'Advertising and related services' jump from 1,125 million in 2019 to 8,652 million in 2020; do not read the jump as real growth."
+  - "The newest year is preliminary (preliminary = true) and is revised in the next yearly release, which replaces the file."
+  - "Values are millions of Canadian dollars, not US dollars. For a US dollar comparison across countries use unctad.trade_services or oecd.batis."
+  validations:
+  - id: odd.statcan_services_trade.latest.commercial_services_by_country
+    description: "Compare total commercial services exports and imports with the United States and India for 2015 and 2023, through a direct zipfs read_csv and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - year
+    - partner
+    - flow
+    limit: 8
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT CAST(REF_DATE AS INTEGER) AS year, "Trade partners" AS partner, Trade AS flow,
+             CAST(VALUE AS BIGINT) AS value_cad_million
+      FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100145-eng.zip/12100145.csv', header = true, all_varchar = true)
+      WHERE "Trade partners" IN ('United States', 'India') AND REF_DATE IN ('2015', '2023')
+        AND "Categories of commercial services" = 'Commercial services, total'
+      ORDER BY year, partner, flow
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, partner, flow, value_cad_million
+      FROM odd.statcan_services_trade.latest.commercial_services_by_country
+      WHERE partner IN ('United States', 'India') AND year IN (2015, 2023)
+        AND service = 'Commercial services, total'
+      ORDER BY year, partner, flow
+      LIMIT 8;
+- id: services_by_partner_quarterly
+  ref: odd.statcan_services_trade.latest.services_by_partner_quarterly
+  rows_estimate: 19992
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "All services (commercial, travel, transportation and government together) Canada trades with its main partners, quarterly. One row is one quarter, one flow (Receipts, Payments or Balances), one seasonal adjustment and one partner (Total of all countries, 24 countries, the European Union excluding the United Kingdom and two 'other' remainders), from the first quarter of 1997. Values are millions of Canadian dollars."
+  columns_hint:
+    year: "INTEGER calendar year, 1997 onwards."
+    quarter: "INTEGER quarter of the year, 1 to 4."
+    quarter_start: "DATE first day of the quarter, for example 2024-04-01 for the second quarter of 2024."
+    flow: "VARCHAR 'Receipts' (exports), 'Payments' (imports) or 'Balances' (receipts minus payments)."
+    seasonally_adjusted: "BOOLEAN true for the seasonally adjusted series, false for the raw series. Every value exists in both forms."
+    partner: "VARCHAR partner, for example 'United States', 'China', 'European Union excluding the United Kingdom', 'Other countries not elsewhere classified'. 'Total of all countries' is the world total."
+    value_cad_million: "BIGINT value in millions of Canadian dollars; negative for a deficit in the Balances rows. No value is missing in this table."
+    vector: "VARCHAR Statistics Canada series id, for example 'v1353834103' for total receipts, not seasonally adjusted. It stays the same between releases."
+  ask_for:
+  - partner, or Total of all countries
+  - receipts, payments or balance
+  - seasonally adjusted or not
+  - quarters or years
+  warnings:
+  - "Always filter seasonally_adjusted. Each value is in the table twice, once raw and once seasonally adjusted, so a sum over both doubles it."
+  - "Filter flow. Receipts, payments and balances are rows of the same value column. Balances are published rounded, so they can differ from receipts minus payments by 1."
+  - "Filter partner. 'Total of all countries' is the world total; the named partners, the European Union and the two 'other' remainders overlap (the European Union contains Belgium, France, Germany, Italy, the Netherlands and Spain), so do not sum across partners."
+  - "The European Union excludes the United Kingdom for all years, including before 2020."
+  - "Flow labels differ between the tables of this source: Receipts and Payments here, Exports and Imports in the yearly table, 'Exports (receipts)' and 'Imports (payments)' in the monthly table."
+  - "Recent quarters are revised with each quarterly release, which replaces the file; older values are stable."
+  - "Values are millions of Canadian dollars, not US dollars."
+  validations:
+  - id: odd.statcan_services_trade.latest.services_by_partner_quarterly
+    description: "Compare seasonally adjusted receipts, payments and balances with the United States for the first quarter of 1997 and the second quarter of 2010, through a direct zipfs read_csv and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - year
+    - quarter
+    - flow
+    limit: 6
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT CAST(substr(REF_DATE, 1, 4) AS INTEGER) AS year, (CAST(substr(REF_DATE, 6, 2) AS INTEGER) + 2) // 3 AS quarter,
+             Trade AS flow, CAST(VALUE AS BIGINT) AS value_cad_million
+      FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100157-eng.zip/12100157.csv', header = true, all_varchar = true)
+      WHERE "Principal trading partners" = 'United States' AND "Seasonal adjustment" = 'Seasonally adjusted'
+        AND REF_DATE IN ('1997-01', '2010-04')
+      ORDER BY year, quarter, flow
+      LIMIT 6;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT year, quarter, flow, value_cad_million
+      FROM odd.statcan_services_trade.latest.services_by_partner_quarterly
+      WHERE partner = 'United States' AND seasonally_adjusted
+        AND (year, quarter) IN ((1997, 1), (2010, 2))
+      ORDER BY year, quarter, flow
+      LIMIT 6;
+- id: services_monthly
+  ref: odd.statcan_services_trade.latest.services_monthly
+  rows_estimate: 7140
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Canada's services trade with all countries together, by broad type of service, monthly. One row is one month, one flow ('Exports (receipts)', 'Imports (payments)' or 'Balances'), one service category (Total services, Commercial services, Travel services, Transportation services, Government services) and one seasonal adjustment, from January 2007. Values are millions of Canadian dollars."
+  columns_hint:
+    month: "DATE first day of the month, for example 2026-10-01 for October 2026."
+    flow: "VARCHAR 'Exports (receipts)', 'Imports (payments)' or 'Balances' (exports minus imports)."
+    service: "VARCHAR 'Total services', 'Commercial services', 'Travel services', 'Transportation services' or 'Government services'."
+    seasonally_adjusted: "BOOLEAN true for the seasonally adjusted series, false for the raw series. Every value exists in both forms."
+    value_cad_million: "BIGINT value in millions of Canadian dollars; negative for a deficit in the Balances rows. No value is missing in this table."
+    vector: "VARCHAR Statistics Canada series id, for example 'v1105277794' for total services exports, not seasonally adjusted. It stays the same between releases."
+  ask_for:
+  - type of service, or Total services
+  - exports, imports or balance
+  - seasonally adjusted or not
+  - months or years
+  warnings:
+  - "Always filter seasonally_adjusted. Each value is in the table twice, once raw and once seasonally adjusted, so a sum over both doubles it."
+  - "Filter service. 'Total services' is the sum of the four categories and is a row of the same column."
+  - "Filter flow. Exports, imports and balances are rows of the same value column. Balances are published rounded, so they can differ from exports minus imports by 1."
+  - "Monthly values are estimates that Statistics Canada builds from the quarterly balance of payments; the three months of a quarter add up to the quarterly total, and the newest months are revised when the quarter is published."
+  - "All countries together only. For partner countries use services_by_partner_quarterly or commercial_services_by_country."
+  - "Flow labels differ between the tables of this source: 'Exports (receipts)' and 'Imports (payments)' here, Exports and Imports in the yearly table, Receipts and Payments in the quarterly table."
+  - "Values are millions of Canadian dollars, not US dollars."
+  validations:
+  - id: odd.statcan_services_trade.latest.services_monthly
+    description: "Compare not seasonally adjusted exports, imports and balances of total and travel services for January 2007 and June 2010, through a direct zipfs read_csv and the ODD facade."
+    release: latest
+    source_release_floats: true
+    compare: exact
+    order_by:
+    - month
+    - flow
+    - service
+    limit: 12
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SELECT CAST(REF_DATE || '-01' AS DATE) AS month, Trade AS flow, "Service categories" AS service,
+             CAST(VALUE AS BIGINT) AS value_cad_million
+      FROM read_csv('zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100144-eng.zip/12100144.csv', header = true, all_varchar = true)
+      WHERE "Service categories" IN ('Total services', 'Travel services') AND trim("Seasonal adjustment") = 'Not seasonally adjusted'
+        AND REF_DATE IN ('2007-01', '2010-06')
+      ORDER BY month, flow, service
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT month, flow, service, value_cad_million
+      FROM odd.statcan_services_trade.latest.services_monthly
+      WHERE service IN ('Total services', 'Travel services') AND NOT seasonally_adjusted
+        AND month IN (DATE '2007-01-01', DATE '2010-06-01')
+      ORDER BY month, flow, service
+      LIMIT 12;
+release:
+  latest:
+    method: static-zip-member
+    url: https://www150.statcan.gc.ca/n1/tbl/csv/12100145-eng.zip
+discovery:
+  namespace: odd.statcan_services_trade.latest
+  # Missing values are empty strings, which read_csv turns into NULL; the reason
+  # is in STATUS. The casts are strict: a text marker in VALUE must fail, not
+  # turn into NULL. In the monthly file the seasonal adjustment header and the
+  # label 'Seasonally adjusted ' end with a space; DuckDB trims the header and
+  # the facade trims the label. The CASE maps the label to a boolean and is
+  # NULL for any label it does not know.
+  discover_sql: |
+    SELECT 'commercial_services_by_country' AS name,
+           'sql' AS reader,
+           'SELECT CAST(REF_DATE AS INTEGER) AS year,
+                   Trade AS flow,
+                   "Trade partners" AS partner,
+                   "Categories of commercial services" AS service,
+                   CAST(VALUE AS BIGINT) AS value_cad_million,
+                   STATUS AS status,
+                   coalesce(SYMBOL = ''p'', false) AS preliminary,
+                   VECTOR AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100145-eng.zip/12100145.csv'', header = true, all_varchar = true)' AS path
+    UNION ALL
+    SELECT 'services_by_partner_quarterly',
+           'sql',
+           'SELECT CAST(substr(REF_DATE, 1, 4) AS INTEGER) AS year,
+                   (CAST(substr(REF_DATE, 6, 2) AS INTEGER) + 2) // 3 AS quarter,
+                   CAST(REF_DATE || ''-01'' AS DATE) AS quarter_start,
+                   Trade AS flow,
+                   CASE trim("Seasonal adjustment") WHEN ''Seasonally adjusted'' THEN true WHEN ''Not seasonally adjusted'' THEN false END AS seasonally_adjusted,
+                   "Principal trading partners" AS partner,
+                   CAST(VALUE AS BIGINT) AS value_cad_million,
+                   VECTOR AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100157-eng.zip/12100157.csv'', header = true, all_varchar = true)'
+    UNION ALL
+    SELECT 'services_monthly',
+           'sql',
+           'SELECT CAST(REF_DATE || ''-01'' AS DATE) AS month,
+                   Trade AS flow,
+                   "Service categories" AS service,
+                   CASE trim("Seasonal adjustment") WHEN ''Seasonally adjusted'' THEN true WHEN ''Not seasonally adjusted'' THEN false END AS seasonally_adjusted,
+                   CAST(VALUE AS BIGINT) AS value_cad_million,
+                   VECTOR AS vector
+            FROM read_csv(''zip://https://www150.statcan.gc.ca/n1/tbl/csv/12100144-eng.zip/12100144.csv'', header = true, all_varchar = true)';
