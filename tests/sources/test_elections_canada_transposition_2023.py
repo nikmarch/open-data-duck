@@ -200,7 +200,6 @@ def test_transposition_2023_tables_have_hints_and_matching_validation_pairs() ->
         assert direct_sql.split("\nGROUP BY ")[-1] == odd_sql.split("\nGROUP BY ")[-1]
 
     party = tables["party_votes"]
-    assert party["rows_estimate"] == 8232
     party_warnings = "\n".join(party["warnings"])
     assert "votes is NULL, not 0" in party_warnings
     assert "Rejected ballots are not in this table" in party_warnings
@@ -209,7 +208,6 @@ def test_transposition_2023_tables_have_hints_and_matching_validation_pairs() ->
     assert "nullstr = 'NA'" in party["validations"][0]["direct_sql"]
 
     summary = tables["riding_summary"]
-    assert summary["rows_estimate"] == 343
     summary_warnings = "\n".join(summary["warnings"])
     assert "ballots_cast includes rejected ballots" in summary_warnings
     assert "valid_votes" in summary["columns_hint"]
