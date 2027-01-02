@@ -1,0 +1,63 @@
+# name: test/sql/sources/moj_coroners_network.test
+# description: moj.coroners source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read the file once and check the local copy.
+statement ok
+CREATE TEMP TABLE areas AS FROM odd.moj_coroners.latest.by_area;
+
+# Every year since 1995, 74 areas in 2025, and one name no longer in capitals or double-spaced.
+query IIIII
+SELECT min(year), count(DISTINCT year) >= 31, count(*) FILTER (year = 2025), count(*) FILTER (coroner_area = upper(coroner_area)), count(*) FILTER (coroner_area LIKE '%  %')
+FROM areas;
+----
+1995	true	74	0	0
+
+# One row per year and area, except the three 2013 rows the source labels the same.
+query I
+SELECT count(*) - count(DISTINCT (year, coroner_area))
+FROM areas;
+----
+2
+
+# One spelling of each region, and no region only for The Queen's Household.
+query II
+SELECT count(DISTINCT region), count(*) FILTER (region IS NULL AND coroner_area <> 'The Queen''s Household')
+FROM areas;
+----
+10	0
+
+# Series that were not collected yet are NULL, and present once they start.
+query IIII
+SELECT count(*) FILTER (year < 2014 AND drugs_alcohol IS NOT NULL), count(*) FILTER (year >= 2014 AND drugs_alcohol IS NULL), count(*) FILTER (year < 2021 AND pfd_reports IS NOT NULL), count(*) FILTER (year >= 2014 AND drug_dependence IS NOT NULL)
+FROM areas;
+----
+0	0	0	0
+
+# The 2025 bulletin: 147,814 deaths reported, 35,989 inquests opened, 39,118 conclusions, 5,298 suicides, 619 deaths in state detention, 654 PFD reports.
+query IIIIII
+SELECT sum(deaths_reported), sum(inquests_opened), sum(inquest_conclusions), sum(suicide), sum(deaths_in_state_detention), sum(pfd_reports)
+FROM areas
+WHERE year = 2025;
+----
+147814	35987	39118	5298	619	654
+
+# Conclusions add up to the total in every year but 2014.
+query I
+SELECT count(*)
+FROM (
+  SELECT year, sum(inquest_conclusions) - sum(natural_causes + accident_or_misadventure + suicide + coalesce(drugs_alcohol, 0) + coalesce(drug_dependence, 0) + coalesce(non_dependent_drugs, 0) + coalesce(road_traffic_collision, 0) + industrial_disease + unlawful_killing + lawful_killing + lack_of_care + stillbirth + open_conclusion + unclassified + other_conclusions) AS gap
+  FROM areas
+  GROUP BY year
+)
+WHERE gap <> 0 AND year <> 2014;
+----
+0
