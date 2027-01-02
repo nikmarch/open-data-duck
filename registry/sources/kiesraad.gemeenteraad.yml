@@ -48,9 +48,9 @@ tables:
   warnings:
   - "Always filter VeldType: turnout totals, list votes, seats, candidate votes and elected flags share one table and sum to nonsense otherwise."
   - "Never sum across RegioCode levels; L, P and G rows are all present and each level repeats the same 7,628,386 valid votes and 8,554 seats. Filter one level, for example RegioCode = 'L528' for the national total or RegioCode LIKE 'G%' for municipalities."
-  - "LijstNummer is NULL on every row except the KandidaatGekozen rows of elected members, so candidate votes (KandidaatAantalStemmen) carry no list number either. Match seats to list votes on RegioCode + LijstNaam, or use the list_results table which does this for you; the candidates table has the list number of every list."
+  - "LijstNummer is NULL on every row except the KandidaatGekozen rows of elected members, so candidate votes (KandidaatAantalStemmen) carry no list number either. Match seats to list votes on RegioCode + LijstNaam, or use the list_results table which does this for you; the candidates table has the list number of every list, but its LijstNaam is NULL on blank lists - for 'Blanco (lijst n)' take n from the name and join candidates on LijstNummer."
   - "National (L528) and province (P..) rows group every local list as 'Lokale partijen' (3,326 of 8,554 seats, 2,548,858 votes in 2026); join party_classes on LijstNaam to see which municipal lists count toward a national party."
-  - "GROENLINKS and Partij van de Arbeid (PvdA) run as one list in some municipalities and as separate lists in others (Amsterdam); list names are spelled as on the local ballot and 13 'Blanco (lijst n)' lists (blank lists without a name) exist."
+  - "GROENLINKS and Partij van de Arbeid (PvdA) run as one list in some municipalities and as separate lists in others (Amsterdam); list names are spelled as on the local ballot and 25 blank lists without a name in 22 municipalities appear as 'Blanco (lijst n)' (13 distinct names); the candidates table has LijstNaam NULL for them."
   - "A few municipalities voted on another date because of mergers, so the 340 municipalities of 2026 differ from the 333 (2018) and 377 (2014) in polling_station_votes."
   - "Candidate rows name real people (public ballot data, CC0); KandidaatGeslacht is NULL for about a quarter of the candidates, so gender tallies are incomplete."
   - "The facade reads the 8.1 MB CSV over httpfs with an explicit columns schema and double-quote quoting; the dataset record lists the file as http:// but the https:// address used here works."
@@ -94,7 +94,7 @@ tables:
     area_name: Region name (Regio).
     parent_code: Parent region code (OuderRegioCode); NULL on the national row.
     list_name: List name as on the local ballot (LijstNaam); 'Lokale partijen' on national and province rows.
-    list_number: "Ballot list number (BIGINT) taken from the KandidaatGekozen rows, the only rows of GR2026.csv that carry it; filled exactly when seats > 0 and NULL for lists without a seat and on the national and province aggregates. The candidates table has the number of every list."
+    list_number: "Ballot list number (BIGINT) taken from the KandidaatGekozen rows, the only rows of GR2026.csv that carry it; filled exactly when seats > 0 and NULL for lists without a seat and on the national and province aggregates. The candidates table has the number of every list; for 'Blanco (lijst n)', whose candidates.LijstNaam is NULL, take n from the name."
     votes: Valid votes for the list in the region (BIGINT, LijstAantalStemmen).
     seats: Council seats won by the list in the region (BIGINT, LijstAantalZetels, 0 when none).
   ask_for:
@@ -103,7 +103,7 @@ tables:
   warnings:
   - "Filter one area level: the national row, the 12 province rows and the 340 municipality rows all carry the same 7,628,386 votes and 8,554 seats."
   - "National and province rows aggregate every local list as 'Lokale partijen'; join party_classes on list_name to map municipal lists to national party groups."
-  - "list_number is NULL for every list that won no seat (only the elected-member rows of the source file carry LijstNummer); join candidates on 'G' || GemeenteCode = area_code and LijstNaam = list_name for the number of every list."
+  - "list_number is NULL for every list that won no seat (only the elected-member rows of the source file carry LijstNummer); join candidates on 'G' || GemeenteCode = area_code and LijstNaam = list_name for the number of every list; 'Blanco (lijst n)' lists have LijstNaam NULL in candidates, so take n from the name and join on LijstNummer instead."
   - "Read cost: the facade reads and pivots the full 8.1 MB GR2026.csv on every query, about 2 s."
   - "Smoke sample (2027-01-02), Amsterdam (G0363) by votes: GROENLINKS 61,706 / 10 seats, D66 55,377 / 8, Partij van de Arbeid (PvdA) 48,423 / 7, VVD 37,406 / 6, Partij voor de Dieren 20,391 / 3."
   validations:
@@ -146,7 +146,7 @@ tables:
     GemeenteCode: "CBS municipality code as four-digit text WITH leading zeros ('0014' Groningen, '0363' Amsterdam); joins results.RegioCode as 'G' || GemeenteCode and polling_station_votes.GemeenteCode as CAST(GemeenteCode AS INTEGER)::VARCHAR."
     GemeenteNaam: Municipality name.
     LijstNummer: Ballot list number in the municipality (BIGINT).
-    LijstNaam: List name as on the ballot; joins results.LijstNaam and party_classes.Partijnaam.
+    LijstNaam: List name as on the ballot; joins results.LijstNaam and party_classes.Partijnaam. NULL on the 25 blank lists that results names 'Blanco (lijst n)'; join those on LijstNummer = n.
     KandidaatNummer: Candidate position on the list (BIGINT).
     Initialen: Candidate initials.
     Roepnaam: Candidate first (calling) name; NULL on 475 rows.
@@ -161,7 +161,7 @@ tables:
   warnings:
   - "GemeenteCode keeps leading zeros here ('0363') but the polling-station files drop them ('363'); compare as text and pad or cast before joining."
   - "Candidate rows name real people (public ballot data, CC0); Geslacht is NULL on about a quarter of the rows and uses 'male'/'female' where results.KandidaatGeslacht uses 'm'/'v'."
-  - "Votes and the elected flag are not in this file; join results on 'G' || GemeenteCode = RegioCode, LijstNaam and KandidaatNummer for KandidaatAantalStemmen and KandidaatGekozen."
+  - "Votes and the elected flag are not in this file; join results on 'G' || GemeenteCode = RegioCode, LijstNaam and KandidaatNummer for KandidaatAantalStemmen and KandidaatGekozen; for blank lists (LijstNaam NULL here) match results.LijstNaam = 'Blanco (lijst ' || LijstNummer || ')'."
   - "Smoke sample (2027-01-02): 61,751 rows, 340 municipalities, 32,356 male, 14,450 female, 14,945 unstated; Amsterdam list 1 is Partij van de Arbeid (PvdA) headed by S. Mbarki."
   validations:
   - id: odd.kiesraad_gemeenteraad.gr2026.candidates
