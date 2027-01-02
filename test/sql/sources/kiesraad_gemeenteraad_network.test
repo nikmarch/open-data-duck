@@ -1,0 +1,143 @@
+# name: test/sql/sources/kiesraad_gemeenteraad_network.test
+# description: kiesraad.gemeenteraad source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Municipal council elections 2026 (default release gr2026): three CSV readers
+# on data.overheid.nl with explicit columns schemas, plus two source-controlled
+# SQL readers - the list_results pivot and the 2014+2018 zipfs union.
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.kiesraad_gemeenteraad.latest.%';
+----
+odd.kiesraad_gemeenteraad.latest.candidates:read_csv:gr2026,odd.kiesraad_gemeenteraad.latest.list_results:sql:gr2026,odd.kiesraad_gemeenteraad.latest.party_classes:read_csv:gr2026,odd.kiesraad_gemeenteraad.latest.polling_station_votes:sql:gr2026,odd.kiesraad_gemeenteraad.latest.results:read_csv:gr2026
+
+# National turnout rows: Waarde is BIGINT, list columns are NULL.
+query TI
+SELECT VeldType, Waarde
+FROM odd.kiesraad_gemeenteraad.latest.results
+WHERE RegioCode = 'L528' AND LijstNaam IS NULL AND VeldType IN ('Kiesgerechtigden', 'Opkomst', 'AantalGeldigeStemmen')
+ORDER BY VeldType;
+----
+AantalGeldigeStemmen	7628386
+Kiesgerechtigden	14275362
+Opkomst	7673235
+
+# Region levels: one country, twelve provinces, 340 municipalities.
+query TI
+SELECT RegioCode[1] AS level, count(DISTINCT RegioCode)
+FROM odd.kiesraad_gemeenteraad.latest.results
+GROUP BY level
+ORDER BY level;
+----
+G	340
+L	1
+P	12
+
+# Every level repeats the same votes and seats; elected flags exist only on municipality rows.
+query IIII
+SELECT count(*),
+       sum(Waarde) FILTER (VeldType = 'LijstAantalStemmen' AND RegioCode LIKE 'G%'),
+       sum(Waarde) FILTER (VeldType = 'LijstAantalZetels' AND RegioCode = 'L528'),
+       count(*) FILTER (VeldType = 'KandidaatGekozen')
+FROM odd.kiesraad_gemeenteraad.latest.results;
+----
+78153	7628386	8554	8554
+
+query TI
+SELECT LijstNaam, Waarde
+FROM odd.kiesraad_gemeenteraad.latest.results
+WHERE RegioCode = 'L528' AND VeldType = 'LijstAantalZetels'
+ORDER BY Waarde DESC, LijstNaam
+LIMIT 3;
+----
+Lokale partijen	3326
+CDA	1102
+VVD	1074
+
+# The wide view: votes and seats on one row, 0 seats for lists without any;
+# list_number comes from the elected-member rows, so it is NULL without a seat.
+query TTIII
+SELECT area_name, list_name, list_number, votes, seats
+FROM odd.kiesraad_gemeenteraad.latest.list_results
+WHERE area_code = 'G0363'
+ORDER BY votes DESC, list_name
+LIMIT 3;
+----
+Amsterdam	GROENLINKS	2	61706	10
+Amsterdam	D66	3	55377	8
+Amsterdam	Partij van de Arbeid (PvdA)	1	48423	7
+
+query III
+SELECT count(*), count(*) FILTER (seats = 0), count(*) FILTER (list_number IS NULL)
+FROM odd.kiesraad_gemeenteraad.latest.list_results
+WHERE area_code LIKE 'G%';
+----
+2926	269	269
+
+query IIII
+SELECT count(*), count(DISTINCT area_code), sum(votes) FILTER (area_code LIKE 'G%'), sum(seats) FILTER (area_code LIKE 'G%')
+FROM odd.kiesraad_gemeenteraad.latest.list_results;
+----
+3192	353	7628386	8554
+
+# Candidate lists keep the four-digit CBS code with leading zeros.
+query TTITIT
+SELECT GemeenteCode, GemeenteNaam, LijstNummer, LijstNaam, KandidaatNummer, Achternaam
+FROM odd.kiesraad_gemeenteraad.latest.candidates
+WHERE GemeenteCode = '0363' AND LijstNummer = 1
+ORDER BY KandidaatNummer
+LIMIT 2;
+----
+0363	Amsterdam	1	Partij van de Arbeid (PvdA)	1	Mbarki
+0363	Amsterdam	1	Partij van de Arbeid (PvdA)	2	Heinhuis
+
+query III
+SELECT count(*), count(DISTINCT GemeenteCode), count(*) FILTER (Geslacht IS NULL)
+FROM odd.kiesraad_gemeenteraad.latest.candidates;
+----
+61751	340	14945
+
+# Party classification: 959 local lists, the rest mapped to national party groups.
+query II
+SELECT count(*), count(*) FILTER (Classificatie = 'Lokale partij')
+FROM odd.kiesraad_gemeenteraad.latest.party_classes;
+----
+1026	959
+
+query TT
+SELECT Partijnaam, Classificatie
+FROM odd.kiesraad_gemeenteraad.latest.party_classes
+WHERE Classificatie = 'GROENLINKS / Partij van de Arbeid (PvdA)'
+ORDER BY Partijnaam
+LIMIT 2;
+----
+GROENLINKS - Partij van de Arbeid (PvdA)	GROENLINKS / Partij van de Arbeid (PvdA)
+GROENLINKS - PvdA	GROENLINKS / Partij van de Arbeid (PvdA)
+
+# Polling stations 2014 and 2018 through community zipfs, keyed by year.
+query IIIII
+SELECT Verkiezingsjaar, count(*), count(DISTINCT GemeenteCode), count(DISTINCT GemeenteCode || '|' || StembureauCode), sum(AantalStemmen)
+FROM odd.kiesraad_gemeenteraad.latest.polling_station_votes
+GROUP BY Verkiezingsjaar
+ORDER BY Verkiezingsjaar;
+----
+2014	101434	377	9036	6659043
+2018	103655	333	8702	6756108
+
+query ITTTTI
+SELECT Verkiezingsjaar, GemeenteCode, GemeenteNaam, StembureauCode, PartijNaam, AantalStemmen
+FROM odd.kiesraad_gemeenteraad.latest.polling_station_votes
+WHERE Verkiezingsjaar = 2018 AND GemeenteCode = '363' AND StembureauCode = 'SB1'
+ORDER BY AantalStemmen DESC, PartijNaam
+LIMIT 3;
+----
+2018	363	Amsterdam	SB1	GROENLINKS	194
+2018	363	Amsterdam	SB1	Democraten 66 (D66)	112
+2018	363	Amsterdam	SB1	SP (Socialistische Partij)	99
