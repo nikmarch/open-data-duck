@@ -71,15 +71,15 @@ def _paths(tmp_path: Path) -> dict[str, str]:
     return {name: path for name, _, path in rows}
 
 
-def _read(tmp_path: Path, table: str, sheet: list[tuple]) -> list[dict]:
-    """Run the facade SQL with the st_read call replaced by a small sheet."""
+def _read(tmp_path: Path, table: str, sheet: list[tuple], where: str = "true") -> list[dict]:
+    """Run the facade SQL, filtered like a user query, with st_read replaced by a small sheet."""
     con = duckdb.connect()
     columns = ", ".join(f"Field{number} VARCHAR" for number in range(1, len(sheet[0]) + 1))
     con.execute(f"CREATE TABLE sheet (OGC_FID BIGINT, {columns})")
     con.executemany(f"INSERT INTO sheet VALUES ({', '.join('?' * (len(sheet[0]) + 1))})", [(i, *row) for i, row in enumerate(sheet)])
     sql, replaced = re.subn(r"st_read\('[^']+', layer = '[^']+'\)", "sheet", _paths(tmp_path)[table])
     assert replaced == 1
-    result = con.execute(sql)
+    result = con.execute(f"SELECT * FROM ({sql}) WHERE {where}")
     names = [column[0] for column in result.description]
     assert names == list(_tables()[table]["columns_hint"])
     return [dict(zip(names, row, strict=True)) for row in result.fetchall()]
@@ -161,6 +161,22 @@ def test_dwelling_stock_rows(tmp_path: Path) -> None:
     assert by_key["E07000230", 2025]["dwellings"] is None
     assert by_key["E12000005", 2025]["geography_type"] == "Region"
     assert by_key["E11000005", 2025]["geography_type"] == "Metropolitan county"
+
+
+@pytest.mark.parametrize(
+    ("table", "where", "count"),
+    [
+        ("net_additions", "net_additions > 1000", 6),
+        ("net_additions", "year = '2025-26' AND net_additions > 1000", 2),
+        ("dwelling_stock", "year IN (2001, 2025)", 10),
+        ("dwelling_stock", "dwellings > 1000000", 9),
+        ("dwelling_stock", "year = 2025 AND dwellings > 1000000", 3),
+    ],
+)
+def test_filters_do_not_reach_the_header_row(tmp_path: Path, table: str, where: str, count: int) -> None:
+    """DuckDB can evaluate a user's filter before the facade's own row filter."""
+    sheet = {"net_additions": SUPPLY_SHEET, "dwelling_stock": STOCK_SHEET}[table]
+    assert len(_read(tmp_path, table, sheet, where)) == count
 
 
 def test_a_new_year_column_appears_without_a_change(tmp_path: Path) -> None:
