@@ -280,7 +280,7 @@ def test_european_parliament_tables_have_matching_validation_pairs() -> None:
             assert "ORDER BY votes DESC, committee\nLIMIT 5;" in direct_sql and "ORDER BY votes DESC, committee\nLIMIT 5;" in odd_sql
         elif table_id == "municipality_protocols":
             assert GMINAS_2019 in direct_sql and GMINAS_2024 in direct_sql
-            assert "WHERE TERYT = '126101'" in direct_sql and '"TERYT Gminy" = 126101' in direct_sql
+            assert "WHERE TERYT = '126101'" in direct_sql and "WHERE Powiat = 'Kraków' AND \"TERYT Gminy\" IS NULL" in direct_sql
             assert "WHERE teryt = '126101'" in odd_sql
             assert "ORDER BY election_year\nLIMIT 2;" in direct_sql and "ORDER BY election_year\nLIMIT 2;" in odd_sql
         else:
