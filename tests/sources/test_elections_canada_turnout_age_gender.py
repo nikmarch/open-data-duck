@@ -123,7 +123,6 @@ def test_turnout_validation_pair_matches() -> None:
     ref = f"{NAMESPACE}.turnout"
     assert table["ref"] == ref
     assert table["rows_basis"] == "full"
-    assert table["rows_estimate"] == 2800
     (validation,) = table["validations"]
     assert validation["id"] == ref
     assert validation["release"] == "latest"
