@@ -145,7 +145,7 @@ def test_warnings_cover_pitfalls() -> None:
     assert "worker_type = 'Police Officer'" in warnings
     assert "fte is NULL for special constables and police support volunteers" in warnings
     assert "British Transport Police" in warnings and "geocode IS NOT NULL" in warnings
-    assert "including zeros" in warnings
+    assert "not every force x sex x rank x year combination has a row" in warnings
     assert "'Not stated'" in warnings
     assert "not the other open data tables" in warnings
     hints = _table()["columns_hint"]
