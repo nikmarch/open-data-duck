@@ -1,0 +1,55 @@
+# name: test/sql/sources/tse_complaints_network.test
+# description: tse.complaints source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query TT
+SELECT table_reference, reader
+FROM odd.tables
+WHERE table_reference = 'odd.tse_complaints.latest.complaints';
+----
+odd.tse_complaints.latest.complaints	sql
+
+# Five years read once. TSE can update the files, so counts are ranges.
+statement ok
+CREATE TEMP TABLE complaints AS FROM odd.tse_complaints.latest.complaints;
+
+query IIII
+SELECT count(*) BETWEEN 360000 AND 400000, count(DISTINCT election_year), min(election_year), max(election_year)
+FROM complaints;
+----
+true	5	2016	2024
+
+query I
+SELECT count(*)
+FROM complaints
+WHERE state IS NULL OR municipality_code IS NULL OR municipality IS NULL OR office IS NULL OR channel IS NULL OR file_date IS NULL;
+----
+0
+
+# The type of violation is only filled in 2024; '#NULO' became NULL everywhere else.
+query II
+SELECT count(irregularity) FILTER (WHERE election_year < 2020), count(irregularity) FILTER (WHERE election_year = 2024) > 60000
+FROM complaints;
+----
+0	true
+
+# A court case number comes with its public page, and only once the court filed it.
+query II
+SELECT count(*) FILTER (WHERE (case_number IS NULL) <> (case_url IS NULL)),
+       count(*) FILTER (WHERE case_number IS NOT NULL AND status NOT IN ('PETICIONADA NO PJE', 'EM ANDAMENTO'))
+FROM complaints;
+----
+0	0
+
+query T
+SELECT string_agg(DISTINCT status, '|' ORDER BY status)
+FROM complaints
+WHERE status IS NOT NULL;
+----
+BAIXADA DO SISTEMA|EM ANDAMENTO|PETICIONADA NO PJE
