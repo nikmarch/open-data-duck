@@ -1,0 +1,122 @@
+# name: test/sql/sources/mhclg_homelessness_network.test
+# description: mhclg.homelessness source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require spatial
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read each sheet once and check the local copies.
+statement ok
+CREATE TEMP TABLE series AS FROM odd.mhclg_homelessness.latest.temporary_accommodation_quarterly;
+
+statement ok
+CREATE TEMP TABLE ta AS FROM odd.mhclg_homelessness.latest.temporary_accommodation_by_council;
+
+statement ok
+CREATE TEMP TABLE assessments AS FROM odd.mhclg_homelessness.latest.assessments_by_council;
+
+# One row per quarter end since March 1998, no title or legend rows, households always present,
+# exactly one provisional quarter, and only the quarter end as a date.
+query IIIIII
+SELECT count(*) >= 114, min(quarter_end), max(quarter_end) >= DATE '2026-06-30', count(*) - count(households),
+       count(*) FILTER (data_status = 'provisional'), count(*) FILTER (data_status NOT IN ('provisional', 'revised'))
+FROM series;
+----
+true	1998-03-31	true	0	1	0
+
+# Children were not collected before June 2004 and the publisher writes [z]; the facade gives NULL, never zero.
+query II
+SELECT count(*) FILTER (children IS NULL AND quarter_end < DATE '2004-06-30'), count(*) FILTER (children = 0) FROM series;
+----
+25	0
+
+# The validation pair's figures: households, children and bed and breakfast at five quarter ends.
+query IIII
+SELECT quarter_end, households, children, bed_and_breakfast
+FROM series
+WHERE quarter_end IN (DATE '1998-06-30', DATE '2004-09-30', DATE '2010-12-31', DATE '2020-06-30')
+ORDER BY quarter_end;
+----
+1998-06-30	49390	NULL	5380
+2004-09-30	101300	122530	7450
+2010-12-31	48010	69050	2310
+2020-06-30	98260	127190	11360
+
+# The council file: England, the nine regions, Rest of England (no code) and 296 councils, one row each,
+# and the repeated London row is gone. Both council sheets carry the same quarter end.
+query TIII
+SELECT area_type, count(*), count(area_code), count(DISTINCT area_name)
+FROM ta
+GROUP BY area_type
+ORDER BY area_type;
+----
+Council	296	296	296
+England	1	1	1
+Region	9	9	9
+Rest of England	1	0	1
+
+query III
+SELECT count(DISTINCT quarter_end), min(quarter_end) >= DATE '2026-06-30', (SELECT count(DISTINCT quarter_end) FROM assessments)
+FROM ta;
+----
+1	true	1
+
+query I
+SELECT count(*) FROM (SELECT area_code FROM ta WHERE area_code IS NOT NULL GROUP BY ALL HAVING count(*) > 1);
+----
+0
+
+# Council codes are E06, E07, E08 or E09; regions are E12; England is E92.
+query I
+SELECT count(*) FROM ta WHERE area_type = 'Council' AND NOT regexp_matches(area_code, '^E0[6-9]');
+----
+0
+
+# Missing councils ([x]) arrive as NULL, so the council sum is below the England row; no council is zero-filled.
+query III
+SELECT (SELECT sum(households) FROM ta WHERE area_type = 'Council') < (SELECT households FROM ta WHERE area_type = 'England'),
+       (SELECT count(*) FROM ta WHERE area_type = 'Council' AND households IS NULL) > 0,
+       (SELECT count(*) FROM ta WHERE area_type = 'Council' AND households IS NULL AND children IS NOT NULL);
+----
+true	true	0
+
+# Council figures are exact: the six accommodation types add up to the households total.
+query I
+SELECT count(*) FROM ta
+WHERE area_type = 'Council'
+  AND households <> bed_and_breakfast + nightly_paid + hostels + private_sector_leased + social_housing_stock + other_accommodation;
+----
+0
+
+# Assessments: the same areas, and the published parts add up to the totals for every council.
+query TII
+SELECT area_type, count(*), count(area_code) FROM assessments GROUP BY area_type ORDER BY area_type;
+----
+Council	296	296
+England	1	1
+Region	9	9
+Rest of England	1	0
+
+query I
+SELECT count(*) FROM assessments
+WHERE area_type = 'Council'
+  AND (owed_prevention_or_relief_duty <> owed_prevention_duty + owed_relief_duty
+       OR initial_assessments <> owed_prevention_or_relief_duty + not_threatened_within_56_days + withdrew_application + not_eligible);
+----
+0
+
+# Rates are numbers, and the England row in the council file matches the newest quarter of the time series.
+query III
+SELECT t.households = s.households, t.children = s.children, t.households_per_thousand BETWEEN 1 AND 20
+FROM ta t
+JOIN series s ON s.quarter_end = t.quarter_end
+WHERE t.area_type = 'England';
+----
+true	true	true
