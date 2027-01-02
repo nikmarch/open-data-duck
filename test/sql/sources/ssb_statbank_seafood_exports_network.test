@@ -1,0 +1,127 @@
+# name: test/sql/sources/ssb_statbank_seafood_exports_network.test
+# description: ssb.statbank.seafood-exports source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# SSB allows 30 requests per minute, so read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE weekly AS FROM odd.ssb_statbank.latest.salmon_exports_weekly;
+
+statement ok
+CREATE TEMP TABLE yearly AS FROM odd.ssb_statbank.latest.seafood_exports_yearly;
+
+statement ok
+CREATE TEMP TABLE monthly AS FROM odd.ssb_statbank.latest.seafood_exports_monthly;
+
+# Full cubes, one row per key, every code labelled.
+query TIIII
+SELECT 'weekly', count(*) >= 2816,
+       count(*) = count(DISTINCT (product_code, week)),
+       count(*) = count(DISTINCT product_code) * count(DISTINCT week),
+       count(*) FILTER (WHERE product IS NULL OR tonnes IS NULL OR nok_per_kg IS NULL
+                           OR year <> CAST(left(week, 4) AS INTEGER) OR week_number <> CAST(right(week, 2) AS INTEGER))
+FROM weekly
+UNION ALL
+SELECT 'yearly', count(*) >= 79230,
+       count(*) = count(DISTINCT (species_code, partner_code, year)),
+       count(*) = count(DISTINCT species_code) * count(DISTINCT partner_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE species IS NULL OR partner IS NULL OR partner_level IS NULL)
+FROM yearly
+UNION ALL
+SELECT 'monthly', count(*) >= 45870,
+       count(*) = count(DISTINCT (species_code, partner_code, month)),
+       count(*) = count(DISTINCT species_code) * count(DISTINCT partner_code) * count(DISTINCT month),
+       count(*) FILTER (WHERE species IS NULL OR partner IS NULL OR partner_level IS NULL
+                           OR year <> CAST(left(month, 4) AS INTEGER) OR month_number <> CAST(right(month, 2) AS INTEGER))
+FROM monthly;
+----
+weekly	true	true	true	0
+yearly	true	true	true	0
+monthly	true	true	true	0
+
+# Exactly one world row, sixteen groups, and a value where there is a weight.
+query III
+SELECT count(DISTINCT partner_code) FILTER (WHERE partner_level = 'world'),
+       count(DISTINCT partner_code) FILTER (WHERE partner_level = 'group'),
+       count(*) FILTER (WHERE (value_nok_million IS NULL) <> (tonnes IS NULL))
+FROM yearly;
+----
+1	16	0
+
+# The six continents add up to the world total within rounding, in every species and year or month.
+query II
+SELECT
+  (SELECT bool_and(abs(world - continents) <= 4)
+   FROM (SELECT species_code, year,
+                sum(value_nok_million) FILTER (WHERE partner_code = '00') AS world,
+                sum(value_nok_million) FILTER (WHERE partner_code IN ('10', '20', '40', '60', '70', '80')) AS continents
+         FROM yearly WHERE species_code <> '310' GROUP BY ALL)),
+  (SELECT bool_and(abs(world - continents) <= 4)
+   FROM (SELECT species_code, month,
+                sum(value_nok_million) FILTER (WHERE partner_code = '00') AS world,
+                sum(value_nok_million) FILTER (WHERE partner_code IN ('10', '20', '40', '60', '70', '80')) AS continents
+         FROM monthly WHERE species_code <> '310' GROUP BY ALL));
+----
+true	true
+
+# Shrimps are hidden from 2013 in the yearly table and in every month of the monthly table.
+query III
+SELECT
+  (SELECT count(*) FROM yearly WHERE species_code = '310' AND year < 2013 AND value_nok_million IS NULL AND partner_code <> '05'),
+  (SELECT count(*) FROM yearly WHERE species_code = '310' AND year >= 2013 AND value_nok_million > 0),
+  (SELECT count(*) FROM monthly WHERE species_code = '310' AND value_nok_million > 0);
+----
+0	0	0
+
+query TTIIIR
+SELECT product, week, year, week_number, tonnes, nok_per_kg
+FROM weekly
+WHERE week IN ('2000U01', '2004U53', '2026U52') AND product_code = '01'
+ORDER BY week;
+----
+Fresh or chilled fish-farm bred salmon	2000U01	2000	1	3728	30.98
+Fresh or chilled fish-farm bred salmon	2004U53	2004	53	3814	23.57
+Fresh or chilled fish-farm bred salmon	2026U52	2026	52	15344	89.85
+
+query TTTIII
+SELECT species, partner, partner_level, year, value_nok_million, tonnes
+FROM yearly
+WHERE species_code IN ('000', '110') AND partner_code IN ('00', 'PL') AND year IN (2007, 2025)
+ORDER BY species_code, partner_code, year;
+----
+Total fish, crustaceans, molluscs and preparations thereof	All countries	world	2007	35696	1889940
+Total fish, crustaceans, molluscs and preparations thereof	All countries	world	2025	173930	2329250
+Total fish, crustaceans, molluscs and preparations thereof	Poland	country	2007	1837	97837
+Total fish, crustaceans, molluscs and preparations thereof	Poland	country	2025	19019	281034
+Salmon	All countries	world	2007	17438	606711
+Salmon	All countries	world	2025	124315	1413572
+Salmon	Poland	country	2007	1419	51180
+Salmon	Poland	country	2025	16460	211289
+
+# Confidential shrimps, the former Comecon group and a '-' nil cell.
+query TTIII
+SELECT species_code, partner_code, year, value_nok_million, tonnes
+FROM yearly
+WHERE (species_code, partner_code, year) IN (('310', '00', 2012), ('310', '00', 2013), ('000', '05', 2012), ('000', 'AF', 2007))
+ORDER BY species_code, partner_code, year;
+----
+000	05	2012	NULL	NULL
+000	AF	2007	0	0
+310	00	2012	565	10327
+310	00	2013	NULL	NULL
+
+query TTTIIII
+SELECT species, partner, month, year, month_number, value_nok_million, tonnes
+FROM monthly
+WHERE species_code = '110' AND partner_code IN ('00', 'PL') AND month IN ('2026M01', '2026M11')
+ORDER BY partner_code, month;
+----
+Salmon	All countries	2026M01	2026	1	10174	110806
+Salmon	All countries	2026M11	2026	11	11453	139747
+Salmon	Poland	2026M01	2026	1	1406	16788
+Salmon	Poland	2026M11	2026	11	1776	23536
