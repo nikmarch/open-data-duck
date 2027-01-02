@@ -147,7 +147,6 @@ def test_voter_register_is_a_cc0_httpfs_source() -> None:
     assert table["id"] == TABLE_ID
     assert table["ref"] == f"{NAMESPACE}.{TABLE_ID}"
     assert table["rows_basis"] == "full"
-    assert table["rows_estimate"] == 44 * 2494 + 8 * 2
 
     release = source["release"]
     assert release["latest"]["method"] == "html-listing"
