@@ -1,0 +1,186 @@
+# name: test/sql/sources/ssb_statbank_crowding_tenure_network.test
+# description: ssb.statbank.crowding-tenure source-specific network facade smoke (PxWebApi v2 CSV)
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# SSB allows 30 requests per minute, so read each table once and check the local copy.
+statement ok
+CREATE TEMP TABLE area AS FROM odd.ssb_statbank.latest.crowding_by_area;
+
+statement ok
+CREATE TEMP TABLE by_household AS FROM odd.ssb_statbank.latest.crowding_by_household_type;
+
+statement ok
+CREATE TEMP TABLE by_income AS FROM odd.ssb_statbank.latest.crowding_by_income;
+
+statement ok
+CREATE TEMP TABLE by_background AS FROM odd.ssb_statbank.latest.crowding_by_immigrant_background;
+
+statement ok
+CREATE TEMP TABLE tenure AS FROM odd.ssb_statbank.latest.tenure_by_building_type;
+
+# Full cubes, one row per key, every code labelled, 2015 to 2025 or later.
+query TIIIII
+SELECT 'area', count(*) >= 18392,
+       count(*) = count(DISTINCT (region_code, crowding_code, year)),
+       count(*) = count(DISTINCT region_code) * count(DISTINCT crowding_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE region IS NULL OR crowding IS NULL OR area_level IS NULL),
+       min(year) = 2015 AND max(year) >= 2025
+FROM area
+UNION ALL
+SELECT 'by_household', count(*) >= 55440,
+       count(*) = count(DISTINCT (region_code, crowding_code, household_type_code, year)),
+       count(*) = count(DISTINCT region_code) * count(DISTINCT crowding_code) * count(DISTINCT household_type_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE region IS NULL OR crowding IS NULL OR household_type IS NULL),
+       min(year) = 2015 AND max(year) >= 2025
+FROM by_household
+UNION ALL
+SELECT 'by_income', count(*) >= 60984,
+       count(*) = count(DISTINCT (region_code, crowding_code, income_group_code, year)),
+       count(*) = count(DISTINCT region_code) * count(DISTINCT crowding_code) * count(DISTINCT income_group_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE region IS NULL OR crowding IS NULL OR income_group IS NULL),
+       min(year) = 2015 AND max(year) >= 2025
+FROM by_income
+UNION ALL
+SELECT 'by_background', count(*) >= 22176,
+       count(*) = count(DISTINCT (region_code, crowding_code, background_code, year)),
+       count(*) = count(DISTINCT region_code) * count(DISTINCT crowding_code) * count(DISTINCT background_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE region IS NULL OR crowding IS NULL OR background IS NULL OR persons IS NULL),
+       min(year) = 2015 AND max(year) >= 2025
+FROM by_background
+UNION ALL
+SELECT 'tenure', count(*) >= 38808,
+       count(*) = count(DISTINCT (region_code, tenure_code, building_type_code, year)),
+       count(*) = count(DISTINCT region_code) * count(DISTINCT tenure_code) * count(DISTINCT building_type_code) * count(DISTINCT year),
+       count(*) FILTER (WHERE region IS NULL OR tenure IS NULL OR building_type IS NULL),
+       min(year) = 2015 AND max(year) >= 2025
+FROM tenure;
+----
+area	true	true	true	0	true
+by_household	true	true	true	0	true
+by_income	true	true	true	0	true
+by_background	true	true	true	0	true
+tenure	true	true	true	0	true
+
+# Four area levels in the area table, three in the others, and 358 municipalities only in the area table.
+query TIIII
+SELECT 'area', count(DISTINCT area_level), count(DISTINCT region_code) FILTER (WHERE area_level = 'municipality'),
+       count(DISTINCT region_code) FILTER (WHERE area_level = 'county'), count(DISTINCT region_code) FILTER (WHERE area_level = 'urban_district')
+FROM area
+UNION ALL
+SELECT 'tenure', count(DISTINCT area_level), count(DISTINCT region_code) FILTER (WHERE area_level = 'municipality'),
+       count(DISTINCT region_code) FILTER (WHERE area_level = 'county'), count(DISTINCT region_code) FILTER (WHERE area_level = 'urban_district')
+FROM tenure;
+----
+area	4	358	16	43
+tenure	3	110	15	0
+
+# Municipalities and counties add up to the country in every year of the area table.
+query I
+SELECT bool_and(country = municipalities AND country = counties)
+FROM (
+  SELECT year,
+         sum(households) FILTER (WHERE area_level = 'country') AS country,
+         sum(households) FILTER (WHERE area_level = 'county') AS counties,
+         sum(households) FILTER (WHERE area_level = 'municipality') AS municipalities
+  FROM area
+  WHERE crowding_code = '_T'
+  GROUP BY year
+);
+----
+true
+
+# The three crowding statuses add up to the total, with a dot read as 0, in every table.
+query TI
+SELECT 'area', count(*) FILTER (WHERE parts <> total)
+FROM (
+  SELECT sum(households) FILTER (WHERE crowding_code <> '_T') AS parts, sum(households) FILTER (WHERE crowding_code = '_T') AS total
+  FROM area GROUP BY region_code, year HAVING total IS NOT NULL
+)
+UNION ALL
+SELECT 'by_household', count(*) FILTER (WHERE parts <> total)
+FROM (
+  SELECT sum(households) FILTER (WHERE crowding_code <> '_T') AS parts, sum(households) FILTER (WHERE crowding_code = '_T') AS total
+  FROM by_household GROUP BY region_code, household_type_code, year HAVING total IS NOT NULL
+)
+UNION ALL
+SELECT 'by_income', count(*) FILTER (WHERE parts <> total)
+FROM (
+  SELECT sum(households) FILTER (WHERE crowding_code <> '_T') AS parts, sum(households) FILTER (WHERE crowding_code = '_T') AS total
+  FROM by_income GROUP BY region_code, income_group_code, year HAVING total IS NOT NULL
+)
+UNION ALL
+SELECT 'by_background', count(*) FILTER (WHERE parts <> total)
+FROM (
+  SELECT sum(persons) FILTER (WHERE crowding_code <> '_T') AS parts, sum(persons) FILTER (WHERE crowding_code = '_T') AS total
+  FROM by_background GROUP BY region_code, background_code, year HAVING total IS NOT NULL
+)
+UNION ALL
+SELECT 'tenure', count(*) FILTER (WHERE parts <> total)
+FROM (
+  SELECT sum(households) FILTER (WHERE tenure_code <> '0') AS parts, sum(households) FILTER (WHERE tenure_code = '0') AS total
+  FROM tenure GROUP BY region_code, building_type_code, year HAVING total IS NOT NULL
+);
+----
+area	0
+by_household	0
+by_income	0
+by_background	0
+tenure	0
+
+# The income quartiles add up to all households; the benefit groups do not.
+query II
+SELECT sum(households) FILTER (WHERE income_group_code IN ('41', '42', '43', '44')) = sum(households) FILTER (WHERE income_group_code = '0'),
+       sum(households) FILTER (WHERE income_group_code IN ('45', '46', '47', '48', '49')) > sum(households) FILTER (WHERE income_group_code = '0')
+FROM by_income
+WHERE region_code = '0' AND crowding_code = '_T' AND year = 2025;
+----
+true	true
+
+# percent is the share within the same area, group and year, rounded to one decimal.
+query I
+SELECT max(abs(percent - 100.0 * households / total)) <= 0.051
+FROM (
+  SELECT percent, households, sum(households) FILTER (WHERE crowding_code = '_T') OVER (PARTITION BY region_code, household_type_code, year) AS total
+  FROM by_household
+)
+WHERE households IS NOT NULL;
+----
+true
+
+query TTIR
+SELECT region, crowding, households, percent
+FROM area
+WHERE region_code IN ('0', '0301') AND crowding_code = '1' AND year IN (2015, 2025)
+ORDER BY region_code, year;
+----
+The whole country	Live in crowded dwelling, few rooms and sq.m.	157974	6.8
+The whole country	Live in crowded dwelling, few rooms and sq.m.	172942	6.6
+Oslo - Oslove	Live in crowded dwelling, few rooms and sq.m.	43664	13.5
+Oslo - Oslove	Live in crowded dwelling, few rooms and sq.m.	49238	13.8
+
+query TIR
+SELECT background, persons, percent
+FROM by_background
+WHERE region_code = '0' AND crowding_code = '1' AND year = 2025
+ORDER BY background_code;
+----
+Immigrants from the EU/EFTA, USA, Canada, Australia and New Zealand	51150	13.7
+Immigrants from Asia, Africa, Latin America, Oceania except Australia and New Zealand, and Europe except the EU/EFTA	145348	26.8
+Others	362685	7.9
+Total	559183	10.2
+
+query TIR
+SELECT tenure, households, percent
+FROM tenure
+WHERE region_code = '0301' AND building_type_code = '1b' AND year = 2025 AND tenure_code <> '0'
+ORDER BY tenure_code;
+----
+Freeholder	125513	35.3
+Part- / share holder	110045	30.9
+Tenant	120213	33.8

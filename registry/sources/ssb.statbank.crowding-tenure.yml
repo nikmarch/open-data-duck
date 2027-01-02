@@ -1,0 +1,517 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: ssb.statbank.crowding-tenure
+name: "Statistics Norway (SSB) crowded homes and tenure - households in crowded, spacious or unknown dwellings by municipality and urban district, household type, income group and immigrant background, and households that own or rent by type of building, yearly 2015-2025 (PxWebApi v2 tables 14903, 14910, 14912, 14906, 14897)"
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: country
+  code: 'NO'
+authority: "Statistics Norway (SSB, Statistisk sentralbyrå), the national statistical office. The five tables come from its housing conditions statistics (boforhold), register based, published in StatBank through PxWebApi v2"
+license_url: https://www.ssb.no/en/diverse/lisens
+attribution: "Source: Statistics Norway (SSB), StatBank tables 14903 / 14910 / 14912 / 14906 / 14897, CC BY 4.0. Changes: ODD renames the columns to English, adds the published labels and adds an area level column."
+requirements:
+  duckdb_extensions:
+  - httpfs
+tables:
+- id: crowding_by_area
+  ref: odd.ssb_statbank.latest.crowding_by_area
+  rows_estimate: 18392
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Households in Norway that live in a crowded, spacious or unknown dwelling, by area and year, 2015-2025, SSB table 14903. One row is one area, crowding status and year. 418 x 4 x 11 = 18,392 rows: the whole country, 16 counties, 358 municipalities and 43 urban districts of Oslo, Stavanger, Bergen and Trondheim. The only table in this source with every municipality."
+  columns_hint:
+    region_code: "SSB area code (VARCHAR, leading zeros kept): '0' the whole country, 2 digits = county ('03' Oslo, '46' Vestland), 4 digits = municipality ('0301' Oslo, '4601' Bergen), 6 or 7 characters = urban district ('030101a' Gamle Oslo, '110301' Hundvåg in Stavanger, '460101' Arna in Bergen, '500101' Midtbyen in Trondheim)."
+    region: "Area name as published (VARCHAR), for example 'Trondheim - Tråante'. Sami names follow a dash where they exist."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county', 'municipality' or 'urban_district'."
+    crowding_code: "Crowding status (VARCHAR): '_T' all households, '1' crowded, '2' spacious, '3' unknown."
+    crowding: "Crowding status as published (VARCHAR): 'Total', 'Live in crowded dwelling, few rooms and sq.m.', 'Live in spacious dwelling, many rooms and sq.m.' or 'Unknown'."
+    year: "Year (INTEGER), 2015 to 2025. Counted on 1 January."
+    households: "Number of households (BIGINT). NULL where SSB prints a dot."
+    percent: "Share of all households in the area and year (DOUBLE, one decimal). 100.0 on the '_T' rows."
+  ask_for:
+  - "municipality, county, urban district or the whole country"
+  - "crowded, spacious, unknown or all households"
+  - "year or period (2015-2025)"
+  - "number of households or per cent"
+  warnings:
+  - "Rows mix the country, counties, municipalities and urban districts, and crowding_code '_T' is a total row. Filter area_level to one value and leave out '_T' before you sum, or households are counted several times."
+  - "A household is crowded when it has fewer rooms than it needs (one living room plus one bedroom per person or couple) and less than 25 m2 of living area per person. One person in a one-room flat under 25 m2 is crowded. Eurostat's overcrowding rate uses another rule, so the rates in eurostat.ilc.housing-conditions do not match."
+  - "'Unknown' is 4.4 percent of households in 2025 and 5.4 in 2015: SSB could not link the household to a dwelling with certainty. Do not treat unknown as spacious."
+  - "The CSV has no 0 values. NULL stands where the count is 0 (the three statuses add up to the total when NULL is read as 0) and also where SSB has no data at all: Svalbard ('21', '2111') and 'Bergen total' ('460100') are NULL in every year. ODD keeps the NULLs. Use the '4601' row for Bergen."
+  - "Urban districts add up to their city only together with the 'Unknown urban district' rows ('030199a', '110399', '460199', '500199')."
+  - "Area codes are the ones of 2024, and SSB has recomputed the whole 2015-2025 series for them. There are no rows for closed codes, unlike dwelling_stock in the same namespace."
+  - "percent is the share of households in the same area and year, already rounded to one decimal. Compute shares from households when you need more precision."
+  - "SSB rounds small counts to protect households: no count is 1 or 2, the smallest is 3. This is also why the same households add up to slightly different country totals in the five tables."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names, about 2 s), so copy the table into a local table for repeated queries."
+  - "Overlap: crowding_by_household_type, crowding_by_income and crowding_by_immigrant_background break the same households down for 126 areas; tenure_by_building_type has owners and tenants. eurostat.ilc.housing-conditions has country-level overcrowding for Norway with a different definition."
+  - "Smoke sample on 2027-01-02: 172,942 crowded households in Norway in 2025 (6.6 percent), 157,974 in 2015 (6.8); 49,238 in Oslo in 2025 (13.8 percent)."
+  validations:
+  - id: odd.ssb_statbank.latest.crowding_by_area
+    description: "Compare crowded and all households for the whole country, Oslo and the Gamle Oslo urban district in 2015 and 2025 through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region_code, Trangboddhet AS crowding_code, Tid AS year, Husholdning AS households, HusholdningProsent AS percent
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/14903/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0,0301,030101a&valueCodes%5BTrangboddhet%5D=1,_T&valueCodes%5BTid%5D=2015,2025&valueCodes%5BContentsCode%5D=%2A&stub=Region,Trangboddhet,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'Trangboddhet': 'VARCHAR', 'Tid': 'INTEGER', 'Husholdning': 'BIGINT', 'HusholdningProsent': 'DOUBLE'}
+      )
+      ORDER BY region_code, crowding_code, year
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, crowding_code, year, households, percent
+      FROM odd.ssb_statbank.latest.crowding_by_area
+      WHERE region_code IN ('0', '0301', '030101a')
+        AND crowding_code IN ('1', '_T')
+        AND year IN (2015, 2025)
+      ORDER BY region_code, crowding_code, year
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - region_code
+    - crowding_code
+    - year
+    limit: 12
+- id: crowding_by_household_type
+  ref: odd.ssb_statbank.latest.crowding_by_household_type
+  rows_estimate: 55440
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Households in Norway in a crowded, spacious or unknown dwelling, by area, type of household and year, 2015-2025, SSB table 14910. One row is one area, crowding status, household type and year. 126 x 4 x 10 x 11 = 55,440 rows: the whole country, 15 counties and the 110 largest municipalities."
+  columns_hint:
+    region_code: "SSB area code (VARCHAR, leading zeros kept): '0' the whole country, 2 digits = county, 4 digits = municipality."
+    region: "Area name as published (VARCHAR)."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county' or 'municipality'."
+    crowding_code: "Crowding status (VARCHAR): '_T' all households, '1' crowded, '2' spacious, '3' unknown."
+    crowding: "Crowding status as published (VARCHAR)."
+    household_type_code: "Type of household (VARCHAR): '1-2' all households, '1.1' living alone, '1.2' couple without resident children, '1.3' couple with small children (youngest 0-5), '1.4' couple with older children (youngest 6-17), '1.5' lone parent with small children, '1.6' lone parent with older children, '1.7' one-family household with adult children (youngest 18 or over), '2.1' two or more families without children 0-17, '2.2-2.3' two or more families with children."
+    household_type: "Type of household as published (VARCHAR), for example 'Couple with small children (youngest child 0-5 years)'. The total is spelled 'Housholds total' by SSB."
+    year: "Year (INTEGER), 2015 to 2025."
+    households: "Number of households (BIGINT). NULL where SSB prints a dot."
+    percent: "Share of all households of the same type in the area and year (DOUBLE, one decimal). 100.0 on the '_T' rows."
+  ask_for:
+  - "municipality, county or the whole country (110 municipalities only)"
+  - "type of household, or all households"
+  - "crowded, spacious, unknown or all households"
+  - "year or period (2015-2025)"
+  warnings:
+  - "Two totals are rows: crowding_code '_T' and household_type_code '1-2'. Leave both out before you sum, and filter area_level to one value."
+  - "percent is the crowding share within one household type, not the share of the type among crowded households. 18.0 percent of couples with small children were crowded in 2025; they are 38,627 of 172,931 crowded households (22 percent)."
+  - "Only the 110 municipalities with at least 10,000 inhabitants are in the table, so municipalities do not add up to counties or the country. Use crowding_by_area for all 358."
+  - "The CSV has no 0 values. NULL stands where the count is 0: the three statuses add up to the total when NULL is read as 0. 661 rows are NULL, mostly unknown crowding for lone parents and multi-family households in small municipalities. ODD keeps the NULLs."
+  - "The country total here (2,610,399 households in 2025) differs by a few dozen from the other tables (2,610,353 in crowding_by_area). SSB builds each table separately."
+  - "percent is rounded to one decimal. Compute shares from households when you need more precision."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names, about 2 s), so copy the table into a local table for repeated queries."
+  - "Smoke sample on 2027-01-02: 24.0 percent of lone parents with small children and 35.7 percent of multi-family households with children were crowded in Norway in 2025, against 1.7 percent of couples without children."
+  validations:
+  - id: odd.ssb_statbank.latest.crowding_by_household_type
+    description: "Compare crowded households among all households, couples with small children and lone parents with small children for the whole country and Oslo in 2015 and 2025 through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region_code, Trangboddhet AS crowding_code, HusholdType AS household_type_code, Tid AS year, Husholdning AS households, HusholdningProsent AS percent
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/14910/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0,0301&valueCodes%5BTrangboddhet%5D=1&valueCodes%5BHusholdType%5D=1-2,1.3,1.5&valueCodes%5BTid%5D=2015,2025&valueCodes%5BContentsCode%5D=%2A&stub=Region,Trangboddhet,HusholdType,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'Trangboddhet': 'VARCHAR', 'HusholdType': 'VARCHAR', 'Tid': 'INTEGER', 'Husholdning': 'BIGINT', 'HusholdningProsent': 'DOUBLE'}
+      )
+      ORDER BY region_code, crowding_code, household_type_code, year
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, crowding_code, household_type_code, year, households, percent
+      FROM odd.ssb_statbank.latest.crowding_by_household_type
+      WHERE region_code IN ('0', '0301')
+        AND crowding_code IN ('1')
+        AND household_type_code IN ('1-2', '1.3', '1.5')
+        AND year IN (2015, 2025)
+      ORDER BY region_code, crowding_code, household_type_code, year
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - region_code
+    - crowding_code
+    - household_type_code
+    - year
+    limit: 12
+- id: crowding_by_income
+  ref: odd.ssb_statbank.latest.crowding_by_income
+  rows_estimate: 60984
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Households in Norway in a crowded, spacious or unknown dwelling, by area, income or benefit group and year, 2015-2025, SSB table 14912. One row is one area, crowding status, income group and year. 126 x 4 x 11 x 11 = 60,984 rows: the whole country, 15 counties and the 110 largest municipalities."
+  columns_hint:
+    region_code: "SSB area code (VARCHAR, leading zeros kept): '0' the whole country, 2 digits = county, 4 digits = municipality."
+    region: "Area name as published (VARCHAR)."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county' or 'municipality'."
+    crowding_code: "Crowding status (VARCHAR): '_T' all households, '1' crowded, '2' spacious, '3' unknown."
+    crowding: "Crowding status as published (VARCHAR)."
+    income_group_code: "Income or benefit group (VARCHAR): '0' all households, '0EU' low income by the EU rule (under 60 percent of the median), '41' to '44' the four quartiles of income after tax per consumption unit, '45' recipients of housing allowance, '46' recipients of social assistance, '47' recipients of social security benefits under 67, '48' recipients of social security benefits 67 or older, '49' high debt burden (debt over three times income)."
+    income_group: "Group as published (VARCHAR), for example 'Lowest income quartile' or 'Recipient of dwelling support'."
+    year: "Year (INTEGER), 2015 to 2025."
+    households: "Number of households (BIGINT). NULL where SSB prints a dot."
+    percent: "Share of all households in the same group, area and year (DOUBLE, one decimal). 100.0 on the '_T' rows."
+  ask_for:
+  - "municipality, county or the whole country (110 municipalities only)"
+  - "income quartile, low income, a benefit group, or all households"
+  - "crowded, spacious, unknown or all households"
+  - "year or period (2015-2025)"
+  warnings:
+  - "The groups overlap and are not a breakdown: a household can be in the lowest quartile, low income and on social assistance at once. Only the four quartiles '41' to '44' add up to '0'. Never sum across income_group_code."
+  - "Two totals are rows: crowding_code '_T' and income_group_code '0'. Leave both out before you sum, and filter area_level to one value."
+  - "Quartiles are national, by income after tax per consumption unit. In Oslo more than a quarter of households fall in the highest quartile."
+  - "Only the 110 municipalities with at least 10,000 inhabitants are in the table, so municipalities do not add up to counties or the country. Use crowding_by_area for all 358."
+  - "The CSV has no 0 values. NULL stands where the count is 0: the three statuses add up to the total when NULL is read as 0. 63 rows are NULL, almost all crowded pensioners on social security benefits ('48') in small municipalities. ODD keeps the NULLs."
+  - "The country total here (2,610,380 households in 2025) differs by a few dozen from the other tables. SSB builds each table separately."
+  - "percent is rounded to one decimal. Compute shares from households when you need more precision."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names, about 2 s), so copy the table into a local table for repeated queries."
+  - "Smoke sample on 2027-01-02: 12.6 percent of households in the lowest income quartile were crowded in Norway in 2025, 2.5 percent in the highest, 18.5 percent of recipients of social assistance."
+  validations:
+  - id: odd.ssb_statbank.latest.crowding_by_income
+    description: "Compare crowded households among all households, the low-income group and the lowest and highest quartiles for the whole country in 2015 and 2025 through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region_code, Trangboddhet AS crowding_code, Inntektsgruppe AS income_group_code, Tid AS year, Husholdning AS households, HusholdningProsent AS percent
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/14912/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0&valueCodes%5BTrangboddhet%5D=1&valueCodes%5BInntektsgruppe%5D=0,0EU,41,44&valueCodes%5BTid%5D=2015,2025&valueCodes%5BContentsCode%5D=%2A&stub=Region,Trangboddhet,Inntektsgruppe,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'Trangboddhet': 'VARCHAR', 'Inntektsgruppe': 'VARCHAR', 'Tid': 'INTEGER', 'Husholdning': 'BIGINT', 'HusholdningProsent': 'DOUBLE'}
+      )
+      ORDER BY region_code, crowding_code, income_group_code, year
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, crowding_code, income_group_code, year, households, percent
+      FROM odd.ssb_statbank.latest.crowding_by_income
+      WHERE region_code IN ('0')
+        AND crowding_code IN ('1')
+        AND income_group_code IN ('0', '0EU', '41', '44')
+        AND year IN (2015, 2025)
+      ORDER BY region_code, crowding_code, income_group_code, year
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - region_code
+    - crowding_code
+    - income_group_code
+    - year
+    limit: 8
+- id: crowding_by_immigrant_background
+  ref: odd.ssb_statbank.latest.crowding_by_immigrant_background
+  rows_estimate: 22176
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "People in Norway who live in a crowded, spacious or unknown dwelling, by area, immigrant background and year, 2015-2025, SSB table 14906. One row is one area, crowding status, background group and year. 126 x 4 x 4 x 11 = 22,176 rows: the whole country, 15 counties and the 110 largest municipalities. This table counts persons, the other four count households."
+  columns_hint:
+    region_code: "SSB area code (VARCHAR, leading zeros kept): '0' the whole country, 2 digits = county, 4 digits = municipality."
+    region: "Area name as published (VARCHAR)."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county' or 'municipality'."
+    crowding_code: "Crowding status (VARCHAR): '_T' everyone, '1' crowded, '2' spacious, '3' unknown."
+    crowding: "Crowding status as published (VARCHAR)."
+    background_code: "Immigrant background (VARCHAR): 'TO' everyone, '2' immigrants from the EU/EFTA, USA, Canada, Australia and New Zealand, '3' immigrants from Asia, Africa, Latin America, Oceania except Australia and New Zealand, and Europe except the EU/EFTA, '7' others (everyone who is not an immigrant, including people born in Norway to immigrant parents). SSB counts the United Kingdom with group '2'."
+    background: "Background as published (VARCHAR)."
+    year: "Year (INTEGER), 2015 to 2025."
+    persons: "Number of people (BIGINT). No NULL in the current table."
+    percent: "Share of all people in the same background group, area and year (DOUBLE, one decimal). 100.0 on the '_T' rows."
+  ask_for:
+  - "municipality, county or the whole country (110 municipalities only)"
+  - "immigrant background group, or everyone"
+  - "crowded, spacious, unknown or everyone"
+  - "year or period (2015-2025)"
+  warnings:
+  - "This table counts people, not households. A crowded household with five people is one row in crowding_by_area and five in this one, so do not compare its percents with the household tables (10.2 percent of people and 6.6 percent of households were crowded in 2025)."
+  - "Two totals are rows: crowding_code '_T' and background_code 'TO'. Leave both out before you sum, and filter area_level to one value."
+  - "'Others' ('7') is everyone who is not an immigrant, including Norwegian-born children of immigrants. The groups '2', '3' and '7' add up to 'TO'."
+  - "Only the 110 municipalities with at least 10,000 inhabitants are in the table, so municipalities do not add up to counties or the country."
+  - "The population here is people in private households with a registered dwelling (5,490,942 in 2025), smaller than the resident population in population_by_region."
+  - "percent is rounded to one decimal. Compute shares from persons when you need more precision."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names, about 2 s), so copy the table into a local table for repeated queries."
+  - "Smoke sample on 2027-01-02: 26.8 percent of immigrants from Asia, Africa, Latin America and Europe outside the EU/EFTA lived in a crowded dwelling in Norway in 2025 (30.6 in 2015), against 13.7 percent of immigrants from the EU/EFTA and similar countries and 7.9 percent of others."
+  validations:
+  - id: odd.ssb_statbank.latest.crowding_by_immigrant_background
+    description: "Compare crowded people in the four background groups for the whole country in 2015 and 2025 through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region_code, Trangboddhet AS crowding_code, InnvandrLandbakgr AS background_code, Tid AS year, Personer AS persons, PersonerProsent AS percent
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/14906/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0&valueCodes%5BTrangboddhet%5D=1&valueCodes%5BInnvandrLandbakgr%5D=2,3,7,TO&valueCodes%5BTid%5D=2015,2025&valueCodes%5BContentsCode%5D=%2A&stub=Region,Trangboddhet,InnvandrLandbakgr,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'Trangboddhet': 'VARCHAR', 'InnvandrLandbakgr': 'VARCHAR', 'Tid': 'INTEGER', 'Personer': 'BIGINT', 'PersonerProsent': 'DOUBLE'}
+      )
+      ORDER BY region_code, crowding_code, background_code, year
+      LIMIT 8;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, crowding_code, background_code, year, persons, percent
+      FROM odd.ssb_statbank.latest.crowding_by_immigrant_background
+      WHERE region_code IN ('0')
+        AND crowding_code IN ('1')
+        AND background_code IN ('2', '3', '7', 'TO')
+        AND year IN (2015, 2025)
+      ORDER BY region_code, crowding_code, background_code, year
+      LIMIT 8;
+    compare: exact
+    order_by:
+    - region_code
+    - crowding_code
+    - background_code
+    - year
+    limit: 8
+- id: tenure_by_building_type
+  ref: odd.ssb_statbank.latest.tenure_by_building_type
+  rows_estimate: 38808
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Households in Norway that own their home outright, own a share in a housing cooperative or rent, by area, type of building and year, 2015-2025, SSB table 14897. One row is one area, tenure, building type and year. 126 x 4 x 7 x 11 = 38,808 rows: the whole country, 15 counties and the 110 largest municipalities."
+  columns_hint:
+    region_code: "SSB area code (VARCHAR, leading zeros kept): '0' the whole country, 2 digits = county, 4 digits = municipality."
+    region: "Area name as published (VARCHAR)."
+    area_level: "Added by ODD (VARCHAR): 'country', 'county' or 'municipality'."
+    tenure_code: "Tenure (VARCHAR): '0' all households, '1' freeholder (owns the dwelling), '2' part or share holder (owns a share in a housing cooperative, borettslag, or a housing company), '3' tenant."
+    tenure: "Tenure as published (VARCHAR): 'Total', 'Freeholder', 'Part- / share holder' or 'Tenant'."
+    building_type_code: "Type of building (VARCHAR): '1b' all dwellings, '11' detached house, '12' house with two dwellings, '13' row house, linked house and house with 3 or 4 dwellings, '14b' multi-dwelling building, '19' other residential building, 'UOPP' unknown type of building."
+    building_type: "Type of building as published (VARCHAR), for example 'Multi-dwelling building'."
+    year: "Year (INTEGER), 2015 to 2025."
+    households: "Number of households (BIGINT). NULL where SSB prints a dot."
+    percent: "Share of all households in the same area, building type and year (DOUBLE, one decimal). 100.0 on the tenure_code '0' rows."
+  ask_for:
+  - "municipality, county or the whole country (110 municipalities only)"
+  - "owners, share holders, tenants or all households"
+  - "type of building, or all dwellings"
+  - "year or period (2015-2025)"
+  warnings:
+  - "Two totals are rows: tenure_code '0' and building_type_code '1b'. Leave both out before you sum, and filter area_level to one value."
+  - "To count all owners, add freeholders ('1') and share holders ('2'). Share holders own through a housing cooperative, which is common in Oslo (30.9 percent of households in 2025) and rare in detached houses (0.4 percent nationally)."
+  - "percent is the tenure share within one type of building, not the share of the building type. 82.3 percent of households in 'Other residential building' rent; they are 92,946 of 713,623 tenants."
+  - "'Other residential building' ('19') includes student housing, residential care homes and other buildings for communal living, which is why nearly all of it is rented. 'UOPP' is households SSB could not link to a dwelling with certainty."
+  - "Only the 110 municipalities with at least 10,000 inhabitants are in the table, so municipalities do not add up to counties or the country. Use dwelling_stock in the same namespace for homes by building type in every municipality."
+  - "The CSV has no 0 values. NULL stands where the count is 0: the three tenures add up to the total when NULL is read as 0. 1,271 rows are NULL, almost all share holders in small municipalities and in unknown or other building types. ODD keeps the NULLs."
+  - "The country total here (2,610,377 households in 2025) differs by a few dozen from the crowding tables. SSB builds each table separately."
+  - "percent is rounded to one decimal. Compute shares from households when you need more precision."
+  - "SSB allows 30 requests per minute per IP. Every read downloads the full table before filters apply (one request for the data and one for the names, about 2 s), so copy the table into a local table for repeated queries."
+  - "Overlap: eurostat.ilc.housing-conditions has tenure shares for Norway at country level with a survey-based definition."
+  - "Smoke sample on 2027-01-02: of 2,610,377 households in Norway in 2025, 59.2 percent were freeholders, 13.5 percent share holders and 27.3 percent tenants; in Oslo 35.3, 30.9 and 33.8 percent."
+  validations:
+  - id: odd.ssb_statbank.latest.tenure_by_building_type
+    description: "Compare freeholders, share holders and tenants in all dwellings for the whole country and Oslo in 2015 and 2025 through a small direct PxWebApi v2 CSV read and the ODD facade."
+    release: latest
+    source_release_floats: true
+    direct_sql: |
+      LOAD httpfs;
+      SELECT Region AS region_code, EierStatus AS tenure_code, BygnType AS building_type_code, Tid AS year, Husholdning AS households, HusholdningProsent AS percent
+      FROM read_csv(
+        'https://data.ssb.no/api/pxwebapi/v2/tables/14897/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=0,0301&valueCodes%5BEierStatus%5D=1,2,3&valueCodes%5BBygnType%5D=1b&valueCodes%5BTid%5D=2015,2025&valueCodes%5BContentsCode%5D=%2A&stub=Region,EierStatus,BygnType,Tid&heading=ContentsCode',
+        header = true, nullstr = ['..', '.', ':'],
+        columns = {'Region': 'VARCHAR', 'EierStatus': 'VARCHAR', 'BygnType': 'VARCHAR', 'Tid': 'INTEGER', 'Husholdning': 'BIGINT', 'HusholdningProsent': 'DOUBLE'}
+      )
+      ORDER BY region_code, tenure_code, building_type_code, year
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT region_code, tenure_code, building_type_code, year, households, percent
+      FROM odd.ssb_statbank.latest.tenure_by_building_type
+      WHERE region_code IN ('0', '0301')
+        AND tenure_code IN ('1', '2', '3')
+        AND building_type_code IN ('1b')
+        AND year IN (2015, 2025)
+      ORDER BY region_code, tenure_code, building_type_code, year
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - region_code
+    - tenure_code
+    - building_type_code
+    - year
+    limit: 12
+release:
+  latest:
+    method: static-pxwebapi-v2-csv-query
+    url: https://data.ssb.no/api/pxwebapi/v2/tables/14903
+discovery:
+  namespace: odd.ssb_statbank.latest
+  # One metadata request with the English labels and one data request with codes per table.
+  # The largest table (14912) has 121,968 cells, far below SSB's limit of 800,000 cells per request.
+  discover_sql: |
+    SELECT 'crowding_by_area' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/14903/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    statuses AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Trangboddhet.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.region_code,
+           regions.label AS region,
+           CASE WHEN d.region_code = ''0'' THEN ''country'' WHEN length(d.region_code) = 2 THEN ''county'' WHEN length(d.region_code) = 4 THEN ''municipality'' ELSE ''urban_district'' END AS area_level,
+           d.crowding_code,
+           statuses.label AS crowding,
+           d.year,
+           d.households,
+           d.percent
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/14903/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BTrangboddhet%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Trangboddhet,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''region_code'': ''VARCHAR'', ''crowding_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''households'': ''BIGINT'', ''percent'': ''DOUBLE''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code
+    LEFT JOIN statuses ON statuses.code = d.crowding_code' AS path
+    UNION ALL
+    SELECT 'crowding_by_household_type' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/14910/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    statuses AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Trangboddhet.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    household_types AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.HusholdType.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.region_code,
+           regions.label AS region,
+           CASE WHEN d.region_code = ''0'' THEN ''country'' WHEN length(d.region_code) = 2 THEN ''county'' WHEN length(d.region_code) = 4 THEN ''municipality'' ELSE ''urban_district'' END AS area_level,
+           d.crowding_code,
+           statuses.label AS crowding,
+           d.household_type_code,
+           household_types.label AS household_type,
+           d.year,
+           d.households,
+           d.percent
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/14910/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BTrangboddhet%5D=%2A&valueCodes%5BHusholdType%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Trangboddhet,HusholdType,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''region_code'': ''VARCHAR'', ''crowding_code'': ''VARCHAR'', ''household_type_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''households'': ''BIGINT'', ''percent'': ''DOUBLE''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code
+    LEFT JOIN statuses ON statuses.code = d.crowding_code
+    LEFT JOIN household_types ON household_types.code = d.household_type_code' AS path
+    UNION ALL
+    SELECT 'crowding_by_income' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/14912/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    statuses AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Trangboddhet.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    income_groups AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Inntektsgruppe.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.region_code,
+           regions.label AS region,
+           CASE WHEN d.region_code = ''0'' THEN ''country'' WHEN length(d.region_code) = 2 THEN ''county'' WHEN length(d.region_code) = 4 THEN ''municipality'' ELSE ''urban_district'' END AS area_level,
+           d.crowding_code,
+           statuses.label AS crowding,
+           d.income_group_code,
+           income_groups.label AS income_group,
+           d.year,
+           d.households,
+           d.percent
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/14912/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BTrangboddhet%5D=%2A&valueCodes%5BInntektsgruppe%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Trangboddhet,Inntektsgruppe,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''region_code'': ''VARCHAR'', ''crowding_code'': ''VARCHAR'', ''income_group_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''households'': ''BIGINT'', ''percent'': ''DOUBLE''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code
+    LEFT JOIN statuses ON statuses.code = d.crowding_code
+    LEFT JOIN income_groups ON income_groups.code = d.income_group_code' AS path
+    UNION ALL
+    SELECT 'crowding_by_immigrant_background' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/14906/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    statuses AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Trangboddhet.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    backgrounds AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.InnvandrLandbakgr.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.region_code,
+           regions.label AS region,
+           CASE WHEN d.region_code = ''0'' THEN ''country'' WHEN length(d.region_code) = 2 THEN ''county'' WHEN length(d.region_code) = 4 THEN ''municipality'' ELSE ''urban_district'' END AS area_level,
+           d.crowding_code,
+           statuses.label AS crowding,
+           d.background_code,
+           backgrounds.label AS background,
+           d.year,
+           d.persons,
+           d.percent
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/14906/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BTrangboddhet%5D=%2A&valueCodes%5BInnvandrLandbakgr%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,Trangboddhet,InnvandrLandbakgr,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''region_code'': ''VARCHAR'', ''crowding_code'': ''VARCHAR'', ''background_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''persons'': ''BIGINT'', ''percent'': ''DOUBLE''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code
+    LEFT JOIN statuses ON statuses.code = d.crowding_code
+    LEFT JOIN backgrounds ON backgrounds.code = d.background_code' AS path
+    UNION ALL
+    SELECT 'tenure_by_building_type' AS name,
+           'sql' AS reader,
+           'WITH meta AS MATERIALIZED (
+      SELECT content FROM read_text(''https://data.ssb.no/api/pxwebapi/v2/tables/14897/metadata?lang=en'')
+    ),
+    regions AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.Region.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    tenures AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.EierStatus.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    ),
+    building_types AS (
+      SELECT e."key" AS code, trim(e."value") AS label
+      FROM (SELECT unnest(map_entries(from_json(json_extract(content, ''$.dimension.BygnType.category.label''), ''"MAP(VARCHAR,VARCHAR)"''))) AS e FROM meta)
+    )
+    SELECT d.region_code,
+           regions.label AS region,
+           CASE WHEN d.region_code = ''0'' THEN ''country'' WHEN length(d.region_code) = 2 THEN ''county'' WHEN length(d.region_code) = 4 THEN ''municipality'' ELSE ''urban_district'' END AS area_level,
+           d.tenure_code,
+           tenures.label AS tenure,
+           d.building_type_code,
+           building_types.label AS building_type,
+           d.year,
+           d.households,
+           d.percent
+    FROM read_csv(
+      ''https://data.ssb.no/api/pxwebapi/v2/tables/14897/data?lang=en&outputFormat=csv&outputFormatParams=UseCodes&valueCodes%5BRegion%5D=%2A&valueCodes%5BEierStatus%5D=%2A&valueCodes%5BBygnType%5D=%2A&valueCodes%5BTid%5D=%2A&valueCodes%5BContentsCode%5D=%2A&stub=Region,EierStatus,BygnType,Tid&heading=ContentsCode'',
+      header = true, nullstr = [''..'', ''.'', '':''],
+      columns = {''region_code'': ''VARCHAR'', ''tenure_code'': ''VARCHAR'', ''building_type_code'': ''VARCHAR'', ''year'': ''INTEGER'', ''households'': ''BIGINT'', ''percent'': ''DOUBLE''}) AS d
+    LEFT JOIN regions ON regions.code = d.region_code
+    LEFT JOIN tenures ON tenures.code = d.tenure_code
+    LEFT JOIN building_types ON building_types.code = d.building_type_code' AS path;
