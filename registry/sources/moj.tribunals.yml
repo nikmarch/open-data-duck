@@ -1,0 +1,339 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: moj.tribunals
+name: "UK tribunals - employment, benefits, immigration and 45 others, cases received and closed quarterly since April 2009, asylum appeals by hearing centre since 2018, and employment complaints by type since 2022 (Ministry of Justice, CSV in ZIP)"
+status: candidate
+source_type: other
+categories:
+- crime-justice
+geography:
+- level: country
+  code: GB
+authority: Ministry of Justice (UK Government), which runs HM Courts and Tribunals Service and publishes the official Tribunal Statistics Quarterly
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Ministry of Justice, Tribunal Statistics Quarterly (https://www.gov.uk/government/collections/tribunals-statistics). Contains public sector information licensed under the Open Government Licence v3.0. Changes: ODD renames the columns, shortens quarter labels to 'Q1' to 'Q4', turns '-' into 0 and '..' or '~' into NULL, and converts counts and percentages to numbers."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+tables:
+- id: receipts_disposals
+  ref: odd.moj_tribunals.latest.receipts_disposals
+  rows_estimate: 6720
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Cases received and cases closed by 48 UK tribunals, from employment and benefits to immigration and tax, every quarter since April 2009. One row is one quarter x tribunal x receipts or disposals, with a count."
+  columns_hint:
+    financial_year: "Financial year from April to March, for example '2026/27' for April 2026 to March 2027."
+    quarter: "Quarter of the financial year: 'Q1' (April to June), 'Q2' (July to September), 'Q3' (October to December) or 'Q4' (January to March)."
+    status: "'final' or 'provisional'. The newest quarters are provisional and can be revised."
+    tribunal: "Tribunal name as published, for example 'Employment Tribunals', 'Social Security and Child Support' (benefits appeals), 'First Tier Tribunal (Immigration and Asylum Chamber)', 'First tier Tax Chamber' or 'Mental Health'."
+    measure: "'receipts' (cases that came in) or 'disposals' (cases that were closed)."
+    cases: "Number of cases in the quarter (BIGINT). NULL when the Ministry of Justice did not publish a figure."
+  ask_for:
+  - tribunal
+  - receipts or disposals
+  - quarters or financial years
+  warnings:
+  - "Receipts and disposals are different flows. Never add them. Always filter measure."
+  - "Years are financial years. financial_year '2026/27' with quarter 'Q2' means July to September 2026. Calendar year 2026 is 2025/26 Q4 plus 2026/27 Q1 to Q3."
+  - "NULL cases means not published, not zero. Zero is 0. 957 of 6,720 rows are NULL, mostly small tribunals and the first years of the Upper Tribunal."
+  - "Every tribunal has a row for every quarter, so there are 48 rows per quarter and measure. For all tribunals together, sum cases."
+  - "Employment Tribunals figures from July 2021 were revised in the July to September 2025 release to remove double counting between two case systems. Use this release or a newer one for employment."
+  - "Coverage differs by tribunal. Employment Tribunals cover Great Britain, Social Security and Child Support covers Great Britain, immigration and asylum cover the UK, and many others cover England and Wales only. Check the guide on GOV.UK before comparing with population."
+  - "Courts and tribunals slowed in 2020 and 2021 because of COVID-19. Do not use them as a normal base year."
+  - "The newest quarter is provisional and can be revised. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_tribunals_release = 'july-to-september-2026'. Releases before October to December 2025 have other file layouts and do not work."
+  validations:
+  - id: odd.moj_tribunals.latest.receipts_disposals
+    description: Compare receipts and disposals in July to September 2025 and 2026 for employment, benefits and immigration tribunals.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/tribunals-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/tribunals-statistics-quarterly-[a-z]+-to-[a-z]+-[0-9]{4}$')
+      );
+      SET VARIABLE moj_csv = (
+        SELECT 'zip://' || a.url || '/*Receipts*National*.csv'
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE ends_with(a.url, '.zip')
+      );
+      SELECT financial_year, tribunal, measure,
+             CASE WHEN trim("value") = '-' THEN 0 ELSE TRY_CAST(replace(trim("value"), ',', '') AS BIGINT) END AS cases
+      FROM read_csv(getvariable('moj_csv'), header = true, all_varchar = true, encoding = 'latin-1',
+                    names = ['financial_year', 'quarter', 'status', 'tribunal', 'measure', 'value'])
+      WHERE quarter LIKE 'Q2%' AND financial_year IN ('2025/26', '2026/27')
+        AND tribunal IN ('Employment Tribunals', 'Social Security and Child Support', 'First Tier Tribunal (Immigration and Asylum Chamber)')
+      ORDER BY financial_year, tribunal, measure
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT financial_year, tribunal, measure, cases
+      FROM odd.moj_tribunals.latest.receipts_disposals
+      WHERE quarter = 'Q2' AND financial_year IN ('2025/26', '2026/27')
+        AND tribunal IN ('Employment Tribunals', 'Social Security and Child Support', 'First Tier Tribunal (Immigration and Asylum Chamber)')
+      ORDER BY financial_year, tribunal, measure
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - financial_year
+    - tribunal
+    - measure
+    limit: 12
+- id: immigration_asylum_by_venue
+  ref: odd.moj_tribunals.latest.immigration_asylum_by_venue
+  rows_estimate: 1994
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Immigration and asylum appeals in the First-tier Tribunal by hearing centre since April 2018. One row is one quarter x hearing centre x type of appeal, with appeals received and closed, how they ended, the share allowed, the average weeks to a decision and the open caseload."
+  columns_hint:
+    financial_year: "Financial year from April to March, for example '2026/27'."
+    quarter: "Quarter of the financial year: 'Q1' (April to June) to 'Q4' (January to March)."
+    status: "'final' or 'provisional'."
+    venue: "Hearing centre, for example 'Taylor House' (London), 'Hatton Cross', 'Birmingham IAC (Priory Courts)', 'Glasgow Tribunals Centre' or 'Belfast'. 'National Business Centre' is where appeals are lodged before they go to a centre. 'IAC National (Virtual)' starts in 2025/26."
+    case_type: "'Asylum/Protection/Revocation of Protection', 'Human Right', 'EEA Free Movement', 'Others' (managed migration, entry clearance, family visit visas and deportation) or 'Total'."
+    receipts: "Appeals received in the quarter (BIGINT)."
+    disposals: "Appeals closed in the quarter (BIGINT)."
+    pct_determined: "Share of disposals decided by a judge, in percent (DOUBLE, 0 to 100)."
+    pct_withdrawn: "Share of disposals withdrawn, in percent."
+    pct_struck_out: "Share of disposals struck out, in percent."
+    pct_invalid: "Share of disposals found invalid, in percent."
+    pct_remitted: "Share of disposals sent back by a higher court, in percent."
+    pct_online_removals: "Share of disposals removed from the online system, in percent. NULL before 2020/21."
+    pct_other_disposals: "Share of disposals closed in another way, in percent. NULL before 2020/21."
+    pct_dual_lodgements: "Share of disposals that were lodged twice, in percent. NULL before 2020/21."
+    determined: "Appeals decided by a judge at a hearing or on the papers (BIGINT)."
+    pct_allowed: "Share of decided appeals that were allowed, in percent. NULL when suppressed because the number is small."
+    pct_dismissed: "Share of decided appeals that were dismissed, in percent. NULL when suppressed."
+    avg_weeks: "Average weeks from receipt to disposal (DOUBLE)."
+    open_caseload: "Appeals still open at the end of the quarter (BIGINT). NULL before 2020/21."
+  ask_for:
+  - hearing centre, or all centres
+  - type of appeal, or Total
+  - quarters or financial years
+  - received, closed, share allowed, waiting time or open caseload
+  warnings:
+  - "case_type 'Total' is the sum of the other types. Filter case_type, or sum the others, never both."
+  - "Percentages are shares of that row's disposals or decided appeals, in percent (62 means 62%). Do not average them across rows. Weight by disposals or determined instead."
+  - "pct_allowed and pct_dismissed are NULL ('~' in the file) when the number decided is too small to publish. 705 of 1,994 rows are suppressed."
+  - "NULL means not published, not zero. Zero is 0. open_caseload, pct_online_removals, pct_other_disposals and pct_dual_lodgements are NULL before 2020/21."
+  - "From 2021/22 the venues do not add up to the national total in receipts_disposals because of the new case system. Use receipts_disposals for the national figure."
+  - "National Business Centre receipts and disposals fall in 2025/26 because appeals moved to a digital system and go straight to hearing centres. Glasgow includes Belfast digital cases from 2019/20 Q4."
+  - "Some centres closed or opened: Harmondsworth and Nottingham end in 2024/25, Yarl's Wood, North Shields and Glasgow (Eagle Building) end in 2018/19, IAC National (Virtual) starts in 2025/26."
+  - "The newest quarter is provisional and can be revised. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_tribunals_release = 'july-to-september-2026'. Releases before October to December 2025 have other file layouts and do not work."
+  validations:
+  - id: odd.moj_tribunals.latest.immigration_asylum_by_venue
+    description: Compare asylum appeals received, closed and open by hearing centre in January to March 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/tribunals-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/tribunals-statistics-quarterly-[a-z]+-to-[a-z]+-[0-9]{4}$')
+      );
+      SET VARIABLE moj_csv = (
+        SELECT 'zip://' || a.url || '/*Immigration*Venue*.csv'
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE ends_with(a.url, '.zip')
+      );
+      SELECT venue,
+             CASE WHEN trim(receipts) = '-' THEN 0 ELSE TRY_CAST(replace(trim(receipts), ',', '') AS BIGINT) END AS receipts,
+             CASE WHEN trim(disposals) = '-' THEN 0 ELSE TRY_CAST(replace(trim(disposals), ',', '') AS BIGINT) END AS disposals,
+             CASE WHEN trim(pct_allowed) = '-' THEN 0 ELSE TRY_CAST(replace(trim(pct_allowed), '%', '') AS DOUBLE) END AS pct_allowed,
+             CASE WHEN trim(open_caseload) = '-' THEN 0 ELSE TRY_CAST(replace(trim(open_caseload), ',', '') AS BIGINT) END AS open_caseload
+      FROM read_csv(getvariable('moj_csv'), header = true, all_varchar = true, encoding = 'latin-1',
+                    names = ['financial_year', 'quarter', 'status', 'appeal_tier', 'venue', 'case_type', 'receipts', 'disposals',
+                             'pct_determined', 'pct_withdrawn', 'pct_struck_out', 'pct_invalid', 'pct_remitted', 'pct_online_removals',
+                             'pct_other_disposals', 'pct_dual_lodgements', 'determined', 'pct_allowed', 'pct_dismissed', 'avg_weeks', 'open_caseload'])
+      WHERE financial_year = '2025/26' AND quarter = 'QRT4' AND case_type = 'Asylum/Protection/Revocation of Protection'
+      ORDER BY venue
+      LIMIT 12;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT venue, receipts, disposals, pct_allowed, open_caseload
+      FROM odd.moj_tribunals.latest.immigration_asylum_by_venue
+      WHERE financial_year = '2025/26' AND quarter = 'Q4' AND case_type = 'Asylum/Protection/Revocation of Protection'
+      ORDER BY venue
+      LIMIT 12;
+    compare: exact
+    order_by:
+    - venue
+    limit: 12
+- id: employment_by_jurisdiction
+  ref: odd.moj_tribunals.latest.employment_by_jurisdiction
+  rows_estimate: 1173
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Employment tribunal complaints by type, such as unfair dismissal, unpaid wages or disability discrimination, since July 2022. One row is one quarter x type of complaint x receipts, disposals or open caseload, with a count."
+  columns_hint:
+    financial_year: "Financial year from April to March, for example '2026/27'."
+    quarter: "Quarter of the financial year: 'Q1' (April to June) to 'Q4' (January to March). The series starts at 2022/23 Q2."
+    status: "'final' or 'provisional'."
+    jurisdiction: "Type of complaint, for example 'Unfair dismissal', 'Unauthorised deductions (formerly Wages Act)', 'Disability discrimination', 'Breach of contract' or 'Others'. 23 types."
+    measure: "'receipts' (complaints that came in), 'disposals' (complaints closed) or 'open caseload' (complaints still open at the end of the quarter)."
+    cases: "Number of complaints (BIGINT). NULL when not published."
+  ask_for:
+  - type of complaint
+  - receipts, disposals or open caseload
+  - quarters or financial years
+  warnings:
+  - "Receipts, disposals and open caseload are different things. Never add them. Always filter measure."
+  - "One case can have several complaints, so these counts are complaints, not cases. They do not add up to the Employment Tribunals cases in receipts_disposals."
+  - "Only single cases on the new case system are counted. Areas moved to the new system between July 2022 and July 2024, so early quarters cover part of Great Britain. Multiple cases, where many people claim against one employer, are left out."
+  - "A complaint is disposed only when its whole case is closed. 'Others' includes complaints not yet allocated to a type, which are moved later."
+  - "'Sex discrimination' includes marriage and civil partnership and gender reassignment. A new type for other victimisation claims was added in July 2024."
+  - "NULL means not published, not zero. Zero is 0."
+  - "Figures are provisional while the new system beds in and are revised every year. ODD reads the newest release on GOV.UK. To repeat a result, run SET VARIABLE moj_tribunals_release = 'july-to-september-2026'. Releases before October to December 2025 have other file layouts and do not work."
+  validations:
+  - id: odd.moj_tribunals.latest.employment_by_jurisdiction
+    description: Compare the ten most common employment complaints received in January to March 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL zipfs FROM community;
+      LOAD zipfs;
+      SET VARIABLE moj_release_url = (
+        SELECT arg_max(d.api_url, strptime(regexp_extract(d.api_url, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y'))
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/tribunals-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(api_url VARCHAR)[])'}))
+        WHERE regexp_matches(d.api_url, '/tribunals-statistics-quarterly-[a-z]+-to-[a-z]+-[0-9]{4}$')
+      );
+      SET VARIABLE moj_csv = (
+        SELECT 'zip://' || a.url || '/*Employment*National*.csv'
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json(getvariable('moj_release_url'),
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE ends_with(a.url, '.zip')
+      );
+      SELECT jurisdiction,
+             CASE WHEN trim("value") = '-' THEN 0 ELSE TRY_CAST(replace(trim("value"), ',', '') AS BIGINT) END AS cases
+      FROM read_csv(getvariable('moj_csv'), header = true, all_varchar = true, encoding = 'latin-1',
+                    names = ['financial_year', 'quarter', 'status', 'tribunal', 'jurisdiction', 'measure', 'value'])
+      WHERE financial_year = '2025/26' AND quarter LIKE 'Q4%' AND measure = 'receipts'
+      ORDER BY cases DESC, jurisdiction
+      LIMIT 10;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT jurisdiction, cases
+      FROM odd.moj_tribunals.latest.employment_by_jurisdiction
+      WHERE financial_year = '2025/26' AND quarter = 'Q4' AND measure = 'receipts'
+      ORDER BY cases DESC, jurisdiction
+      LIMIT 10;
+    compare: exact
+    order_by:
+    - cases
+    - jurisdiction
+    limit: 10
+release:
+  latest:
+    method: govuk-collection-newest-release
+    url: https://www.gov.uk/api/content/government/collections/tribunals-statistics
+    # Every release has its own page. The release id is the end of the page address,
+    # for example july-to-september-2026. The newest one has the latest end month.
+    # Pages before July to September 2023 are called tribunal-statistics-quarterly-...
+    # and have other CSV files, so only the newer name is used.
+    resolve_sql: |
+      SELECT arg_max(slug, strptime(regexp_extract(slug, '-to-([a-z]+-[0-9]{4})$', 1), '%B-%Y')) AS release
+      FROM (
+        SELECT regexp_extract(d.base_path, '/tribunals-statistics-quarterly-([a-z]+-to-[a-z]+-[0-9]{4})$', 1) AS slug
+        FROM (SELECT unnest(links.documents) AS d
+              FROM read_json('https://www.gov.uk/api/content/government/collections/tribunals-statistics',
+                             columns = {'links': 'STRUCT(documents STRUCT(base_path VARCHAR)[])'}))
+      )
+      WHERE slug <> '';
+  pinned:
+    duckdb_setting: moj_tribunals_release
+    example: july-to-september-2026
+discovery:
+  namespace: odd.moj_tribunals.latest
+  # The ZIP address and the CSV names change between releases ('Receipts and Disposals
+  # National.csv', 'Receipts Disposals National.csv'), and the column names carry
+  # footnote numbers that change too ('tribunal (2)', 'Venue (1,2,4,5,6,9)'). So each
+  # table opens its file with a name pattern and names the columns by position.
+  # Footnotes follow the data rows, so only rows with a financial year are kept.
+  # '-' means zero and '..' or '~' means not available. The venue file has one
+  # non-UTF-8 byte (a non-breaking space in 'First Tier'), so it is read as latin-1.
+  discover_sql: |
+    WITH archive AS (
+      SELECT 'zip://' || a.url || '/' AS zip
+      FROM (SELECT unnest(details.attachments) AS a
+            FROM read_json('https://www.gov.uk/api/content/government/statistics/tribunals-statistics-quarterly-{release}',
+                           columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+      WHERE ends_with(a.url, '.zip')
+    )
+    SELECT 'receipts_disposals' AS name,
+           'sql' AS reader,
+           'SELECT financial_year,
+                   ''Q'' || regexp_extract(quarter, ''[1-4]'') AS quarter,
+                   trim(status) AS status,
+                   trim(tribunal) AS tribunal,
+                   trim(measure) AS measure,
+                   CASE WHEN trim("value") = ''-'' THEN 0 ELSE TRY_CAST(replace(trim("value"), '','', '''') AS BIGINT) END AS cases
+            FROM read_csv(''' || zip || '*Receipts*National*.csv'', header = true, all_varchar = true, encoding = ''latin-1'',
+                          names = [''financial_year'', ''quarter'', ''status'', ''tribunal'', ''measure'', ''value''])
+            WHERE regexp_matches(financial_year, ''^[0-9]{4}/[0-9]{2}$'')' AS path
+    FROM archive
+    UNION ALL
+    SELECT 'immigration_asylum_by_venue' AS name,
+           'sql' AS reader,
+           'SELECT financial_year,
+                   ''Q'' || regexp_extract(quarter, ''[1-4]'') AS quarter,
+                   trim(status) AS status,
+                   trim(venue) AS venue,
+                   trim(case_type) AS case_type,
+                   CASE WHEN trim(receipts) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(receipts), '','', '''') AS BIGINT) END AS receipts,
+                   CASE WHEN trim(disposals) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(disposals), '','', '''') AS BIGINT) END AS disposals,
+                   CASE WHEN trim(pct_determined) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(pct_determined), ''%'', '''') AS DOUBLE) END AS pct_determined,
+                   CASE WHEN trim(pct_withdrawn) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(pct_withdrawn), ''%'', '''') AS DOUBLE) END AS pct_withdrawn,
+                   CASE WHEN trim(pct_struck_out) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(pct_struck_out), ''%'', '''') AS DOUBLE) END AS pct_struck_out,
+                   CASE WHEN trim(pct_invalid) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(pct_invalid), ''%'', '''') AS DOUBLE) END AS pct_invalid,
+                   CASE WHEN trim(pct_remitted) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(pct_remitted), ''%'', '''') AS DOUBLE) END AS pct_remitted,
+                   CASE WHEN trim(pct_online_removals) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(pct_online_removals), ''%'', '''') AS DOUBLE) END AS pct_online_removals,
+                   CASE WHEN trim(pct_other_disposals) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(pct_other_disposals), ''%'', '''') AS DOUBLE) END AS pct_other_disposals,
+                   CASE WHEN trim(pct_dual_lodgements) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(pct_dual_lodgements), ''%'', '''') AS DOUBLE) END AS pct_dual_lodgements,
+                   CASE WHEN trim(determined) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(determined), '','', '''') AS BIGINT) END AS determined,
+                   CASE WHEN trim(pct_allowed) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(pct_allowed), ''%'', '''') AS DOUBLE) END AS pct_allowed,
+                   CASE WHEN trim(pct_dismissed) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(pct_dismissed), ''%'', '''') AS DOUBLE) END AS pct_dismissed,
+                   CASE WHEN trim(avg_weeks) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(avg_weeks), '','', '''') AS DOUBLE) END AS avg_weeks,
+                   CASE WHEN trim(open_caseload) = ''-'' THEN 0 ELSE TRY_CAST(replace(trim(open_caseload), '','', '''') AS BIGINT) END AS open_caseload
+            FROM read_csv(''' || zip || '*Immigration*Venue*.csv'', header = true, all_varchar = true, encoding = ''latin-1'',
+                          names = [''financial_year'', ''quarter'', ''status'', ''appeal_tier'', ''venue'', ''case_type'', ''receipts'', ''disposals'',
+                                   ''pct_determined'', ''pct_withdrawn'', ''pct_struck_out'', ''pct_invalid'', ''pct_remitted'', ''pct_online_removals'',
+                                   ''pct_other_disposals'', ''pct_dual_lodgements'', ''determined'', ''pct_allowed'', ''pct_dismissed'', ''avg_weeks'', ''open_caseload''])
+            WHERE regexp_matches(financial_year, ''^[0-9]{4}/[0-9]{2}$'')' AS path
+    FROM archive
+    UNION ALL
+    SELECT 'employment_by_jurisdiction' AS name,
+           'sql' AS reader,
+           'SELECT financial_year,
+                   ''Q'' || regexp_extract(quarter, ''[1-4]'') AS quarter,
+                   trim(status) AS status,
+                   trim(jurisdiction) AS jurisdiction,
+                   trim(measure) AS measure,
+                   CASE WHEN trim("value") = ''-'' THEN 0 ELSE TRY_CAST(replace(trim("value"), '','', '''') AS BIGINT) END AS cases
+            FROM read_csv(''' || zip || '*Employment*National*.csv'', header = true, all_varchar = true, encoding = ''latin-1'',
+                          names = [''financial_year'', ''quarter'', ''status'', ''tribunal'', ''jurisdiction'', ''measure'', ''value''])
+            WHERE regexp_matches(financial_year, ''^[0-9]{4}/[0-9]{2}$'')' AS path
+    FROM archive;
