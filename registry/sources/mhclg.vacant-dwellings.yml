@@ -1,0 +1,136 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: mhclg.vacant-dwellings
+name: "Empty homes in England - all empty homes and homes empty for more than six months, for every council, region and England, every October from 2004 (MHCLG live table 615, ODS)"
+status: candidate
+source_type: other
+categories:
+- property-housing
+geography:
+- level: state
+  code: GB-ENG
+authority: Ministry of Housing, Communities and Local Government (UK Government), which is responsible for housing policy in England and publishes these figures from the council tax base returns of every council
+license_url: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+attribution: "Source: Ministry of Housing, Communities and Local Government, Live Table 615, vacant dwellings by local authority district, England (https://www.gov.uk/government/statistical-data-sets/live-tables-on-dwelling-stock-including-vacants). Contains public sector information licensed under the Open Government Licence v3.0. Changes: ODD joins the sheets for all vacants and all long-term vacants, turns the year columns into rows, renames the columns, rounds to whole homes and writes the publisher's '[x]' (not available) as NULL."
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - spatial
+tables:
+- id: vacant_dwellings
+  ref: odd.mhclg_vacant_dwellings.latest.vacant_dwellings
+  rows_estimate: 8924
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Empty homes (vacant dwellings) in England on one day each October from 2004 (1 November in 2004), counted from council tax records. One row is one area and one year, with the number of all empty homes and the number that were long-term empty, which means empty for more than six months. Areas are councils, the nine regions and England."
+  columns_hint:
+    geography_type: "'Country' (England), 'Region', 'Unitary authority', 'Metropolitan district', 'London borough' or 'Non-metropolitan district'. The last four are councils."
+    area_code: "ONS code, for example 'E92000001' for England, 'E12000007' for London or 'E08000025' for Birmingham. Codes that start with 'E0' are councils."
+    area_name: "Area name, for example 'England', 'North West', 'Birmingham' or 'Bristol, City of'."
+    reference_date: "Day the figures refer to (DATE), for example 2026-10-05."
+    year: "Year of reference_date (INTEGER), from 2004."
+    all_vacant: "All empty homes, including long-term empty homes (BIGINT). NULL when the publisher has no figure, mostly because the council did not exist in that year."
+    long_term_vacant: "Homes empty for more than six months (BIGINT). Part of all_vacant. NULL when the publisher has no figure."
+  ask_for:
+  - one council, a region or all of England
+  - all empty homes or only long-term empty homes
+  - year or range of years
+  warnings:
+  - "Say which measure you use. In October 2026 England had 795,752 empty homes, of which 332,963 were long-term empty. long_term_vacant is part of all_vacant, so do not add them."
+  - "England, regions and councils are all in this table. Filter area_code LIKE 'E0%' for councils, geography_type = 'Region' for regions or area_code = 'E92000001' for England. A sum over all rows counts each home three times."
+  - "Each row is a count on one day. Do not add years together."
+  - "Compare years before and after April 2013 with care. Council tax exemptions for empty homes ended then, and the publisher says some empty homes may be under-reported since, because owners have less reason to report them."
+  - "Long-term empty homes here are those liable for council tax. They leave out homes that are exempt, in Empty Homes Discount class D (major repairs) or empty because of specific flooding events."
+  - "Councils that merged have NULL after the change, and the new councils have NULL before it. For a long local series, add the old councils together. NULL means no figure, not zero."
+  - "Barnsley and Sheffield got new codes in 2025: E08000016 became E08000038, and E08000019 became E08000039. Use both codes for a full series. Bedford and the Isles of Scilly also have two codes."
+  - "Wandsworth has no figure for all empty homes in 2004, so the 2004 totals for London and England leave it out."
+  - "These are numbers of homes, not rates. Divide by the number of homes in the area before you compare councils of different sizes."
+  - "The 2012 figures for Dacorum, East of England and England have decimals in the file. ODD rounds them to whole homes."
+  - "Empty homes owned by councils and housing associations are on other sheets of the file and come from different returns. They are not in this table and are not simple parts of the total."
+  - "ODD reads the newest file on GOV.UK, which covers every year and can revise earlier ones. Save your result if you need to repeat it."
+  validations:
+  - id: odd.mhclg_vacant_dwellings.latest.vacant_dwellings
+    description: Compare long-term empty homes in 2004, 2016 and 2026 for England and the four regions with the most in 2026.
+    source_release_floats: true
+    direct_sql: |
+      INSTALL httpfs;
+      LOAD httpfs;
+      INSTALL spatial;
+      LOAD spatial;
+      SET VARIABLE mhclg_table_615_ods = (
+        SELECT '/vsicurl/' || a.url
+        FROM (SELECT unnest(details.attachments) AS a
+              FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/live-tables-on-dwelling-stock-including-vacants',
+                             columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'}))
+        WHERE starts_with(trim(a.title), 'Table 615:')
+      );
+      SELECT Field3 AS area_name,
+             CAST(round(CAST(Field4 AS DOUBLE)) AS BIGINT) AS y2004,
+             CAST(round(CAST(Field16 AS DOUBLE)) AS BIGINT) AS y2016,
+             CAST(round(CAST(Field26 AS DOUBLE)) AS BIGINT) AS y2026
+      FROM st_read(getvariable('mhclg_table_615_ods'), layer = 'All_long_term_vacants', open_options = ['HEADERS=DISABLE', 'FIELD_TYPES=STRING'])
+      WHERE Field1 IN ('Country', 'Region')
+      ORDER BY y2026 DESC, area_name
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT area_name,
+             max(long_term_vacant) FILTER (year = 2004) AS y2004,
+             max(long_term_vacant) FILTER (year = 2016) AS y2016,
+             max(long_term_vacant) FILTER (year = 2026) AS y2026
+      FROM odd.mhclg_vacant_dwellings.latest.vacant_dwellings
+      WHERE geography_type IN ('Country', 'Region')
+      GROUP BY area_name
+      ORDER BY y2026 DESC, area_name
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - y2026
+    - area_name
+    limit: 5
+release:
+  latest:
+    method: govuk-statistical-data-set-attachments
+    url: https://www.gov.uk/api/content/government/statistical-data-sets/live-tables-on-dwelling-stock-including-vacants
+discovery:
+  namespace: odd.mhclg_vacant_dwellings.latest
+  # The ODS address carries a media hash and changes with each release, so discovery finds
+  # the file by its table number. Title rows sit above the header, so GDAL names the columns
+  # Field1, Field2, ... and reads every cell as text. Each year is a column and a new one is
+  # added every release: the query unpivots all columns after the area name and takes the date
+  # from the header cell of the same column of the same sheet, so new years appear without a
+  # change here. Only '[x]' becomes NULL; other text in a figure fails the query. The cast
+  # sits in a CASE because DuckDB may run it before the filter that drops the header row.
+  discover_sql: |
+    SELECT 'vacant_dwellings' AS name,
+           'sql' AS reader,
+           'WITH cells AS (
+              SELECT ''all'' AS measure, *
+              FROM (SELECT * FROM st_read(''/vsicurl/' || url || ''', layer = ''All_vacants''))
+                   UNPIVOT INCLUDE NULLS (value FOR field IN (COLUMNS(* EXCLUDE (OGC_FID, Field1, Field2, Field3))))
+              UNION ALL
+              SELECT ''long_term'' AS measure, *
+              FROM (SELECT * FROM st_read(''/vsicurl/' || url || ''', layer = ''All_long_term_vacants''))
+                   UNPIVOT INCLUDE NULLS (value FOR field IN (COLUMNS(* EXCLUDE (OGC_FID, Field1, Field2, Field3))))
+            ), labelled AS (
+              SELECT *, max(value) FILTER (WHERE Field1 = ''Geography type'') OVER (PARTITION BY measure, field) AS label
+              FROM cells
+            ), figures AS (
+              SELECT Field1 AS geography_type, Field2 AS area_code, Field3 AS area_name, measure,
+                     CAST(strptime(label, ''%d/%m/%Y'') AS DATE) AS reference_date,
+                     CASE WHEN Field1 <> ''Geography type'' AND value <> ''[x]'' THEN CAST(round(CAST(value AS DOUBLE)) AS BIGINT) END AS homes
+              FROM labelled
+              WHERE Field2 IS NOT NULL AND Field1 <> ''Geography type'' AND label IS NOT NULL
+            )
+            SELECT geography_type, area_code, area_name, reference_date,
+                   CAST(year(reference_date) AS INTEGER) AS year,
+                   max(homes) FILTER (WHERE measure = ''all'') AS all_vacant,
+                   max(homes) FILTER (WHERE measure = ''long_term'') AS long_term_vacant
+            FROM figures
+            GROUP BY geography_type, area_code, area_name, reference_date' AS path
+    FROM (SELECT trim(a.title) AS title, a.url AS url
+          FROM (SELECT unnest(details.attachments) AS a
+                FROM read_json('https://www.gov.uk/api/content/government/statistical-data-sets/live-tables-on-dwelling-stock-including-vacants',
+                               columns = {'details': 'STRUCT(attachments STRUCT(title VARCHAR, url VARCHAR)[])'})))
+    WHERE starts_with(title, 'Table 615:');
