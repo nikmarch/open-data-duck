@@ -48,7 +48,7 @@ def _discover(tmp_path: Path, attachments: dict[str, str] = ATTACHMENTS) -> dict
     return {name: path for name, _, path in found}
 
 
-def _read(tmp_path: Path, table: str, *rows: list) -> list[tuple]:
+def _read(tmp_path: Path, table: str, *rows: list, where: str = "true") -> list[tuple]:
     """Run the facade SQL on a table that stands in for the st_read sheet: all text, no header."""
     connection = duckdb.connect()
     width = len(rows[0])
@@ -59,7 +59,7 @@ def _read(tmp_path: Path, table: str, *rows: list) -> list[tuple]:
     path = _discover(tmp_path)[table]
     reader = f"st_read('/vsicurl/{ODS_URL}', layer = '{SHEETS[table]}')"
     assert path.count(reader) == 1
-    result = connection.execute(path.replace(reader, "sheet"))
+    result = connection.execute(f"SELECT * FROM ({path.replace(reader, 'sheet')}) WHERE {where}")
     assert [column[0] for column in result.description] == list(_tables()[table]["columns_hint"])
     return sorted(result.fetchall())
 
@@ -141,6 +141,19 @@ def test_approach_keeps_the_text_and_writes_reorganised_councils_as_null(tmp_pat
     somerset = ["E06000066", "Somerset", "E12000009", "South West"]
     rows = _read(tmp_path, "approach", HEADER, [*somerset, "[n]", "Estimate including spotlight"])
     assert rows == [(*somerset, 2010, None), (*somerset, 2025, "Estimate including spotlight")]
+
+
+def test_a_year_filter_does_not_cast_data_cells_to_a_year(tmp_path: Path) -> None:
+    # DuckDB pushes the filter below the header-row filter, where the cells hold text.
+    rows = [[*WESTMINSTER, "Estimate", "Count"] for _ in range(50)]
+    result = _read(tmp_path, "approach", TITLE, HEADER, *rows, where="year = 2025")
+    assert {row[4:] for row in result} == {(2025, "Count")}
+
+
+def test_a_people_filter_does_not_cast_title_or_total_cells(tmp_path: Path) -> None:
+    notes = ["Some shorthand is used", None, None, None, "see notes", "see notes"]
+    result = _read(tmp_path, "snapshot", notes, HEADER, ENGLAND, [*WESTMINSTER, "128", "360"], where="people > 200")
+    assert result == [(*WESTMINSTER, 2025, 360)]
 
 
 def test_warnings_cover_pitfalls() -> None:
