@@ -1,0 +1,88 @@
+# name: test/sql/sources/statcan_services_trade_network.test
+# description: statcan.services-trade network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Yearly commercial services by partner: Statistics Canada revises only the
+# newest year, so 2015 and 2023 values are stable. Suppressed values are NULL
+# and always carry status x.
+query ITTI
+SELECT year, partner, flow, value_cad_million
+FROM odd.statcan_services_trade.latest.commercial_services_by_country
+WHERE partner IN ('United States', 'India') AND year IN (2015, 2023)
+  AND service = 'Commercial services, total'
+ORDER BY year, partner, flow;
+----
+2015	India	Exports	157
+2015	India	Imports	997
+2015	United States	Exports	41428
+2015	United States	Imports	40523
+2023	India	Exports	828
+2023	India	Imports	3152
+2023	United States	Exports	91977
+2023	United States	Imports	86780
+
+query II
+SELECT count(*) FILTER (status = 'x') > 0, count(*) FILTER ((value_cad_million IS NULL) <> (status IS NOT NULL))
+FROM odd.statcan_services_trade.latest.commercial_services_by_country;
+----
+true	0
+
+# Quarterly by principal partner: the period splits into year, quarter and the
+# quarter's first day; every series exists raw and seasonally adjusted.
+query IITTI
+SELECT year, quarter, quarter_start, flow, value_cad_million
+FROM odd.statcan_services_trade.latest.services_by_partner_quarterly
+WHERE partner = 'United States' AND seasonally_adjusted AND (year, quarter) IN ((1997, 1), (2010, 2))
+ORDER BY year, quarter, flow;
+----
+1997	1	1997-01-01	Balances	-2081
+1997	1	1997-01-01	Payments	7644
+1997	1	1997-01-01	Receipts	5564
+2010	2	2010-04-01	Balances	-3859
+2010	2	2010-04-01	Payments	14721
+2010	2	2010-04-01	Receipts	10862
+
+query II
+SELECT count(*) FILTER (seasonally_adjusted), count(*) FILTER (NOT seasonally_adjusted)
+FROM odd.statcan_services_trade.latest.services_by_partner_quarterly
+WHERE partner = 'Total of all countries' AND flow = 'Receipts' AND year = 2010;
+----
+4	4
+
+# Monthly totals: the trailing space in the publisher's seasonal adjustment
+# header and label is trimmed, so no row has an unknown adjustment, and the
+# three raw months of a quarter add up to the raw quarterly total.
+query TTI
+SELECT flow, service, value_cad_million
+FROM odd.statcan_services_trade.latest.services_monthly
+WHERE month = DATE '2007-01-01' AND NOT seasonally_adjusted AND service IN ('Total services', 'Travel services')
+ORDER BY flow, service;
+----
+Balances	Total services	-1468
+Balances	Travel services	-1397
+Exports (receipts)	Total services	5917
+Exports (receipts)	Travel services	1071
+Imports (payments)	Total services	7384
+Imports (payments)	Travel services	2468
+
+query I
+SELECT count(*) FILTER (seasonally_adjusted IS NULL)
+FROM odd.statcan_services_trade.latest.services_monthly;
+----
+0
+
+query II
+SELECT (SELECT sum(value_cad_million) FROM odd.statcan_services_trade.latest.services_monthly
+        WHERE flow = 'Exports (receipts)' AND service = 'Total services' AND NOT seasonally_adjusted
+          AND month BETWEEN DATE '2024-01-01' AND DATE '2024-03-01'),
+       (SELECT value_cad_million FROM odd.statcan_services_trade.latest.services_by_partner_quarterly
+        WHERE flow = 'Receipts' AND partner = 'Total of all countries' AND NOT seasonally_adjusted
+          AND year = 2024 AND quarter = 1);
+----
+57585	57585
