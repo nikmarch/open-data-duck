@@ -1,0 +1,57 @@
+# name: test/sql/sources/un_peacekeeping_budgets_network.test
+# description: un_peacekeeping.budgets network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Two rolling HDX CSVs joined on ID. The publisher adds one budget year at a
+# time, so pin closed budget years and assert floors for the rest.
+query IIIII
+SELECT count(*) >= 4934, count(*) = count(DISTINCT id), min(start_date), max(start_date) >= DATE '2024-07-01',
+       bool_and(end_date = start_date + INTERVAL 1 YEAR - INTERVAL 1 DAY)
+FROM odd.un_peacekeeping.latest.budget_lines;
+----
+true	true	2010-07-01	true	true
+
+query TII
+SELECT budget_class, CAST(sum(appropriation) AS BIGINT) AS approved_usd, CAST(sum(expenditure) AS BIGINT) AS spent_usd
+FROM odd.un_peacekeeping.latest.budget_lines
+WHERE mission_acronym = 'MONUSCO' AND start_date = DATE '2024-07-01'
+GROUP BY budget_class
+ORDER BY budget_class
+LIMIT 3;
+----
+Civilian personnel	237376096	268632608
+Military and police personnel	423078416	412691700
+Operational costs	247528996	211775100
+
+# Support units use their own cost groups.
+query TT
+SELECT mission_acronym, string_agg(DISTINCT budget_class, ',' ORDER BY budget_class)
+FROM odd.un_peacekeeping.latest.budget_lines
+WHERE mission_acronym IN ('Support Account', 'UNLB')
+GROUP BY mission_acronym
+ORDER BY mission_acronym;
+----
+Support Account	Non-post resources,Other,Post resources
+UNLB	Civilian personnel,Military and police personnel,Operational costs
+
+# The duplicated MINURSO cost lines stay visible.
+query II
+SELECT count(*), count(DISTINCT appropriation)
+FROM odd.un_peacekeeping.latest.budget_lines
+WHERE mission_acronym = 'MINURSO' AND start_date = DATE '2019-07-01'
+  AND budget_subclass = 'Consultants and consulting services';
+----
+2	1
+
+# Cost line names are trimmed across the whole table.
+query I
+SELECT count(*) FILTER (WHERE budget_subclass <> trim(budget_subclass))
+FROM odd.un_peacekeeping.latest.budget_lines;
+----
+0
