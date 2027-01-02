@@ -1,0 +1,88 @@
+# name: test/sql/sources/statcan_trade_by_agreement_network.test
+# description: statcan.trade-by-agreement network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.statcan_trade_by_agreement.latest.%';
+----
+odd.statcan_trade_by_agreement.latest.trade_by_agreement
+
+# The ZIP is 124 MB: read it once and check the local copy.
+statement ok
+CREATE TEMP TABLE trade AS FROM odd.statcan_trade_by_agreement.latest.trade_by_agreement;
+
+# The first month is old enough to be stable.
+query TRT
+SELECT flow, value_cad_thousand, vector
+FROM trade
+WHERE month = '1988-01' AND agreement = 'Total of all countries' AND product_level = 'total'
+ORDER BY flow;
+----
+Export	10314796.9	v1566934494
+Import	12417833.7	v1566929544
+
+# The label splits into a name and a status; the total has no status.
+query TT
+SELECT agreement, agreement_status
+FROM trade
+WHERE agreement LIKE '%(NAFTA)' OR agreement LIKE '%(CUSFTA)' OR agreement = 'Total of all countries'
+GROUP BY ALL
+ORDER BY agreement;
+----
+Canada-U.S. Free Trade Agreement (CUSFTA)	superseded by NAFTA, in force from 1989/01 to 1993/12
+North American Free Trade Agreement (NAFTA)	superseded by CUSMA, in force from 1994/01 to 2020/06
+Total of all countries	NULL
+
+# Every row has a value; 36 agreements; 150 products on four levels.
+query IIIII
+SELECT count(*) FILTER (value_cad_thousand IS NULL), count(DISTINCT agreement),
+       count(DISTINCT product) FILTER (product_level = 'total'),
+       count(DISTINCT product) FILTER (product_level = 'section'),
+       count(DISTINCT product) FILTER (product_level = 'group')
+FROM trade;
+----
+0	36	1	12	100
+
+# NAFTA and CUSMA cover the same countries and carry identical values.
+query I
+SELECT count(*)
+FROM trade a JOIN trade b USING (month, flow, product)
+WHERE a.agreement LIKE '%(CUSMA)' AND b.agreement LIKE '%(NAFTA)' AND a.value_cad_thousand <> b.value_cad_thousand;
+----
+0
+
+# Sections add up to the total for every month, flow and agreement, to within rounding.
+query I
+SELECT max(abs(sections - total)) < 0.5
+FROM (SELECT sum(value_cad_thousand) FILTER (product_level = 'section') AS sections,
+             max(value_cad_thousand) FILTER (product_level = 'total') AS total
+      FROM trade GROUP BY month, flow, agreement);
+----
+true
+
+# Agreements overlap, so they do not add up to the total. CUSMA has values long before 2020.
+query II
+SELECT sum(value_cad_thousand) FILTER (agreement <> 'Total of all countries') > 2 * max(value_cad_thousand) FILTER (agreement = 'Total of all countries'),
+       max(value_cad_thousand) FILTER (agreement LIKE '%(CUSMA)') > 0
+FROM trade
+WHERE month = '1988-01' AND flow = 'Export' AND product_level = 'total';
+----
+true	true
+
+# CETA loses the United Kingdom from January 2021.
+query TR
+SELECT month, value_cad_thousand
+FROM trade
+WHERE agreement LIKE '%(CETA)' AND flow = 'Export' AND product_level = 'total' AND month IN ('2020-12', '2021-01')
+ORDER BY month;
+----
+2020-12	5174176.2
+2021-01	2314343.3
