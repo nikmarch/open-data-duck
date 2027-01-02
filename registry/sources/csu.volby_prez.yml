@@ -1,0 +1,366 @@
+# Open Data Duck source definition.
+# Canonical source files live one-per-file to keep source PRs additive.
+id: csu.volby_prez
+name: Czech presidential elections (volba prezidenta republiky) - votes for every candidate at every polling station in both rounds, unpivoted to one row per station x round x candidate with station turnout, plus the raw wide T/1 station protocols, the candidate register with national votes per round and the list of polling stations abroad (embassies and consulates); January 2023 by default, 2018 and 2013 as pinned releases; keyless ZIP CSV via httpfs + community zipfs, CC BY 4.0
+status: candidate
+source_type: other
+categories:
+- elections
+geography:
+- level: country
+  code: CZ
+authority: Český statistický úřad (ČSÚ, Czech Statistical Office) - the statutory body that processes and publishes the official results of Czech elections, for the direct presidential election under Act No. 275/2012 Sb.; the volby.cz open-data pages are its machine-readable counterpart of the published T/1 station protocols and the candidate register, harvested into the Czech National Open Data Catalogue (data.gov.cz, publisher ČSÚ)
+license_url: https://csu.gov.cz/conditions_for_use_and_further_dissemination
+attribution: 'Source: Czech Statistical Office (ČSÚ), volby.cz open data - presidential election results, CC BY 4.0, https://csu.gov.cz/conditions_for_use_and_further_dissemination. Changes: ODD unpivots the wide HLASY_01..HLASY_20 station columns to one row per candidate and joins the candidate names from the register.'
+requirements:
+  duckdb_extensions:
+  - httpfs
+  - name: zipfs
+    repository: community
+  - encodings
+tables:
+- id: precinct_results
+  ref: odd.csu_volby_prez.latest.precinct_results
+  rows_estimate: 163427
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Votes for each presidential candidate at each polling station (okrsek) in each round, member pet1.csv of the ČSÚ data ZIP unpivoted and joined to the candidate register perk.csv. One row is one round (1 or 2) x one polling station (OBEC + OKRSEK) x one candidate on that round's ballot, with the station's registered voters, envelopes issued and returned and valid votes repeated on every candidate row. Presidential election of 13-14 and 27-28 January 2023 (release prez2023, 163,427 rows = 14,857 stations x 9 first-round candidates + 14,857 stations x 2 run-off candidates; 5,578,585 valid votes in round 1, 5,759,197 in round 2; Petr Pavel 1,975,056 then 3,359,151, Andrej Babiš 1,952,213 then 2,400,046). Release prez2018 has 163,526 rows (14,866 stations; Miloš Zeman 1,985,547 then 2,853,390, Jiří Drahoš 1,369,601 then 2,701,206); prez2013 163,944 rows (14,904 stations; Zeman 1,245,848 then 2,717,405, Karel Schwarzenberg 1,204,195 then 2,241,171)."
+  columns_hint:
+    round: Election round, 1 (first round, all candidates) or 2 (run-off between the top two) (BIGINT, from KOLO). Always filter on one round.
+    okres: District (okres) code per the ČSÚ CNUMNUTS code list (BIGINT); 9999 for the polling stations abroad.
+    obec: 6-digit municipality or city-district code (BIGINT); Prague, Brno, Ostrava and Plzeň appear only as city districts (500054 = Praha 1); 999997 = the polling stations abroad (zahraničí) at embassies and consulates - join abroad_stations for their names.
+    okrsek: Polling station number (BIGINT), unique only within obec - always key on obec + okrsek.
+    registered_voters: Voters on the station's electoral roll incl. voter certificates in this round (BIGINT, VOL_SEZNAM) - the official turnout denominator. Repeated on every candidate row of the station.
+    envelopes_issued: Official envelopes issued to voters in this round (BIGINT, VYD_OBALKY) - the official turnout numerator (volební účast = envelopes_issued / registered_voters). Repeated on every candidate row.
+    envelopes_returned: Envelopes returned to the ballot box (BIGINT, ODEVZ_OBAL). Repeated on every candidate row.
+    valid_votes: Valid votes cast at the station in this round (BIGINT, PL_HL_CELK); equals sum(votes) over the station's candidate rows. Repeated on every candidate row.
+    candidate_number: Ballot number drawn for the candidate in this election (BIGINT, CKAND = the nn of HLASY_nn); join candidates.CKAND of the same release. Numbers are re-drawn every election (7 is Babiš in 2023 and Zeman in 2018).
+    candidate_first_name: Candidate first name(s) from the register (JMENO).
+    candidate_last_name: Candidate surname from the register (PRIJMENI), e.g. 'Pavel', 'Babiš', 'Zeman', 'Drahoš', 'Schwarzenberg'.
+    votes: Valid votes for the candidate at the station in this round (BIGINT, HLASY_nn).
+  ask_for:
+  - election (release prez2023 by default; SET VARIABLE csu_volby_prez_election = 'prez2018' or 'prez2013' for an earlier one)
+  - round (1 = first round with all candidates, 2 = run-off) - never add both
+  - municipality or city district (obec code), district (okres), the stations abroad (obec 999997) or the national total
+  - candidate (candidate_last_name or candidate_number of that election), or all candidates
+  warnings:
+  - "Always filter on one round (round = 1 or round = 2). Adding both rounds counts every voter twice and mixes nine candidates with two. Round 2 rows exist only for the two run-off candidates (ZVOLEN_K1 = 2 in the register)."
+  - "Turnout columns (registered_voters, envelopes_issued, envelopes_returned, valid_votes) are station totals repeated on every candidate row. Aggregate them from one candidate (or from precinct_protocols) - sum(valid_votes) over all rows multiplies the total by the number of candidates. sum(votes) over a round equals the national valid-vote total."
+  - "Always key on obec + okrsek: okrsek 1 exists in almost every municipality. Prague, Brno, Ostrava and Plzeň appear only as city districts (Praha 1 = 500054 ...); there is no row for the parent city."
+  - "candidate_number is drawn anew for every election: 7 is Andrej Babiš in prez2023 and Miloš Zeman in prez2018; Zeman is 6 in prez2013. Filter by candidate_last_name or join candidates of the same release; never compare numbers across releases."
+  - "obec 999997 holds the polling stations abroad (110 in prez2023 and prez2018, 102 in prez2013) at Czech embassies and consulates, with okres 9999; they are not a town. Join abroad_stations on obec + okrsek for the city and country."
+  - "A withdrawn candidate still has a ballot number and a row with 0 votes everywhere: Josef Středula (number 3 in prez2023, PLATNOST = 'N') withdrew after the ballots were printed."
+  - "Column names and all labels are Czech; candidate names carry diacritics (Babiš, Drahoš, Nerudová)."
+  - "Read cost: each query streams a 1.7 MB ZIP (3.2 MB CSV member) plus the 2 KB register ZIP through community zipfs and unpivots 29,714 wide rows to about 163,000 rows - roughly 5-8 s. zipfs availability depends on DuckDB community extension artifacts for the active DuckDB version and platform."
+  - "Releases are election ids pinned to dated ZIP URLs: prez2023 (default, PREZ2023_data_20230128_csv_kolo2), prez2018 (PREZ2018data20180127_csv_kolo2) and prez2013 (PREZ2013data20130126_csv). SET VARIABLE csu_volby_prez_election = 'prez2018' or reference odd.csu_volby_prez.prez2018.precinct_results directly. The next election is due in January 2028."
+  - "Smoke sample (2027-01-02), prez2023: 163,427 rows; round 1 sum(votes) 5,578,585, round 2 5,759,197; Praha 1 (obec 500054) station 1001 round 1: Pavel 336, Nerudová 85, Fischer 64, Babiš 55, Hilšer 28; largest abroad station in round 2: London 2,150 votes for Pavel."
+  - Overlap - csu.volby_ps (Chamber of Deputies) shares the publisher and station coding; kiesraad.tweede_kamer, bundeswahlleiterin.btw25 and europarl.elections cover other elections. This is the only Czech presidential source.
+  validations:
+  - id: odd.csu_volby_prez.prez2023.precinct_results
+    description: Compare the national votes of Petr Pavel (4) and Andrej Babiš (7) in both rounds through a direct zipfs read_csv + UNPIVOT joined to the register and the ODD facade.
+    release: prez2023
+    source_release: '2023-01-28'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      WITH v AS (
+        UNPIVOT (SELECT KOLO, HLASY_04, HLASY_07
+                 FROM read_csv('zip://https://www.volby.cz/opendata/prez2023/PREZ2023_data_20230128_csv_kolo2.zip/csv_od/pet1.csv', header = true))
+        ON HLASY_04, HLASY_07 INTO NAME col VALUE votes
+      )
+      SELECT v.KOLO AS round, c.PRIJMENI AS candidate_last_name, sum(v.votes) AS votes
+      FROM v
+      JOIN read_csv('zip://https://www.volby.cz/opendata/prez2023/PREZ2023reg20230128_csv.zip/csv_od/perk.csv', header = true) c
+        ON c.CKAND = CAST(right(v.col, 2) AS INTEGER)
+      GROUP BY ALL
+      ORDER BY round, votes DESC
+      LIMIT 4;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT round, candidate_last_name, sum(votes) AS votes
+      FROM odd.csu_volby_prez.prez2023.precinct_results
+      WHERE candidate_number IN (4, 7)
+      GROUP BY ALL
+      ORDER BY round, votes DESC
+      LIMIT 4;
+    compare: exact
+    order_by:
+    - round
+    - votes DESC
+    limit: 4
+- id: precinct_protocols
+  ref: odd.csu_volby_prez.latest.precinct_protocols
+  rows_estimate: 29714
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Raw wide station protocol (T/1), member pet1.csv of the ČSÚ data ZIP as published. One row is one polling station (OBEC + OKRSEK) in one round (KOLO) with registered voters, envelopes issued and returned, valid votes and one column per ballot number HLASY_01..HLASY_20 (only HLASY_01..HLASY_09 are used; 9 candidates in each of the three elections). Release prez2023 - 29,714 rows = 14,857 stations x 2 rounds; round 1 has 8,245,962 registered voters, 5,626,824 envelopes issued (68.24 percent turnout) and 5,578,585 valid votes; round 2 has 8,242,566 registered, 5,789,991 envelopes (70.25 percent) and 5,759,197 valid votes. prez2018 29,732 rows (61.92 / 66.60 percent), prez2013 29,808 rows (61.31 / 59.11 percent)."
+  columns_hint:
+    TYP_FORM: Protocol form type, always 1 (T/1) on this file (BIGINT).
+    OPRAVA: Correction flag (0/1) - the row replaces an earlier protocol (BIGINT).
+    CHYBA: Error flag (0/1) raised by the ČSÚ control sums (BIGINT).
+    OKRES: District (okres) code per the ČSÚ CNUMNUTS code list, 9999 for the stations abroad (BIGINT).
+    OBEC: 6-digit municipality or city-district code (BIGINT); 999997 = the stations abroad. Same coding as precinct_results.
+    OKRSEK: Polling station number (BIGINT), unique only within OBEC.
+    KC_1: Control sum (BIGINT).
+    KOLO: Election round, 1 or 2 (BIGINT).
+    VOL_SEZNAM: Voters on the electoral roll incl. voter certificates (BIGINT) - the official turnout denominator.
+    VYD_OBALKY: Official envelopes issued to voters (BIGINT) - the official turnout numerator (volební účast = VYD_OBALKY / VOL_SEZNAM).
+    ODEVZ_OBAL: Envelopes returned to the ballot box (BIGINT).
+    PL_HL_CELK: Valid votes cast at the station in the round (BIGINT); equals the sum of HLASY_01..HLASY_20.
+    KC_2: Control sum (BIGINT).
+    HLASY_01: Votes for the candidate with ballot number 1 (BIGINT); HLASY_02 ... HLASY_20 follow for numbers 2-20 (0 when no candidate has that number; HLASY_10..HLASY_20 are 0 in all three elections). Join candidates.CKAND of the same release for names, or use precinct_results which is already unpivoted.
+    HLASY_02: Votes for ballot number 2 (BIGINT).
+    HLASY_03: Votes for ballot number 3 (BIGINT).
+    HLASY_04: Votes for ballot number 4 (BIGINT).
+    HLASY_05: Votes for ballot number 5 (BIGINT).
+    HLASY_06: Votes for ballot number 6 (BIGINT).
+    HLASY_07: Votes for ballot number 7 (BIGINT).
+    HLASY_08: Votes for ballot number 8 (BIGINT).
+    HLASY_09: Votes for ballot number 9 (BIGINT).
+    HLASY_10: Votes for ballot number 10 (BIGINT); 0 in all three elections.
+    HLASY_11: Votes for ballot number 11 (BIGINT); 0 in all three elections.
+    HLASY_12: Votes for ballot number 12 (BIGINT); 0 in all three elections.
+    HLASY_13: Votes for ballot number 13 (BIGINT); 0 in all three elections.
+    HLASY_14: Votes for ballot number 14 (BIGINT); 0 in all three elections.
+    HLASY_15: Votes for ballot number 15 (BIGINT); 0 in all three elections.
+    HLASY_16: Votes for ballot number 16 (BIGINT); 0 in all three elections.
+    HLASY_17: Votes for ballot number 17 (BIGINT); 0 in all three elections.
+    HLASY_18: Votes for ballot number 18 (BIGINT); 0 in all three elections.
+    HLASY_19: Votes for ballot number 19 (BIGINT); 0 in all three elections.
+    HLASY_20: Votes for ballot number 20 (BIGINT); 0 in all three elections.
+    KC_3: Control sum (BIGINT).
+    KC_4: Control sum (BIGINT).
+    POSL_KAND: Highest ballot number on the station's ballot (BIGINT, 9 in all three elections).
+    KC_SUM: Overall control sum (BIGINT).
+  ask_for:
+  - election (release prez2023 by default; SET VARIABLE csu_volby_prez_election = 'prez2018' or 'prez2013' for an earlier one)
+  - round (KOLO 1 or 2)
+  - municipality or city district (OBEC), district (OKRES), the stations abroad (OBEC 999997) or the national total
+  - whether turnout should be the official VYD_OBALKY / VOL_SEZNAM or ODEVZ_OBAL-based
+  warnings:
+  - "Always filter on one round (KOLO = 1 or KOLO = 2); each station appears once per round and registered voters differ slightly between rounds (voter certificates)."
+  - "Official turnout is VYD_OBALKY / VOL_SEZNAM (envelopes issued over registered voters); ODEVZ_OBAL (envelopes returned) and PL_HL_CELK (valid votes) are lower. Sum the components before dividing when aggregating stations."
+  - "HLASY_nn is the candidate with ballot number nn in that election only (HLASY_07 is Babiš in prez2023 and Zeman in prez2018); join candidates.CKAND of the same release for names, or use precinct_results which carries the names. HLASY_10..HLASY_20 are always 0."
+  - "Always key on OBEC + OKRSEK; OKRSEK repeats across municipalities. Prague, Brno, Ostrava and Plzeň appear only as city districts. OBEC 999997 / OKRES 9999 are the stations abroad (join abroad_stations)."
+  - "The column set (37 columns) is identical in prez2023, prez2018 and prez2013; prez2023 members are comma-delimited under csv_od/, the older years are semicolon-delimited at the ZIP root (the facade pins the delimiter per release)."
+  - "Read cost: a 3.2 MB CSV member inside the 1.7 MB data ZIP, streamed through community zipfs - a few seconds on the first read."
+  - "Releases are election ids: prez2023 (default), prez2018 and prez2013, each pinned to its own dated ZIP URL. SET VARIABLE csu_volby_prez_election = 'prez2018' or reference odd.csu_volby_prez.prez2018.precinct_protocols directly."
+  - "Smoke sample (2027-01-02), prez2023: 29,714 rows; KOLO 1 sum(VOL_SEZNAM) 8,245,962, sum(VYD_OBALKY) 5,626,824, sum(PL_HL_CELK) 5,578,585; KOLO 2 8,242,566 / 5,789,991 / 5,759,197; 110 stations with OBEC 999997 per round; Praha 1 station 1001: 762 registered, 598 envelopes, 595 valid votes in round 1; 794 / 652 / 649 in round 2."
+  validations:
+  - id: odd.csu_volby_prez.prez2023.precinct_protocols
+    description: Compare the two rounds of Praha 1 (OBEC 500054) station 1001 through a direct zipfs read_csv and the ODD facade.
+    release: prez2023
+    source_release: '2023-01-28'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT KOLO, OBEC, OKRSEK, VOL_SEZNAM, VYD_OBALKY, ODEVZ_OBAL, PL_HL_CELK, HLASY_04, HLASY_07, POSL_KAND
+      FROM read_csv('zip://https://www.volby.cz/opendata/prez2023/PREZ2023_data_20230128_csv_kolo2.zip/csv_od/pet1.csv', header = true)
+      WHERE OBEC = 500054 AND OKRSEK = 1001
+      ORDER BY KOLO
+      LIMIT 2;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT KOLO, OBEC, OKRSEK, VOL_SEZNAM, VYD_OBALKY, ODEVZ_OBAL, PL_HL_CELK, HLASY_04, HLASY_07, POSL_KAND
+      FROM odd.csu_volby_prez.prez2023.precinct_protocols
+      WHERE OBEC = 500054 AND OKRSEK = 1001
+      ORDER BY KOLO
+      LIMIT 2;
+    compare: exact
+    order_by:
+    - KOLO
+    limit: 2
+- id: candidates
+  ref: odd.csu_volby_prez.latest.candidates
+  rows_estimate: 9
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Candidate register with national results, member perk.csv of the ČSÚ register ZIP. One row is one presidential candidate with ballot number, name, titles, age, occupation, residence, nominating and membership party codes, sex, validity, national votes in round 1 and round 2 and the status after each round (advanced to the run-off, elected). Release prez2023 - 9 candidates; Petr Pavel (4) 1,975,056 then 3,359,151 votes, elected (ZVOLEN_K2 = 1); Andrej Babiš (7) 1,952,213 then 2,400,046; Danuše Nerudová (6) 777,080; Josef Středula (3) withdrew (PLATNOST = 'N', 0 votes). prez2018 - 9 candidates, Miloš Zeman (7) 1,985,547 then 2,853,390, elected over Jiří Drahoš (9); prez2013 - 9 candidates, Zeman (6) 1,245,848 then 2,717,405, elected over Karel Schwarzenberg (9)."
+  columns_hint:
+    CKAND: Ballot number drawn for the candidate in this election (BIGINT, 1-9); the nn of HLASY_nn in precinct_protocols and candidate_number in precinct_results. Re-drawn every election.
+    JMENO: First name(s).
+    PRIJMENI: Surname ('Pavel', 'Babiš', 'Zeman').
+    TITULPRED: Academic titles before the name ('Ing.', 'prof. MUDr.'); NULL when none.
+    TITULZA: Academic titles after the name ('Ph.D.', 'M.A.'); NULL when none.
+    VEK: Age in years at election day (BIGINT).
+    POVOLANI: Occupation as declared on the candidacy (Czech free text).
+    BYDLISTEN: Place of residence (municipality name).
+    BYDLISTEK: Residence municipality code (BIGINT; 1 = Praha).
+    PSTRANA: Political affiliation code (BIGINT; join the ČSÚ cpp code list); 99 = no party affiliation (bez politické příslušnosti).
+    NSTRANA: Nominating party code (BIGINT); 997 = nominated by deputies, 998 = by senators, 999 = by a citizens' petition (the published code-list convention for the presidential election).
+    POHLAVI: Sex, 0 = man, 1 = woman (BIGINT).
+    PLATNOST: "'A' valid candidacy, 'N' withdrawn or struck candidacy (stays on the ballot with 0 votes), 'E' not registered."
+    HLASY_K1: National valid votes in round 1 (BIGINT); equals sum(HLASY_<CKAND>) of precinct_protocols where KOLO = 1.
+    ZVOLEN_K1: Status after round 1 (BIGINT) - 0 not elected, 1 elected in round 1 (absolute majority, never happened), 2 advanced to the run-off, 3 run-off candidate invalid.
+    HLASY_K2: National valid votes in round 2 (BIGINT); 0 for candidates who did not advance.
+    ZVOLEN_K2: Status after round 2 (BIGINT) - 1 elected president, 0 otherwise.
+  ask_for:
+  - election (release prez2023 by default; SET VARIABLE csu_volby_prez_election = 'prez2018' or 'prez2013' for an earlier one)
+  - candidate surname (PRIJMENI) or ballot number (CKAND), the run-off pair (ZVOLEN_K1 = 2) or the winner (ZVOLEN_K2 = 1)
+  warnings:
+  - "Rows name real people (public ballot data under CC BY 4.0) with age, occupation and municipality of residence; do not enrich or re-identify beyond the published fields."
+  - "HLASY_K1 and HLASY_K2 are national totals already - do not sum them with precinct_results. ZVOLEN_K1 = 2 marks the two run-off candidates and ZVOLEN_K2 = 1 the elected president."
+  - "CKAND numbers are drawn anew for every election (7 = Babiš in prez2023, Zeman in prez2018); join the same release's precinct tables only. PSTRANA and NSTRANA are codes whose labels live in the ČSÚ code-list ZIP (cpp.csv, cns.csv), which is not wired as a table."
+  - "PLATNOST = 'N' candidates (Josef Středula in prez2023) withdrew after the ballots were printed and keep 0 votes in every table."
+  - "The prez2018 and prez2013 registers are Windows-1250 encoded with a semicolon delimiter at the ZIP root (read through the core encodings extension, autoloaded on DuckDB 2.0.x); prez2023 is UTF-8 with commas under csv_od/."
+  - "Read cost: a 1 KB CSV member inside a 2 KB register ZIP via community zipfs - about a second."
+  - "Releases are election ids: prez2023 (default), prez2018 and prez2013, each pinned to its own dated ZIP URL. SET VARIABLE csu_volby_prez_election = 'prez2018' or reference odd.csu_volby_prez.prez2018.candidates directly."
+  - "Smoke sample (2027-01-02), prez2023: 9 rows, sum(HLASY_K1) 5,578,585, sum(HLASY_K2) 5,759,197; Pavel (4) 1,975,056 / 3,359,151 ZVOLEN_K2 = 1; Babiš (7) 1,952,213 / 2,400,046; Nerudová (6) 777,080; Fischer (1) 376,705; Bašta (2) 248,375."
+  validations:
+  - id: odd.csu_volby_prez.prez2023.candidates
+    description: Compare the five candidates with the most first-round votes through a direct zipfs read_csv and the ODD facade.
+    release: prez2023
+    source_release: '2023-01-28'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT CKAND, JMENO, PRIJMENI, PLATNOST, HLASY_K1, ZVOLEN_K1, HLASY_K2, ZVOLEN_K2
+      FROM read_csv('zip://https://www.volby.cz/opendata/prez2023/PREZ2023reg20230128_csv.zip/csv_od/perk.csv', header = true)
+      ORDER BY HLASY_K1 DESC, CKAND
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT CKAND, JMENO, PRIJMENI, PLATNOST, HLASY_K1, ZVOLEN_K1, HLASY_K2, ZVOLEN_K2
+      FROM odd.csu_volby_prez.prez2023.candidates
+      ORDER BY HLASY_K1 DESC, CKAND
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - HLASY_K1 DESC
+    - CKAND
+    limit: 5
+- id: abroad_stations
+  ref: odd.csu_volby_prez.latest.abroad_stations
+  rows_estimate: 110
+  rows_as_of: '2027-01-02'
+  rows_basis: full
+  description: "Register of the special polling stations abroad (zvláštní volební okrsky), member perzvo.csv of the ČSÚ code-list ZIP. One row is one polling station at a Czech embassy, general consulate or consular agency, keyed OBEC 999997 + OKRSEK, with the city in Czech and English, the mission type, the host country (ISO alpha-2 code, Czech and English name), continent and time offset. Release prez2023 - 110 stations in 92 countries (91 embassies, e.g. OKRSEK 1 Tirana, 2 Vienna, 3 Brussels; London cast the most votes abroad in both rounds); prez2018 110 stations in 90 countries; prez2013 102 stations in 85 countries."
+  columns_hint:
+    OBEC: Fictitious municipality code of the stations abroad, always 999997 (BIGINT).
+    OKRSEK: Station number within OBEC 999997 (BIGINT, 1-110); joins precinct_results.okrsek and precinct_protocols.OKRSEK where obec = 999997.
+    KC1: Control digit (BIGINT).
+    NAZEVOKRSK: Station name = seat city in Czech ('Vídeň', 'Londýn', 'Mnichov').
+    TYPURADU: Mission type - 'vv' embassy (velvyslanectví), 'gk' general consulate (generální konzulát), 'kj' consular agency (konzulární jednatelství).
+    KODZEME: Numeric country code of the host country per the ČSÚ CZEM code list (BIGINT).
+    ZKRZEME: ISO 3166-1 alpha-2 code of the host country ('AT', 'GB', 'DE', 'US').
+    NAZEVZEME: Host country name in Czech ('Rakousko', 'Spojené království').
+    SVETADIL: Continent abbreviation - EV Europe, AS Asia, AF Africa, AM America, AO Australia and Oceania.
+    CASPOSUN: Time offset in hours against Czech time (DOUBLE; half-hour offsets exist).
+    NAZEVOKRSA: Station name = seat city in English ('Vienna', 'London', 'Munich').
+    NAZEVZEMEA: Host country name in English ('Austria', 'United Kingdom').
+    SUBKONTINENT: Sub-continent abbreviation (EV, AS, AF, SA North and Central America, JA South America, AO); prez2023 only. prez2018 and prez2013 have ADRESA (postal address of the mission) instead.
+  ask_for:
+  - election (release prez2023 by default; SET VARIABLE csu_volby_prez_election = 'prez2018' or 'prez2013' for an earlier one)
+  - city (NAZEVOKRSA), country (ZKRZEME / NAZEVZEMEA) or continent (SVETADIL)
+  warnings:
+  - "Join precinct_results (or precinct_protocols) ON obec = 999997 AND okrsek = OKRSEK of the same release; station numbers are reassigned per election as missions open and close (102 stations in prez2013, 110 in prez2018 and prez2023)."
+  - "Column sets differ by release: prez2023 has SUBKONTINENT and no address; prez2018 and prez2013 have ADRESA (postal address) between SVETADIL and CASPOSUN and no SUBKONTINENT. SELECT the columns you need rather than SELECT *."
+  - "The prez2018 and prez2013 code lists are Windows-1250 encoded with a semicolon delimiter at the ZIP root (read through the core encodings extension); prez2023 is UTF-8 with commas under csv_od/. The code-list ZIP is dated before the election (PREZ2023ciselniky20230109, PREZ2018ciselniky20171215, PREZ2013ciselniky20130126)."
+  - "Read cost: a 9 KB CSV member inside a 0.3 MB code-list ZIP via community zipfs - about a second or two."
+  - "Releases are election ids: prez2023 (default), prez2018 and prez2013, each pinned to its own dated code-list ZIP. SET VARIABLE csu_volby_prez_election = 'prez2018' or reference odd.csu_volby_prez.prez2018.abroad_stations directly."
+  - "Smoke sample (2027-01-02), prez2023: 110 rows, 92 distinct KODZEME, 91 with TYPURADU = 'vv'; OKRSEK 1 Tirana (AL), 2 Vídeň / Vienna (AT), 3 Brusel / Brussels (BE)."
+  validations:
+  - id: odd.csu_volby_prez.prez2023.abroad_stations
+    description: Compare the first five polling stations abroad through a direct zipfs read_csv of the code-list ZIP and the ODD facade.
+    release: prez2023
+    source_release: '2023-01-28'
+    direct_sql: |
+      INSTALL httpfs; LOAD httpfs;
+      INSTALL zipfs FROM community; LOAD zipfs;
+      SELECT OBEC, OKRSEK, NAZEVOKRSK, TYPURADU, ZKRZEME, NAZEVOKRSA, NAZEVZEMEA, SVETADIL
+      FROM read_csv('zip://https://www.volby.cz/opendata/prez2023/PREZ2023ciselniky20230109_csv.zip/csv_od/perzvo.csv', header = true)
+      ORDER BY OKRSEK
+      LIMIT 5;
+    odd_sql: |
+      LOAD open_data_duck;
+      ATTACH ':memory:' AS odd (TYPE open_data_duck);
+      SELECT OBEC, OKRSEK, NAZEVOKRSK, TYPURADU, ZKRZEME, NAZEVOKRSA, NAZEVZEMEA, SVETADIL
+      FROM odd.csu_volby_prez.prez2023.abroad_stations
+      ORDER BY OKRSEK
+      LIMIT 5;
+    compare: exact
+    order_by:
+    - OKRSEK
+    limit: 5
+release:
+  latest:
+    method: static-election-id
+    url: https://www.volby.cz/opendata/prez2023/prez2023_opendata.htm
+    source_release: '2023-01-28'
+    resolve_sql: |
+      SELECT 'prez2023' AS release;
+  pinned:
+    duckdb_setting: csu_volby_prez_election
+    example: prez2018
+discovery:
+  namespace: odd.csu_volby_prez.latest
+  # The release is the election id (prez2023, prez2018, prez2013); each maps
+  # to a dated data ZIP (pet1.csv wide T/1 station protocols), register ZIP
+  # (perk.csv candidates) and code-list ZIP (perzvo.csv stations abroad) on
+  # volby.cz. prez2023 exposes comma-delimited UTF-8 members under csv_od/;
+  # prez2018 and prez2013 only have semicolon-delimited members at the ZIP
+  # root (chr(59) because source SQL may not contain a semicolon) and their
+  # register and code-list members are Windows-1250. precinct_results is a
+  # `sql` reader: it unpivots HLASY_01..HLASY_20 of pet1.csv to one row per
+  # candidate and joins perk.csv for the ballot number and name, keeping
+  # round-2 rows only for the two run-off candidates (ZVOLEN_K1 2 or 3). The
+  # other three members are plain read_csv rows; all columns are inferred
+  # because pet1.csv is all-numeric and the register / code-list members are
+  # tiny. An unknown election id yields NULL paths, so the facade reports
+  # "no table" instead of a 404.
+  discover_sql: |
+    WITH release AS (
+      SELECT '{release}' AS election,
+             CASE '{release}'
+               WHEN 'prez2023' THEN 'https://www.volby.cz/opendata/prez2023/PREZ2023_data_20230128_csv_kolo2.zip'
+               WHEN 'prez2018' THEN 'https://www.volby.cz/opendata/prez2018/PREZ2018data20180127_csv_kolo2.zip'
+               WHEN 'prez2013' THEN 'https://www.volby.cz/opendata/prez2013/PREZ2013data20130126_csv.zip'
+             END AS data_zip,
+             CASE '{release}'
+               WHEN 'prez2023' THEN 'https://www.volby.cz/opendata/prez2023/PREZ2023reg20230128_csv.zip'
+               WHEN 'prez2018' THEN 'https://www.volby.cz/opendata/prez2018/PREZ2018reg20180127_csv.zip'
+               WHEN 'prez2013' THEN 'https://www.volby.cz/opendata/prez2013/PREZ2013reg20130126_csv.zip'
+             END AS reg_zip,
+             CASE '{release}'
+               WHEN 'prez2023' THEN 'https://www.volby.cz/opendata/prez2023/PREZ2023ciselniky20230109_csv.zip'
+               WHEN 'prez2018' THEN 'https://www.volby.cz/opendata/prez2018/PREZ2018ciselniky20171215_csv.zip'
+               WHEN 'prez2013' THEN 'https://www.volby.cz/opendata/prez2013/PREZ2013ciselniky20130126_csv.zip'
+             END AS codelist_zip,
+             CASE WHEN '{release}' = 'prez2023' THEN 'csv_od/' ELSE '' END AS folder,
+             CASE WHEN '{release}' = 'prez2023' THEN ',' ELSE chr(59) END AS delim,
+             CASE WHEN '{release}' = 'prez2023' THEN ''',''' ELSE 'chr(59)' END AS delim_sql,
+             CASE WHEN '{release}' = 'prez2023' THEN '' ELSE ',"encoding":"windows-1250"' END AS reg_encoding,
+             CASE WHEN '{release}' = 'prez2023' THEN '' ELSE ', encoding = ''windows-1250''' END AS reg_encoding_sql
+    )
+    SELECT 'precinct_results' AS name,
+           'sql' AS reader,
+           CASE WHEN data_zip IS NULL THEN NULL ELSE
+           'WITH v AS (UNPIVOT (SELECT KOLO, OKRES, OBEC, OKRSEK, VOL_SEZNAM, VYD_OBALKY, ODEVZ_OBAL, PL_HL_CELK, COLUMNS(''HLASY_[0-9][0-9]'') FROM read_csv(''zip://' || data_zip || '/' || folder || 'pet1.csv'', header = true, delim = ' || delim_sql || ', quote = ''"'', escape = ''"'')) ON COLUMNS(''HLASY_[0-9][0-9]'') INTO NAME col VALUE votes) SELECT v.KOLO AS round, v.OKRES AS okres, v.OBEC AS obec, v.OKRSEK AS okrsek, v.VOL_SEZNAM AS registered_voters, v.VYD_OBALKY AS envelopes_issued, v.ODEVZ_OBAL AS envelopes_returned, v.PL_HL_CELK AS valid_votes, c.CKAND AS candidate_number, c.JMENO AS candidate_first_name, c.PRIJMENI AS candidate_last_name, v.votes AS votes FROM v JOIN read_csv(''zip://' || reg_zip || '/' || folder || 'perk.csv'', header = true, delim = ' || delim_sql || ', quote = ''"'', escape = ''"''' || reg_encoding_sql || ') c ON c.CKAND = CAST(right(v.col, 2) AS INTEGER) WHERE v.KOLO = 1 OR c.ZVOLEN_K1 IN (2, 3)'
+           END AS path,
+           NULL AS layer,
+           NULL AS reader_options
+    FROM release
+    UNION ALL
+    SELECT 'precinct_protocols',
+           'read_csv',
+           'zip://' || data_zip || '/' || folder || 'pet1.csv',
+           NULL,
+           '{"header":true,"delim":"' || delim || '","quote":"\"","escape":"\""}'
+    FROM release
+    UNION ALL
+    SELECT 'candidates',
+           'read_csv',
+           'zip://' || reg_zip || '/' || folder || 'perk.csv',
+           NULL,
+           '{"header":true,"delim":"' || delim || '","quote":"\"","escape":"\""' || reg_encoding || '}'
+    FROM release
+    UNION ALL
+    SELECT 'abroad_stations',
+           'read_csv',
+           'zip://' || codelist_zip || '/' || folder || 'perzvo.csv',
+           NULL,
+           '{"header":true,"delim":"' || delim || '","quote":"\"","escape":"\""' || reg_encoding || '}'
+    FROM release;

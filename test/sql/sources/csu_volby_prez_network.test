@@ -1,0 +1,150 @@
+# name: test/sql/sources/csu_volby_prez_network.test
+# description: csu.volby_prez source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Presidential election 2023 (default release): the unpivoted results go through the
+# sql reader, the other three members are plain zipfs read_csv rows on volby.cz.
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.csu_volby_prez.latest.%';
+----
+odd.csu_volby_prez.latest.abroad_stations:read_csv:prez2023,odd.csu_volby_prez.latest.candidates:read_csv:prez2023,odd.csu_volby_prez.latest.precinct_protocols:read_csv:prez2023,odd.csu_volby_prez.latest.precinct_results:sql:prez2023
+
+# One row per round x station x candidate; round 2 carries only the two run-off candidates
+# and sum(votes) per round equals the national valid-vote total.
+query IIIII
+SELECT round, count(*), count(DISTINCT obec || '|' || okrsek), count(DISTINCT candidate_number), sum(votes)
+FROM odd.csu_volby_prez.latest.precinct_results
+GROUP BY round
+ORDER BY round;
+----
+1	133713	14857	9	5578585
+2	29714	14857	2	5759197
+
+query ITI
+SELECT round, candidate_last_name, sum(votes) AS votes
+FROM odd.csu_volby_prez.latest.precinct_results
+WHERE candidate_number IN (4, 7)
+GROUP BY ALL
+ORDER BY round, votes DESC
+LIMIT 4;
+----
+1	Pavel	1975056
+1	Babiš	1952213
+2	Pavel	3359151
+2	Babiš	2400046
+
+# Station turnout rides on every candidate row; Praha 1 station 1001 in round 1.
+query IIIIITI
+SELECT round, obec, okrsek, registered_voters, valid_votes, candidate_last_name, votes
+FROM odd.csu_volby_prez.latest.precinct_results
+WHERE obec = 500054 AND okrsek = 1001 AND round = 1
+ORDER BY votes DESC
+LIMIT 3;
+----
+1	500054	1001	762	595	Pavel	336
+1	500054	1001	762	595	Nerudová	85
+1	500054	1001	762	595	Fischer	64
+
+# Raw wide protocols: 14,857 stations x 2 rounds with the official turnout components.
+query IIIIII
+SELECT KOLO, count(*), sum(VOL_SEZNAM), sum(VYD_OBALKY), sum(PL_HL_CELK), count(*) FILTER (WHERE OBEC = 999997)
+FROM odd.csu_volby_prez.latest.precinct_protocols
+GROUP BY KOLO
+ORDER BY KOLO;
+----
+1	14857	8245962	5626824	5578585	110
+2	14857	8242566	5789991	5759197	110
+
+# Register: nine candidates, national totals per round, run-off pair and the winner.
+query IIII
+SELECT count(*), sum(HLASY_K1), sum(HLASY_K2), count(*) FILTER (WHERE ZVOLEN_K1 = 2)
+FROM odd.csu_volby_prez.latest.candidates;
+----
+9	5578585	5759197	2
+
+query ITTIII
+SELECT CKAND, JMENO, PRIJMENI, HLASY_K1, HLASY_K2, ZVOLEN_K2
+FROM odd.csu_volby_prez.latest.candidates
+WHERE ZVOLEN_K1 = 2
+ORDER BY CKAND;
+----
+4	Petr	Pavel	1975056	3359151	1
+7	Andrej	Babiš	1952213	2400046	0
+
+# Stations abroad join the results on obec 999997 + okrsek; London cast the most run-off votes abroad.
+query II
+SELECT count(*), count(DISTINCT KODZEME)
+FROM odd.csu_volby_prez.latest.abroad_stations;
+----
+110	92
+
+query TTTI
+SELECT a.NAZEVOKRSA, a.NAZEVZEMEA, r.candidate_last_name, r.votes
+FROM odd.csu_volby_prez.latest.precinct_results r
+JOIN odd.csu_volby_prez.latest.abroad_stations a ON a.OBEC = r.obec AND a.OKRSEK = r.okrsek
+WHERE r.round = 2
+ORDER BY r.votes DESC
+LIMIT 2;
+----
+London	United Kingdom	Pavel	2150
+Munich	Germany	Pavel	1511
+
+# Older elections are the same scheme under their own dated ZIPs; reach them through the
+# exact-release reference or the pinned variable. 2018 and 2013 members are semicolon-delimited
+# at the ZIP root and their register / code list are Windows-1250.
+query ITII
+SELECT CKAND, PRIJMENI, HLASY_K1, HLASY_K2
+FROM odd.csu_volby_prez.prez2018.candidates
+WHERE ZVOLEN_K1 = 2
+ORDER BY CKAND;
+----
+7	Zeman	1985547	2853390
+9	Drahoš	1369601	2701206
+
+query III
+SELECT round, count(*), sum(votes)
+FROM odd.csu_volby_prez.prez2018.precinct_results
+GROUP BY round
+ORDER BY round;
+----
+1	133794	5148141
+2	29732	5554596
+
+statement ok
+SET VARIABLE csu_volby_prez_election = 'prez2013';
+
+query IIII
+SELECT KOLO, count(*), sum(VYD_OBALKY), sum(PL_HL_CELK)
+FROM odd.csu_volby_prez.latest.precinct_protocols
+GROUP BY KOLO
+ORDER BY KOLO;
+----
+1	14904	5171666	5143966
+2	14904	4986040	4958576
+
+query ITI
+SELECT round, candidate_last_name, sum(votes) AS votes
+FROM odd.csu_volby_prez.latest.precinct_results
+WHERE round = 2
+GROUP BY ALL
+ORDER BY votes DESC;
+----
+2	Zeman	2717405
+2	Schwarzenberg	2241171
+
+query IT
+SELECT count(*), min(NAZEVOKRSA)
+FROM odd.csu_volby_prez.latest.abroad_stations;
+----
+102	Abu Dhabi
+
+statement ok
+RESET VARIABLE csu_volby_prez_election;
