@@ -1,0 +1,67 @@
+# name: test/sql/sources/homeoffice_stop_and_search_network.test
+# description: homeoffice.stop-and-search source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Range reads of the 7-12 MB workbooks stall; the facade needs a full download.
+statement ok
+SET force_download = true;
+
+query T
+SELECT string_agg(table_reference || ':' || reader || ':' || release, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.homeoffice_stop_and_search.latest.%';
+----
+odd.homeoffice_stop_and_search.latest.searches:sql:fy2025_26
+
+statement ok
+CREATE TEMP TABLE ho_sas_2025 AS
+SELECT * FROM odd.homeoffice_stop_and_search.latest.searches;
+
+# 184,463 aggregate rows and 586,591 searches; 44 forces; British Transport Police has no geocode or region;
+# officer-defined ethnicity is only filled where the self-defined one is not usable.
+query IIIIIIII
+SELECT count(*), sum(searches), count(DISTINCT police_force_area), count(DISTINCT age_group),
+       count(*) FILTER (WHERE geocode IS NULL), count(*) FILTER (WHERE police_force_area = 'British Transport Police'),
+       count(officer_defined_ethnicity), count(clothing_removal)
+FROM ho_sas_2025;
+----
+184463	586591	44	12	6394	6394	43540	184463
+
+query TTI
+SELECT financial_year, outcome, sum(searches) AS searches
+FROM ho_sas_2025
+WHERE outcome IN ('Arrest', 'Community Resolution', 'No Further Action')
+GROUP BY ALL
+ORDER BY outcome
+LIMIT 3;
+----
+2025/26	Arrest	88944
+2025/26	Community Resolution	59307
+2025/26	No Further Action	377168
+
+query TTT
+SELECT typeof(financial_year_quarter), typeof(searches), typeof(officer_defined_ethnicity)
+FROM ho_sas_2025
+LIMIT 1;
+----
+INTEGER	BIGINT	VARCHAR
+
+# The first workbook has 14 columns (no officer-defined or combined ethnicity, no clothing removal,
+# 'link' instead of 'outcome_linked'); the facade still yields the same 17 columns.
+statement ok
+SET VARIABLE homeoffice_stop_and_search_year = 'fy2021_22';
+
+query IIIIII
+SELECT count(*), sum(searches), count(outcome_linked), count(officer_defined_ethnicity), count(combined_ethnicity), count(clothing_removal)
+FROM odd.homeoffice_stop_and_search.latest.searches;
+----
+90163	530365	90163	0	0	0
+
+statement ok
+RESET VARIABLE homeoffice_stop_and_search_year;
