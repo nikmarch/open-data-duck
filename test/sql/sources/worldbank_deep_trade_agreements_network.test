@@ -1,0 +1,111 @@
+# name: test/sql/sources/worldbank_deep_trade_agreements_network.test
+# description: worldbank.deep-trade-agreements network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+query T
+SELECT string_agg(table_reference, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.worldbank_deep_trade_agreements.v2.%' AND reader = 'sql';
+----
+odd.worldbank_deep_trade_agreements.v2.agreements,odd.worldbank_deep_trade_agreements.v2.country_pairs,odd.worldbank_deep_trade_agreements.v2.policy_areas,odd.worldbank_deep_trade_agreements.v2.provisions
+
+# Version 2 is a frozen file, so the counts are exact.
+statement ok
+CREATE TEMP TABLE agreements AS FROM odd.worldbank_deep_trade_agreements.v2.agreements;
+
+query IIIII
+SELECT count(*), count(DISTINCT wb_id), count(*) FILTER (status = 'In Force'), count(inactive_date), count(signed_services)
+FROM agreements;
+----
+400	400	381	16	207
+
+# Excel day numbers become dates; the blank services dates of a goods-only deal are NULL.
+query ITTTTT
+SELECT wb_id, agreement, signed_goods, in_force_goods, inactive_date, signed_services
+FROM agreements
+WHERE wb_id IN (27, 291)
+ORDER BY wb_id;
+----
+27	North American Free Trade Agreement (NAFTA)	1992-12-17	1994-01-01	2020-07-01	1992-12-17
+291	United States-Mexico-Canada Agreement (USMCA/CUSMA/T-MEC)	2018-11-30	2020-07-01	NULL	2018-11-30
+
+# Yes/No columns become BOOLEAN; the leading space in Cross-regional is trimmed.
+query IIII
+SELECT count(*) FILTER (accession), count(*) FILTER (cross_regional), count(*) FILTER (all_parties_wto_members), count(*) FILTER (all_parties_wto_members IS NULL)
+FROM agreements;
+----
+24	250	322	3
+
+statement ok
+CREATE TEMP TABLE policy_areas AS FROM odd.worldbank_deep_trade_agreements.v2.policy_areas;
+
+# 391 agreements x 52 areas; coverage is 0/1 and enforceability 0/1/2; two EFTA - Türkiye rows per area.
+query IIIIII
+SELECT count(*), count(DISTINCT rta_id), count(DISTINCT policy_area), count(DISTINCT policy_area) FILTER (wto_plus),
+       max(covered), max(enforceability)
+FROM policy_areas;
+----
+20332	391	52	14	1	2
+
+query IIT
+SELECT wb_id, count(*), any_value(agreement)
+FROM policy_areas
+WHERE agreement = 'EFTA - Türkiye'
+GROUP BY wb_id
+ORDER BY wb_id;
+----
+23	52	EFTA - Türkiye
+393	52	EFTA - Türkiye
+
+query TII
+SELECT policy_area, covered, enforceability
+FROM policy_areas
+WHERE wb_id = 286 AND policy_area IN ('EnvironmentalLaws', 'LabourMarketRegulation', 'DataProtection')
+ORDER BY policy_area;
+----
+DataProtection	1	2
+EnvironmentalLaws	1	1
+LabourMarketRegulation	1	1
+
+statement ok
+CREATE TEMP TABLE country_pairs AS FROM odd.worldbank_deep_trade_agreements.v2.country_pairs;
+
+# Both directions are present; EU - MERCOSUR has no year.
+query IIIIII
+SELECT count(*), count(DISTINCT iso1), count(DISTINCT wb_id), min(year), max(year), count(*) FILTER (year IS NULL)
+FROM country_pairs;
+----
+294165	211	398	1958	2023	216
+
+query II
+SELECT count(*) FILTER (iso1 = 'CAN' AND iso2 = 'USA'), count(*) FILTER (iso1 = 'USA' AND iso2 = 'CAN')
+FROM country_pairs
+WHERE year = 2020;
+----
+2	2
+
+statement ok
+CREATE TEMP TABLE provisions AS FROM odd.worldbank_deep_trade_agreements.v2.provisions;
+
+# 1,071 questions in 18 areas; blank answers are dropped, text answers kept.
+query IIIII
+SELECT count(*), count(DISTINCT code), count(DISTINCT area), count(DISTINCT wb_id), count(*) FILTER (answer NOT IN ('0', '1'))
+FROM provisions;
+----
+389116	1071	18	369	4444
+
+query TT
+SELECT code, answer
+FROM provisions
+WHERE wb_id = 291 AND code IN ('Environmental Laws - prov_02', 'Labor Market Regulations - prov_02', 'Services - s_lib_app')
+ORDER BY code;
+----
+Environmental Laws - prov_02	1
+Labor Market Regulations - prov_02	1
+Services - s_lib_app	B
