@@ -1,0 +1,111 @@
+# name: test/sql/sources/alberta_municipal_elections_network.test
+# description: alberta.municipal-elections source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require excel
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Government of Alberta municipal election results: two XLSX workbooks on
+# open.alberta.ca behind source-controlled SQL facades; the 2017 and 2021
+# candidate sheets are stacked with an added election_year.
+query T
+SELECT string_agg(table_reference || ':' || reader, ',' ORDER BY table_reference)
+FROM odd.tables
+WHERE table_reference LIKE 'odd.alberta_municipal_elections.latest.%';
+----
+odd.alberta_municipal_elections.latest.candidates:sql,odd.alberta_municipal_elections.latest.turnout_2021:sql
+
+# Both years, every candidate; acclaimed winners count as elected and carry NULL votes.
+query IIIIIII
+SELECT election_year, count(*), count(DISTINCT municipality), count(*) FILTER (elected), count(*) FILTER (acclaimed), count(*) FILTER (incumbent), sum(votes)
+FROM odd.alberta_municipal_elections.latest.candidates
+GROUP BY election_year
+ORDER BY election_year;
+----
+2017	3089	283	1698	445	1164	2951201
+2021	3159	276	1663	413	1105	3172164
+
+query I
+SELECT count(*)
+FROM odd.alberta_municipal_elections.latest.candidates
+WHERE (votes IS NULL) <> acclaimed;
+----
+0
+
+query TTIT
+SELECT municipality, last_name, votes, elected
+FROM odd.alberta_municipal_elections.latest.candidates
+WHERE election_year = 2021 AND position = 'Mayor'
+ORDER BY votes DESC NULLS LAST, last_name
+LIMIT 5;
+----
+City of Calgary	Gondek	176344	true
+City of Calgary	Farkas	116698	false
+City of Edmonton	Sohi	105683	true
+City of Edmonton	Nickel	59309	false
+City of Calgary	Davison	50654	false
+
+query TTTI
+SELECT municipality, first_name, last_name, votes
+FROM odd.alberta_municipal_elections.latest.candidates
+WHERE election_year = 2017 AND position = 'Mayor' AND elected
+ORDER BY votes DESC
+LIMIT 2;
+----
+Calgary	Naheed K.	Nenshi	199131
+Edmonton	Don	Iveson	141182
+
+# gender is published for 2017 only.
+query III
+SELECT election_year, count(*) FILTER (gender = 'F'), count(*) FILTER (gender IS NULL)
+FROM odd.alberta_municipal_elections.latest.candidates
+GROUP BY election_year
+ORDER BY election_year;
+----
+2017	908	0
+2021	0	3159
+
+# 2021 election data: 276 general elections plus 51 summer villages.
+query TIIIIII
+SELECT election_type, count(*), count(eligible_voters), count(actual_voters), sum(eligible_voters), sum(actual_voters), sum(council_positions)
+FROM odd.alberta_municipal_elections.latest.turnout_2021
+GROUP BY election_type
+ORDER BY election_type;
+----
+general	276	276	233	2876492	1074049	1663
+summer village	51	45	31	11190	4231	153
+
+query TIIR
+SELECT municipality, eligible_voters, actual_voters, round(100.0 * actual_voters / eligible_voters, 1) AS turnout_pct
+FROM odd.alberta_municipal_elections.latest.turnout_2021
+WHERE municipality_type = 'City'
+ORDER BY turnout_pct DESC, municipality
+LIMIT 3;
+----
+City of Calgary	800000	393090	49.1
+City of Medicine Hat	52795	20006	37.9
+City of Edmonton	629006	236488	37.6
+
+query TTTT
+SELECT election_date, nomination_close_date, municipality_code, municipality_type
+FROM odd.alberta_municipal_elections.latest.turnout_2021
+WHERE municipality = 'City of Calgary';
+----
+2021-10-18	2021-09-20	0046	City
+
+# Every 2021 general-election municipality has candidates, and the winners fill the council seats.
+query II
+SELECT count(*) FILTER (c.winners IS NULL), count(*) FILTER (c.winners = t.council_positions)
+FROM odd.alberta_municipal_elections.latest.turnout_2021 t
+LEFT JOIN (SELECT municipality, count(*) FILTER (elected) AS winners
+           FROM odd.alberta_municipal_elections.latest.candidates
+           WHERE election_year = 2021
+           GROUP BY municipality) c USING (municipality)
+WHERE t.election_type = 'general';
+----
+0	276
