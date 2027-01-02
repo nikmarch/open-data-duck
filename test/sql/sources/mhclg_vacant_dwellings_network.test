@@ -1,0 +1,72 @@
+# name: test/sql/sources/mhclg_vacant_dwellings_network.test
+# description: mhclg.vacant-dwellings source-specific network facade smoke
+# group: [sql]
+
+require open_data_duck
+
+require httpfs
+
+require json
+
+require spatial
+
+require-env ODD_DUCKDB_NETWORK_TESTS
+
+# Read the file once and check the local copy.
+statement ok
+CREATE TEMP TABLE vacant AS FROM odd.mhclg_vacant_dwellings.latest.vacant_dwellings;
+
+# Every year from 2004, one row per area and date, England and nine regions in each year.
+query IIIIII
+SELECT count(*) >= 8924, min(year), max(year) >= 2026, count(DISTINCT year) = max(year) - 2003,
+       count(*) - count(DISTINCT (area_code, reference_date)),
+       count(*) FILTER (geography_type IN ('Country', 'Region')) = 10 * count(DISTINCT year)
+FROM vacant;
+----
+true	2004	true	true	0	true
+
+# Councils and regions each add up to England in every year, for both measures. This also proves that
+# GDAL read the whole sheet. Rounding can move a sum by one home.
+query I
+SELECT count(*)
+FROM (SELECT year, geography_type, area_code, unnest([all_vacant, long_term_vacant]) AS homes, unnest(['all', 'long']) AS measure FROM vacant)
+GROUP BY year, measure
+HAVING abs(sum(homes) FILTER (geography_type = 'Country') - sum(homes) FILTER (geography_type = 'Region')) > 1
+    OR abs(sum(homes) FILTER (geography_type = 'Country') - sum(homes) FILTER (area_code LIKE 'E0%')) > 1;
+----
+
+# Long-term empty homes are part of all empty homes.
+query I
+SELECT count(*) FROM vacant WHERE long_term_vacant > all_vacant;
+----
+0
+
+# A filter on the facade itself gives the same answer as the local copy.
+query TTIII
+SELECT area_name, reference_date, year, all_vacant, long_term_vacant
+FROM odd.mhclg_vacant_dwellings.latest.vacant_dwellings
+WHERE area_code = 'E92000001' AND year = 2026 AND all_vacant > 0;
+----
+England	2026-10-05	2026	795752	332963
+
+# The validation pair's figures.
+query TIII
+SELECT area_name, max(long_term_vacant) FILTER (year = 2004), max(long_term_vacant) FILTER (year = 2016), max(long_term_vacant) FILTER (year = 2026) AS y2026
+FROM vacant
+WHERE geography_type IN ('Country', 'Region')
+GROUP BY area_name
+ORDER BY y2026 DESC, area_name
+LIMIT 5;
+----
+England	318642	200145	332963
+London	42600	19845	55579
+North West	68594	38969	45651
+South East	35459	23935	45544
+East of England	25020	16639	36589
+
+# A merged council has NULL after the change.
+query II
+SELECT year, all_vacant FROM vacant WHERE area_name = 'West Dorset' AND year IN (2018, 2019) ORDER BY year;
+----
+2018	1277
+2019	NULL
